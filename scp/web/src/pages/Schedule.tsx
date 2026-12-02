@@ -8,6 +8,7 @@ import {
   Badge, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, useTooltip,
 } from "../components/ui";
 import { day, pct, plural, qty } from "../lib/format";
+import { filterScheduleBoard, type RoutingLink } from "../lib/impact";
 import { Prod, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
 import { SchemaForm, type Obj } from "../schema/SchemaForm";
@@ -21,7 +22,7 @@ const sequences = (res: ScheduleResult): Seqs => Object.fromEntries(res.resource
 
 const RULE_NAME: Record<string, string> = {
   edd: "Earliest due date", spt: "Shortest job first", slack: "Least slack", cr: "Critical ratio", campaign: "Campaigns",
-  backward: "Backward (just in time)",
+  backward: "Backward (just in time)", optimize: "Simulated Annealing (SA)",
 };
 
 // ---- time helpers: engine times are clock hours from the origin (planning start, 00:00) -----------
@@ -82,9 +83,78 @@ export function Schedule({ route }: { route: string[] }) {
   };
 
   const [moved, setMoved] = useState<string | null>(null);
-  /** Re-time the schedule with a step moved: `key` goes onto `to`, before `before` (null = last). Every other step keeps
-   *  its machine and place; the not-before times the schedule had stay. */
-  const move = async (key: string, to: string, before: string | null) => {
+  const [undoStack, setUndoStack] = useState<ScheduleResult[]>([]);
+  const [ruleDelta, setRuleDelta] = useState<{ rule: string; dLate: number; dTardy: number; dSetup: number } | null>(null);
+
+  /** Switch dispatch rule live directly from the Planning Board and report exact before/after KPI shifts. */
+  const tryRule = async (rule: "edd" | "spt" | "slack" | "cr" | "campaign" | "backward") => {
+    if (!res) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const previewDs: Dataset = {
+        ...ds,
+        scheduling: ds.scheduling
+          ? { ...ds.scheduling, profile: "custom", start_rule: rule, improve: false }
+          : ({
+              horizon_days: 42,
+              day_start_hour: 6,
+              minor_setup_factor: 0.2,
+              tardiness_weight: 4,
+              setup_weight: 1,
+              earliness_weight: 0,
+              makespan_weight: 0,
+              profile: "custom",
+              start_rule: rule,
+              improve: false,
+              backward_buffer_days: 1,
+              frozen_days: 0,
+              wait_for_parts: true,
+              optimizer: false,
+              overtime: false,
+              time_limit_seconds: 10,
+            } as NonNullable<Dataset["scheduling"]>),
+      };
+      const next = await api.schedule(previewDs);
+      store.put("schedule", next, rev);
+      setRuleDelta({
+        rule,
+        dLate: next.kpis.late_orders - res.kpis.late_orders,
+        dTardy: next.kpis.tardiness_hours - res.kpis.tardiness_hours,
+        dSetup: next.kpis.setup_hours - res.kpis.setup_hours,
+      });
+      setMoved(null);
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Run the Multi-Start Simulated Annealing metaheuristic optimizer across all 6 dispatch seeds. */
+  const runOptimize = async () => {
+    if (!res) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const next = await api.schedule(ds, undefined, undefined, true);
+      store.put("schedule", next, rev);
+      setRuleDelta({
+        rule: "optimize",
+        dLate: next.kpis.late_orders - res.kpis.late_orders,
+        dTardy: next.kpis.tardiness_hours - res.kpis.tardiness_hours,
+        dSetup: next.kpis.setup_hours - res.kpis.setup_hours,
+      });
+      setMoved(null);
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Re-time the schedule with an operation dragged to a new machine, sequence slot, and/or target clock hour. */
+  const move = async (key: string, to: string, before: string | null, holdHour?: number | null) => {
     if (!res) return;
     const all = sequences(res);
     const from = res.resources.find((r) => r.sequence.includes(key))?.id;
@@ -92,20 +162,50 @@ export function Schedule({ route }: { route: string[] }) {
     const seq = all[to] ?? [];
     const at = before ? seq.indexOf(before) : -1;
     all[to] = at < 0 ? [...seq, key] : [...seq.slice(0, at), key, ...seq.slice(at)];
+
+    const [order, step] = key.split(/:(?=[^:]*$)/);
+    const nextHolds: Record<string, number> = { ...(res.holds ?? {}) };
+    if (holdHour !== undefined) {
+      if (holdHour === null) {
+        delete nextHolds[order];
+      } else {
+        nextHolds[order] = Math.max(0, Math.round(holdHour * 2) / 2);
+      }
+    }
+
     setBusy(true);
     setErr(null);
     try {
-      const next = await api.schedule(ds, all, res.holds);
+      const next = await api.schedule(ds, all, nextHolds);
+      setUndoStack((prev) => [...prev.slice(-14), res]);
       store.put("schedule", next, rev);
-      const [order, step] = key.split(/:(?=[^:]*$)/);
+      setRuleDelta(null);
       const k0 = res.kpis, k1 = next.kpis;
-      setMoved(`${order} step ${step} ${from !== to ? `moved to ${to}` : "moved"}${before ? `, before ${before.split(/:(?=[^:]*$)/)[0]}` : ", last"}. `
-        + `Late orders ${k0.late_orders} → ${k1.late_orders}, changeovers ${k0.changeovers} → ${k1.changeovers}, weighted score ${k0.objective.toFixed(0)} → ${k1.objective.toFixed(0)}.`);
+      const dLate = k1.late_orders - k0.late_orders;
+      const dTardy = k1.tardiness_hours - k0.tardiness_hours;
+      const dSetup = k1.setup_hours - k0.setup_hours;
+      const fmtDelta = (v: number, fn: (x: number) => string) =>
+        Math.abs(v) < 0.05 ? "±0" : `${v > 0 ? "+" : "−"}${fn(Math.abs(v))}`;
+      const timeNote = holdHour != null && res.origin ? ` at ${when(res.origin, holdHour)}` : "";
+      setMoved(
+        `${order} step ${step} ${from !== to ? `reassigned to ${to}` : "rescheduled"}${timeNote}`
+        + `${before ? ` (before ${before.split(/:(?=[^:]*$)/)[0]})` : " (end of lane)"} · `
+        + `Late ${k0.late_orders} → ${k1.late_orders} (${fmtDelta(dLate, (x) => `${x}`)}), `
+        + `Tardiness ${fmtDelta(dTardy, hours)}, Setup ${fmtDelta(dSetup, hours)}.`
+      );
     } catch (e) {
       setErr(String(e));
     } finally {
       setBusy(false);
     }
+  };
+
+  const undoLastDrag = () => {
+    if (!undoStack.length) return;
+    const prev = undoStack[undoStack.length - 1];
+    setUndoStack((s) => s.slice(0, -1));
+    store.put("schedule", prev, rev);
+    setMoved("Reverted the last drag-and-drop move.");
   };
 
   const head = (
@@ -123,8 +223,8 @@ export function Schedule({ route }: { route: string[] }) {
       {res && <Provenance kind="solved" at={run.at} stale={stale} />}
       {res?.ok && res.orders.length > 0 && <Edits><button className="btn" onClick={() => setAsking(true)} disabled={busy || stale || run.running}
         title={stale ? "Schedule again first" : "Give the orders on this schedule its dates, so the supply plan and promises use them"}>Use these dates in the plan</button></Edits>}
-      {res?.search.mode === "manual" && <button className="btn" onClick={() => store.run("schedule")} disabled={run.running}>Undo my changes to the order</button>}
-      <RunButton running={run.running} has={!!res} onClick={() => store.run("schedule")} disabled={blocking} /></>} />
+      {res?.search.mode === "manual" && <button className="btn" onClick={() => { setUndoStack([]); setMoved(null); void store.run("schedule"); }} disabled={run.running}>Reset to auto-schedule</button>}
+      <RunButton running={run.running} has={!!res} onClick={() => { setUndoStack([]); setMoved(null); void store.run("schedule"); }} disabled={blocking} /></>} />
   );
   const body = (children: React.ReactNode) => <div>{head}<div className="content">{children}</div></div>;
   if (view === "settings") return body(<><Nav view={view} res={res} /><SettingsView ds={ds} /></>);
@@ -155,13 +255,25 @@ export function Schedule({ route }: { route: string[] }) {
     {res.violations.length > 0 && (
       <div className="banner error"><Badge sev="error">{res.violations.length} feasibility violations</Badge>{res.violations.slice(0, 3).join(" · ")}</div>
     )}
-    {res.search.mode === "manual" && (
-      <div className="banner info"><Badge sev="info">Your sequence</Badge>
-        <span>{moved ?? "You changed the order or machine of a step; the schedule was re-timed with your sequence."} “Undo my changes to the order” schedules again from the profile.</span>
-        {moved && <><span className="spacer" /><button className="btn sm ghost" aria-label="Dismiss" onClick={() => setMoved(null)}>✕</button></>}</div>
+    {(res.search.mode === "manual" || moved) && (
+      <div className="banner info" data-testid="schedule-manual-banner"><Badge sev="info">Manual schedule</Badge>
+        <span>{moved ?? "Operations were rescheduled manually on the Gantt board."}</span>
+        <span className="spacer" />
+        {undoStack.length > 0 && (
+          <button className="btn sm" onClick={undoLastDrag} disabled={busy} data-testid="undo-drag-btn">
+            Undo last move ({undoStack.length})
+          </button>
+        )}
+        {res.search.mode === "manual" && (
+          <button className="btn sm ghost" onClick={() => { setUndoStack([]); setMoved(null); void store.run("schedule"); }} disabled={busy || run.running}>
+            Reset auto
+          </button>
+        )}
+        {moved && <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setMoved(null)}>✕</button>}
+      </div>
     )}
     <Nav view={view} res={res} />
-    {view === "board" && <Board res={res} sel={route[2]} busy={busy} onMove={move} />}
+    {view === "board" && <Board res={res} ds={ds} sel={route[2]} busy={busy} onMove={move} onRule={tryRule} onOptimize={runOptimize} ruleDelta={ruleDelta} onClearRuleDelta={() => setRuleDelta(null)} />}
     {view === "orders" && <Orders res={res} />}
     {view === "resources" && <Resources res={res} />}
   </>);
@@ -203,86 +315,230 @@ function Kpis({ res }: { res: ScheduleResult }) {
   const k = res.kpis;
   const b = res.baseline;
   const delta = (cur: number, base: number, unit: (v: number) => string) =>
-    Math.abs(cur - base) < 1e-6 ? "same as EDD" : `${cur < base ? "−" : "+"}${unit(Math.abs(cur - base))} vs EDD`;
+    Math.abs(cur - base) < 1e-6 ? "vs EDD: 0" : `${cur < base ? "−" : "+"}${unit(Math.abs(cur - base))} vs EDD`;
   const busiest = [...res.resources].sort((x, y) => y.utilization - x.utilization)[0];
   const firm = res.orders.filter((o) => o.firm).length;
+  const s = res.search;
+  const ruleLabel = s.mode === "manual"
+    ? "Manual sequence"
+    : s.mode === "optimized" && s.optimizer?.kept
+    ? "Optimiser"
+    : s.mode === "improved" && s.moves_accepted
+    ? `${RULE_NAME[s.start_rule] ?? s.start_rule} +${s.moves_accepted}`
+    : (RULE_NAME[s.start_rule] ?? s.start_rule);
+  const otHours = res.overtime?.used ? Object.values(res.overtime.hours).reduce((a, h) => a + h, 0) : 0;
+
   return (
-    <div className="grid-auto">
-      <StatTile label="Orders scheduled" value={qty(k.orders)} sub={`${k.operations} operations${firm ? ` · ${firm} firm` : ""}${res.beyond_horizon ? ` · ${res.beyond_horizon} later` : ""}`} />
-      <StatTile label="Late orders" value={`${k.late_orders} / ${k.orders}`} sub={delta(k.late_orders, b.late_orders, (v) => `${v}`)} tone={k.late_orders ? "hl" : undefined} />
-      <StatTile label="Tardiness" value={hours(k.tardiness_hours)} sub={`${delta(k.tardiness_hours, b.tardiness_hours, hours)} · worst ${hours(Math.max(0, k.max_lateness_hours))}`} />
-      <StatTile label="Waiting for parts" value={`${k.waiting_for_parts} / ${k.orders}`}
-        sub={k.waiting_for_parts ? `${hours(res.orders.reduce((a, o) => a + o.held_for_parts, 0))} held in total` : "every step had its parts"}
-        tone={k.waiting_for_parts ? "hl" : undefined} />
-      <StatTile label="Changeover time" value={hours(k.setup_hours)} sub={`${k.changeovers} changeovers · ${delta(k.setup_hours, b.setup_hours, hours)}`} />
-      {busiest && <StatTile label="Busiest resource" value={pct(busiest.utilization, 0)} sub={`${busiest.name || busiest.id}: busy ÷ shift hours over the ${Math.round(res.span_hours / 24)}-day window`} />}
-      {k.earliness_hours > 0.05 && <StatTile label="Finished early" value={hours(k.earliness_hours)}
-        sub={`order hours before due${(res.kpis.orders && Object.keys(res.holds).length) ? ` · ${plural(Object.keys(res.holds).length, "order")} held back` : ""}`} />}
-      {res.overtime?.allowed && <StatTile label="Overtime" value={res.overtime.used ? hours(Object.values(res.overtime.hours).reduce((a, h) => a + h, 0)) : "None"}
-        sub={res.overtime.used ? `${res.overtime.note}${res.overtime.cost ? ` · costs ${res.overtime.cost.toLocaleString(undefined, { maximumFractionDigits: 0 })}` : ""}` : res.overtime.note}
-        tone={res.overtime.used ? "hl" : undefined} />}
-      <Sequencer res={res} />
+    <div className="sched-kpi-bar" data-testid="schedule-kpi-bar">
+      <div className="sched-kpi">
+        <span className="sched-kpi-lbl">Orders</span>
+        <span className="sched-kpi-val mono">{qty(k.orders)}</span>
+        <span className="sched-kpi-sub">{k.operations} ops{firm ? ` · ${firm} firm` : ""}</span>
+      </div>
+      <div className={`sched-kpi ${k.late_orders ? "is-hl" : ""}`}>
+        <span className="sched-kpi-lbl">Late orders</span>
+        <span className="sched-kpi-val mono">{k.late_orders} / {k.orders}</span>
+        <span className="sched-kpi-sub">{delta(k.late_orders, b.late_orders, (v) => `${v}`)}</span>
+      </div>
+      <div className="sched-kpi">
+        <span className="sched-kpi-lbl">Tardiness</span>
+        <span className="sched-kpi-val mono">{hours(k.tardiness_hours)}</span>
+        <span className="sched-kpi-sub">worst {hours(Math.max(0, k.max_lateness_hours))} · {delta(k.tardiness_hours, b.tardiness_hours, hours)}</span>
+      </div>
+      <div className={`sched-kpi ${k.waiting_for_parts ? "is-hl" : ""}`}>
+        <span className="sched-kpi-lbl">Waiting for parts</span>
+        <span className="sched-kpi-val mono">{k.waiting_for_parts} / {k.orders}</span>
+        <span className="sched-kpi-sub">{k.waiting_for_parts ? `${hours(res.orders.reduce((a, o) => a + o.held_for_parts, 0))} held` : "all parts ready"}</span>
+      </div>
+      <div className="sched-kpi">
+        <span className="sched-kpi-lbl">Changeovers</span>
+        <span className="sched-kpi-val mono">{hours(k.setup_hours)}</span>
+        <span className="sched-kpi-sub">{k.changeovers} setups · {delta(k.setup_hours, b.setup_hours, hours)}</span>
+      </div>
+      {busiest && (
+        <div className="sched-kpi">
+          <span className="sched-kpi-lbl">Busiest</span>
+          <span className="sched-kpi-val mono">{pct(busiest.utilization, 0)}</span>
+          <span className="sched-kpi-sub" title={busiest.name || busiest.id}>{busiest.name || busiest.id}</span>
+        </div>
+      )}
+      <div className="sched-kpi">
+        <span className="sched-kpi-lbl">Sequence</span>
+        <span className="sched-kpi-val">{ruleLabel}</span>
+        <span className="sched-kpi-sub">{otHours > 0 ? `OT ${hours(otHours)}` : k.earliness_hours > 0.05 ? `early ${hours(k.earliness_hours)}` : `${Math.round(res.span_hours / 24)}d window`}</span>
+      </div>
     </div>
   );
 }
 
-/** How the schedule was found: the profile, the start rule, the local search and the optimiser. */
-function Sequencer({ res }: { res: ScheduleResult }) {
-  const s = res.search;
-  const opt = s.optimizer;
-  const rule = RULE_NAME[s.start_rule] ?? s.start_rule;
-  const profile = res.profile && res.profile !== "custom" ? `${res.profile.replace(/_/g, " ")} profile · ` : "";
-  if (s.mode === "manual") return <StatTile label="Sequence" value="Yours" sub="your order and machines, re-timed" />;
-  if (s.mode === "optimized" && opt) {
-    return <StatTile label="Sequence" value={opt.kept ? "Optimiser" : "Local search"}
-      sub={opt.kept ? `${profile}${opt.status}${opt.machines_changed ? ` · ${plural(opt.machines_changed, "step")} on another machine` : ""} · ${opt.seconds.toFixed(1)} s`
-        : `${profile}${opt.note || "the solver found nothing better"}`} />;
-  }
-  if (s.mode === "improved") {
-    return <StatTile label="Sequence" value={s.moves_accepted ? `${rule} + ${s.moves_accepted} moves` : rule}
-      sub={`${profile}local search: ${s.moves_accepted ? `${s.moves_tried} tried · ${s.seconds.toFixed(2)} s` : `no better move in ${s.moves_tried} tried`}`} />;
-  }
-  return <StatTile label="Sequence" value={rule} sub={`${profile}local search off`} />;
-}
-
 // ------------------------------------------------------------------------------------------------
 const ZOOMS: [string, number][] = [["Month", 1.2], ["2 weeks", 2.6], ["Week", 5.2], ["Days", 12]];
+const QUICK_RULES: { id: "edd" | "spt" | "slack" | "cr" | "campaign" | "backward"; label: string }[] = [
+  { id: "edd", label: "EDD" },
+  { id: "spt", label: "SPT" },
+  { id: "slack", label: "Slack" },
+  { id: "cr", label: "CR" },
+  { id: "campaign", label: "Campaign" },
+  { id: "backward", label: "JIT" },
+];
 
-type Move = (key: string, to: string, before: string | null) => void;
+type Move = (key: string, to: string, before: string | null, holdHour?: number | null) => void;
 
-function Board({ res, sel, busy, onMove }: {
-  res: ScheduleResult; sel?: string; busy: boolean; onMove: Move;
+function Board({ res, ds, sel, busy, onMove, onRule, onOptimize, ruleDelta, onClearRuleDelta }: {
+  res: ScheduleResult;
+  ds: Dataset;
+  sel?: string;
+  busy: boolean;
+  onMove: Move;
+  onRule: (rule: "edd" | "spt" | "slack" | "cr" | "campaign" | "backward") => void;
+  onOptimize: () => void;
+  ruleDelta: { rule: string; dLate: number; dTardy: number; dSetup: number } | null;
+  onClearRuleDelta: () => void;
 }) {
   const [zoom, setZoom] = useState(2.6);
+  const [lateOnly, setLateOnly] = useState(false);
+  const [bottleneckOnly, setBottleneckOnly] = useState(false);
+  const [showLinks, setShowLinks] = useState(true);
+  const [query, setQuery] = useState("");
   const order = res.orders.find((o) => o.id === sel) ?? null;
   const colors = useMemo(() => groupColors(res), [res]);
   const nm = useNames();
+  const productNames = useMemo(
+    () => Object.fromEntries((ds.products ?? []).map((p) => [p.id, p.name || p.id])),
+    [ds.products],
+  );
+  const filtered = useMemo(
+    () => filterScheduleBoard(res, { lateOnly, bottleneckOnly, query }, productNames),
+    [res, lateOnly, bottleneckOnly, query, productNames],
+  );
+  const activeRule = res.search.mode === "manual" || res.search.mode === "optimized" ? null : res.search.start_rule;
+
+  const fmtSigned = (n: number, fmt: (v: number) => string) =>
+    Math.abs(n) < 1e-6 ? "0" : `${n < 0 ? "−" : "+"}${fmt(Math.abs(n))}`;
+
   return (
     <div className="stack">
       <Kpis res={res} />
       <Panel flush title="Planning board" actions={
-        <div className="row">
-          {ZOOMS.map(([l, z]) => <button key={l} className={`btn sm ${zoom === z ? "primary" : ""}`} onClick={() => setZoom(z)}>{l}</button>)}
+        <div className="row wrap" style={{ gap: 8 }}>
+          <div className="seg" role="group" aria-label="Quick dispatch rule" data-testid="gantt-rule-switcher">
+            {QUICK_RULES.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                className={activeRule === r.id ? "on" : ""}
+                disabled={busy}
+                onClick={() => onRule(r.id)}
+                title={`Re-sequence live using ${RULE_NAME[r.id]}`}
+              >
+                {r.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              className={res.search.mode === "optimized" ? "on" : ""}
+              disabled={busy}
+              onClick={onOptimize}
+              data-testid="optimize-sa-btn"
+              title="Run Multi-Start Simulated Annealing metaheuristic across all 6 seeds to minimize tardiness and changeovers"
+            >
+              Optimize (SA)
+            </button>
+          </div>
+          <div className="row" style={{ gap: 4 }}>
+            {ZOOMS.map(([l, z]) => <button key={l} className={`btn sm ${zoom === z ? "primary" : ""}`} onClick={() => setZoom(z)}>{l}</button>)}
+          </div>
         </div>}>
-        <Gantt res={res} pxh={zoom} sel={order?.id ?? null} colors={colors} busy={busy} onMove={onMove} />
+        <div className="gantt-toolbar" data-testid="gantt-toolbar">
+          <div className="row wrap" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className={`btn sm ${lateOnly ? "primary" : ""}`}
+              onClick={() => setLateOnly((v) => !v)}
+              data-testid="filter-late-only"
+            >
+              Late only ({filtered.lateCount})
+            </button>
+            <button
+              type="button"
+              className={`btn sm ${bottleneckOnly ? "primary" : ""}`}
+              onClick={() => setBottleneckOnly((v) => !v)}
+              data-testid="filter-bottlenecks"
+            >
+              Bottlenecks ({filtered.bottleneckResourceIds.size})
+            </button>
+            <button
+              type="button"
+              className={`btn sm ${showLinks ? "primary" : ""}`}
+              onClick={() => setShowLinks((v) => !v)}
+              data-testid="toggle-routing-links"
+              title="Draw precedence connectors between consecutive steps of the same production order"
+            >
+              Routing links ({filtered.routingLinks.length})
+            </button>
+            <div className="gantt-search-wrap">
+              <input
+                type="search"
+                className="input sm"
+                placeholder="Filter order or product…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                aria-label="Filter orders or products on the planning board"
+                data-testid="gantt-search"
+              />
+              {query && (
+                <button type="button" className="btn sm ghost" aria-label="Clear filter" onClick={() => setQuery("")}>✕</button>
+              )}
+            </div>
+          </div>
+          <div className="row wrap" style={{ gap: 8 }}>
+            {(lateOnly || bottleneckOnly || query) && (
+              <span className="small faint mono">
+                Showing {filtered.matchingOrderIds.size}/{res.orders.length} orders · {filtered.visibleResourceIds.size}/{res.resources.length} resources
+              </span>
+            )}
+            {ruleDelta && (
+              <span className="gantt-delta-chip mono" data-testid="gantt-rule-delta">
+                <b>{RULE_NAME[ruleDelta.rule] ?? ruleDelta.rule}</b>:
+                {" "}late {fmtSigned(ruleDelta.dLate, (v) => `${v}`)} ·
+                {" "}tardiness {fmtSigned(ruleDelta.dTardy, hours)} ·
+                {" "}setup {fmtSigned(ruleDelta.dSetup, hours)}
+                <button type="button" className="btn sm ghost" aria-label="Dismiss rule delta" onClick={onClearRuleDelta}>✕</button>
+              </span>
+            )}
+          </div>
+        </div>
+        <Gantt
+          res={res}
+          pxh={zoom}
+          sel={order?.id ?? null}
+          colors={colors}
+          busy={busy}
+          onMove={onMove}
+          visibleResources={filtered.visibleResourceIds}
+          matchingOrders={filtered.matchingOrderIds}
+          routingLinks={showLinks || !!order ? filtered.routingLinks : []}
+          filterActive={lateOnly || !!query}
+        />
         <div className="legend" style={{ padding: "8px 12px" }}>
           {Object.entries(colors).map(([g, c]) => <span key={g}><span className="key box" style={{ background: c }} />{nm.any(g)}</span>)}
           <span><span className="key box gantt-setup-key" />changeover</span>
           <span><span className="key box gantt-off-key" />off shift</span>
           <span><span className="key box" style={{ background: "transparent", outline: "2px solid var(--critical)" }} />late order</span>
+          {showLinks && <span><span className="key box" style={{ background: "var(--ink)", height: 2 }} />routing step link</span>}
           {res.orders.some((o) => o.frozen) && <span><span className="key box" style={{ background: "transparent", outline: "2px dashed var(--ink)" }} />frozen (stays put)</span>}
         </div>
       </Panel>
       {order ? <OrderDetail res={res} id={order.id} busy={busy} onMove={onMove} />
         : <p className="faint small" style={{ margin: 0 }}>Drag a step along its row to run it earlier or later, or onto another machine's row that can run it
-          (an alternative); the schedule is re-timed at once. Click a step to follow its order across machines.</p>}
+          (an alternative); the schedule is re-timed at once. Click any step to follow its multi-machine routing and trace parts.</p>}
       <Reading formula={<>Each resource works its sequence in order; an operation starts at max(order release or predecessor end + queue, unit free),
         sets up (nothing before → full setup; same product → 0; same group → minor setup; other group → setup matrix), then runs
         work ÷ OEE clock hours inside shift windows. Weighted score = w<sub>late</sub>·Σ hours late + w<sub>setup</sub>·Σ changeover hours
         + w<sub>early</sub>·Σ hours early + w<sub>span</sub>·hours to clear the window. A dragged step keeps its new machine and place; every
         other step keeps its machine and order, and frozen orders keep theirs.</>}
         soWhat={<>Late orders here are ones the supply plan did not see: it plans machines by the day, the schedule by the hour and with parts arriving.
-          Change the order, add a shift or overtime, or use these dates in the plan so promises quote them. To plan within capacity
+          Change the order, switch dispatch rules live, add a shift or overtime, or use these dates in the plan so promises quote them. To plan within capacity
           from the start, see <a href={href("capacity")}>Capacity levelling</a>.</>} />
     </div>
   );
@@ -304,18 +560,29 @@ function segments(a: number, b: number, windows: number[][]): [number, number][]
 
 type Drag = { op: ScheduledOp; lane: number; px: number; py: number; dx: number; dy: number; moved: boolean };
 
-function Gantt({ res, pxh, sel, colors, busy, onMove }: {
-  res: ScheduleResult; pxh: number; sel: string | null; colors: Record<string, string>; busy: boolean; onMove: Move;
+function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, matchingOrders, routingLinks, filterActive }: {
+  res: ScheduleResult;
+  pxh: number;
+  sel: string | null;
+  colors: Record<string, string>;
+  busy: boolean;
+  onMove: Move;
+  visibleResources: Set<string>;
+  matchingOrders: Set<string>;
+  routingLinks: RoutingLink[];
+  filterActive: boolean;
 }) {
   const tip = useTooltip();
   const nm = useNames();
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragged = useRef(false);
   const origin = res.origin!;
-  const lanes: Lane[] = useMemo(() => res.resources.flatMap((r) => {
-    const units = r.finite ? r.units : Math.max(1, new Set(res.ops.filter((o) => o.resource === r.id).map((o) => o.unit)).size);
-    return Array.from({ length: units }, (_, u) => ({ resource: r, unit: u, first: u === 0 }));
-  }), [res]);
+  const lanes: Lane[] = useMemo(() => res.resources
+    .filter((r) => visibleResources.has(r.id))
+    .flatMap((r) => {
+      const units = r.finite ? r.units : Math.max(1, new Set(res.ops.filter((o) => o.resource === r.id).map((o) => o.unit)).size);
+      return Array.from({ length: units }, (_, u) => ({ resource: r, unit: u, first: u === 0 }));
+    }), [res, visibleResources]);
   const unitIndex = useMemo(() => {
     // non-finite resources: compact the engine's per-op unit ids to lanes
     const m = new Map<string, number>();
@@ -379,6 +646,12 @@ function Gantt({ res, pxh, sel, colors, busy, onMove }: {
             <pattern id="gantt-setup" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(135)">
               <rect width="5" height="5" fill="var(--surface)" /><line x1="0" y1="0" x2="0" y2="5" stroke="var(--text-2)" strokeWidth="2" />
             </pattern>
+            <marker id="gantt-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+              <path d="M0,1 L7,4 L0,7 z" fill="var(--ink)" />
+            </marker>
+            <marker id="gantt-arrow-late" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+              <path d="M0,1 L7,4 L0,7 z" fill="var(--critical)" />
+            </marker>
           </defs>
           {/* day grid + axis */}
           {days.map((d) => {
@@ -408,7 +681,31 @@ function Gantt({ res, pxh, sel, colors, busy, onMove }: {
             <line x1={x(selOrder.due)} x2={x(selOrder.due)} y1={TOP} y2={H} stroke={selOrder.tardy ? "var(--critical)" : "var(--good)"} strokeDasharray="5 3" strokeWidth={2} />
             <text x={x(selOrder.due) + 4} y={H - 6} style={{ fill: "var(--text)" }}>due {selOrder.id}</text>
           </>}
-          {drop && <rect x={0} y={TOP + drop.li * RH} width={W} height={RH} fill={drop.ok ? "var(--good)" : "var(--critical)"} opacity={0.14} pointerEvents="none" />}
+          {drop && (
+            <g pointerEvents="none">
+              {/* Highlight all compatible lanes subtly while dragging */}
+              {lanes.map((l, idx) => {
+                const machines = drag!.op.machines?.length ? drag!.op.machines : [drag!.op.resource];
+                const compat = machines.includes(l.resource.id);
+                if (idx === drop.li) {
+                  return <rect key={`hl-${idx}`} x={0} y={TOP + idx * RH} width={W} height={RH} fill={drop.ok ? "var(--good)" : "var(--critical)"} opacity={0.18} />;
+                }
+                return compat ? (
+                  <rect key={`hl-${idx}`} x={0} y={TOP + idx * RH} width={W} height={RH} fill="var(--good)" opacity={0.05} />
+                ) : null;
+              })}
+              {/* Vertical drop time guide line */}
+              <line
+                x1={Math.max(0, x(drop.t))}
+                x2={Math.max(0, x(drop.t))}
+                y1={TOP}
+                y2={H}
+                stroke={drop.ok ? "var(--accent)" : "var(--critical)"}
+                strokeWidth={1.75}
+                strokeDasharray="4 3"
+              />
+            </g>
+          )}
           {/* operations */}
           {res.ops.map((op) => {
             const li = laneOf(op);
@@ -416,7 +713,12 @@ function Gantt({ res, pxh, sel, colors, busy, onMove }: {
             const y = TOP + li * RH + 3;
             const h = RH - 6;
             const wins = lanes[li].resource.windows;
-            const dim = drag?.moved && drag.op.id === op.id ? 0.35 : sel && op.order !== sel ? 0.22 : 1;
+            const matched = !filterActive || matchingOrders.has(op.order);
+            const dim = drag?.moved && drag.op.id === op.id
+              ? 0.35
+              : sel
+              ? (op.order === sel ? 1 : 0.18)
+              : (matched ? 1 : 0.15);
             const c = colors[op.group];
             const ord = orderById[op.order];
             const locked = !!ord?.frozen;
@@ -456,7 +758,18 @@ function Gantt({ res, pxh, sel, colors, busy, onMove }: {
                   if (!drag.moved) return;
                   dragged.current = true;
                   const d = target(drag);
-                  if (d.ok) onMove(op.key, d.to, d.before);
+                  if (!d.ok) return;
+                  const shiftedHrs = d.t - op.setup_start;
+                  const minRel = ord?.release ?? 0;
+                  // Dragging right by >= 1h schedules the operation at the dropped clock hour via `hold`;
+                  // dragging left clears any prior hold so the job pulls forward as early as possible.
+                  const holdHour =
+                    shiftedHrs >= 1
+                      ? Math.max(minRel, Math.round(d.t * 2) / 2)
+                      : shiftedHrs <= -1
+                      ? null
+                      : undefined;
+                  onMove(op.key, d.to, d.before, holdHour);
                 }}
                 onPointerCancel={() => setDrag(null)}>
                 {segments(op.setup_start, op.run_start, wins).map(([a, b]) => (
@@ -473,15 +786,59 @@ function Gantt({ res, pxh, sel, colors, busy, onMove }: {
               </g>
             );
           })}
-          {drag?.moved && drop && (
-            <g pointerEvents="none">
-              <rect x={x(drag.op.setup_start) + drag.dx} y={TOP + drop.li * RH + 3} width={Math.max(4, x(drag.op.end) - x(drag.op.setup_start))} height={RH - 6}
-                fill={colors[drag.op.group]} opacity={0.75} stroke={drop.ok ? "var(--ink)" : "var(--critical)"} strokeWidth={2} strokeDasharray="4 3" />
-              <text x={x(drag.op.setup_start) + drag.dx} y={TOP + drop.li * RH - 3} style={{ fill: "var(--text)", fontWeight: 600 }}>
-                {drop.ok ? `${drop.to}${drop.before ? `, before ${drop.before.split(/:(?=[^:]*$)/)[0]}` : ", last"}` : `${drop.to} can't run this step`}
-              </text>
+          {/* multi-step routing precedence links */}
+          {routingLinks.length > 0 && (
+            <g className="gantt-links" pointerEvents="none">
+              {routingLinks.map((lk) => {
+                if (sel && lk.orderId !== sel) return null;
+                const u1 = unitIndex.get(`${lk.fromResource}|${lk.fromUnit}`) ?? lk.fromUnit;
+                const u2 = unitIndex.get(`${lk.toResource}|${lk.toUnit}`) ?? lk.toUnit;
+                const l1 = lanes.findIndex((l) => l.resource.id === lk.fromResource && l.unit === u1);
+                const l2 = lanes.findIndex((l) => l.resource.id === lk.toResource && l.unit === u2);
+                if (l1 < 0 || l2 < 0) return null;
+                const x1 = x(lk.fromEnd), y1 = TOP + l1 * RH + RH / 2;
+                const x2 = x(lk.toStart), y2 = TOP + l2 * RH + RH / 2;
+                const mx = x1 + Math.max(8, (x2 - x1) * 0.5);
+                const d = `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`;
+                const hi = sel === lk.orderId;
+                return (
+                  <path
+                    key={`${lk.fromOpId}-${lk.toOpId}`}
+                    d={d}
+                    fill="none"
+                    stroke={lk.tardy ? "var(--critical)" : "var(--ink)"}
+                    strokeWidth={hi ? 1.8 : 1.1}
+                    strokeDasharray={hi ? undefined : "3 2"}
+                    opacity={hi ? 0.92 : 0.35}
+                    markerEnd={lk.tardy ? "url(#gantt-arrow-late)" : "url(#gantt-arrow)"}
+                  />
+                );
+              })}
             </g>
           )}
+          {drag?.moved && drop && (() => {
+            const gx = Math.max(0, x(drag.op.setup_start) + drag.dx);
+            const gw = Math.max(8, x(drag.op.end) - x(drag.op.setup_start));
+            const gy = TOP + drop.li * RH + 3;
+            const dropLabel = drop.ok
+              ? `${nm.res(drop.to)} · ${when(origin, Math.max(0, drop.t))}${drop.before ? ` (before ${drop.before.split(/:(?=[^:]*$)/)[0]})` : " (end)"}`
+              : `${nm.res(drop.to)} cannot run ${drag.op.order}`;
+            const pillW = Math.min(460, Math.max(120, dropLabel.length * 6.8 + 18));
+            const pillX = Math.min(Math.max(4, gx), Math.max(4, W - pillW - 4));
+            const pillY = gy > TOP + 22 ? gy - 21 : gy + RH;
+            return (
+              <g pointerEvents="none" data-testid="gantt-drag-ghost">
+                <rect x={gx} y={gy} width={gw} height={RH - 6}
+                  fill={colors[drag.op.group]} opacity={0.82}
+                  stroke={drop.ok ? "var(--ink)" : "var(--critical)"} strokeWidth={2} strokeDasharray="4 3" />
+                <rect x={pillX} y={pillY} width={pillW} height={18} rx={2}
+                  fill={drop.ok ? "var(--ink)" : "var(--critical)"} opacity={0.95} />
+                <text x={pillX + 7} y={pillY + 12.5} style={{ fill: "var(--surface)", fontSize: 10.5, fontWeight: 600 }}>
+                  {dropLabel}
+                </text>
+              </g>
+            );
+          })()}
         </svg>
       </div>
       {tip.node}
@@ -514,7 +871,15 @@ function OrderDetail({ res, id, busy, onMove }: {
     onMove(key, to, seq.find((k) => (starts.get(k) ?? Infinity) > at) ?? null);
   };
   return (
-    <Panel title={`${o.id} · ${nm.prod(o.product)} · ${qty(o.qty)} units`} actions={<button className="btn sm ghost" onClick={() => go("schedule", "board")}>Close</button>}>
+    <Panel
+      title={`${o.id} · ${nm.prod(o.product)} · ${qty(o.qty)} units`}
+      actions={
+        <div className="row" style={{ gap: 6 }}>
+          <a className="btn sm" href={href("plan", "trace", o.id)}>Trace parts in Supply Plan →</a>
+          <button className="btn sm ghost" onClick={() => go("schedule", "board")}>Close</button>
+        </div>
+      }
+    >
       <div className="grid-auto" style={{ marginBottom: 12 }}>
         <StatTile label="Released" value={when(origin, o.release)} sub={o.firm ? "firm production order" : `MRP start ${o.mrp_start_date}`} />
         <StatTile label="Due" value={when(origin, o.due)} sub={`MRP due ${o.mrp_due_date}`} />

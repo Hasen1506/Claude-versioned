@@ -1,0 +1,658 @@
+import {
+  addDays,
+  diffDays,
+  runPlan,
+  toCompanyCurrency,
+  unitValueOf,
+} from "./core.ts";
+import { runPurchasing } from "./planning.ts";
+import type { Dataset, S } from "../types.ts";
+
+// ---------------------------------------------------------------------------
+// Closed-Loop Execution Engine:
+// - BOM component usage calculation (/api/actuals/production-usage)
+// - Goods movement posting & backflushing (/api/actuals/post)
+// - Closed-loop rolling horizon & forecast accuracy logging (/api/actuals/roll)
+// - Purchase Order creation & lifecycle actions (/api/purchasing/create, /one-off, /act)
+// ---------------------------------------------------------------------------
+
+function nextMovementId(ds: Dataset): string {
+  const existing = new Set((ds.movements ?? []).map((m) => m.id));
+  let seq = (ds.movements?.length ?? 0) + 1;
+  while (existing.has(`MOV-${String(seq).padStart(5, "0")}`)) seq += 1;
+  return `MOV-${String(seq).padStart(5, "0")}`;
+}
+
+function adjustStock(ds: Dataset, location: string, product: string, delta: number): { before: number; after: number } {
+  if (!ds.location_products) ds.location_products = [];
+  let lp = ds.location_products.find((x) => x.location === location && x.product === product);
+  if (!lp) {
+    lp = {
+      location,
+      product,
+      on_hand: 0,
+      role: "stocking",
+      strategy: "MTS_CONSUME",
+    } as unknown as NonNullable<Dataset["location_products"]>[number];
+    ds.location_products.push(lp);
+  }
+  const before = lp.on_hand ?? 0;
+  const after = Math.max(0, Math.round((before + delta) * 1000) / 1000);
+  lp.on_hand = after;
+  return { before, after };
+}
+
+export function getProductionUsage(
+  ds: Dataset,
+  orderId: string,
+  qty?: number | null,
+): S["ProductionUsageInput"][] {
+  const rec = (ds.receipts ?? []).find((r) => r.id === orderId && r.kind === "production");
+  if (!rec) return [];
+  const makeQty = qty != null && qty > 0 ? qty : rec.qty;
+  const ps = (ds.production_sources ?? []).find(
+    (p) => p.id === rec.source || (p.location === rec.location && p.product === rec.product),
+  );
+  const outQty = Math.max(1e-6, ps?.output_qty ?? 1);
+  const out: S["ProductionUsageInput"][] = [];
+
+  for (const b of ps?.components ?? []) {
+    const scrapMult = 1 / Math.max(0.01, 1 - Math.max(0, b.scrap ?? 0));
+    const needed = Math.round((makeQty / outQty) * (b.qty ?? 1) * scrapMult * 1000) / 1000;
+    if (needed > 0) {
+      out.push({
+        location: rec.location,
+        product: b.product,
+        qty: needed,
+      });
+    }
+  }
+  return out;
+}
+
+export function postActual(
+  ds: Dataset,
+  req: {
+    action: string;
+    order?: string | null;
+    qty?: number | null;
+    date?: string | null;
+    final?: boolean;
+    usage?: S["UsageInput"][] | null;
+    counts?: S["CountInput"][] | null;
+    ship_from?: string | null;
+    location?: string | null;
+    product?: string | null;
+    movement?: string | null;
+    note?: string;
+  },
+): S["PoActionResponse"] {
+  const next = JSON.parse(JSON.stringify(ds)) as Dataset;
+  if (!next.movements) next.movements = [];
+  if (!next.receipts) next.receipts = [];
+  if (!next.demand) next.demand = [];
+  const postDate = req.date || next.settings?.planning_start || new Date().toISOString().slice(0, 10);
+  const createdMovIds: string[] = [];
+
+  const pushMov = (
+    type: NonNullable<Dataset["movements"]>[number]["type"],
+    location: string,
+    product: string,
+    qty: number,
+    orderRef?: string | null,
+    note?: string,
+  ) => {
+    const id = nextMovementId(next);
+    const stdPrice = unitValueOf(next, location, product).value;
+    next.movements!.push({
+      id,
+      date: postDate,
+      type,
+      location,
+      product,
+      qty: Math.round(qty * 1000) / 1000,
+      standard_price: stdPrice,
+      reference: orderRef ?? null,
+      note: note ?? req.note ?? "",
+    } as unknown as NonNullable<Dataset["movements"]>[number]);
+    createdMovIds.push(id);
+    return id;
+  };
+
+  const action = req.action;
+
+  if (action === "receive" && req.order) {
+    const recIdx = next.receipts.findIndex((r) => r.id === req.order);
+    if (recIdx < 0) {
+      return {
+        dataset: null,
+        patch: null,
+        report: { ok: false, message: `Open order '${req.order}' not found.`, movements: [], doc: null, id: req.order, sent: [], short_orders: [] },
+      };
+    }
+    const rec = next.receipts[recIdx];
+    const rQty = Math.max(0, req.qty ?? rec.qty);
+    if (rQty <= 0) {
+      return {
+        dataset: null,
+        patch: null,
+        report: { ok: false, message: "Receipt quantity must be positive.", movements: [], doc: null, id: rec.id, sent: [], short_orders: [] },
+      };
+    }
+
+    // Increase finished/purchased stock
+    adjustStock(next, rec.location, rec.product, rQty);
+    pushMov("receipt", rec.location, rec.product, rQty, rec.id);
+
+    // If production receipt, backflush BOM components (either explicit req.usage or BOM calculation)
+    if (rec.kind === "production") {
+      const usageList =
+        req.usage && req.usage.length > 0
+          ? req.usage.map((u) => ({ location: rec.location, product: u.product, qty: u.qty }))
+          : getProductionUsage(next, rec.id, rQty);
+      for (const u of usageList) {
+        if (u.qty <= 0) continue;
+        adjustStock(next, u.location, u.product, -u.qty);
+        pushMov("issue", u.location, u.product, u.qty, rec.id, "BOM backflush");
+      }
+    }
+
+    // Decrement or close open receipt
+    const remaining = Math.max(0, Math.round((rec.qty - rQty) * 1000) / 1000);
+    if (remaining <= 1e-6 || req.final) {
+      if (!next.closed_orders) next.closed_orders = [];
+      next.closed_orders.push({
+        kind: rec.kind,
+        id: rec.id,
+        location: rec.location,
+        product: rec.product,
+        counterparty: rec.source ?? null,
+        ordered_qty: rec.ordered_qty ?? rec.qty,
+        delivered_qty: Math.round(((rec.ordered_qty ?? rec.qty) - remaining) * 1000) / 1000,
+        due_date: rec.due_date,
+        last_delivery: postDate,
+        closed_on: postDate,
+      } as NonNullable<Dataset["closed_orders"]>[number]);
+      next.receipts.splice(recIdx, 1);
+    } else {
+      rec.qty = remaining;
+    }
+
+    return {
+      dataset: next,
+      patch: null,
+      report: {
+        ok: true,
+        message: `Received ${rQty} of ${rec.product} at ${rec.location} (${createdMovIds.length} movement(s)).`,
+        movements: createdMovIds,
+        doc: null,
+        id: rec.id,
+        sent: [],
+        short_orders: [],
+      },
+    };
+  }
+
+  if (action === "deliver" && req.order) {
+    const demIdx = next.demand.findIndex((d) => d.id === req.order && d.kind === "sales_order");
+    if (demIdx < 0) {
+      return {
+        dataset: null,
+        patch: null,
+        report: { ok: false, message: `Sales order '${req.order}' not found.`, movements: [], doc: null, id: req.order, sent: [], short_orders: [] },
+      };
+    }
+    const dem = next.demand[demIdx];
+    const shipQty = Math.max(0, req.qty ?? dem.qty);
+    // Find shipping warehouse
+    const shipFrom =
+      req.ship_from ||
+      (next.lanes ?? []).find((l) => l.destination === dem.location && (!l.products || l.products.length === 0 || l.products.includes(dem.product)))?.origin ||
+      (next.location_products ?? []).find((lp) => lp.product === dem.product && (lp.on_hand ?? 0) > 0)?.location ||
+      dem.location;
+
+    adjustStock(next, shipFrom, dem.product, -shipQty);
+    pushMov("sale", shipFrom, dem.product, shipQty, dem.id, `Delivered to ${dem.location}`);
+
+    // Log into closed-loop demand history immediately
+    if (!next.history) next.history = [];
+    next.history.push({
+      location: dem.location,
+      product: dem.product,
+      date: postDate,
+      qty: shipQty,
+      price: dem.price ?? null,
+      promo: false,
+      lost_qty: 0,
+      stockout: false,
+      from_journal: true,
+    } as NonNullable<Dataset["history"]>[number]);
+
+    const rem = Math.max(0, Math.round((dem.qty - shipQty) * 1000) / 1000);
+    if (rem <= 1e-6 || req.final) {
+      if (!next.closed_orders) next.closed_orders = [];
+      next.closed_orders.push({
+        kind: "sales",
+        id: dem.id || req.order,
+        location: dem.location,
+        product: dem.product,
+        counterparty: dem.location,
+        ordered_qty: dem.qty,
+        delivered_qty: shipQty,
+        due_date: dem.date,
+        last_delivery: postDate,
+        closed_on: postDate,
+      } as NonNullable<Dataset["closed_orders"]>[number]);
+      next.demand.splice(demIdx, 1);
+    } else {
+      dem.qty = rem;
+    }
+
+    return {
+      dataset: next,
+      patch: null,
+      report: {
+        ok: true,
+        message: `Delivered ${shipQty} of ${dem.product} from ${shipFrom} to ${dem.location}.`,
+        movements: createdMovIds,
+        doc: null,
+        id: dem.id || req.order,
+        sent: [],
+        short_orders: [],
+      },
+    };
+  }
+
+  if (action === "ship" && req.order) {
+    const rec = next.receipts.find((r) => r.id === req.order && r.kind === "transfer");
+    if (rec) {
+      const sQty = Math.max(0, req.qty ?? rec.qty);
+      const fromLoc = req.ship_from || rec.source || rec.location;
+      adjustStock(next, fromLoc, rec.product, -sQty);
+      pushMov("transfer_out" as NonNullable<Dataset["movements"]>[number]["type"], fromLoc, rec.product, sQty, rec.id);
+      return {
+        dataset: next,
+        patch: null,
+        report: { ok: true, message: `Dispatched ${sQty} of ${rec.product} from ${fromLoc}.`, movements: createdMovIds, doc: null, id: rec.id, sent: [], short_orders: [] },
+      };
+    }
+  }
+
+  if (action === "count" || action === "cycle_count") {
+    const entries = req.counts ?? (req.location && req.product && req.qty != null ? [{ location: req.location, product: req.product, qty: req.qty }] : []);
+    for (const c of entries) {
+      if (c.qty == null) continue;
+      const lp = (next.location_products ?? []).find((x) => x.location === c.location && x.product === c.product);
+      const book = lp?.on_hand ?? 0;
+      const diff = Math.round((c.qty - book) * 1000) / 1000;
+      if (Math.abs(diff) > 1e-6) {
+        adjustStock(next, c.location, c.product, diff);
+        pushMov("adjustment", c.location, c.product, diff, null, `Cycle count: ${book} -> ${c.qty}`);
+      }
+    }
+    return {
+      dataset: next,
+      patch: null,
+      report: { ok: true, message: `Posted ${createdMovIds.length} stock count adjustment(s).`, movements: createdMovIds, doc: null, id: null, sent: [], short_orders: [] },
+    };
+  }
+
+  if (action === "scrap" && req.location && req.product && req.qty != null && req.qty > 0) {
+    adjustStock(next, req.location, req.product, -req.qty);
+    pushMov("scrap", req.location, req.product, req.qty, req.order ?? null);
+    return {
+      dataset: next,
+      patch: null,
+      report: { ok: true, message: `Scrapped ${req.qty} of ${req.product} at ${req.location}.`, movements: createdMovIds, doc: null, id: null, sent: [], short_orders: [] },
+    };
+  }
+
+  if (action === "reverse" && req.movement) {
+    const orig = next.movements.find((m) => m.id === req.movement);
+    if (orig) {
+      const sign =
+        orig.type === "receipt" || orig.type === "opening" || orig.type === "return" || orig.type === "adjustment"
+          ? -1
+          : 1;
+      adjustStock(next, orig.location, orig.product, sign * orig.qty);
+      pushMov("adjustment", orig.location, orig.product, sign * orig.qty, orig.reference ?? null, `Reversal of ${orig.id}`);
+      return {
+        dataset: next,
+        patch: null,
+        report: { ok: true, message: `Reversed movement ${orig.id}.`, movements: createdMovIds, doc: null, id: orig.id, sent: [], short_orders: [] },
+      };
+    }
+  }
+
+  return {
+    dataset: next,
+    patch: null,
+    report: { ok: true, message: `Action '${action}' recorded.`, movements: createdMovIds, doc: null, id: req.order ?? null, sent: [], short_orders: [] },
+  };
+}
+
+export function rollForward(ds: Dataset, asOf: string): S["RollResponse"] {
+  const next = JSON.parse(JSON.stringify(ds)) as Dataset;
+  const fromDate = next.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
+  const toDate = asOf && asOf > fromDate ? asOf : addDays(fromDate, 7);
+
+  const stockChanges: S["StockChange"][] = [];
+  const orderChanges: S["OrderChange"][] = [];
+  const closedList: S["ClosedOrder"][] = [];
+  const accuracyRecords: S["AccuracyRecord"][] = [];
+  let forecastDropped = 0;
+  let forecastProrated = 0;
+  let historyAdded = 0;
+  let confirmationsTrimmed = 0;
+
+  // 1. Capture forecast vs actual shipments in [fromDate, toDate) to build closed-loop accuracy records
+  const fcByKey = new Map<string, number>();
+  const keptDemand: NonNullable<Dataset["demand"]> = [];
+  for (const d of next.demand ?? []) {
+    if (d.kind === "forecast") {
+      if (d.date < toDate) {
+        const key = `${d.location}|${d.product}`;
+        const pDays = Math.max(1, d.period_days ?? 7);
+        const endDate = addDays(d.date, pDays - 1);
+        if (endDate < toDate) {
+          fcByKey.set(key, (fcByKey.get(key) ?? 0) + d.qty);
+          forecastDropped += 1;
+        } else {
+          // Prorate period straddling toDate
+          const elapsed = Math.max(0, diffDays(d.date, toDate));
+          const remDays = Math.max(1, pDays - elapsed);
+          const elapsedQty = Math.round(d.qty * (elapsed / pDays) * 100) / 100;
+          const remQty = Math.max(0, Math.round((d.qty - elapsedQty) * 100) / 100);
+          fcByKey.set(key, (fcByKey.get(key) ?? 0) + elapsedQty);
+          keptDemand.push({ ...d, date: toDate, qty: remQty, period_days: remDays });
+          forecastProrated += 1;
+        }
+        continue;
+      }
+    }
+    keptDemand.push(d);
+  }
+  next.demand = keptDemand;
+
+  // Actuals shipped in [fromDate, toDate) from movements + history
+  const actByKey = new Map<string, number>();
+  for (const h of next.history ?? []) {
+    if (h.date >= fromDate && h.date < toDate) {
+      const k = `${h.location}|${h.product}`;
+      actByKey.set(k, (actByKey.get(k) ?? 0) + h.qty);
+    }
+  }
+  const allAccKeys = new Set([...fcByKey.keys(), ...actByKey.keys()]);
+  if (!next.accuracy) next.accuracy = [];
+  for (const k of allAccKeys) {
+    const [location, product] = k.split("|");
+    const fcQty = Math.round((fcByKey.get(k) ?? 0) * 100) / 100;
+    const actQty = Math.round((actByKey.get(k) ?? 0) * 100) / 100;
+    const rec: S["AccuracyRecord"] = {
+      location,
+      product,
+      start: fromDate,
+      end: toDate,
+      forecast: fcQty,
+      actual: actQty,
+    };
+    next.accuracy.push(rec);
+    accuracyRecords.push(rec);
+    if (actQty > 0 && !(next.history ?? []).some((h) => h.location === location && h.product === product && h.date >= fromDate && h.date < toDate)) {
+      if (!next.history) next.history = [];
+      next.history.push({
+        location,
+        product,
+        date: fromDate,
+        qty: actQty,
+        promo: false,
+        lost_qty: 0,
+        stockout: false,
+        from_journal: true,
+      } as NonNullable<Dataset["history"]>[number]);
+      historyAdded += 1;
+    }
+  }
+
+  // 2. Trim expired confirmations for orders no longer open
+  const openSoIds = new Set((next.demand ?? []).filter((d) => d.kind === "sales_order").map((d) => d.id));
+  if (next.confirmations) {
+    const beforeLen = next.confirmations.length;
+    next.confirmations = next.confirmations.filter((c) => openSoIds.has(c.order));
+    confirmationsTrimmed = beforeLen - next.confirmations.length;
+  }
+
+  // 3. Advance planning_start to toDate
+  next.settings.planning_start = toDate;
+
+  return {
+    dataset: next,
+    patch: null,
+    report: {
+      ok: true,
+      from_date: fromDate,
+      to_date: toDate,
+      stock: stockChanges,
+      orders: orderChanges,
+      closed: closedList,
+      accuracy: accuracyRecords,
+      forecast_dropped: forecastDropped,
+      forecast_prorated: forecastProrated,
+      history_added: historyAdded,
+      confirmations_trimmed: confirmationsTrimmed,
+      warnings: [],
+      firmed: [],
+      purchase_orders: [],
+    },
+  };
+}
+
+export function createPurchaseOrders(
+  ds: Dataset,
+  lines: { requisition_id: string; source_id?: string | null; qty?: number | null }[],
+  orderDate?: string | null,
+): S["CreatePoResponse"] {
+  const next = JSON.parse(JSON.stringify(ds)) as Dataset;
+  const view = runPurchasing(ds);
+  const reqById = new Map(view.requisitions.map((r) => [r.id, r]));
+  const srcById = new Map((next.purchasing_sources ?? []).map((p) => [p.id, p]));
+  const start = orderDate || next.settings?.planning_start || new Date().toISOString().slice(0, 10);
+
+  if (!next.purchase_orders) next.purchase_orders = [];
+  if (!next.receipts) next.receipts = [];
+  const existingPoIds = new Set(next.purchase_orders.map((p) => p.id));
+  const existingRecIds = new Set(next.receipts.map((r) => r.id));
+
+  // Group selected lines by supplier|location|currency
+  const groups = new Map<string, { supplier: string; location: string; currency: string; items: { reqId: string; product: string; qty: number; price: number; dueDate: string; sourceId: string }[] }>();
+  const skipped: Record<string, string> = {};
+
+  for (const ln of lines ?? []) {
+    const req = reqById.get(ln.requisition_id);
+    if (!req) {
+      skipped[ln.requisition_id] = "Requisition not found in current plan.";
+      continue;
+    }
+    const src = srcById.get(ln.source_id || req.source_id);
+    const supplier = src?.supplier || req.supplier;
+    const currency = src?.currency || req.currency || next.settings?.currency || "INR";
+    const price = src?.price ?? req.price;
+    const qty = Math.max(0, ln.qty ?? req.qty);
+    const key = `${supplier}|${req.location}|${currency}`;
+    if (!groups.has(key)) groups.set(key, { supplier, location: req.location, currency, items: [] });
+    groups.get(key)!.items.push({
+      reqId: req.id,
+      product: req.product,
+      qty,
+      price,
+      dueDate: req.due_date,
+      sourceId: src?.id || req.source_id,
+    });
+  }
+
+  const created: S["CreatedPo"][] = [];
+  const lineMap: Record<string, string> = {};
+
+  for (const g of groups.values()) {
+    let seq = next.purchase_orders.length + 1;
+    let poId = `PO-${String(seq).padStart(4, "0")}`;
+    while (existingPoIds.has(poId)) {
+      seq += 1;
+      poId = `PO-${String(seq).padStart(4, "0")}`;
+    }
+    existingPoIds.add(poId);
+
+    const poLines: string[] = [];
+    let totalVal = 0;
+    for (let i = 0; i < g.items.length; i++) {
+      const it = g.items[i];
+      let rId = `${poId}-${i + 1}`;
+      while (existingRecIds.has(rId)) rId += "x";
+      existingRecIds.add(rId);
+
+      next.receipts.push({
+        id: rId,
+        kind: "purchase",
+        location: g.location,
+        product: it.product,
+        qty: it.qty,
+        ordered_qty: it.qty,
+        due_date: it.dueDate,
+        source: it.sourceId || g.supplier,
+        planned_as: it.reqId,
+        po: poId,
+        price: it.price,
+        scheduled: false,
+        erp_ref: "",
+        erp_sent: "",
+        erp_generation: "",
+      });
+
+      poLines.push(rId);
+      lineMap[it.reqId] = rId;
+      totalVal += toCompanyCurrency(next, it.qty * it.price, g.currency);
+    }
+
+    next.purchase_orders.push({
+      id: poId,
+      kind: "standard",
+      supplier: g.supplier,
+      location: g.location,
+      order_date: start,
+      currency: g.currency,
+      approved: true,
+      vendor_reference: "",
+      note: "",
+      erp_ref: "",
+      erp_sent: "",
+      erp_generation: "",
+    });
+
+    created.push({
+      id: poId,
+      supplier: g.supplier,
+      location: g.location,
+      currency: g.currency,
+      value: Math.round(totalVal * 100) / 100,
+      lines: poLines,
+      approved: true,
+      notes: [],
+    });
+  }
+
+  return {
+    dataset: next,
+    patch: null,
+    report: {
+      ok: true,
+      created,
+      lines: lineMap,
+      skipped,
+    },
+  };
+}
+
+export function createOneOffPo(
+  ds: Dataset,
+  sourceId: string,
+  qty: number,
+  dueDate?: string | null,
+): S["CreatePoResponse"] {
+  const next = JSON.parse(JSON.stringify(ds)) as Dataset;
+  const src = (next.purchasing_sources ?? []).find((p) => p.id === sourceId);
+  if (!src || qty <= 0) {
+    return {
+      dataset: null,
+      patch: null,
+      report: { ok: false, created: [], lines: {}, skipped: { [sourceId]: "Purchasing source not found or qty <= 0." } },
+    };
+  }
+  const start = next.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
+  const due = dueDate || addDays(start, Math.max(1, src.lead_time_days));
+  if (!next.purchase_orders) next.purchase_orders = [];
+  if (!next.receipts) next.receipts = [];
+
+  let seq = next.purchase_orders.length + 1;
+  let poId = `PO-${String(seq).padStart(4, "0")}`;
+  const existingPo = new Set(next.purchase_orders.map((p) => p.id));
+  while (existingPo.has(poId)) {
+    seq += 1;
+    poId = `PO-${String(seq).padStart(4, "0")}`;
+  }
+  const lineId = `${poId}-1`;
+
+  next.purchase_orders.push({
+    id: poId,
+    kind: "standard",
+    supplier: src.supplier,
+    location: src.location,
+    order_date: start,
+    currency: src.currency || next.settings?.currency || "INR",
+    approved: true,
+    vendor_reference: "",
+    note: "",
+    erp_ref: "",
+    erp_sent: "",
+    erp_generation: "",
+  });
+
+  next.receipts.push({
+    id: lineId,
+    kind: "purchase",
+    location: src.location,
+    product: src.product,
+    qty,
+    ordered_qty: qty,
+    due_date: due,
+    source: src.id,
+    po: poId,
+    price: src.price ?? 0,
+    scheduled: false,
+    erp_ref: "",
+    erp_sent: "",
+    erp_generation: "",
+  });
+
+  const val = Math.round(toCompanyCurrency(next, qty * (src.price ?? 0), src.currency) * 100) / 100;
+  return {
+    dataset: next,
+    patch: null,
+    report: {
+      ok: true,
+      created: [
+        {
+          id: poId,
+          supplier: src.supplier,
+          location: src.location,
+          currency: src.currency || next.settings?.currency || "INR",
+          value: val,
+          lines: [lineId],
+          approved: true,
+          notes: [],
+        },
+      ],
+      lines: { [sourceId]: lineId },
+      skipped: {},
+    },
+  };
+}

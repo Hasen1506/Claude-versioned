@@ -69,21 +69,21 @@ export const COLLECTIONS: CollectionDef[] = [
   {
     key: "products", label: "Products", singular: "product", defName: "Product", issueType: "product",
     group: "Make & buy", keyOf: (o) => s(o.id),
-    blurb: "Finished goods, sub-assemblies, raw materials and packaging, with base UoM, weight, volume and shelf life.",
+    blurb: "Finished goods (FG), sub-assemblies (SFG), raw materials (RM) and packaging — used across BOMs, forecasts, stock, and pricing.",
     columns: [
       { label: "Id", get: (o) => s(o.id) }, { label: "Name", get: (o) => s(o.name) },
-      { label: "Type", get: (o) => s(o.type) }, { label: "UoM", get: (o) => s(o.base_uom ?? "EA") },
-      { label: "kg", get: (o) => o.weight_kg as number, num: true },
+      { label: "Type", get: (o) => s(o.type) }, { label: "Unit", get: (o) => s(o.base_uom ?? "EA") },
+      { label: "Weight (kg)", get: (o) => o.weight_kg as number, num: true },
     ],
   },
   {
     key: "resources", label: "Resources", singular: "resource", defName: "Resource", issueType: "resource",
     group: "Make & buy", keyOf: (o) => s(o.id),
-    blurb: "Machines, lines, labour pools and tools with shifts, efficiency (OEE) and overtime.",
+    blurb: "Factory machines, assembly lines, labour pools and tools — defines daily available hours and overtime capacity.",
     columns: [
       { label: "Id", get: (o) => s(o.id) }, { label: "Plant", get: (o) => s(o.location) },
       { label: "Kind", get: (o) => s(o.kind) }, { label: "Units", get: (o) => o.units as number, num: true },
-      { label: "h/day", num: true, get: (o) => {
+      { label: "Capacity (h/day)", num: true, get: (o) => {
         const u = (o.units as number) ?? 1, sh = (o.shifts_per_day as number) ?? 1, h = (o.hours_per_shift as number) ?? 8,
           e = (o.efficiency as number) ?? 0.85;
         return +(u * sh * h * e).toFixed(1);
@@ -92,67 +92,67 @@ export const COLLECTIONS: CollectionDef[] = [
   },  {
     key: "changeovers", label: "Changeovers", singular: "changeover", defName: "Changeover", issueType: "changeover",
     group: "Make & buy", keyOf: (_o, i) => `#${i}`,
-    blurb: "The setup matrix: hours to switch a resource from one setup group to another. Without an entry a switch costs the operation's full setup.",
+    blurb: "Setup transition matrix — hours required to switch a machine from one product setup group to another.",
     columns: [
-      { label: "Resource", get: (o) => s(o.resource) || "all" }, { label: "From", get: (o) => s(o.from_group) },
-      { label: "To", get: (o) => s(o.to_group) }, { label: "Hours", get: (o) => o.hours as number, num: true },
+      { label: "Resource", get: (o) => s(o.resource) || "all" }, { label: "From group", get: (o) => s(o.from_group) },
+      { label: "To group", get: (o) => s(o.to_group) }, { label: "Setup hours", get: (o) => o.hours as number, num: true },
     ],
   },
 
   {
     key: "production_sources", label: "Production sources", singular: "production source",
     defName: "ProductionSource", issueType: "production_source", group: "Make & buy", keyOf: (o) => s(o.id),
-    blurb: "How a product is made at a plant: bill of material (components, scrap) and routing (operations on resources).",
+    blurb: "Recipes & routings — which plant makes each product, its BOM components, and machine steps.",
     columns: [
       { label: "Id", get: (o) => s(o.id) }, { label: "Plant", get: (o) => s(o.location) },
-      { label: "Output", get: (o) => s(o.product) },
-      { label: "Components", get: (o) => ((o.components as Obj[]) ?? []).length, num: true },
-      { label: "Operations", get: (o) => ((o.operations as Obj[]) ?? []).length, num: true },
+      { label: "Output product", get: (o) => s(o.product) },
+      { label: "BOM parts", get: (o) => ((o.components as Obj[]) ?? []).length, num: true },
+      { label: "Routing steps", get: (o) => ((o.operations as Obj[]) ?? []).length, num: true },
     ],
   },
   {
     key: "purchasing_sources", label: "Purchasing sources", singular: "purchasing source",
     defName: "PurchasingSource", issueType: "purchasing_source", group: "Make & buy", keyOf: (o) => s(o.id),
-    blurb: "Who sells you a product: price, currency, duty, MOQ, lead time and capacity.",
+    blurb: "Approved suppliers per SKU — purchase price, currency, minimum order qty (MOQ), and supplier lead time.",
     columns: [
       { label: "Id", get: (o) => s(o.id) }, { label: "Supplier", get: (o) => s(o.supplier) },
-      { label: "Product", get: (o) => s(o.product) }, { label: "To", get: (o) => s(o.location) },
-      { label: "Price", get: (o) => `${o.price} ${s(o.currency) || ""}`.trim() },
-      { label: "LT d", get: (o) => o.lead_time_days as number, num: true },
+      { label: "Product", get: (o) => s(o.product) }, { label: "Receiving site", get: (o) => s(o.location) },
+      { label: "Unit price", get: (o) => `${o.price ?? ""} ${s(o.currency) || ""}`.trim() },
+      { label: "Lead time (days)", get: (o) => o.lead_time_days as number, num: true },
     ],
   },
   {
     key: "vendors", label: "Supplier purchasing data", singular: "supplier record", defName: "Vendor", issueType: "vendor",
     group: "Make & buy", keyOf: (o) => s(o.supplier),
-    blurb: "How you buy from each supplier: contact, payment terms, whether they confirm orders, delivery tolerances and a purchasing block. A supplier without a record buys on the defaults.",
+    blurb: "Supplier commercial terms — contact info, payment days, order confirmation requirements, and blocks.",
     columns: [
       { label: "Supplier", get: (o) => s(o.supplier) }, { label: "Contact", get: (o) => s(o.contact) },
-      { label: "Pay days", get: (o) => o.payment_terms_days as number, num: true },
-      { label: "Confirms", get: (o) => (o.confirmation_required ? "yes" : "") },
+      { label: "Payment (days)", get: (o) => o.payment_terms_days as number, num: true },
+      { label: "Confirms orders", get: (o) => (o.confirmation_required ? "yes" : "") },
       { label: "Blocked", get: (o) => (o.blocked ? `yes${o.block_reason ? `: ${s(o.block_reason)}` : ""}` : "") },
     ],
   },
   {
     key: "location_products", label: "Planning policies", singular: "planning policy", defName: "LocationProduct",
     issueType: "location_product", group: "Planning data", keyOf: (o) => `${s(o.location)}|${s(o.product)}`,
-    blurb: "How each product is planned at each location: strategy, stock, lot sizing, safety stock, fences.",
+    blurb: "Per-site inventory rules — starting on-hand stock, safety stock target, lot-sizing rule, and MTS/MTO strategy.",
     columns: [
       { label: "Location", get: (o) => s(o.location) }, { label: "Product", get: (o) => s(o.product) },
       { label: "Strategy", get: (o) => s(o.strategy ?? "MTS_CONSUME") },
-      { label: "Lot", get: (o) => s((o.lot_sizing as Obj | undefined)?.policy ?? "company default") },
-      { label: "Safety stock", get: (o) => s((o.safety_stock as Obj | undefined)?.method ?? "none") },
-      { label: "On hand", get: (o) => (o.on_hand as number) ?? 0, num: true },
+      { label: "Lot sizing", get: (o) => s((o.lot_sizing as Obj | undefined)?.policy ?? o.lot_size_policy ?? "company default") },
+      { label: "Safety stock", get: (o) => s((o.safety_stock as Obj | undefined)?.method ?? (o.safety_stock_qty ? `${o.safety_stock_qty} units` : "none")) },
+      { label: "On hand (units)", get: (o) => (o.on_hand as number) ?? 0, num: true },
     ],
   },
   {
     key: "mrp_groups", label: "MRP groups", singular: "MRP group", defName: "MrpGroup", issueType: "mrp_group",
     group: "Planning data", keyOf: (o) => s(o.id),
-    blurb: "Planning values shared by many products: a planning policy that names the group is planned with the group's strategy, lot size, safety time, fence, consumption windows and rescheduling horizon wherever the group sets one.",
+    blurb: "Shared planning templates — assign products to a group to inherit strategy, lot size, safety time, and firm fences.",
     columns: [
       { label: "Id", get: (o) => s(o.id) }, { label: "Name", get: (o) => s(o.name) },
       { label: "Strategy", get: (o) => s(o.strategy ?? "each product's own") },
-      { label: "Lot", get: (o) => s((o.lot_sizing as Obj | undefined)?.policy ?? "each product's own") },
-      { label: "Products", get: (o, ds) => (ds.location_products ?? []).filter((lp) => lp.mrp_group === o.id).length, num: true },
+      { label: "Lot sizing", get: (o) => s((o.lot_sizing as Obj | undefined)?.policy ?? "each product's own") },
+      { label: "Assigned SKUs", get: (o, ds) => (ds.location_products ?? []).filter((lp) => lp.mrp_group === o.id).length, num: true },
     ],
   },
   {

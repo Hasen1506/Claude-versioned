@@ -105,8 +105,13 @@ const colIndex = (ref: string) => {
   return n - 1;
 };
 
-/** The first worksheet of an .xlsx file as text cells. Dates come out as YYYY-MM-DD when the cell is formatted as a date. */
-export async function readXlsx(buf: ArrayBuffer): Promise<Grid> {
+export interface WorkbookSheet {
+  name: string;
+  grid: Grid;
+}
+
+/** Read ALL worksheets of an .xlsx workbook (for Universal Multi-Sheet ERP Onboarding). */
+export async function readXlsxWorkbook(buf: ArrayBuffer): Promise<WorkbookSheet[]> {
   const entries = zipEntries(buf);
   const get = (name: string) => entries.find((e) => e.name === name);
   const parse = (s: string) => new DOMParser().parseFromString(s, "application/xml");
@@ -114,7 +119,7 @@ export async function readXlsx(buf: ArrayBuffer): Promise<Grid> {
   const ss = get("xl/sharedStrings.xml");
   if (ss) for (const si of Array.from(parse(await zipRead(buf, ss)).getElementsByTagName("si")))
     shared.push(Array.from(si.getElementsByTagName("t")).map((t) => t.textContent ?? "").join(""));
-  // which number formats are dates
+
   const dateStyles = new Set<number>();
   const st = get("xl/styles.xml");
   if (st) {
@@ -128,47 +133,66 @@ export async function readXlsx(buf: ArrayBuffer): Promise<Grid> {
       if ((id >= 14 && id <= 22) || (id >= 45 && id <= 47) || /[dy]/i.test(code.replace(/\[[^\]]*\]|"[^"]*"/g, ""))) dateStyles.add(i);
     });
   }
-  // first sheet in workbook order
-  let sheetPath = "xl/worksheets/sheet1.xml";
+
   let date1904 = false;
+  const targets: { name: string; path: string }[] = [];
   const wb = get("xl/workbook.xml"), rels = get("xl/_rels/workbook.xml.rels");
   if (wb && rels) {
     const book = parse(await zipRead(buf, wb));
     date1904 = ["1", "true"].includes(book.getElementsByTagName("workbookPr")[0]?.getAttribute("date1904") ?? "");
-    const first = book.getElementsByTagName("sheet")[0];
-    const rid = first?.getAttribute("r:id") ?? first?.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
-    const rel = Array.from(parse(await zipRead(buf, rels)).getElementsByTagName("Relationship")).find((r) => r.getAttribute("Id") === rid);
-    const target = rel?.getAttribute("Target");
-    if (target) sheetPath = target.startsWith("/") ? target.slice(1) : `xl/${target}`;
-  }
-  const parts: string[] = [];
-  for (const part of sheetPath.split("/")) {
-    if (part === "..") parts.pop();
-    else if (part && part !== ".") parts.push(part);
-  }
-  sheetPath = parts.join("/");
-  const sheet = get(sheetPath);
-  if (!sheet) throw new Error("The workbook has no worksheet.");
-  const doc = parse(await zipRead(buf, sheet));
-  const rows: Grid = [];
-  for (const r of Array.from(doc.getElementsByTagName("row"))) {
-    const out: string[] = [];
-    for (const c of Array.from(r.getElementsByTagName("c"))) {
-      const ref = c.getAttribute("r") ?? "";
-      const i = ref ? colIndex(ref) : out.length;
-      const t = c.getAttribute("t"), s = Number(c.getAttribute("s") ?? -1);
-      const raw = c.getElementsByTagName("v")[0]?.textContent ?? "";
-      let val = raw;
-      if (t === "s") val = shared[Number(raw)] ?? "";
-      else if (t === "inlineStr") val = Array.from(c.getElementsByTagName("t")).map((x) => x.textContent ?? "").join("");
-      else if (t === "b") val = raw === "1" ? "TRUE" : "FALSE";
-      else if (raw !== "" && dateStyles.has(s)) val = excelDate(Number(raw), date1904);
-      while (out.length < i) out.push("");
-      out[i] = val;
+    const relList = Array.from(parse(await zipRead(buf, rels)).getElementsByTagName("Relationship"));
+    for (const sh of Array.from(book.getElementsByTagName("sheet"))) {
+      const name = sh.getAttribute("name") ?? `Sheet ${targets.length + 1}`;
+      const rid = sh.getAttribute("r:id") ?? sh.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
+      const rel = relList.find((r) => r.getAttribute("Id") === rid);
+      const target = rel?.getAttribute("Target");
+      if (target) {
+        const rawPath = target.startsWith("/") ? target.slice(1) : `xl/${target}`;
+        const parts: string[] = [];
+        for (const part of rawPath.split("/")) {
+          if (part === "..") parts.pop();
+          else if (part && part !== ".") parts.push(part);
+        }
+        targets.push({ name, path: parts.join("/") });
+      }
     }
-    rows.push(out);
   }
-  return trim(rows);
+  if (!targets.length) targets.push({ name: "Sheet1", path: "xl/worksheets/sheet1.xml" });
+
+  const outSheets: WorkbookSheet[] = [];
+  for (const t of targets) {
+    const sheet = get(t.path);
+    if (!sheet) continue;
+    const doc = parse(await zipRead(buf, sheet));
+    const rows: Grid = [];
+    for (const r of Array.from(doc.getElementsByTagName("row"))) {
+      const out: string[] = [];
+      for (const c of Array.from(r.getElementsByTagName("c"))) {
+        const ref = c.getAttribute("r") ?? "";
+        const i = ref ? colIndex(ref) : out.length;
+        const type = c.getAttribute("t"), s = Number(c.getAttribute("s") ?? -1);
+        const raw = c.getElementsByTagName("v")[0]?.textContent ?? "";
+        let val = raw;
+        if (type === "s") val = shared[Number(raw)] ?? "";
+        else if (type === "inlineStr") val = Array.from(c.getElementsByTagName("t")).map((x) => x.textContent ?? "").join("");
+        else if (type === "b") val = raw === "1" ? "TRUE" : "FALSE";
+        else if (raw !== "" && dateStyles.has(s)) val = excelDate(Number(raw), date1904);
+        while (out.length < i) out.push("");
+        out[i] = val;
+      }
+      rows.push(out);
+    }
+    const grid = trim(rows);
+    if (grid.length > 0) outSheets.push({ name: t.name, grid });
+  }
+  if (!outSheets.length) throw new Error("The workbook has no worksheet.");
+  return outSheets;
+}
+
+/** The first worksheet of an .xlsx file as text cells. Dates come out as YYYY-MM-DD when the cell is formatted as a date. */
+export async function readXlsx(buf: ArrayBuffer): Promise<Grid> {
+  const sheets = await readXlsxWorkbook(buf);
+  return sheets[0].grid;
 }
 
 /** Excel's serial day number (1900 system) → YYYY-MM-DD. */

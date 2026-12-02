@@ -15,7 +15,10 @@
     "test": "tsx --test server/engine.test.ts"
   },
   "dependencies": {
-    "express": "^5.1.0"
+    "@types/ws": "^8.18.2",
+    "express": "^5.1.0",
+    "highs": "^1.16.0",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/express": "^5.0.3",

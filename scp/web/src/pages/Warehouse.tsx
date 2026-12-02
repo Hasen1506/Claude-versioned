@@ -4,13 +4,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, PickList, PutawayProposal, RefillProposal, WarehouseAction, WarehouseTask, WarehouseView } from "../api/types";
-import { Badge, Edits, Empty, Panel, StageHeader, StatTile, Tabs } from "../components/ui";
-import { day, pct, plural, qty } from "../lib/format";
+import { Badge, Edits, Empty, Panel, Reading, StageHeader, StatTile, Tabs } from "../components/ui";
+import { day, money, pct, plural, qty } from "../lib/format";
 import { Loc, Msg, Prod, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
 import { store, useStore } from "../state/store";
 
-type View = "bins" | "putaway" | "refill" | "picking" | "tasks";
+type View = "bins" | "putaway" | "refill" | "picking" | "tasks" | "expiry";
 
 /** Places that have bins, first the one asked for. */
 export function binPlaces(ds: Dataset): string[] {
@@ -83,11 +83,92 @@ export function Warehouse({ route }: { route: string[] }) {
     answer={v && loc ? <>{plural(new Set(v.bins.filter((b) => b.product).map((b) => b.bin)).size, "bin")} hold stock at {nm.loc(loc)}, {plural(v.bins.filter((b) => !b.product).length, "bin")} empty;
       {loose.length ? ` ${plural(loose.length, "product")} ${loose.length === 1 ? "waits" : "wait"} in goods in to be put away;` : " nothing waits to be put away;"} {plural(open.length, "open task")}.</> : undefined}
     right={loc ? <a className="btn" href={href("scan", loc)}>Scan on a phone</a> : undefined} />;
+  const stockablePlaces = useMemo(
+    () => (ds.locations ?? []).filter((l) => l.type === "dc" || l.type === "warehouse" || l.type === "plant"),
+    [ds],
+  );
+  const autoGenerateBins = (targetLoc: string) => {
+    const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
+    const lps = (ds.location_products ?? []).filter((lp) => lp.location === targetLoc);
+    store.update((d) => {
+      d.storage_types = d.storage_types ?? [];
+      d.bins = d.bins ?? [];
+      d.movements = d.movements ?? [];
+      if (!d.storage_types.some((st) => st.location === targetLoc && st.id === "PICK-A")) {
+        d.storage_types.push(
+          { id: "PICK-A", location: targetLoc, name: "Fast-Pick Racks (Aisle A)", strategy: "next_empty", pick: true } as never,
+          { id: "RES-B", location: targetLoc, name: "Reserve Pallet Racks (Aisle B)", strategy: "next_empty", pick: false } as never,
+        );
+      }
+      const generated: { id: string; st: string; walk: number; cap: number; fixed?: string }[] = [];
+      for (let bay = 1; bay <= 6; bay++) {
+        const lp = lps[bay - 1];
+        const cap = Math.max(1000, Math.ceil(((lp?.on_hand ?? 500) * 1.35) / 100) * 100);
+        generated.push({ id: `A1-0${bay}`, st: "PICK-A", walk: bay * 10, cap, fixed: lp?.product });
+      }
+      for (let bay = 1; bay <= 6; bay++) {
+        generated.push({ id: `B1-0${bay}`, st: "RES-B", walk: 100 + bay * 10, cap: 5000 });
+      }
+      for (const b of generated) {
+        if (!d.bins.some((x) => x.location === targetLoc && x.id === b.id)) {
+          d.bins.push({
+            id: b.id,
+            location: targetLoc,
+            storage_type: b.st,
+            walk: b.walk,
+            max_qty: b.cap,
+            fixed_for: b.fixed ?? null,
+          } as never);
+        }
+      }
+      const movs = (d.movements = d.movements ?? []);
+      // Slot existing on-hand stock into bins so heatmap populates immediately
+      lps.slice(0, 6).forEach((lp, idx) => {
+        if ((lp.on_hand ?? 0) > 0) {
+          movs.push({
+            id: `MOV-INIT-${targetLoc}-${idx + 1}`,
+            date: start,
+            kind: "receipt",
+            location: targetLoc,
+            product: lp.product,
+            qty: lp.on_hand,
+            to_bin: `A1-0${idx + 1}`,
+          } as never);
+        }
+      });
+    });
+    go("warehouse", "bins", targetLoc);
+  };
+
   if (!places.length) {
-    return <div>{head}<div className="content"><Panel><Empty title="No bins yet">
-      <p>Give a plant or warehouse its storage types and bins, and the rules that say where goods go:
-        <a href={href("data", "storage_types")}> storage types</a>, <a href={href("data", "bins")}>bins</a> and
-        <a href={href("data", "putaway_rules")}> put-away rules</a> in master data.</p></Empty></Panel></div></div>;
+    return <div>{head}<div className="content stack">
+      <Tabs<View> value={view === "expiry" ? "expiry" : "bins"} onChange={(x) => go("warehouse", x)} tabs={[
+        { id: "bins", label: "Rack setup" },
+        { id: "expiry", label: "FEFO Expiry & RMA" },
+      ]} />
+      {view === "expiry" ? <ExpiryRmaView ds={ds} /> : (
+        <Panel><Empty title="No warehouse racks configured yet">
+          <p>Generate a structured 12-bin Fast-Pick + Reserve rack layout in one click and automatically slot current on-hand inventory, or configure <a href={href("data", "bins")}>bins manually</a>.</p>
+          {stockablePlaces.length > 0 && (
+            <Edits>
+              <div className="row wrap" style={{ gap: 8, justifyContent: "center", marginTop: 12 }}>
+                {stockablePlaces.slice(0, 4).map((l) => (
+                  <button
+                    key={l.id}
+                    type="button"
+                    className="btn primary"
+                    data-testid={`wms-autogen-${l.id}`}
+                    onClick={() => autoGenerateBins(l.id)}
+                  >
+                    Auto-generate racks for {l.name || l.id}
+                  </button>
+                ))}
+              </div>
+            </Edits>
+          )}
+        </Empty></Panel>
+      )}
+    </div></div>;
   }
   return (
     <div>{head}<div className="content stack">
@@ -103,6 +184,7 @@ export function Warehouse({ route }: { route: string[] }) {
         { id: "refill", label: "Refill picking bins" },
         { id: "picking", label: "Waves & picking", count: (ds.waves ?? []).filter((w) => w.location === loc).length || undefined },
         { id: "tasks", label: "Open tasks", count: open.length },
+        { id: "expiry", label: "FEFO Expiry & RMA" },
       ]} />
       {err && <div className="banner error" role="alert"><Badge sev="error">Could not read the bins</Badge>{err}</div>}
       {v && v.notes.map((n) => <div key={n} className="banner warning"><Badge sev="warning">Check</Badge><span><Msg text={n} /></span></div>)}
@@ -111,6 +193,7 @@ export function Warehouse({ route }: { route: string[] }) {
       {view === "refill" && <Refill ds={ds} loc={loc} />}
       {view === "picking" && <Picking ds={ds} loc={loc} />}
       {view === "tasks" && <Tasks ds={ds} tasks={open} />}
+      {view === "expiry" && <ExpiryRmaView ds={ds} />}
     </div></div>
   );
 }
@@ -124,13 +207,137 @@ function Bins({ v }: { v: WarehouseView }) {
   const held = v.bins.filter((b) => b.product);
   const empty = v.bins.filter((b) => !b.product);
   const inNone = v.loose.reduce((a, r) => a + Math.max(0, r.qty), 0);
+  const [selectedBin, setSelectedBin] = useState<string | null>(held[0]?.bin ?? v.bins[0]?.bin ?? null);
+
+  // Deduplicate physical bin slots for the 2D spatial heatmap
+  const physicalBins = useMemo(() => {
+    const byId = new Map<string, {
+      bin: string;
+      area: string;
+      walk: number;
+      blocked: boolean;
+      fixedFor: string | null;
+      fill: number;
+      items: typeof v.bins;
+    }>();
+    for (const row of v.bins) {
+      let slot = byId.get(row.bin);
+      if (!slot) {
+        slot = {
+          bin: row.bin,
+          area: row.storage_type,
+          walk: row.walk,
+          blocked: Boolean(row.blocked),
+          fixedFor: row.fixed_for ?? null,
+          fill: 0,
+          items: [],
+        };
+        byId.set(row.bin, slot);
+      }
+      if (row.product) {
+        slot.items.push(row);
+        slot.fill = Math.max(slot.fill, row.fill ?? (row.qty > 0 ? 0.55 : 0));
+      }
+    }
+    const groups = new Map<string, typeof byId extends Map<string, infer T> ? T[] : never>();
+    for (const slot of [...byId.values()].sort((a, b) => a.walk - b.walk || a.bin.localeCompare(b.bin))) {
+      if (!groups.has(slot.area)) groups.set(slot.area, []);
+      groups.get(slot.area)!.push(slot);
+    }
+    return { byId, groups: [...groups.entries()] };
+  }, [v.bins]);
+
+  const activeSlot = selectedBin ? physicalBins.byId.get(selectedBin) : null;
+
   return (<>
     <div className="grid-auto">
       <StatTile label="Bins in use" value={qty(new Set(held.map((b) => b.bin)).size)} sub={`of ${qty(new Set(v.bins.map((b) => b.bin)).size)}`} />
       <StatTile label="Empty bins" value={qty(empty.length)} sub={empty.filter((b) => b.blocked).length ? `${empty.filter((b) => b.blocked).length} blocked` : "ready for put-away"} />
       <StatTile label="In no bin" value={qty(inNone)} sub="goods in, or picked and staged to ship" tone={inNone ? "hl" : undefined} />
     </div>
-    <Panel flush title={<h3>Bins at <Loc id={v.location} /> on {day(v.on)}</h3>}>
+
+    <Panel
+      title={<h3>2D Rack &amp; Bin Occupancy Map · <Loc id={v.location} /></h3>}
+      actions={
+        <div className="row" style={{ gap: 10, fontSize: 11.5 }}>
+          <span><span className="wms-swatch sw-empty" /> Empty</span>
+          <span><span className="wms-swatch sw-ok" /> 1–65%</span>
+          <span><span className="wms-swatch sw-warn" /> 66–89%</span>
+          <span><span className="wms-swatch sw-full" /> &ge;90% Full</span>
+        </div>
+      }
+    >
+      <div className="wms-floor" data-testid="wms-rack-heatmap">
+        <div className="stack" style={{ gap: 14 }}>
+          {physicalBins.groups.map(([area, slots]) => (
+            <div key={area}>
+              <div className="small muted" style={{ fontWeight: 600, marginBottom: 6 }}>
+                Zone: <code>{area}</code> ({slots.filter((s) => s.items.length > 0).length}/{slots.length} occupied)
+              </div>
+              <div className="wms-rack-grid">
+                {slots.map((slot) => {
+                  const pctNum = Math.round(slot.fill * 100);
+                  const tone = slot.blocked
+                    ? "blocked"
+                    : slot.items.length === 0
+                      ? "empty"
+                      : pctNum >= 90
+                        ? "full"
+                        : pctNum >= 66
+                          ? "warn"
+                          : "ok";
+                  return (
+                    <button
+                      key={slot.bin}
+                      type="button"
+                      className={`wms-bin-cell tone-${tone} ${selectedBin === slot.bin ? "sel" : ""}`}
+                      onClick={() => setSelectedBin(slot.bin)}
+                      data-testid={`wms-bin-${slot.bin}`}
+                    >
+                      <div className="row" style={{ justifyContent: "space-between", width: "100%" }}>
+                        <code style={{ fontWeight: 700, fontSize: 11.5 }}>{slot.bin}</code>
+                        <span className="num" style={{ fontSize: 11 }}>{slot.items.length ? `${pctNum}%` : "0%"}</span>
+                      </div>
+                      <div className="wms-bin-sku">
+                        {slot.items.length > 0 ? slot.items[0].product : slot.fixedFor ? `fixed: ${slot.fixedFor}` : "empty"}
+                      </div>
+                      <div className="wms-bin-bar">
+                        <div style={{ width: `${Math.min(100, pctNum)}%` }} />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {activeSlot && (
+          <div className="wms-bin-inspector">
+            <div className="faint small">Selected Bin</div>
+            <div style={{ fontSize: 18, fontWeight: 700, fontFamily: "var(--mono)", marginTop: 2 }}>{activeSlot.bin}</div>
+            <div className="small muted" style={{ marginBottom: 10 }}>
+              Zone <code>{activeSlot.area}</code> · Walk #{activeSlot.walk}
+              {activeSlot.fixedFor && <> · Fixed for <b>{activeSlot.fixedFor}</b></>}
+            </div>
+            {activeSlot.items.length === 0 ? (
+              <div className="faint small">Bin is currently empty and ready for put-away.</div>
+            ) : (
+              <div className="stack" style={{ gap: 6 }}>
+                {activeSlot.items.map((it, idx) => (
+                  <div key={idx} className="wms-insp-row">
+                    <div><b><Prod id={it.product!} /></b>{it.batch && <div className="faint small">Batch {it.batch}</div>}</div>
+                    <div className="num"><b>{qty(it.qty)}</b>{it.expires_on && <div className="faint small">Exp {day(it.expires_on)}</div>}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </Panel>
+
+    <Panel flush title={<h3>Bin inventory ledger · <Loc id={v.location} /> on {day(v.on)}</h3>}>
       <div className="table-wrap" style={{ maxHeight: 560 }}>
         <table className="t" aria-label="Stock by bin">
           <thead><tr><th>Bin</th><th>Area</th><th className="num">Walk</th><th>Product</th><th>Batch</th><th>Stock</th>
@@ -302,3 +509,127 @@ function Tasks({ ds, tasks }: { ds: Dataset; tasks: WarehouseTask[] }) {
       </table>
     </Panel></>);
 }
+
+
+/** Phase 9.4: FEFO Shelf-Life Expiry Risk & Reverse Logistics RMA Control */
+function ExpiryRmaView({ ds }: { ds: Dataset }) {
+  const [data, setData] = useState<Awaited<ReturnType<typeof api.warehouseExpiryRma>> | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    api.warehouseExpiryRma(ds).then(
+      (res) => { if (live) { setData(res); setErr(null); } },
+      (e) => { if (live) setErr(String(e)); },
+    );
+    return () => { live = false; };
+  }, [ds]);
+
+  if (err) return <div className="banner error" role="alert"><Badge sev="error">Expiry &amp; RMA error</Badge>{err}</div>;
+  if (!data) return <Panel><p className="muted small">Scanning shelf-life lots and reverse logistics returns…</p></Panel>;
+
+  const ex = data.expiry_summary;
+  const rma = data.rma_summary;
+  const bucketBadge = (b: string) =>
+    b === "expired" ? <Badge sev="error">Expired</Badge>
+      : b === "critical_14d" ? <Badge sev="error">≤ 14 days</Badge>
+      : b === "watch_45d" ? <Badge sev="warning">15–45 days</Badge>
+      : <Badge sev="ok">Healthy</Badge>;
+
+  return (
+    <div className="stack" data-testid="warehouse-expiry-rma">
+      <div className="grid-auto">
+        <StatTile label="Shelf-life capital at risk" value={money(ex.total_at_risk_value, data.currency)} sub={`${ex.tracked_batches} tracked lots (≤ 45d)`} tone={ex.total_at_risk_value > 0 ? "hl" : undefined} />
+        <StatTile label="Critical (≤ 14 days)" value={money(ex.critical_14d_value + ex.expired_value, data.currency)} sub={`${qty(ex.critical_14d_qty + ex.expired_qty)} units priority FEFO`} />
+        <StatTile label="Watch window (15–45d)" value={money(ex.watch_45d_value, data.currency)} sub={`${qty(ex.watch_45d_qty)} units to pull forward`} />
+        <StatTile label="Reverse logistics (RMA)" value={qty(rma.total_rma_units)} sub={`${rma.total_rma_lines} return/quarantine lines`} />
+        <StatTile label="RMA recovery rate" value={pct(rma.recovery_rate, 0)} sub={`${money(rma.recoverable_value, data.currency)} recoverable`} />
+      </div>
+
+      <Panel flush title={`FEFO Shelf-Life Risk Register (${data.batches.length} lots)`}>
+        {data.batches.length === 0 ? (
+          <Empty title="No shelf-life constrained stock">
+            Set <code>shelf_life_days</code> on perishable or pharma products (or add batches in <a href={href("data", "batches")}>Master Data</a>) to track FEFO expiry risk.
+          </Empty>
+        ) : (
+          <div className="table-wrap">
+            <table className="t">
+              <thead>
+                <tr>
+                  <th>Batch / Lot</th>
+                  <th>Product</th>
+                  <th>Location</th>
+                  <th>Status</th>
+                  <th className="num">Days left</th>
+                  <th>Expires on</th>
+                  <th className="num">Qty</th>
+                  <th className="num">Capital at risk</th>
+                  <th>Recommended FEFO action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.batches.map((b) => (
+                  <tr key={`${b.batch_id}-${b.location}`}>
+                    <td className="mono"><b>{b.batch_id}</b></td>
+                    <td>{b.product_name} <span className="faint small">{b.product}</span></td>
+                    <td>{b.location_name}</td>
+                    <td>{bucketBadge(b.bucket)}</td>
+                    <td className="num"><b>{b.days_remaining} d</b></td>
+                    <td>{day(b.expires_on)}</td>
+                    <td className="num">{qty(b.qty)}</td>
+                    <td className="num">{money(b.value_at_risk, data.currency)}</td>
+                    <td className="small">{b.recommended_action}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
+
+      <Panel flush title={`Reverse Logistics & RMA Disposition (${data.rmas.length})`}>
+        {data.rmas.length === 0 ? (
+          <Empty title="No active returns or quality holds">Customer returns, supplier returns, and quality-inspection movements automatically appear here with disposition recovery estimates.</Empty>
+        ) : (
+          <div className="table-wrap">
+            <table className="t">
+              <thead>
+                <tr>
+                  <th>Ref</th>
+                  <th>Date</th>
+                  <th>Product</th>
+                  <th>Location</th>
+                  <th className="num">Qty</th>
+                  <th>Disposition</th>
+                  <th className="num">Gross value</th>
+                  <th className="num">Recoverable</th>
+                  <th>Reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.rmas.map((r) => (
+                  <tr key={r.id}>
+                    <td className="mono">{r.id}</td>
+                    <td>{day(r.date)}</td>
+                    <td>{r.product_name}</td>
+                    <td>{r.location_name}</td>
+                    <td className="num">{qty(r.qty)}</td>
+                    <td><Badge sev={r.disposition === "Restock" || r.disposition === "Vendor Claim" ? "ok" : "warning"}>{r.disposition}</Badge></td>
+                    <td className="num">{money(r.value, data.currency)}</td>
+                    <td className="num"><b>{money(r.recovery_value, data.currency)}</b></td>
+                    <td className="small">{r.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
+      <Reading
+        formula="FEFO (First-Expired, First-Out) ranks all dated batches and shelf-life governed stock by remaining days until expiry against planning start."
+        soWhat="Liquidate or prioritize ≤ 14-day lots in wave picking before write-off, and route RMAs to highest-recovery disposition."
+      />
+    </div>
+  );
+}
+

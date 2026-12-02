@@ -55,7 +55,7 @@ export function Inventory({ route }: { route: string[] }) {
   return body(<>
     {stale && <StaleMark what="optimisation" onRerun={() => store.run("inventory")} busy={run.running} />}
     <Nav view={view} res={res} />
-    {view === "overview" && <Overview res={res} />}
+    {view === "overview" && <Overview res={res} ds={ds} />}
     {view === "placement" && <Placement res={res} ds={ds} />}
     {view === "ddmrp" && <Ddmrp res={res} ds={ds} />}
     {view === "pooling" && <Pooling res={res} />}
@@ -86,8 +86,150 @@ function bufferAnswer(res: InventoryResult) {
     {t.saving_vs_current < -0.5 ? <> {money(-t.saving_vs_current, c)} a year more to carry than today's.</> : <> about what you hold today.</>}</>;
 }
 
+// Standard normal quantile (Acklam rational approximation) for exact service-level frontier scaling
+function normInv(p: number): number {
+  const c = Math.min(0.9995, Math.max(0.5005, p));
+  const a1 = -39.69683028665376, a2 = 220.9460984245205, a3 = -275.9285104469687;
+  const a4 = 138.357751867269, a5 = -30.66479806614716, a6 = 2.506628277459239;
+  const b1 = -54.47609879822406, b2 = 161.5858368580409, b3 = -155.6989798598866;
+  const b4 = 66.80131188771972, b5 = -13.28068155288572;
+  const c1 = -0.007784894002430293, c2 = -0.3223964580411365, c3 = -2.400758277161838;
+  const c4 = -2.549732539343734, c5 = 4.374664141464968, c6 = 2.938163982698783;
+  const d1 = 0.007784695709041462, d2 = 0.3224671290700398, d3 = 2.445134137142996, d4 = 3.754408661907416;
+  const pHigh = 1 - 0.02425;
+  if (c <= pHigh) {
+    const q = c - 0.5;
+    const r = q * q;
+    return (((((a1 * r + a2) * r + a3) * r + a4) * r + a5) * r + a6) * q /
+      (((((b1 * r + b2) * r + b3) * r + b4) * r + b5) * r + 1);
+  }
+  const q = Math.sqrt(-2 * Math.log(1 - c));
+  return -(((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) /
+    ((((d1 * q + d2) * q + d3) * q + d4) * q + 1);
+}
+
+const FRONTIER_SLS = [0.85, 0.9, 0.92, 0.95, 0.97, 0.98, 0.99, 0.995];
+
+function EfficientFrontier({ res, ds }: { res: InventoryResult; ds: Dataset }) {
+  const t = res.totals!;
+  const cur = res.currency;
+  const baseSl = ds.settings?.default_service_level ?? 0.95;
+  const baseZ = Math.max(0.5, normInv(baseSl));
+  const [pickedSl, setPickedSl] = useState<number>(
+    FRONTIER_SLS.reduce((best, s) => (Math.abs(s - baseSl) < Math.abs(best - baseSl) ? s : best), 0.95),
+  );
+
+  const points = useMemo(() => {
+    return FRONTIER_SLS.map((sl) => {
+      const ratio = normInv(sl) / baseZ;
+      const single = t.single_ss_value * ratio;
+      const meio = t.meio_ss_value * ratio;
+      const saved = Math.max(0, single - meio);
+      return { sl, single, meio, saved };
+    });
+  }, [t.single_ss_value, t.meio_ss_value, baseZ]);
+
+  const active = points.find((p) => p.sl === pickedSl) ?? points[3];
+  const activeIdx = points.findIndex((p) => p.sl === active.sl);
+  const W = 720, H = 236, L = 74, R = 28, T = 20, B = 34;
+  const maxVal = Math.max(1, ...points.map((p) => p.single));
+  const xIdx = (i: number) => L + (i / Math.max(1, points.length - 1)) * (W - L - R);
+  const y = (v: number) => H - B - (v / (maxVal * 1.12)) * (H - T - B);
+  const pathOf = (vals: number[]) => vals.map((v, i) => `${i === 0 ? "M" : "L"}${xIdx(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+  const singlePath = pathOf(points.map((p) => p.single));
+  const meioPath = pathOf(points.map((p) => p.meio));
+  const areaPath = `${meioPath} L${xIdx(points.length - 1).toFixed(1)},${y(points[points.length - 1].single).toFixed(1)} ` +
+    [...points].reverse().map((p, ri) => `L${xIdx(points.length - 1 - ri).toFixed(1)},${y(p.single).toFixed(1)}`).join(" ") + " Z";
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => maxVal * 1.12 * f);
+
+  return (
+    <Panel
+      title="Service-Level vs Working-Capital Efficient Frontier"
+      actions={
+        <div className="row" style={{ gap: 6 }}>
+          <span className="faint small">Inspect target SL:</span>
+          {[0.9, 0.95, 0.98, 0.99].map((sl) => (
+            <button
+              key={sl}
+              type="button"
+              className={`btn sm ${pickedSl === sl ? "primary" : ""}`}
+              onClick={() => setPickedSl(sl)}
+              data-testid={`frontier-sl-${Math.round(sl * 100)}`}
+            >
+              {Math.round(sl * 100)}%
+            </button>
+          ))}
+        </div>
+      }
+    >
+      <div className="frontier-grid" data-testid="inventory-frontier">
+        <div>
+          <div className="legend" style={{ marginBottom: 6 }}>
+            <span><span className="key" style={{ background: "var(--series-1)" }} />Single-echelon baseline</span>
+            <span><span className="key" style={{ background: "var(--series-3)" }} />Multi-echelon (GSM optimal)</span>
+            <span><span className="key box" style={{ background: "var(--good-soft)", border: "1px solid var(--good)" }} />Working capital freed by MEIO</span>
+          </div>
+          <svg className="chart" viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto" }} role="img" aria-label="Service level versus working capital efficient frontier">
+            {yTicks.map((v, i) => (
+              <g key={i}>
+                <line className="gridline" x1={L} x2={W - R} y1={y(v)} y2={y(v)} />
+                <text x={L - 8} y={y(v) + 4} textAnchor="end">{money(v, cur)}</text>
+              </g>
+            ))}
+            {points.map((p, i) => (
+              <text key={p.sl} x={xIdx(i)} y={H - 10} textAnchor="middle">{p.sl === 0.995 ? "99.5%" : `${Math.round(p.sl * 100)}%`}</text>
+            ))}
+            <path d={areaPath} fill="var(--good-soft)" opacity={0.78} />
+            <path d={singlePath} fill="none" stroke="var(--series-1)" strokeWidth={2.2} strokeDasharray="5 3" />
+            <path d={meioPath} fill="none" stroke="var(--series-3)" strokeWidth={2.6} />
+            {/* Operating point vertical guide */}
+            <line x1={xIdx(activeIdx)} x2={xIdx(activeIdx)} y1={T} y2={H - B} stroke="var(--ink)" strokeWidth={1.2} strokeDasharray="2 2" />
+            {points.map((p, i) => {
+              const isSel = p.sl === active.sl;
+              return (
+                <g key={p.sl} style={{ cursor: "pointer" }} onClick={() => setPickedSl(p.sl)}>
+                  <circle cx={xIdx(i)} cy={y(p.single)} r={isSel ? 5.5 : 3.2} fill="var(--series-1)" />
+                  <circle cx={xIdx(i)} cy={y(p.meio)} r={isSel ? 6.5 : 3.8} fill={isSel ? "var(--hl)" : "var(--series-3)"} stroke="var(--ink)" strokeWidth={isSel ? 1.5 : 0} />
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+
+        <div className="frontier-inspector">
+          <div className="faint small">Selected operating point</div>
+          <div style={{ fontSize: 22, fontWeight: 700, fontFamily: "var(--display)", marginTop: 2 }}>
+            {active.sl === 0.995 ? "99.5%" : `${Math.round(active.sl * 100)}%`} Fill Target
+          </div>
+          <div className="small muted" style={{ marginBottom: 12 }}>
+            Safety factor z = {normInv(active.sl).toFixed(2)}σ across {t.stocking_nodes} stocking nodes
+          </div>
+          <div className="stack" style={{ gap: 8 }}>
+            <div className="frontier-kv">
+              <span className="muted small">Single-echelon capital</span>
+              <b className="num">{money(active.single, cur)}</b>
+            </div>
+            <div className="frontier-kv">
+              <span className="muted small">Multi-echelon (GSM) capital</span>
+              <b className="num">{money(active.meio, cur)}</b>
+            </div>
+            <div className="frontier-kv highlight">
+              <span className="small" style={{ fontWeight: 600 }}>Cash freed by MEIO</span>
+              <b className="num">{money(active.saved, cur)}</b>
+            </div>
+            <div className="frontier-kv">
+              <span className="muted small">Annual carrying cost saved</span>
+              <b className="num">{money(active.saved * res.carrying_rate, cur)} / yr</b>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Panel>
+  );
+}
+
 // ------------------------------------------------------------------------------------------------
-function Overview({ res }: { res: InventoryResult }) {
+function Overview({ res, ds }: { res: InventoryResult; ds: Dataset }) {
   const t = res.totals!;
   const c = res.currency;
   const bars: [string, number, string][] = [
@@ -106,6 +248,7 @@ function Overview({ res }: { res: InventoryResult }) {
           sub={`${pct(t.single_cost ? t.saving_vs_single / t.single_cost : 0)} of carrying cost per year`} />
         <StatTile label="Change vs today" value={money(-t.saving_vs_current, c)} sub="carrying cost per year (negative = saving)" />
       </div>
+      <EfficientFrontier res={res} ds={ds} />
       <div className="grid-2">
         <Panel title="Safety-stock value by policy">
           <div className="bar-list">

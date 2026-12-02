@@ -16,6 +16,8 @@ import { postAct } from "./ExecutionStock";
 import { go, href } from "../lib/router";
 import { store, useStore } from "../state/store";
 import { applyCompany, CompanyPanel, coverLabel } from "./Company";
+import { MasterHygiene } from "./MasterHygiene";
+import { ErpOnboarding } from "./ErpOnboarding";
 
 /** A stable empty list: a fresh `[]` from a store selector would re-render forever. */
 const NO_SETUP: NonNullable<ValidationResult["setup"]> = [];
@@ -103,6 +105,8 @@ export function Setup({ route }: { route: string[] }) {
   if (sub === "network") return <Edits><NetworkBuilder ds={ds} /></Edits>;
   if (sub === "products") return <Edits><Products ds={ds} /></Edits>;
   if (sub === "product") return <Edits><ProductWizard ds={ds} product={route[2]} place={route[3]} how={route[4]} /></Edits>;
+  if (sub === "hygiene") return <MasterHygiene ds={ds} />;
+  if (sub === "erp-import") return <ErpOnboarding ds={ds} />;
   return <Edits><SetupHome ds={ds} /></Edits>;
 }
 
@@ -131,8 +135,16 @@ function SetupHome({ ds }: { ds: Dataset }) {
           <a className="setup-card" href={href("demand")}><b>4. Demand</b>
             <span>What customers will buy: type it in, paste it from a spreadsheet, or forecast it from sales history.</span>
             <span className="faint small">{n("demand")} demand rows · {n("history")} history rows</span></a>
+          <a className="setup-card" href={href("setup", "erp-import")} data-testid="setup-erp-card"><b>5. Universal Multi-Sheet ERP Onboarding</b>
+            <span>Drop one multi-sheet Excel workbook (.xlsx) or CSV batch — auto-maps entities, bootstraps missing nodes, and runs a live plan.</span>
+            <span className="faint small">Multi-tab .xlsx · fuzzy headers · auto-bootstrap</span></a>
+          <a className="setup-card" href={href("setup", "hygiene")} data-testid="setup-hygiene-card"><b>6. Full-Network Master Data Hygiene</b>
+            <span>Audit & one-click repair across stock balances, missing prices/costs, lead times, BOMs, MOQs, orphans, and unsourced nodes.</span>
+            <span className="faint small">8 master domains · 1-click atomic repair</span></a>
         </div>
-        <Panel title="What's missing">{setup.length ? <Checklist items={setup} /> : <p className="muted">Checking…</p>}</Panel>
+        <Panel title={setup.length && setup.every((i) => i.status === "done" || i.status === "info") ? "Setup checklist — ready to plan" : "Setup checklist"}>
+          {setup.length ? <Checklist items={setup} /> : <p className="muted">Checking…</p>}
+        </Panel>
       </div>
     </div>
   );

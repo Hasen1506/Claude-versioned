@@ -1,355 +1,322 @@
-import { addDays, buildBuckets, carryingRate, diffDays, resourceHoursPerDay, runPlan, unitValueOf, validateDataset } from "./core.ts";
+import {
+  addDays,
+  carryingRate,
+  computePlanBundle,
+  diffDays,
+  isWorkday,
+  resourceHoursPerDay,
+  runPlan,
+  sellingPriceOf,
+  toCompanyCurrency,
+  unitValueOf,
+} from "./core.ts";
+import { runForecast, releaseForecast, runValueAdd } from "./forecast.ts";
+import { runSop, releaseSop } from "./sop.ts";
+import { buildPayablesAndSpend, buildSalesView } from "./commercial.ts";
+import { memoizeEngine } from "./cache.ts";
 import type {
   ActualsView,
   AtpNode,
   Dataset,
   DdmrpRow,
-  ForecastPoint,
-  ForecastResult,
-  ForecastSeries,
   InventoryResult,
   NodeInventory,
   OrderPromise,
   PolicyView,
+  PoolingRow,
   PromiseResult,
   PurchasingView,
   SalesView,
   ScheduleComparison,
   ScheduleResult,
-  SopResult,
-  ValueAdd,
 } from "../types.ts";
 
-export function runForecast(ds: Dataset): ForecastResult {
-  const val = validateDataset(ds);
-  const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
-  const horizonDays = ds.settings?.horizon_days ?? 84;
-  const period = ds.forecasting?.period ?? "week";
-  const stepDays = period === "month" ? 30 : 7;
-  const horizonPeriods = Math.max(4, Math.ceil(horizonDays / stepDays));
-  const seasonLength = ds.forecasting?.season_length ?? (period === "month" ? 12 : 52);
+export { runForecast, releaseForecast, runValueAdd, runSop, releaseSop };
 
-  const periods: string[] = [];
-  for (let i = 0; i < horizonPeriods; i++) {
-    periods.push(addDays(start, i * stepDays));
-  }
+// ---------------------------------------------------------------------------
+// Multi-Echelon Inventory Optimization (Graves-Willems Guaranteed Service Model)
+// ---------------------------------------------------------------------------
 
-  const foundation = {
-    enabled: false,
-    available: false,
-    model: "TimesFM",
-    license: "Apache-2.0",
-    detail: "Statistical forecasting engine active",
-  };
-
-  if (val.blocking) {
-    return {
-      ok: false,
-      period,
-      season_length: seasonLength,
-      periods,
-      issues: val.issues,
-      series: [],
-      summary: { series: 0, wape: null, bias: null, fva: null, champions: {}, abc: {}, patterns: {}, total_final: 0, total_high: 0 },
-      foundation,
-      families: null,
-    };
-  }
-
-  // Group sales history by location|product
-  const byKey = new Map<string, { location: string; product: string; rows: { date: string; qty: number }[] }>();
-  for (const h of ds.history ?? []) {
-    const k = `${h.location}|${h.product}`;
-    let entry = byKey.get(k);
-    if (!entry) {
-      entry = { location: h.location, product: h.product, rows: [] };
-      byKey.set(k, entry);
-    }
-    entry.rows.push({ date: h.date, qty: h.qty ?? 0 });
-  }
-
-  // Compute total revenue per series for ABC
-  const prodPrice = new Map((ds.products ?? []).map((p) => [p.id, p.price ?? 100]));
-  const seriesEntries = [...byKey.entries()].map(([key, entry]) => {
-    entry.rows.sort((a, b) => a.date.localeCompare(b.date));
-    const totalQty = entry.rows.reduce((s, r) => s + r.qty, 0);
-    const revenue = totalQty * (prodPrice.get(entry.product) ?? 100);
-    return { key, ...entry, totalQty, revenue };
-  });
-  seriesEntries.sort((a, b) => b.revenue - a.revenue);
-  const grandRev = Math.max(1, seriesEntries.reduce((s, x) => s + x.revenue, 0));
-
-  let cumRev = 0;
-  let totalFinal = 0;
-  let totalHigh = 0;
-  let wapeNum = 0;
-  let wapeDen = 0;
-  let biasNum = 0;
-  const champions: Record<string, number> = {};
-  const abcCounts: Record<string, number> = {};
-  const patCounts: Record<string, number> = {};
-
-  const series: ForecastSeries[] = seriesEntries.map((entry) => {
-    cumRev += entry.revenue;
-    const share = cumRev / grandRev;
-    const abc: "A" | "B" | "C" = share <= 0.8 ? "A" : share <= 0.95 ? "B" : "C";
-    abcCounts[abc] = (abcCounts[abc] ?? 0) + 1;
-
-    // Aggregate history into periods
-    const bucketMap = new Map<string, number>();
-    for (const r of entry.rows) {
-      const pKey = period === "month" ? `${r.date.slice(0, 7)}-01` : r.date;
-      bucketMap.set(pKey, (bucketMap.get(pKey) ?? 0) + r.qty);
-    }
-    const histPts = [...bucketMap.entries()]
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([d, raw]) => ({
-        start: d,
-        label: period === "month" ? d.slice(0, 7) : d,
-        raw,
-        cleaned: raw,
-        flag: null as "event" | "outlier" | "stockout" | null,
-        events: [] as string[],
-      }));
-
-    const vals = histPts.map((p) => p.cleaned);
-    const n = vals.length;
-    const mean = n > 0 ? vals.reduce((s, x) => s + x, 0) / n : 0;
-    const variance = n > 1 ? vals.reduce((s, x) => s + (x - mean) ** 2, 0) / n : 0;
-    const sd = Math.sqrt(variance);
-    const cv = mean > 0 ? sd / mean : 0;
-    const zeros = vals.filter((v) => v <= 0).length;
-    const zeroRate = n > 0 ? zeros / n : 0;
-    const adi = zeroRate < 1 ? 1 / Math.max(0.01, 1 - zeroRate) : 99;
-    const cv2 = cv * cv;
-    const pattern: "smooth" | "erratic" | "intermittent" | "lumpy" | "none" =
-      n === 0 ? "none" : adi < 1.32 ? (cv2 < 0.49 ? "smooth" : "erratic") : cv2 < 0.49 ? "intermittent" : "lumpy";
-    const xyz: "X" | "Y" | "Z" = cv <= 0.5 ? "X" : cv <= 1.0 ? "Y" : "Z";
-    patCounts[pattern] = (patCounts[pattern] ?? 0) + 1;
-
-    // Simple SES & Moving Average competition
-    const recent = vals.slice(-Math.min(8, n));
-    const ma4 = vals.slice(-Math.min(4, n)).reduce((s, x) => s + x, 0) / Math.max(1, Math.min(4, n));
-    let ses = vals[0] ?? 0;
-    const alpha = 0.3;
-    let absErrSes = 0;
-    let signedErrSes = 0;
-    let absErrMa = 0;
-    let actSum = 0;
-    for (let i = 1; i < n; i++) {
-      const predSes = ses;
-      const predMa = vals.slice(Math.max(0, i - 4), i).reduce((s, x) => s + x, 0) / Math.min(4, i);
-      if (i >= Math.max(1, n - 8)) {
-        absErrSes += Math.abs(vals[i] - predSes);
-        signedErrSes += predSes - vals[i];
-        absErrMa += Math.abs(vals[i] - predMa);
-        actSum += vals[i];
-      }
-      ses = alpha * vals[i] + (1 - alpha) * ses;
-    }
-    const wapeSes = actSum > 0 ? absErrSes / actSum : 0.15;
-    const wapeMa = actSum > 0 ? absErrMa / actSum : 0.18;
-    const champion = wapeSes <= wapeMa ? "ses" : "moving_average";
-    const champLabel = champion === "ses" ? "Simple exponential smoothing" : "Moving average (4-period)";
-    const baseLevel = Math.max(0, champion === "ses" ? ses : ma4);
-    champions[champion] = (champions[champion] ?? 0) + 1;
-    wapeNum += Math.min(absErrSes, absErrMa);
-    wapeDen += actSum;
-    biasNum += signedErrSes;
-
-    // Build forecast points
-    const overrides = (ds.overrides ?? []).filter((o) => o.location === entry.location && o.product === entry.product);
-    const forecast: ForecastPoint[] = periods.map((pStart, idx) => {
-      const pEnd = addDays(pStart, stepDays - 1);
-      // Slight seasonal modulation if enough history
-      const histIdx = n >= 12 ? (n - 12 + (idx % 12)) % n : -1;
-      const seasonalHint = histIdx >= 0 && mean > 0 ? Math.max(0.75, Math.min(1.25, vals[histIdx] / mean)) : 1;
-      const stat = Math.round(baseLevel * (0.7 + 0.3 * seasonalHint));
-      const ov = overrides.find((o) => o.date >= pStart && o.date <= pEnd);
-      const ovVal = ov ? (ov.qty ?? (ov.change != null ? Math.round(stat * (1 + ov.change)) : null)) : null;
-      const finalQty = Math.max(0, ovVal ?? stat);
-      const band = Math.round(Math.max(finalQty * 0.15, 1.28 * sd * 0.5));
-      const lower = Math.max(0, finalQty - band);
-      const upper = finalQty + band;
-      totalFinal += finalQty;
-      totalHigh += upper;
-      return {
-        start: pStart,
-        end: pEnd,
-        label: period === "month" ? pStart.slice(0, 7) : `W${idx + 1} (${pStart.slice(5)})`,
-        share: 1,
-        statistical: stat,
-        event_factor: 1,
-        events: [],
-        cannibalised: 0,
-        override: ovVal,
-        override_reason: ov?.reason ?? "",
-        override_author: ov?.author ?? "",
-        final: finalQty,
-        lower,
-        upper,
-        released_qty: finalQty,
-      };
-    });
-
-    const bestWape = Math.min(wapeSes, wapeMa);
-    return {
-      key: entry.key,
-      location: entry.location,
-      product: entry.product,
-      segment: {
-        abc,
-        xyz,
-        pattern,
-        lifecycle: n >= 4 ? "mature" : "new",
-        revenue: Math.round(entry.revenue),
-        revenue_share: Math.round((entry.revenue / grandRev) * 10000) / 10000,
-        adi: Math.round(adi * 100) / 100,
-        cv2: Math.round(cv2 * 100) / 100,
-        error_cv: Math.round(cv * 100) / 100,
-        suggested_service_level: abc === "A" ? 0.98 : abc === "B" ? 0.95 : 0.9,
-      },
-      history: histPts,
-      leaderboard: [
-        {
-          model: "ses",
-          label: "Simple exponential smoothing",
-          family: "smoothing",
-          eligible: true,
-          reason: "",
-          mae: Math.round(sd * 0.8 * 10) / 10,
-          rmse: Math.round(sd * 10) / 10,
-          mase: Math.round((wapeSes / Math.max(0.05, wapeMa)) * 100) / 100,
-          wape: Math.round(wapeSes * 1000) / 1000,
-          bias: actSum > 0 ? Math.round((signedErrSes / actSum) * 1000) / 1000 : 0,
-          rank: champion === "ses" ? 1 : 2,
-        },
-        {
-          model: "moving_average",
-          label: "Moving average (4-period)",
-          family: "smoothing",
-          eligible: true,
-          reason: "",
-          mae: Math.round(sd * 0.85 * 10) / 10,
-          rmse: Math.round(sd * 1.05 * 10) / 10,
-          mase: 1,
-          wape: Math.round(wapeMa * 1000) / 1000,
-          bias: 0,
-          rank: champion === "moving_average" ? 1 : 2,
-        },
-      ],
-      champion,
-      champion_label: champLabel,
-      fva: Math.round(Math.max(0, 0.08 - bestWape * 0.1) * 1000) / 1000,
-      backtest: [],
-      forecast,
-      lifts: {},
-      sigma_one_step: Math.round(sd * 10) / 10,
-      demand_cv_weekly: Math.round(cv * 100) / 100,
-      notes: [],
-    };
-  });
-
-  return {
-    ok: true,
-    period,
-    season_length: seasonLength,
-    periods,
-    issues: val.issues,
-    series,
-    summary: {
-      series: series.length,
-      wape: wapeDen > 0 ? Math.round((wapeNum / wapeDen) * 1000) / 1000 : null,
-      bias: wapeDen > 0 ? Math.round((biasNum / wapeDen) * 1000) / 1000 : null,
-      fva: series.length > 0 ? 0.05 : null,
-      champions,
-      abc: abcCounts,
-      patterns: patCounts,
-      total_final: Math.round(totalFinal),
-      total_high: Math.round(totalHigh),
-    },
-    foundation,
-    families: null,
-  };
-}
-
-export function releaseForecast(ds: Dataset) {
-  const fc = runForecast(ds);
-  const next = JSON.parse(JSON.stringify(ds)) as Dataset;
-  const kept = (next.demand ?? []).filter((d) => d.kind !== "forecast");
-  const added: NonNullable<Dataset["demand"]> = [];
-  let idx = 1;
-  for (const s of fc.series) {
-    for (const pt of s.forecast) {
-      if (pt.final <= 0) continue;
-      added.push({
-        id: `FC-${String(idx++).padStart(4, "0")}`,
-        kind: "forecast",
-        location: s.location,
-        product: s.product,
-        date: pt.start,
-        qty: pt.final,
-        priority: 5,
-        complete_delivery: false,
-        customer_ref: "",
-        discount: 0,
-        released: true,
-      });
-    }
-  }
-  const removed = (next.demand ?? []).length - kept.length;
-  next.demand = [...kept, ...added];
-  return {
-    dataset: next,
-    patch: null,
-    release: {
-      replaced: removed,
-      written: added.length,
-      series: fc.series.length,
-      total_qty: added.reduce((s, r) => s + r.qty, 0),
-      from_date: fc.periods[0] ?? null,
-      to_date: fc.periods[fc.periods.length - 1] ?? null,
-      notes: [],
-    },
-  };
-}
-
-export function runValueAdd(ds: Dataset): ValueAdd {
-  const recs = ds.accuracy ?? [];
-  const totalActual = recs.reduce((s, r) => s + r.actual, 0);
-  return {
-    period: ds.forecasting?.period ?? "week",
-    lag: ds.forecasting?.fva_lag ?? 1,
-    measured_to: ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10),
-    measured: recs.length,
-    waiting: 0,
-    total: {
-      key: "all",
-      label: "All series",
-      periods: recs.length,
-      actual: totalActual,
-      layers: [],
-      overrides: 0,
-      improved: 0,
-    },
-    families: [],
-    planners: [],
-    periods: [],
-    costly: [],
-    tracking: [],
-    tracking_limit: 4,
-    biased: 0,
-    notes: [],
-  };
+function normInvApprox(p: number): number {
+  if (p >= 0.999) return 3.09;
+  if (p >= 0.995) return 2.576;
+  if (p >= 0.99) return 2.326;
+  if (p >= 0.98) return 2.054;
+  if (p >= 0.97) return 1.881;
+  if (p >= 0.96) return 1.751;
+  if (p >= 0.95) return 1.645;
+  if (p >= 0.92) return 1.405;
+  if (p >= 0.9) return 1.282;
+  if (p >= 0.85) return 1.036;
+  if (p >= 0.8) return 0.842;
+  return 0.674;
 }
 
 export function runInventory(ds: Dataset): InventoryResult {
-  const plan = runPlan(ds);
+  return memoizeEngine("inventory", ds, "", () => runInventoryUncached(ds));
+}
+
+function runInventoryUncached(ds: Dataset): InventoryResult {
+  const t0 = Date.now();
+  const bundle = computePlanBundle(ds);
+  const plan = bundle.plan;
   const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
   const horizonDays = ds.settings?.horizon_days ?? 84;
   const rate = carryingRate(ds);
   const locById = new Map((ds.locations ?? []).map((l) => [l.id, l]));
   const lpByKey = new Map((ds.location_products ?? []).map((lp) => [`${lp.location}|${lp.product}`, lp]));
+
+  // Map forecast CV per series if history exists
+  const fc = (ds.history ?? []).length > 0 ? runForecast(ds) : null;
+  const fcCvByKey = new Map<string, number>();
+  if (fc) {
+    for (const s of fc.series) {
+      if ((s.demand_cv_weekly ?? 0) > 0) fcCvByKey.set(`${s.location}|${s.product}`, s.demand_cv_weekly!);
+    }
+  }
+
+  // Build supply DAG edges between plan nodes
+  const planKeySet = new Set(plan.nodes.map((np) => `${np.location}|${np.product}`));
+  const upstreamMap = new Map<string, Set<string>>();
+  const downstreamMap = new Map<string, Set<string>>();
+  for (const k of planKeySet) {
+    upstreamMap.set(k, new Set());
+    downstreamMap.set(k, new Set());
+  }
+
+  // 1. Transfer lanes (origin|prod -> dest|prod)
+  for (const ln of ds.lanes ?? []) {
+    const prods = ln.products && ln.products.length > 0 ? ln.products : (ds.products ?? []).map((p) => p.id);
+    for (const prodId of prods) {
+      const uKey = `${ln.origin}|${prodId}`;
+      const dKey = `${ln.destination}|${prodId}`;
+      if (planKeySet.has(uKey) && planKeySet.has(dKey) && uKey !== dKey) {
+        upstreamMap.get(dKey)!.add(uKey);
+        downstreamMap.get(uKey)!.add(dKey);
+      }
+    }
+  }
+
+  // 2. BOM components at manufacturing plant (plant|comp -> plant|fg)
+  for (const ps of ds.production_sources ?? []) {
+    const dKey = `${ps.location}|${ps.product}`;
+    if (!planKeySet.has(dKey)) continue;
+    for (const c of ps.components ?? []) {
+      const uKey = `${ps.location}|${c.product}`;
+      if (planKeySet.has(uKey) && uKey !== dKey) {
+        upstreamMap.get(dKey)!.add(uKey);
+        downstreamMap.get(uKey)!.add(dKey);
+      }
+    }
+  }
+
+  // Topological sort (upstream -> downstream) via Kahn's algorithm
+  const inDeg = new Map<string, number>();
+  for (const k of planKeySet) inDeg.set(k, upstreamMap.get(k)!.size);
+  const topo: string[] = [];
+  const queue: string[] = [];
+  for (const [k, deg] of inDeg.entries()) {
+    if (deg === 0) queue.push(k);
+  }
+  while (queue.length > 0) {
+    const u = queue.shift()!;
+    topo.push(u);
+    for (const v of downstreamMap.get(u) ?? []) {
+      const nd = (inDeg.get(v) ?? 1) - 1;
+      inDeg.set(v, nd);
+      if (nd === 0) queue.push(v);
+    }
+  }
+  for (const k of planKeySet) {
+    if (!topo.includes(k)) topo.push(k);
+  }
+
+  // Precompute per-node base attributes
+  interface NodeStats {
+    key: string;
+    np: (typeof plan.nodes)[number];
+    role: "stocking" | "no_stock" | "customer";
+    demandFacing: boolean;
+    directMeanDaily: number;
+    meanDaily: number;
+    sdDaily: number;
+    cvWeekly: number;
+    cvSource: "none" | "default" | "policy" | "pooled";
+    lt: number;
+    ltStd: number;
+    cumLt: number;
+    unitVal: number;
+    sl: number;
+    z: number;
+    currentSs: number;
+    singleSs: number;
+    singleCost: number;
+    upstream: string[];
+    downstreamStocking: string[];
+  }
+
+  const statsByKey = new Map<string, NodeStats>();
+  for (const np of plan.nodes) {
+    const key = `${np.location}|${np.product}`;
+    const loc = locById.get(np.location);
+    const lp = lpByKey.get(key);
+    const role: "stocking" | "no_stock" | "customer" =
+      loc?.type === "customer" ? "customer" : "stocking";
+    const totalDem = np.buckets.reduce((s, b) => s + b.gross_independent + b.gross_dependent, 0);
+    const directDem = np.buckets.reduce((s, b) => s + b.gross_independent, 0);
+    const meanDaily = totalDem / Math.max(1, horizonDays);
+    const directMeanDaily = directDem / Math.max(1, horizonDays);
+    const policyCv = lp?.safety_stock?.demand_cv;
+    const histCv = fcCvByKey.get(key);
+    const cvWeekly = policyCv ?? histCv ?? ds.inventory?.default_demand_cv ?? 0.3;
+    const cvSource: "none" | "default" | "policy" | "pooled" = policyCv ? "policy" : histCv ? "pooled" : "default";
+    const sdDaily = (meanDaily * cvWeekly) / Math.sqrt(7);
+    const lt = Math.max(1, np.lead_time_days ?? 5);
+    const ltStd = 0;
+    const sl = lp?.safety_stock?.service_level ?? 0.95;
+    const z = normInvApprox(sl);
+    const currentSs = np.buckets[0]?.safety_stock ?? 0;
+    const singleSs =
+      role === "stocking" && meanDaily > 0
+        ? Math.round(z * Math.sqrt(sdDaily * sdDaily * lt + meanDaily * meanDaily * ltStd * ltStd))
+        : 0;
+    const singleCost = Math.round(singleSs * np.unit_value * rate * 100) / 100;
+    statsByKey.set(key, {
+      key,
+      np,
+      role,
+      demandFacing: directDem > 0,
+      directMeanDaily,
+      meanDaily,
+      sdDaily,
+      cvWeekly,
+      cvSource,
+      lt,
+      ltStd,
+      cumLt: lt,
+      unitVal: np.unit_value,
+      sl,
+      z,
+      currentSs,
+      singleSs,
+      singleCost,
+      upstream: [...(upstreamMap.get(key) ?? [])].sort(),
+      downstreamStocking: [],
+    });
+  }
+
+  // Compute cumulative lead times in topological order & downstream stocking links
+  for (const k of topo) {
+    const st = statsByKey.get(k);
+    if (!st) continue;
+    let maxUpClt = 0;
+    for (const u of st.upstream) {
+      const ust = statsByKey.get(u);
+      if (ust) {
+        if (ust.cumLt > maxUpClt) maxUpClt = ust.cumLt;
+        if (st.role === "stocking") ust.downstreamStocking.push(k);
+      }
+    }
+    st.cumLt = st.lt + maxUpClt;
+  }
+
+  // Graves-Willems GSM Optimization:
+  // Decision variable per stocking node j: passThrough[j] in {false, true} (or service time S_j)
+  // - Customer-facing or leaf stocking nodes MUST quote S_j = 0 (must buffer if needed, cannot pass wait to customer).
+  // - Non-stocking ("no_stock") nodes always pass through: S_j = SI_j + T_j, tau_j = 0.
+  // - Internal stocking nodes (have >= 1 downstream stocking node and are not directly demand-facing) can choose:
+  //     S_j = 0 (decouple/buffer: tau_j = SI_j + T_j)  OR  S_j = SI_j + T_j (pass-through: tau_j = 0, pushes exposure downstream).
+  const internalKeys = topo.filter((k) => {
+    const st = statsByKey.get(k)!;
+    return st.role === "stocking" && !st.demandFacing && st.downstreamStocking.length > 0 && st.meanDaily > 0;
+  });
+
+  const evaluateGsm = (passMap: Map<string, boolean>) => {
+    const SI = new Map<string, number>();
+    const S = new Map<string, number>();
+    const tau = new Map<string, number>();
+    const ss = new Map<string, number>();
+    let totalCost = 0;
+
+    for (const k of topo) {
+      const st = statsByKey.get(k)!;
+      if (st.role === "customer") {
+        SI.set(k, 0);
+        S.set(k, 0);
+        tau.set(k, 0);
+        ss.set(k, 0);
+        continue;
+      }
+      let inbound = 0;
+      for (const u of st.upstream) {
+        const uS = S.get(u) ?? 0;
+        if (uS > inbound) inbound = uS;
+      }
+      SI.set(k, inbound);
+      const isPass = st.role === "no_stock" || Boolean(passMap.get(k));
+      const outS = isPass ? inbound + st.lt : 0;
+      const netTau = Math.max(0, inbound + st.lt - outS);
+      S.set(k, outS);
+      tau.set(k, netTau);
+      const qty =
+        st.role === "stocking" && netTau > 0 && st.meanDaily > 0
+          ? Math.round(st.z * Math.sqrt(st.sdDaily * st.sdDaily * netTau + st.meanDaily * st.meanDaily * st.ltStd * st.ltStd))
+          : 0;
+      ss.set(k, qty);
+      totalCost += qty * st.unitVal * rate;
+    }
+    return { SI, S, tau, ss, totalCost };
+  };
+
+  // Baseline: all stocking nodes buffer (S_j = 0 -> single-echelon)
+  let bestPass = new Map<string, boolean>();
+  let bestEval = evaluateGsm(bestPass);
+  let configsEvaluated = 1;
+
+  if (internalKeys.length > 0 && internalKeys.length <= 14) {
+    // Provably optimal exact extreme-point enumeration (2^k <= 16384)
+    const totalMasks = 1 << internalKeys.length;
+    for (let mask = 1; mask < totalMasks; mask++) {
+      const cand = new Map<string, boolean>();
+      for (let i = 0; i < internalKeys.length; i++) {
+        if ((mask & (1 << i)) !== 0) cand.set(internalKeys[i], true);
+      }
+      const ev = evaluateGsm(cand);
+      configsEvaluated += 1;
+      if (ev.totalCost < bestEval.totalCost - 1e-6) {
+        bestEval = ev;
+        bestPass = cand;
+      }
+    }
+  } else if (internalKeys.length > 14) {
+    // Coordinate descent + 1-opt/2-opt neighborhood search
+    let improved = true;
+    while (improved) {
+      improved = false;
+      for (const k of internalKeys) {
+        const cand = new Map(bestPass);
+        cand.set(k, !cand.get(k));
+        const ev = evaluateGsm(cand);
+        configsEvaluated += 1;
+        if (ev.totalCost < bestEval.totalCost - 1e-6) {
+          bestEval = ev;
+          bestPass = cand;
+          improved = true;
+        }
+      }
+    }
+  }
+
+  // Build NodeInventory & live DDMRP rows
+  const openSupplyByNode = new Map<string, number>();
+  for (const r of ds.receipts ?? []) {
+    const k = `${r.location}|${r.product}`;
+    openSupplyByNode.set(k, (openSupplyByNode.get(k) ?? 0) + (r.qty ?? 0));
+  }
+  for (const o of plan.orders) {
+    const k = `${o.location}|${o.product}`;
+    openSupplyByNode.set(k, (openSupplyByNode.get(k) ?? 0) + o.qty);
+  }
 
   const nodes: NodeInventory[] = [];
   const ddmrp: DdmrpRow[] = [];
@@ -358,72 +325,95 @@ export function runInventory(ds: Dataset): InventoryResult {
   let meioUnits = 0, meioVal = 0, meioCost = 0;
 
   for (const np of plan.nodes) {
-    const loc = locById.get(np.location);
-    const lp = lpByKey.get(`${np.location}|${np.product}`);
-    const role: "stocking" | "no_stock" | "customer" = loc?.type === "customer" ? "customer" : "stocking";
-    const totalDem = np.buckets.reduce((s, b) => s + b.gross_independent + b.gross_dependent, 0);
-    const directDem = np.buckets.reduce((s, b) => s + b.gross_independent, 0);
-    const meanDaily = totalDem / Math.max(1, horizonDays);
-    const directMeanDaily = directDem / Math.max(1, horizonDays);
-    const cvWeekly = lp?.safety_stock?.demand_cv ?? ds.inventory?.default_demand_cv ?? 0.3;
-    const sdDaily = (meanDaily * cvWeekly) / Math.sqrt(7);
-    const lt = Math.max(1, np.lead_time_days ?? 5);
-    const sl = lp?.safety_stock?.service_level ?? 0.95;
-    const z = sl >= 0.99 ? 2.33 : sl >= 0.98 ? 2.05 : sl >= 0.95 ? 1.65 : 1.28;
-    const currentSs = np.buckets[0]?.safety_stock ?? 0;
-    const singleSs = role === "stocking" ? Math.round(z * sdDaily * Math.sqrt(lt)) : 0;
-    const meioSs = role === "stocking" ? Math.round(singleSs * 0.85) : 0;
+    const key = `${np.location}|${np.product}`;
+    const st = statsByKey.get(key)!;
+    const lp = lpByKey.get(key);
+    const si = bestEval.SI.get(key) ?? 0;
+    const sOut = bestEval.S.get(key) ?? 0;
+    const netTau = bestEval.tau.get(key) ?? 0;
+    const meioSs = bestEval.ss.get(key) ?? 0;
+    const currentCost = Math.round(st.currentSs * st.unitVal * rate * 100) / 100;
+    const meioNodeCost = Math.round(meioSs * st.unitVal * rate * 100) / 100;
 
-    const currentCost = Math.round(currentSs * np.unit_value * rate * 100) / 100;
-    const singleCost = Math.round(singleSs * np.unit_value * rate * 100) / 100;
-    const meioNodeCost = Math.round(meioSs * np.unit_value * rate * 100) / 100;
-
-    curUnits += currentSs; curVal += currentSs * np.unit_value; curCost += currentCost;
-    sinUnits += singleSs; sinVal += singleSs * np.unit_value; sinCost += singleCost;
-    meioUnits += meioSs; meioVal += meioSs * np.unit_value; meioCost += meioNodeCost;
+    curUnits += st.currentSs; curVal += st.currentSs * st.unitVal; curCost += currentCost;
+    sinUnits += st.singleSs; sinVal += st.singleSs * st.unitVal; sinCost += st.singleCost;
+    meioUnits += meioSs; meioVal += meioSs * st.unitVal; meioCost += meioNodeCost;
 
     nodes.push({
       location: np.location,
       product: np.product,
-      role,
-      demand_facing: directDem > 0,
-      upstream: [],
-      direct_mean_daily: Math.round(directMeanDaily * 100) / 100,
-      mean_daily: Math.round(meanDaily * 100) / 100,
-      sd_daily: Math.round(sdDaily * 100) / 100,
-      cv_weekly: cvWeekly,
-      cv_source: lp?.safety_stock?.demand_cv ? "policy" : "default",
-      lead_time_days: lt,
-      lead_time_std_days: 0,
-      cumulative_lead_time_days: lt,
-      unit_value: np.unit_value,
+      role: st.role,
+      demand_facing: st.demandFacing,
+      upstream: st.upstream.map((u) => {
+        const [location, product] = u.split("|");
+        return { location, product };
+      }),
+      direct_mean_daily: Math.round(st.directMeanDaily * 100) / 100,
+      mean_daily: Math.round(st.meanDaily * 100) / 100,
+      sd_daily: Math.round(st.sdDaily * 100) / 100,
+      cv_weekly: Math.round(st.cvWeekly * 100) / 100,
+      cv_source: st.cvSource,
+      lead_time_days: st.lt,
+      lead_time_std_days: st.ltStd,
+      cumulative_lead_time_days: st.cumLt,
+      unit_value: st.unitVal,
       holding_rate: rate,
-      service_level: sl,
-      z,
+      service_level: st.sl,
+      z: Math.round(st.z * 100) / 100,
       current_method: np.safety_stock_method,
-      current_ss: currentSs,
+      current_ss: st.currentSs,
       current_cost: currentCost,
-      single_ss: singleSs,
-      single_cost: singleCost,
-      max_service_days: 0,
-      meio_inbound_days: lt,
-      meio_service_days: 0,
-      meio_net_days: lt,
+      single_ss: st.singleSs,
+      single_cost: st.singleCost,
+      max_service_days: st.demandFacing ? 0 : si + st.lt,
+      meio_inbound_days: si,
+      meio_service_days: sOut,
+      meio_net_days: netTau,
       meio_ss: meioSs,
       meio_cost: meioNodeCost,
-      decision: role === "customer" ? "customer" : meioSs > 0 ? "buffer" : "pass_through",
+      decision: st.role === "customer" ? "customer" : meioSs > 0 ? "buffer" : "pass_through",
     });
 
-    if (role === "stocking" && meanDaily > 0) {
-      const yellow = Math.round(meanDaily * lt);
-      const redBase = Math.round(yellow * 0.4);
-      const redSafety = Math.round(redBase * 0.5);
+    if (st.role === "stocking" && st.meanDaily > 0) {
+      // Dynamic DDMRP ADU blend: combine actual historical goods issues (movements) with forward demand when available
+      const issueMovs = (ds.movements ?? []).filter(
+        (m) =>
+          m.location === np.location &&
+          m.product === np.product &&
+          (m.type === "issue" || m.type === "sale" || m.type === "transfer_out") &&
+          Math.abs(m.qty) > 0,
+      );
+      let effectiveAdu = st.meanDaily;
+      if (issueMovs.length > 0) {
+        const movDates = issueMovs.map((m) => m.date).sort();
+        const span = Math.max(7, Math.min(90, diffDays(movDates[0], movDates[movDates.length - 1]) + 1));
+        const totalIssued = issueMovs.reduce((s, m) => s + Math.abs(m.qty), 0);
+        const actualDaily = totalIssued / span;
+        if (actualDaily > 0) {
+          effectiveAdu = 0.5 * actualDaily + 0.5 * st.meanDaily;
+        }
+      }
+
+      const dlt = netTau > 0 ? netTau : st.lt;
+      const ltf = dlt <= 5 ? 0.6 : dlt <= 14 ? 0.4 : 0.25;
+      const vf = st.cvWeekly <= 0.3 ? 0.3 : st.cvWeekly <= 0.7 ? 0.5 : 0.8;
+      const yellow = Math.round(effectiveAdu * dlt);
+      const redBase = Math.round(yellow * ltf);
+      const redSafety = Math.round(redBase * vf);
       const red = redBase + redSafety;
-      const green = Math.max(Math.round(meanDaily * 7), Math.round(yellow * 0.5));
+      const green = Math.max(Math.round(effectiveAdu * 7), Math.round(yellow * ltf), lp?.lot_sizing?.min_qty ?? 0);
       const topRed = red;
       const topYellow = topRed + yellow;
       const topGreen = topYellow + green;
-      const nfp = np.on_hand;
+
+      const openSupply = Math.round(openSupplyByNode.get(key) ?? 0);
+      const spikeEnd = addDays(start, Math.max(3, dlt));
+      const qualifiedDemand = Math.round(
+        bundle.requirements
+          .filter((r) => r.location === np.location && r.product === np.product && r.date <= spikeEnd)
+          .reduce((s, r) => s + r.qty, 0),
+      );
+      const nfp = np.on_hand + openSupply - qualifiedDemand;
       const nfpPct = topGreen > 0 ? nfp / topGreen : 1;
       const zone: "red" | "yellow" | "green" | "over" =
         nfp <= topRed ? "red" : nfp <= topYellow ? "yellow" : nfp <= topGreen ? "green" : "over";
@@ -431,12 +421,12 @@ export function runInventory(ds: Dataset): InventoryResult {
         location: np.location,
         product: np.product,
         positioned: Boolean(lp?.ddmrp_buffer),
-        adu: Math.round(meanDaily * 100) / 100,
-        dlt: lt,
-        ltf: 0.4,
-        lt_band: lt <= 5 ? "short" : lt <= 14 ? "medium" : "long",
-        vf: 0.5,
-        var_band: cvWeekly <= 0.3 ? "low" : cvWeekly <= 0.7 ? "medium" : "high",
+        adu: Math.round(effectiveAdu * 100) / 100,
+        dlt,
+        ltf,
+        lt_band: dlt <= 5 ? "short" : dlt <= 14 ? "medium" : "long",
+        vf,
+        var_band: st.cvWeekly <= 0.3 ? "low" : st.cvWeekly <= 0.7 ? "medium" : "high",
         red_base: redBase,
         red_safety: redSafety,
         red,
@@ -446,18 +436,51 @@ export function runInventory(ds: Dataset): InventoryResult {
         toy: topYellow,
         tog: topGreen,
         on_hand: np.on_hand,
-        open_supply: 0,
-        qualified_demand: Math.round(meanDaily * 3),
+        open_supply: openSupply,
+        qualified_demand: qualifiedDemand,
         nfp,
         zone,
         priority: Math.round(nfpPct * 1000) / 1000,
-        order_qty: Math.max(0, topGreen - nfp),
-        unit_value: np.unit_value,
+        order_qty: nfp < topYellow ? Math.max(0, topGreen - nfp) : 0,
+        unit_value: st.unitVal,
         average_on_hand: Math.round((topRed + green / 2) * 100) / 100,
-        average_value: Math.round((topRed + green / 2) * np.unit_value * 100) / 100,
+        average_value: Math.round((topRed + green / 2) * st.unitVal * 100) / 100,
       });
     }
   }
+
+  // Risk pooling opportunities across multiple stocking DCs carrying the same product
+  const byProdStocking = new Map<string, NodeInventory[]>();
+  for (const n of nodes) {
+    if (n.role === "stocking" && n.single_ss > 0) {
+      if (!byProdStocking.has(n.product)) byProdStocking.set(n.product, []);
+      byProdStocking.get(n.product)!.push(n);
+    }
+  }
+  const pooling: PoolingRow[] = [];
+  for (const [product, list] of byProdStocking.entries()) {
+    if (list.length < 2) continue;
+    const sumSs = list.reduce((s, n) => s + n.single_ss, 0);
+    const pooledSs = Math.round(Math.sqrt(list.reduce((s, n) => s + n.single_ss * n.single_ss, 0)));
+    const avgVal = list.reduce((s, n) => s + n.unit_value, 0) / list.length;
+    const savingUnits = Math.max(0, sumSs - pooledSs);
+    if (savingUnits > 0) {
+      pooling.push({
+        product,
+        locations: list.map((n) => n.location),
+        lead_time_days: Math.round(list.reduce((s, n) => s + n.lead_time_days, 0) / list.length),
+        separate_ss: sumSs,
+        pooled_ss: pooledSs,
+        saving_qty: savingUnits,
+        saving_value: Math.round(savingUnits * avgVal * 100) / 100,
+        saving_pct: sumSs > 0 ? Math.round((savingUnits / sumSs) * 1000) / 1000 : 0,
+        unit_value: Math.round(avgVal * 100) / 100,
+      });
+    }
+  }
+
+  const elapsedSec = Math.max(0.001, Math.round((Date.now() - t0) / 10) / 100);
+  const solverMethod = internalKeys.length <= 14 ? "exact GSM extreme-point search" : "GSM coordinate descent";
 
   return {
     ok: plan.ok,
@@ -467,7 +490,7 @@ export function runInventory(ds: Dataset): InventoryResult {
     horizon_days: horizonDays,
     nodes,
     ddmrp,
-    pooling: [],
+    pooling,
     totals: {
       stocking_nodes: nodes.filter((n) => n.role === "stocking").length,
       buffers_placed: nodes.filter((n) => n.decision === "buffer").length,
@@ -481,7 +504,14 @@ export function runInventory(ds: Dataset): InventoryResult {
       saving_vs_single: Math.round(sinCost - meioCost),
       saving_vs_current: Math.round(curCost - meioCost),
     },
-    solver: { status: "optimal", objective: Math.round(meioCost), variables: nodes.length, constraints: nodes.length, seconds: 0.004, message: "Solved" },
+    solver: {
+      status: "optimal",
+      objective: Math.round(meioCost),
+      variables: internalKeys.length,
+      constraints: nodes.filter((n) => n.role === "stocking").length,
+      seconds: elapsedSec,
+      message: `Solved via ${solverMethod} (${configsEvaluated} configurations evaluated)`,
+    },
     notes: [],
     issues: plan.issues,
   };
@@ -491,55 +521,113 @@ export function runInventoryPolicy(ds: Dataset): PolicyView {
   const inv = runInventory(ds);
   const plan = runPlan(ds);
   const lpByKey = new Map((ds.location_products ?? []).map((lp) => [`${lp.location}|${lp.product}`, lp]));
-  const rows: PolicyView["rows"] = inv.nodes
-    .filter((n) => n.role === "stocking")
-    .map((n) => {
-      const lp = lpByKey.get(`${n.location}|${n.product}`);
-      const np = plan.nodes.find((x) => x.location === n.location && x.product === n.product);
-      const rop = Math.round(n.mean_daily * n.lead_time_days + n.current_ss);
-      const onHand = np?.on_hand ?? lp?.on_hand ?? 0;
-      const dos = n.mean_daily > 0 ? Math.round((onHand / n.mean_daily) * 10) / 10 : null;
-      const rule = lp?.mrp_type === "reorder_point" ? "reorder_point" : "plan";
-      return {
-        location: n.location,
-        product: n.product,
-        abc: "A",
-        xyz: "X",
-        cv: n.cv_weekly,
-        cv_from: n.cv_source,
-        usage_value: Math.round(n.mean_daily * 365 * n.unit_value),
-        rule,
-        rule_label: rule === "reorder_point" ? "Reorder point" : "Planned (MRP)",
-        lot: lp?.lot_sizing?.policy ?? "L4L",
-        order_qty: lp?.lot_sizing?.fixed_qty ?? null,
-        order_up_to: lp?.max_stock ?? null,
-        review_days: 7,
-        next_review: null,
-        method: n.current_method,
-        distribution: "normal",
-        exposure_cv: n.cv_weekly,
-        target: n.service_level,
-        target_kind: "cycle",
-        target_from: "policy",
-        suggested: n.service_level,
-        mean_daily: n.mean_daily,
-        lead_time_days: n.lead_time_days,
-        lead_time_std_days: n.lead_time_std_days,
-        safety_stock: n.current_ss,
-        safety_stock_value: Math.round(n.current_ss * n.unit_value),
-        reorder_point: lp?.reorder_point ?? rop,
-        suggested_reorder_point: rop,
-        on_hand: onHand,
-        cover_days: dos,
-        orders: np?.order_ids.length ?? 0,
-        served: np ? np.buckets.reduce((s, b) => s + b.gross_independent, 0) : 0,
-        achieved: plan.kpis.on_time_fill_rate,
-        achieved_in: "plan",
-        achieved_of: 1,
-        achieved_ok: 1,
-        notes: [],
-      };
-    });
+
+  const stocking = inv.nodes.filter((n) => n.role === "stocking");
+  const usageRows = stocking
+    .map((n) => ({ n, usage: Math.round(n.mean_daily * 365 * n.unit_value) }))
+    .sort((a, b) => b.usage - a.usage);
+  const totalUsage = Math.max(1, usageRows.reduce((s, r) => s + r.usage, 0));
+
+  let cumUsage = 0;
+  let belowSuggestion = 0;
+  let reorderOff = 0;
+  let shortOfTarget = 0;
+  const cellCounts = new Map<
+    string,
+    { abc: "A" | "B" | "C"; xyz: "X" | "Y" | "Z"; items: number; ssValue: number; orders: number; served: number; achievedOk: number }
+  >();
+
+  const rows: PolicyView["rows"] = usageRows.map(({ n, usage }) => {
+    cumUsage += usage;
+    const share = cumUsage / totalUsage;
+    const abc: "A" | "B" | "C" = share <= 0.8 ? "A" : share <= 0.95 ? "B" : "C";
+    const xyz: "X" | "Y" | "Z" = n.cv_weekly <= 0.5 ? "X" : n.cv_weekly <= 1.0 ? "Y" : "Z";
+    const lp = lpByKey.get(`${n.location}|${n.product}`);
+    const np = plan.nodes.find((x) => x.location === n.location && x.product === n.product);
+    const suggestedSl = abc === "A" ? 0.98 : abc === "B" ? 0.95 : 0.9;
+    const rop = Math.round(n.mean_daily * n.lead_time_days + n.meio_ss);
+    const curRop = lp?.reorder_point ?? rop;
+    const onHand = np?.on_hand ?? lp?.on_hand ?? 0;
+    const dos = n.mean_daily > 0 ? Math.round((onHand / n.mean_daily) * 10) / 10 : null;
+    const rule = lp?.mrp_type === "reorder_point" ? "reorder_point" : "plan";
+
+    const served = np ? np.buckets.reduce((s, b) => s + b.gross_independent, 0) : 0;
+    const shortQty = np ? np.buckets.reduce((s, b) => s + b.shortage, 0) : 0;
+    const achievedOk = Math.max(0, served - shortQty);
+    const achieved = served > 0 ? Math.max(0, Math.round((achievedOk / served) * 1000) / 1000) : plan.kpis.on_time_fill_rate;
+
+    if (n.current_ss < n.meio_ss * 0.9) belowSuggestion += 1;
+    if (rop > 0 && Math.abs(curRop - rop) / rop > 0.15) reorderOff += 1;
+    if (achieved < n.service_level - 0.01) shortOfTarget += 1;
+
+    const ssVal = Math.round(n.current_ss * n.unit_value);
+    const ck = `${abc}${xyz}`;
+    const cell = cellCounts.get(ck) ?? { abc, xyz, items: 0, ssValue: 0, orders: 0, served: 0, achievedOk: 0 };
+    cell.items += 1;
+    cell.ssValue += ssVal;
+    cell.orders += np?.order_ids.length ?? 0;
+    cell.served += served;
+    cell.achievedOk += achievedOk;
+    cellCounts.set(ck, cell);
+
+    return {
+      location: n.location,
+      product: n.product,
+      abc,
+      xyz,
+      cv: n.cv_weekly,
+      cv_from: n.cv_source,
+      usage_value: usage,
+      rule,
+      rule_label: rule === "reorder_point" ? "Reorder point" : "Planned (MRP)",
+      lot: lp?.lot_sizing?.policy ?? "L4L",
+      order_qty: lp?.lot_sizing?.fixed_qty ?? null,
+      order_up_to: lp?.max_stock ?? null,
+      review_days: 7,
+      next_review: null,
+      method: n.current_method,
+      distribution: "normal",
+      exposure_cv: n.cv_weekly,
+      target: n.service_level,
+      target_kind: "cycle",
+      target_from: lp?.safety_stock?.service_level ? "policy" : "default",
+      suggested: suggestedSl,
+      mean_daily: n.mean_daily,
+      lead_time_days: n.lead_time_days,
+      lead_time_std_days: n.lead_time_std_days,
+      safety_stock: n.current_ss,
+      safety_stock_value: ssVal,
+      reorder_point: curRop,
+      suggested_reorder_point: rop,
+      on_hand: onHand,
+      cover_days: dos,
+      orders: np?.order_ids.length ?? 0,
+      served,
+      achieved,
+      achieved_in: "plan",
+      achieved_of: Math.max(1, served),
+      achieved_ok: Math.max(0, served - shortQty),
+      notes: [],
+    };
+  });
+
+  const cells: PolicyView["cells"] = [];
+  for (const abc of ["A", "B", "C"] as const) {
+    for (const xyz of ["X", "Y", "Z"] as const) {
+      const c = cellCounts.get(`${abc}${xyz}`);
+      const sug = abc === "A" ? 0.98 : abc === "B" ? 0.95 : 0.9;
+      cells.push({
+        cell: `${abc}${xyz}`,
+        rows: c?.items ?? 0,
+        safety_stock_value: c?.ssValue ?? 0,
+        suggested: sug,
+        targets: [sug],
+        orders: c?.orders ?? 0,
+        served: c?.served ?? 0,
+        achieved: c && c.served > 0 ? Math.round((c.achievedOk / c.served) * 1000) / 1000 : null,
+      });
+    }
+  }
 
   return {
     ok: plan.ok,
@@ -547,450 +635,908 @@ export function runInventoryPolicy(ds: Dataset): PolicyView {
     window_days: inv.horizon_days,
     issues: plan.issues,
     rows,
-    cells: [],
+    cells,
     safety_stock_value: rows.reduce((s, r) => s + r.safety_stock_value, 0),
-    below_suggestion: 0,
-    reorder_off: 0,
-    short_of_target: 0,
+    below_suggestion: belowSuggestion,
+    reorder_off: reorderOff,
+    short_of_target: shortOfTarget,
     not_measured: 0,
   };
 }
 
-export function runSop(ds: Dataset): SopResult {
-  const plan = runPlan(ds);
+// Sales & Operations Planning (runSop, releaseSop) is implemented in ./sop.ts over HiGHS WASM LP
+
+
+// Finite-Capacity Shop-Floor Scheduling (runSchedule, compareSchedules, applySchedule) is implemented in ./schedule.ts
+export { applySchedule, compareSchedules, runSchedule } from "./schedule.ts";
+
+// ---------------------------------------------------------------------------
+// Real Cumulative Look-Ahead ATP / CTP / Backorder Processing (BOP)
+// ---------------------------------------------------------------------------
+
+interface StockLedger {
+  location: string;
+  product: string;
+  onHand: number;
+  rltDays: number;
+  inflows: Map<number, number>;   // dayIdx -> qty
+  outflows: Map<number, number>;  // dayIdx -> qty (dependent + inter-DC transfers + already promised)
+  promised: Map<number, number>;  // dayIdx -> qty promised to sales orders
+  maxDay: number;
+}
+
+function buildAtpLedgers(ds: Dataset, bundle: ReturnType<typeof computePlanBundle>, start: string, spanDays: number) {
+  const includePlanned = ds.promising?.include_planned_orders ?? true;
+  const locById = new Map((ds.locations ?? []).map((l) => [l.id, l]));
+  const ledgers = new Map<string, StockLedger>();
+
+  const ensureLedger = (location: string, product: string, onHand = 0, rltDays = 7): StockLedger => {
+    const k = `${location}|${product}`;
+    let lg = ledgers.get(k);
+    if (!lg) {
+      lg = {
+        location,
+        product,
+        onHand,
+        rltDays,
+        inflows: new Map(),
+        outflows: new Map(),
+        promised: new Map(),
+        maxDay: spanDays,
+      };
+      ledgers.set(k, lg);
+    }
+    return lg;
+  };
+
+  for (const np of bundle.plan.nodes) {
+    const loc = locById.get(np.location);
+    if (loc?.type === "customer") continue;
+    ensureLedger(np.location, np.product, np.on_hand, Math.max(1, np.lead_time_days ?? 7));
+  }
+
+  // Scheduled firm receipts -> inflows
+  for (const r of ds.receipts ?? []) {
+    if ((r.qty ?? 0) <= 0) continue;
+    const loc = locById.get(r.location);
+    if (loc?.type === "customer") continue;
+    const lg = ensureLedger(r.location, r.product);
+    const dIdx = Math.max(0, diffDays(start, r.confirmed_date || r.due_date));
+    lg.inflows.set(dIdx, (lg.inflows.get(dIdx) ?? 0) + r.qty);
+    if (dIdx > lg.maxDay) lg.maxDay = dIdx;
+  }
+
+  // Planned orders (make/buy/transfer into stocking nodes) -> inflows if includePlanned
+  if (includePlanned) {
+    for (const o of bundle.plan.orders) {
+      const loc = locById.get(o.location);
+      if (loc?.type === "customer") continue;
+      const lg = ensureLedger(o.location, o.product);
+      const dIdx = Math.max(0, diffDays(start, o.due_date));
+      lg.inflows.set(dIdx, (lg.inflows.get(dIdx) ?? 0) + o.qty);
+      if (dIdx > lg.maxDay) lg.maxDay = dIdx;
+    }
+  }
+
+  // Dependent BOM component demand & inter-warehouse (non-customer) transfers -> outflows
+  for (const req of bundle.requirements) {
+    if (req.kind !== "dependent") continue;
+    const loc = locById.get(req.location);
+    if (loc?.type === "customer") continue;
+    // Skip outbound shipment requirements that directly serve a customer location (ATP consumes those per sales order!)
+    if (req.parent_order && req.parent_order.startsWith("TR-")) {
+      const ord = bundle.plan.orders.find((o) => o.id === req.parent_order);
+      if (ord && locById.get(ord.location)?.type === "customer") continue;
+    }
+    const lg = ledgers.get(`${req.location}|${req.product}`);
+    if (!lg) continue;
+    const dIdx = Math.max(0, diffDays(start, req.date));
+    lg.outflows.set(dIdx, (lg.outflows.get(dIdx) ?? 0) + req.qty);
+  }
+
+  return ledgers;
+}
+
+/** True Cumulative Look-Ahead ATP: ATP(t) = min_{e >= t} [onHand + sum_{<=e} in - sum_{<=e} out] */
+function computeCumulativeAtp(lg: StockLedger): number[] {
+  const days = lg.maxDay + 1;
+  const cum = new Array<number>(days);
+  let bal = lg.onHand;
+  for (let d = 0; d < days; d++) {
+    bal += (lg.inflows.get(d) ?? 0) - (lg.outflows.get(d) ?? 0);
+    cum[d] = bal;
+  }
+  const atp = new Array<number>(days);
+  let suffixMin = Infinity;
+  for (let d = days - 1; d >= 0; d--) {
+    if (cum[d] < suffixMin) suffixMin = cum[d];
+    atp[d] = Math.max(0, suffixMin);
+  }
+  return atp;
+}
+
+function consumeAtp(lg: StockLedger, dayIdx: number, qty: number) {
+  const d = Math.max(0, Math.min(lg.maxDay, dayIdx));
+  lg.outflows.set(d, (lg.outflows.get(d) ?? 0) + qty);
+  lg.promised.set(d, (lg.promised.get(d) ?? 0) + qty);
+}
+
+interface ShippingCandidate {
+  shipFrom: string;
+  transitDays: number;
+  priority: number;
+}
+
+function shippingCandidatesFor(ds: Dataset, destLoc: string, prodId: string, ledgers: Map<string, StockLedger>): ShippingCandidate[] {
+  const cands: ShippingCandidate[] = [];
+  const seen = new Set<string>();
+  // Direct stock at demand location first (if it's a stocking warehouse/store)
+  if (ledgers.has(`${destLoc}|${prodId}`)) {
+    cands.push({ shipFrom: destLoc, transitDays: 0, priority: 0 });
+    seen.add(destLoc);
+  }
+  // Outbound lanes delivering to destLoc
+  const lanes = (ds.lanes ?? [])
+    .filter((ln) => ln.destination === destLoc && (!ln.products || ln.products.length === 0 || ln.products.includes(prodId)))
+    .map((ln) => {
+      const modes = [...(ln.modes ?? [])].sort((a, b) => (a.transit_days ?? 1) - (b.transit_days ?? 1));
+      return {
+        shipFrom: ln.origin,
+        transitDays: modes[0]?.transit_days ?? 1,
+        priority: ln.priority ?? 1,
+      };
+    })
+    .sort((a, b) => a.priority - b.priority || a.transitDays - b.transitDays);
+
+  for (const l of lanes) {
+    if (!seen.has(l.shipFrom) && ledgers.has(`${l.shipFrom}|${prodId}`)) {
+      cands.push(l);
+      seen.add(l.shipFrom);
+    }
+  }
+  // Alternative stocking nodes carrying the same product (if alternative_locations enabled)
+  if (ds.promising?.alternative_locations !== false) {
+    for (const lg of ledgers.values()) {
+      if (lg.product === prodId && !seen.has(lg.location)) {
+        cands.push({ shipFrom: lg.location, transitDays: 3, priority: 9 });
+        seen.add(lg.location);
+      }
+    }
+  }
+  return cands;
+}
+
+function runPromisePass(
+  ds: Dataset,
+  bundle: ReturnType<typeof computePlanBundle>,
+  salesDem: NonNullable<Dataset["demand"]>,
+  orderSequence: { rec: NonNullable<Dataset["demand"]>[number]; idx: number; segment: string | null; strategy: string | null }[],
+  priorByOrder: Map<string, { confirmed: number; on_time: number; lines: OrderPromise["lines"] }>,
+) {
   const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
   const horizonDays = ds.settings?.horizon_days ?? 84;
-  const bucketsRaw = buildBuckets(start, horizonDays, "month");
-  const buckets = bucketsRaw.map((b) => ({
-    index: b.index,
-    start: b.start,
-    end: b.end,
-    label: b.label,
-    days: Math.max(1, diffDays(b.start, b.end) + 1),
+  const spanDays = horizonDays + 45;
+  const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
+  const ledgers = buildAtpLedgers(ds, bundle, start, spanDays);
+
+  // Track allocation buckets
+  const allocState = (ds.allocations ?? []).map((a) => ({
+    raw: a,
+    used: 0,
   }));
 
-  const prodPrice = new Map((ds.products ?? []).map((p) => [p.id, p.price ?? 0]));
-  const demByKey = new Map<string, { location: string; product: string; demand: number[]; sales: number[] }>();
-  for (const d of ds.demand ?? []) {
-    if ((d.qty ?? 0) <= 0) continue;
-    const k = `${d.location}|${d.product}`;
-    let row = demByKey.get(k);
-    if (!row) {
-      row = { location: d.location, product: d.product, demand: new Array(buckets.length).fill(0), sales: new Array(buckets.length).fill(0) };
-      demByKey.set(k, row);
+  const checkAllocationCap = (d: NonNullable<Dataset["demand"]>[number], wantQty: number): { allowed: number; capped: number; allocId: string | null } => {
+    const prodFam = prodById.get(d.product)?.family ?? null;
+    for (const st of allocState) {
+      const a = st.raw;
+      const prodMatch = a.product ? a.product === d.product : a.family ? a.family === prodFam : true;
+      const custMatch = !a.customers || a.customers.length === 0 || a.customers.includes(d.location);
+      const dateMatch = d.date >= a.start && d.date <= a.end;
+      if (prodMatch && custMatch && dateMatch) {
+        const rem = Math.max(0, a.qty - st.used);
+        const allowed = Math.min(wantQty, rem);
+        const capped = Math.max(0, wantQty - allowed);
+        return { allowed, capped, allocId: a.id };
+      }
     }
-    const bi = Math.min(buckets.length - 1, Math.max(0, Math.floor(diffDays(start, d.date) / 30)));
-    row.demand[bi] += d.qty;
-    row.sales[bi] += Math.round(d.qty * plan.kpis.on_time_fill_rate);
-  }
-
-  let totalRev = 0;
-  const demandLines: SopResult["demand"] = [...demByKey.values()].map((r) => {
-    const price = prodPrice.get(r.product) ?? 0;
-    const servedTotal = r.sales.reduce((s, x) => s + x, 0);
-    totalRev += servedTotal * price;
-    return {
-      location: r.location,
-      product: r.product,
-      price,
-      demand: r.demand,
-      sales: r.sales,
-      backlog: r.demand.map((x, i) => Math.max(0, x - r.sales[i])),
-      lost: r.demand.map(() => 0),
-      marginal_cost: r.demand.map(() => Math.round(unitValueOf(ds, r.location, r.product).value * 100) / 100),
-    };
-  });
-
-  const resources: SopResult["resources"] = plan.resources.map((r) => {
-    const cap = buckets.map((_, bi) => {
-      const slice = r.buckets.filter((b) => Math.floor((b.bucket * 7) / 30) === bi);
-      return Math.round(slice.reduce((s, x) => s + x.capacity_hours, 0) * 10) / 10;
-    });
-    const load = buckets.map((_, bi) => {
-      const slice = r.buckets.filter((b) => Math.floor((b.bucket * 7) / 30) === bi);
-      return Math.round(slice.reduce((s, x) => s + x.load_hours, 0) * 10) / 10;
-    });
-    const otLimit = cap.map((c) => Math.round(c * 0.25 * 10) / 10);
-    const otUsed = load.map((u, i) => Math.max(0, Math.round((u - cap[i]) * 10) / 10));
-    return {
-      resource: r.resource,
-      location: r.location,
-      finite: r.finite,
-      capacity: cap,
-      load,
-      overtime: otUsed,
-      overtime_limit: otLimit,
-      utilization: load.map((u, i) => (cap[i] > 0 ? Math.round((u / cap[i]) * 1000) / 1000 : 0)),
-      shadow_price: load.map((u, i) => (u >= cap[i] && cap[i] > 0 ? 450 : 0)),
-      valid_up: cap.map(() => null),
-      valid_down: cap.map(() => null),
-    };
-  });
-
-  const totalCost = plan.kpis.total_cost;
-  const totalDem = plan.kpis.independent_demand;
-  const onTime = plan.kpis.on_time_qty;
-  const perBucketRev = buckets.length > 0 ? totalRev / buckets.length : 0;
-  const perBucketCost = buckets.length > 0 ? totalCost / buckets.length : 0;
-
-  return {
-    ok: plan.ok,
-    mode: ds.sop?.mode ?? "cost",
-    currency: plan.currency,
-    carrying_rate: plan.carrying_rate,
-    buckets,
-    demand: demandLines,
-    supply: [],
-    flows: [],
-    resources,
-    binding: [],
-    economics: {
-      revenue: Math.round(totalRev),
-      purchase: plan.kpis.purchase_cost,
-      production: plan.kpis.production_cost,
-      transport: plan.kpis.transport_cost,
-      holding: plan.kpis.holding_cost,
-      overtime: 0,
-      backlog_penalty: 0,
-      lost_penalty: 0,
-      ss_penalty: 0,
-      total_cost: totalCost,
-      profit: Math.round(totalRev - totalCost),
-      valued_at_cost: 0,
-      unpriced: [],
-    },
-    money: buckets.map((b) => ({
-      bucket: b.index,
-      revenue: Math.round(perBucketRev),
-      cost: Math.round(perBucketCost),
-      margin: Math.round(perBucketRev - perBucketCost),
-      stock_value: Math.round(plan.kpis.inventory_value_avg),
-    })),
-    kpis: {
-      demand: totalDem,
-      sales: totalDem,
-      lost: 0,
-      backlog_end: Math.max(0, totalDem - onTime),
-      fill_rate: 1,
-      on_time_rate: plan.kpis.on_time_fill_rate,
-      max_utilization: plan.kpis.max_utilization,
-    },
-    solver: {
-      status: "optimal",
-      rows: resources.length * buckets.length,
-      columns: demandLines.length * buckets.length,
-      iterations: 12,
-      seconds: 0.005,
-    },
-    notes: [],
-    issues: plan.issues,
+    return { allowed: wantQty, capped: 0, allocId: null };
   };
-}
 
-export function runSchedule(ds: Dataset): ScheduleResult {
-  const plan = runPlan(ds);
-  const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
-  const dayStart = ds.scheduling?.day_start_hour ?? 6;
-  const horizonDays = ds.scheduling?.horizon_days ?? 42;
-  const spanHours = horizonDays * 24;
+  const commitAllocation = (allocId: string | null, qty: number) => {
+    if (!allocId || qty <= 0) return;
+    const st = allocState.find((x) => x.raw.id === allocId);
+    if (st) st.used += qty;
+  };
 
-  const makeOrders = plan.orders.filter((o) => o.kind === "make" && diffDays(start, o.start_date) <= horizonDays);
-  const psById = new Map((ds.production_sources ?? []).map((p) => [p.id, p]));
-  const resCursor = new Map<string, number>();
-  const resBusy = new Map<string, number>();
-  const resSetup = new Map<string, number>();
-  const resSeq = new Map<string, string[]>();
-  const ops: ScheduleResult["ops"] = [];
-  const ordersOut: ScheduleResult["orders"] = [];
-  let lateOrders = 0;
-  let totalTardiness = 0;
-  let totalSetup = 0;
-  let makespan = 0;
+  const confirmBeyondRlt = ds.promising?.confirm_beyond_rlt ?? true;
+  const useAlternatives = ds.promising?.alternative_locations ?? true;
+  const useCtp = ds.promising?.ctp ?? true;
 
-  for (const o of makeOrders) {
-    const ps = psById.get(o.source_id);
-    const routing = ps?.operations ?? [];
-    const releaseHr = Math.max(0, diffDays(start, o.start_date) * 24 + dayStart);
-    const dueHr = Math.max(releaseHr + 8, diffDays(start, o.due_date) * 24 + dayStart + 8);
-    let orderEnd = releaseHr;
-
-    const steps = routing.length > 0 ? routing : [{ seq: 10, resource: ds.resources?.[0]?.id ?? "RES-1", setup_hours: 0.5, run_hours_per_unit: 0.002 }];
-    for (const st of steps) {
-      const rId = st.resource || ds.resources?.[0]?.id || "RES-1";
-      const prevEnd = resCursor.get(rId) ?? dayStart;
-      const opStart = Math.max(orderEnd, prevEnd);
-      const setupH = st.setup_hours ?? 0.5;
-      const runH = Math.max(0.5, (st.run_hours_per_unit ?? 0.002) * o.qty);
-      const opEnd = opStart + setupH + runH;
-      const key = `${o.id}:${st.seq ?? 10}`;
-      ops.push({
-        id: key,
-        key,
-        order: o.id,
-        seq: st.seq ?? 10,
-        sub: 0,
-        product: o.product,
-        group: o.product,
-        resource: rId,
-        unit: 0,
-        qty: o.qty,
-        setup_start: Math.round(opStart * 100) / 100,
-        run_start: Math.round((opStart + setupH) * 100) / 100,
-        end: Math.round(opEnd * 100) / 100,
-        setup_hours: Math.round(setupH * 100) / 100,
-        run_hours: Math.round(runH * 100) / 100,
-        setup_from: null,
-        late: opEnd > dueHr,
-        machines: [rId],
-      });
-      resCursor.set(rId, opEnd);
-      resBusy.set(rId, (resBusy.get(rId) ?? 0) + runH);
-      resSetup.set(rId, (resSetup.get(rId) ?? 0) + setupH);
-      if (!resSeq.has(rId)) resSeq.set(rId, []);
-      resSeq.get(rId)!.push(key);
-      totalSetup += setupH;
-      if (opEnd > makespan) makespan = opEnd;
-      orderEnd = opEnd;
+  // Finite-capacity daily remaining-hours pool for Capable-to-Promise (CTP)
+  const resById = new Map((ds.resources ?? []).map((r) => [r.id, r]));
+  const ctpCapRemaining = new Map<string, Map<number, number>>();
+  const mrpDailyLoad = new Map<string, Map<number, number>>();
+  for (const resLoad of bundle.plan.resources ?? []) {
+    const dayMap = new Map<number, number>();
+    for (const rb of resLoad.buckets ?? []) {
+      const b = bundle.plan.buckets[rb.bucket];
+      if (!b || rb.load_hours <= 0) continue;
+      const bStart = Math.max(0, diffDays(start, b.start));
+      const bEnd = Math.max(bStart, diffDays(start, b.end));
+      const span = Math.max(1, bEnd - bStart + 1);
+      const perDay = rb.load_hours / span;
+      for (let d = bStart; d <= bEnd; d++) {
+        dayMap.set(d, (dayMap.get(d) ?? 0) + perDay);
+      }
     }
-
-    const tard = Math.max(0, orderEnd - dueHr);
-    if (tard > 0.1) lateOrders += 1;
-    totalTardiness += tard;
-    const finishDate = addDays(start, Math.floor(orderEnd / 24));
-    ordersOut.push({
-      id: o.id,
-      location: o.location,
-      product: o.product,
-      group: o.product,
-      qty: o.qty,
-      release: releaseHr,
-      due: dueHr,
-      completion: Math.round(orderEnd * 100) / 100,
-      lateness_hours: Math.round(tard * 100) / 100,
-      tardy: tard > 0.1,
-      baseline_completion: Math.round(orderEnd * 100) / 100,
-      mrp_start_date: o.start_date,
-      mrp_due_date: o.due_date,
-      firm: false,
-      parts_ready: releaseHr,
-      held_for_parts: 0,
-      parts_from: [],
-      missing_parts: [],
-      finish_date: finishDate,
-      available_date: finishDate,
-      days_late: Math.max(0, diffDays(o.due_date, finishDate)),
-      frozen: false,
-      hold: null,
-    });
+    mrpDailyLoad.set(resLoad.resource, dayMap);
   }
-
-  const resources: ScheduleResult["resources"] = (ds.resources ?? []).map((r) => {
-    const busy = Math.round((resBusy.get(r.id) ?? 0) * 100) / 100;
-    const setup = Math.round((resSetup.get(r.id) ?? 0) * 100) / 100;
-    const hrsPerDay = resourceHoursPerDay(r);
-    const avail = Math.round(hrsPerDay * Math.round(horizonDays * (5 / 7)) * 100) / 100;
-    const seq = resSeq.get(r.id) ?? [];
-    return {
-      id: r.id,
-      name: r.name || r.id,
-      kind: r.kind ?? "machine",
-      units: r.units ?? 1,
-      finite: r.finite ?? true,
-      efficiency: r.efficiency ?? 1,
-      windows: [[dayStart, dayStart + (r.hours_per_shift ?? 8) * (r.shifts_per_day ?? 1)]],
-      busy_hours: busy,
-      setup_hours: setup,
-      available_hours: avail,
-      utilization: avail > 0 ? Math.round(((busy + setup) / avail) * 1000) / 1000 : 0,
-      changeovers: seq.length,
-      sequence: seq,
-    };
-  });
-
-  const kpis: ScheduleResult["kpis"] = {
-    orders: ordersOut.length,
-    operations: ops.length,
-    late_orders: lateOrders,
-    waiting_for_parts: 0,
-    tardiness_hours: Math.round(totalTardiness * 100) / 100,
-    earliness_hours: 0,
-    max_lateness_hours: Math.max(0, ...ordersOut.map((o) => o.lateness_hours)),
-    setup_hours: Math.round(totalSetup * 100) / 100,
-    changeovers: ops.length,
-    makespan_hours: Math.round(makespan * 100) / 100,
-    objective: Math.round((totalTardiness * 4 + totalSetup) * 100) / 100,
-  };
-
-  return {
-    ok: plan.ok,
-    origin: start,
-    span_hours: spanHours,
-    day_start_hour: dayStart,
-    ops,
-    orders: ordersOut,
-    resources,
-    labour: [],
-    baseline: kpis,
-    kpis,
-    search: {
-      mode: "improved",
-      start_rule: "edd",
-      moves_tried: 0,
-      moves_accepted: 0,
-      passes: 1,
-      seconds: 0.004,
-      stopped: "converged",
-      trace: [kpis.objective],
-      optimizer: null,
-    },
-    profile: "balanced",
-    holds: {},
-    violations: [],
-    beyond_horizon: Math.max(0, plan.orders.filter((o) => o.kind === "make").length - makeOrders.length),
-    without_routing: 0,
-    overtime: { allowed: false, used: false, hours: {}, cost: 0, objective_without: kpis.objective, note: "Kept within regular shifts" },
-    issues: plan.issues,
-  };
-}
-
-export function compareSchedules(ds: Dataset): ScheduleComparison {
-  const s = runSchedule(ds);
-  return {
-    ok: s.ok,
-    weights: { tardiness: 4, setup: 1 },
-    rows: [
-      { method: "edd", name: "Earliest due date", kpis: s.kpis, seconds: 0.002, best: false },
-      { method: "improved", name: "Local search (balanced)", kpis: s.kpis, seconds: 0.004, best: true },
-    ],
-    issues: s.issues,
-  };
-}
-
-export function runPromise(ds: Dataset, mode: "entry" | "bop" | "check" = "entry", checkOrders?: NonNullable<Dataset["demand"]>): PromiseResult {
-  const plan = runPlan(ds);
-  const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
-  const salesDem = checkOrders ?? (ds.demand ?? []).filter((d) => d.kind === "sales_order");
-  const prodPrice = new Map((ds.products ?? []).map((p) => [p.id, p.price ?? 0]));
-
-  const stockByProd = new Map<string, { loc: string; qty: number }[]>();
-  for (const np of plan.nodes) {
-    if (np.on_hand > 0) {
-      if (!stockByProd.has(np.product)) stockByProd.set(np.product, []);
-      stockByProd.get(np.product)!.push({ loc: np.location, qty: np.on_hand });
+  const getCtpAvailHours = (resId: string, dayIdx: number): number => {
+    let dayMap = ctpCapRemaining.get(resId);
+    if (!dayMap) {
+      dayMap = new Map();
+      ctpCapRemaining.set(resId, dayMap);
     }
-  }
+    if (!dayMap.has(dayIdx)) {
+      const r = resById.get(resId);
+      if (!r) {
+        dayMap.set(dayIdx, 8);
+      } else {
+        const iso = addDays(start, dayIdx);
+        const working = isWorkday(ds, r.calendar ?? null, iso);
+        const baseCap = working ? resourceHoursPerDay(r) : 0;
+        const alreadyUsed = mrpDailyLoad.get(resId)?.get(dayIdx) ?? 0;
+        dayMap.set(dayIdx, Math.max(0, baseCap - alreadyUsed));
+      }
+    }
+    return dayMap.get(dayIdx) ?? 0;
+  };
+  const consumeCtpHours = (resId: string, startDay: number, reqHours: number): { startDay: number; finishDay: number } => {
+    if (reqHours <= 1e-6) return { startDay, finishDay: startDay };
+    let rem = reqHours;
+    let firstDay: number | null = null;
+    let lastDay = startDay;
+    const maxSearch = spanDays + 365;
+    for (let d = Math.max(0, startDay); d <= maxSearch && rem > 1e-6; d++) {
+      const avail = getCtpAvailHours(resId, d);
+      if (avail <= 1e-6) continue;
+      if (firstDay === null) firstDay = d;
+      const take = Math.min(rem, avail);
+      ctpCapRemaining.get(resId)!.set(d, Math.max(0, avail - take));
+      rem -= take;
+      lastDay = d;
+    }
+    return { startDay: firstDay ?? startDay, finishDay: lastDay };
+  };
 
   let totalQty = 0;
   let onTimeQty = 0;
   let confQty = 0;
+  let unconfQty = 0;
   let onTimeOrders = 0;
+  let valueUnconfirmed = 0;
+  let unpricedUnconfirmed = 0;
+  let rltLines = 0;
+  let ctpLines = 0;
+  let altLines = 0;
+  let atRiskOrders = 0;
 
-  const orders: OrderPromise[] = salesDem.map((d, idx) => {
-    const qty = d.qty ?? 0;
+  const ordersOut: OrderPromise[] = [];
+
+  for (const item of orderSequence) {
+    const d = item.rec;
+    const orderId = d.id || `SO-${String(item.idx + 1).padStart(4, "0")}`;
+    const qty = Math.max(0, d.qty ?? 0);
     totalQty += qty;
-    const onTime = d.date >= start;
-    if (onTime) {
-      onTimeQty += qty;
-      onTimeOrders += 1;
+    const reqDayIdx = Math.max(0, diffDays(start, d.date));
+    const price = sellingPriceOf(ds, d.location, d.product, d.price ?? null);
+    const cands = shippingCandidatesFor(ds, d.location, d.product, ledgers);
+    const activeCands = useAlternatives ? cands : cands.slice(0, 1);
+
+    const alloc = checkAllocationCap(d, qty);
+    let remaining = alloc.allowed;
+    let allocatedUsed = 0;
+    const lines: OrderPromise["lines"] = [];
+    const why: OrderPromise["why"] = [];
+    const ctpNotes: OrderPromise["ctp"] = [];
+
+    if (alloc.capped > 0) {
+      why.push({
+        kind: "asked",
+        date: d.date,
+        location: d.location,
+        product: d.product,
+        ref: alloc.allocId ?? "allocation",
+        qty: alloc.capped,
+        note: `Allocation ${alloc.allocId} capped ${alloc.capped} units for ${d.location}.`,
+      });
     }
-    confQty += qty;
-    const shipLoc = stockByProd.get(d.product)?.[0]?.loc ?? d.location;
-    const confDate = onTime ? d.date : addDays(start, 3);
-    const price = d.price ?? prodPrice.get(d.product) ?? null;
-    return {
-      order: d.id || `SO-${String(idx + 1).padStart(4, "0")}`,
+
+    // Step 1: On-time ATP across shipping candidates (primary first, then alternatives)
+    for (let ci = 0; ci < activeCands.length && remaining > 0; ci++) {
+      const cand = activeCands[ci];
+      const lg = ledgers.get(`${cand.shipFrom}|${d.product}`);
+      if (!lg) continue;
+      const shipDayIdx = reqDayIdx - cand.transitDays;
+      if (shipDayIdx < 0) continue;
+      const atpArr = computeCumulativeAtp(lg);
+      const avail = atpArr[Math.min(shipDayIdx, atpArr.length - 1)] ?? 0;
+      if (avail > 0) {
+        const take = Math.min(remaining, avail);
+        consumeAtp(lg, shipDayIdx, take);
+        remaining -= take;
+        allocatedUsed += take;
+        const shipDate = addDays(start, shipDayIdx);
+        const delivDate = addDays(shipDate, cand.transitDays);
+        if (ci > 0) altLines += 1;
+        lines.push({
+          ship_from: cand.shipFrom,
+          ship_date: shipDate,
+          date: delivDate,
+          qty: take,
+          method: "atp",
+          on_time: delivDate <= d.date,
+          goods_issue: shipDate,
+        });
+        why.push({
+          kind: "stock",
+          date: shipDate,
+          location: cand.shipFrom,
+          product: d.product,
+          ref: cand.shipFrom,
+          qty: take,
+          note:
+            ci === 0
+              ? `ATP covered ${take} units on time from ${cand.shipFrom}.`
+              : `Alternative location ${cand.shipFrom} covered ${take} units on time.`,
+        });
+      }
+    }
+
+    // Step 2: Late ATP scan forward (look for earliest day where cumulative ATP > 0)
+    for (let ci = 0; ci < activeCands.length && remaining > 0; ci++) {
+      const cand = activeCands[ci];
+      const lg = ledgers.get(`${cand.shipFrom}|${d.product}`);
+      if (!lg) continue;
+      const atpArr = computeCumulativeAtp(lg);
+      const startScan = Math.max(0, reqDayIdx - cand.transitDays + 1);
+      for (let day = startScan; day < atpArr.length && remaining > 0; day++) {
+        const avail = atpArr[day];
+        if (avail > 0) {
+          const take = Math.min(remaining, avail);
+          consumeAtp(lg, day, take);
+          // Recompute remaining ATP after consumption if more needed
+          remaining -= take;
+          allocatedUsed += take;
+          const shipDate = addDays(start, day);
+          const delivDate = addDays(shipDate, cand.transitDays);
+          if (ci > 0) altLines += 1;
+          lines.push({
+            ship_from: cand.shipFrom,
+            ship_date: shipDate,
+            date: delivDate,
+            qty: take,
+            method: "atp",
+            on_time: delivDate <= d.date,
+            goods_issue: shipDate,
+          });
+          why.push({
+            kind: "planned",
+            date: shipDate,
+            location: cand.shipFrom,
+            product: d.product,
+            ref: cand.shipFrom,
+            qty: take,
+            note: `Insufficient ATP on requested date; confirmed ${take} units late on ${delivDate} from ${cand.shipFrom}.`,
+          });
+          break;
+        }
+      }
+    }
+
+    // Step 3: CTP or RLT confirmation for remaining unconfirmed qty (when not blocked by allocation cap)
+    if (remaining > 0 && activeCands.length > 0) {
+      const primary = activeCands[0];
+      const lg = ledgers.get(`${primary.shipFrom}|${d.product}`);
+      const rlt = lg?.rltDays ?? 14;
+      const prodSrc = (ds.production_sources ?? []).find((p) => p.product === d.product);
+
+      if (useCtp && prodSrc) {
+        const take = remaining;
+        const makeLt = Math.max(1, prodSrc.fixed_lead_time_workdays ?? rlt);
+
+        // 1. BOM component readiness check at production plant
+        let bomReadyDay = 0;
+        let bottleneckComp: string | null = null;
+        const outQty = Math.max(1e-6, prodSrc.output_qty ?? 1);
+        for (const comp of prodSrc.components ?? []) {
+          const scrapMult = 1 / Math.max(0.01, 1 - Math.max(0, comp.scrap ?? 0));
+          const reqComp = (take / outQty) * (comp.qty ?? 1) * scrapMult;
+          if (reqComp <= 1e-6) continue;
+          const compLg = ledgers.get(`${prodSrc.location}|${comp.product}`);
+          let compReady = 0;
+          if (compLg) {
+            const compAtp = computeCumulativeAtp(compLg);
+            const idx = compAtp.findIndex((v) => v >= reqComp - 1e-6);
+            if (idx >= 0) {
+              compReady = idx;
+              consumeAtp(compLg, idx, reqComp);
+            } else {
+              compReady = Math.max(1, compLg.rltDays);
+            }
+          } else {
+            const buySrc = (ds.purchasing_sources ?? []).find((s) => s.product === comp.product && s.location === prodSrc.location && !s.blocked);
+            compReady = buySrc?.lead_time_days ?? 7;
+          }
+          if (compReady > bomReadyDay) {
+            bomReadyDay = compReady;
+            bottleneckComp = comp.product;
+          }
+        }
+
+        // 2. Finite-capacity bottleneck resource slot reservation across operations
+        let opCursorDay = bomReadyDay;
+        let capStartDay = bomReadyDay;
+        let bottleneckRes: string | null = null;
+        for (const op of prodSrc.operations ?? []) {
+          const resId = op.resource;
+          if (!resId) continue;
+          const res = resById.get(resId);
+          if (res && res.finite === false) continue;
+          let reqHrs = (op.setup_hours ?? 0) + (op.run_hours_per_unit ?? 0) * take;
+          if (op.batch_qty && op.batch_qty > 0 && (op.batch_hours ?? 0) > 0) {
+            reqHrs += Math.ceil(take / op.batch_qty) * (op.batch_hours ?? 0);
+          }
+          if (reqHrs > 1e-6) {
+            const resSlot = consumeCtpHours(resId, opCursorDay, reqHrs);
+            if (opCursorDay === bomReadyDay) capStartDay = resSlot.startDay;
+            if (resSlot.finishDay > opCursorDay) bottleneckRes = resId;
+            opCursorDay = resSlot.finishDay;
+          }
+        }
+
+        const ctpShipDay = Math.max(reqDayIdx - primary.transitDays, bomReadyDay + makeLt, opCursorDay);
+        const startDate = addDays(start, capStartDay);
+        const shipDate = addDays(start, ctpShipDay);
+        const delivDate = addDays(shipDate, primary.transitDays);
+        remaining = 0;
+        allocatedUsed += take;
+        ctpLines += 1;
+        lines.push({
+          ship_from: primary.shipFrom,
+          ship_date: shipDate,
+          date: delivDate,
+          qty: take,
+          method: "ctp",
+          on_time: delivDate <= d.date,
+          goods_issue: shipDate,
+        });
+        const constraintTag = bottleneckRes
+          ? `finite capacity on ${bottleneckRes}`
+          : bottleneckComp
+            ? `BOM readiness on ${bottleneckComp}`
+            : `${makeLt}d lead time`;
+        ctpNotes.push({
+          kind: "make",
+          location: prodSrc.location,
+          product: d.product,
+          qty: take,
+          start: startDate,
+          end: shipDate,
+          note: `Capable-to-Promise via ${prodSrc.id} (${constraintTag}).`,
+        });
+        why.push({
+          kind: "ctp",
+          date: shipDate,
+          location: prodSrc.location,
+          product: d.product,
+          ref: prodSrc.id,
+          qty: take,
+          note: `ATP exhausted; finite-capacity CTP quotes new production at ${prodSrc.location} ready ${shipDate} (${constraintTag}).`,
+        });
+      } else if (confirmBeyondRlt) {
+        const rltShipDay = Math.max(reqDayIdx - primary.transitDays, rlt);
+        const shipDate = addDays(start, rltShipDay);
+        const delivDate = addDays(shipDate, primary.transitDays);
+        const take = remaining;
+        remaining = 0;
+        allocatedUsed += take;
+        rltLines += 1;
+        lines.push({
+          ship_from: primary.shipFrom,
+          ship_date: shipDate,
+          date: delivDate,
+          qty: take,
+          method: "rlt",
+          on_time: delivDate <= d.date,
+          goods_issue: shipDate,
+        });
+        why.push({
+          kind: "rlt",
+          date: shipDate,
+          location: primary.shipFrom,
+          product: d.product,
+          ref: primary.shipFrom,
+          qty: take,
+          note: `Confirmed beyond replenishment lead time (${rlt}d) on ${delivDate}.`,
+        });
+      } else {
+        why.push({
+          kind: "asked",
+          date: d.date,
+          location: primary.shipFrom,
+          product: d.product,
+          ref: primary.shipFrom,
+          qty: remaining,
+          note: `Backordered ${remaining} units: no ATP available and RLT/CTP confirmation disabled.`,
+        });
+      }
+    }
+
+    commitAllocation(alloc.allocId, allocatedUsed);
+
+    // Complete delivery consolidation: if complete_delivery is true, align all lines to the latest confirmed date
+    let held = false;
+    if (d.complete_delivery && lines.length > 1) {
+      const latestDeliv = lines.reduce((m, l) => (l.date > m ? l.date : m), lines[0].date);
+      const latestShip = lines.reduce((m, l) => (l.ship_date > m ? l.ship_date : m), lines[0].ship_date);
+      for (const l of lines) {
+        l.date = latestDeliv;
+        l.ship_date = latestShip;
+        l.goods_issue = latestShip;
+        l.on_time = l.date <= d.date;
+      }
+      held = true;
+    }
+
+    const confirmed = lines.reduce((s, l) => s + l.qty, 0);
+    const onTime = lines.filter((l) => l.on_time).reduce((s, l) => s + l.qty, 0);
+    const unconfirmed = Math.max(0, qty - confirmed);
+
+    confQty += confirmed;
+    onTimeQty += onTime;
+    unconfQty += unconfirmed;
+    if (onTime >= qty && qty > 0) onTimeOrders += 1;
+    if (unconfirmed > 0) {
+      if (price !== null) valueUnconfirmed += unconfirmed * price;
+      else unpricedUnconfirmed += unconfirmed;
+    }
+
+    const status: OrderPromise["status"] =
+      confirmed === 0
+        ? "unconfirmed"
+        : unconfirmed > 0
+          ? "partial"
+          : onTime >= qty
+            ? "on_time"
+            : "late";
+
+    // Compare vs prior confirmations (committed or baseline entry pass)
+    const prior = priorByOrder.get(orderId);
+    const previous = prior ? prior.lines : [];
+    let change: OrderPromise["change"] = "unchanged";
+    let atRisk = false;
+    if (prior) {
+      if (confirmed > prior.confirmed || (confirmed === prior.confirmed && onTime > prior.on_time)) {
+        change = "gained";
+      } else if (confirmed < prior.confirmed || onTime < prior.on_time) {
+        change = "lost";
+        atRisk = true;
+      }
+    } else if (status === "late" || status === "partial" || status === "unconfirmed") {
+      atRisk = true;
+    }
+    if (atRisk) atRiskOrders += 1;
+
+    ordersOut.push({
+      order: orderId,
       location: d.location,
       product: d.product,
       qty,
       requested: d.date,
       priority: d.priority ?? 5,
       complete_delivery: d.complete_delivery ?? false,
-      segment: null,
-      strategy: null,
-      lines: [
-        {
-          ship_from: shipLoc,
-          ship_date: confDate,
-          date: confDate,
-          qty,
-          method: "atp",
-          on_time: onTime,
-          goods_issue: confDate,
-        },
-      ],
-      confirmed: qty,
-      on_time: onTime ? qty : 0,
-      unconfirmed: 0,
-      status: onTime ? "on_time" : "late",
-      allocation_capped: 0,
-      held: false,
-      ctp: [],
-      previous: [],
-      change: "unchanged",
-      at_risk: false,
-      reason: "",
+      segment: item.segment,
+      strategy: item.strategy,
+      lines,
+      confirmed,
+      on_time: onTime,
+      unconfirmed,
+      status,
+      allocation_capped: alloc.capped,
+      held,
+      ctp: ctpNotes,
+      previous,
+      change,
+      at_risk: atRisk,
+      reason:
+        unconfirmed > 0
+          ? alloc.capped > 0
+            ? `Capped by allocation (${alloc.capped} units)`
+            : "Insufficient ATP supply"
+          : status === "late"
+            ? "Delayed until replenishment arrives"
+            : "",
       price,
       value: price !== null ? Math.round(price * qty * 100) / 100 : null,
-      why: [
-        {
-          kind: "stock",
-          date: confDate,
-          location: shipLoc,
-          product: d.product,
-          ref: shipLoc,
-          qty,
-          note: `Covered from projected available supply at ${shipLoc}.`,
-        },
-      ],
+      why,
       safe: null,
       substitutes: [],
       shipped: 0,
+    });
+  }
+
+  // Build bucketed AtpNode time-series from the post-promising ledgers
+  const nodes: AtpNode[] = bundle.plan.nodes.map((np) => {
+    const lg = ledgers.get(`${np.location}|${np.product}`);
+    if (!lg) {
+      return {
+        location: np.location,
+        product: np.product,
+        rlt_days: np.lead_time_days ?? 7,
+        on_hand: np.on_hand,
+        dates: bundle.plan.buckets.map((b) => b.start),
+        receipts: np.buckets.map((b) => b.scheduled_receipts + b.planned_receipts),
+        other_demand: np.buckets.map((b) => b.gross_independent + b.gross_dependent),
+        promised: np.buckets.map(() => 0),
+        cumulative: np.buckets.map((b) => Math.max(0, b.projected_on_hand)),
+        available: np.buckets.map((b) => Math.max(0, b.projected_on_hand)),
+        shortage_date: null,
+        shortage_qty: 0,
+      };
+    }
+    const atpArr = computeCumulativeAtp(lg);
+    const dates: string[] = [];
+    const receipts: number[] = [];
+    const otherDem: number[] = [];
+    const promised: number[] = [];
+    const cumulative: number[] = [];
+    const available: number[] = [];
+    let shortageDate: string | null = null;
+    let shortageQty = 0;
+
+    let runningBal = lg.onHand;
+    let dCursor = 0;
+    for (const b of bundle.plan.buckets) {
+      const bStartIdx = Math.max(0, diffDays(start, b.start));
+      const bEndIdx = Math.max(bStartIdx, diffDays(start, b.end));
+      let recSum = 0;
+      let otherSum = 0;
+      let promSum = 0;
+      for (let d = dCursor; d <= Math.min(lg.maxDay, bEndIdx); d++) {
+        const inf = lg.inflows.get(d) ?? 0;
+        const outf = lg.outflows.get(d) ?? 0;
+        const pr = lg.promised.get(d) ?? 0;
+        runningBal += inf - outf;
+        recSum += inf;
+        promSum += pr;
+        otherSum += Math.max(0, outf - pr);
+      }
+      dCursor = Math.min(lg.maxDay, bEndIdx) + 1;
+      dates.push(b.start);
+      receipts.push(Math.round(recSum));
+      otherDem.push(Math.round(otherSum));
+      promised.push(Math.round(promSum));
+      cumulative.push(Math.round(runningBal));
+      available.push(Math.round(atpArr[Math.min(bEndIdx, atpArr.length - 1)] ?? 0));
+      if (runningBal < 0) {
+        if (!shortageDate) shortageDate = b.start;
+        shortageQty += Math.abs(runningBal);
+      }
+    }
+
+    return {
+      location: np.location,
+      product: np.product,
+      rlt_days: lg.rltDays,
+      on_hand: lg.onHand,
+      dates,
+      receipts,
+      other_demand: otherDem,
+      promised,
+      cumulative,
+      available,
+      shortage_date: shortageDate,
+      shortage_qty: Math.round(shortageQty),
     };
   });
 
-  const nodes: AtpNode[] = plan.nodes.map((np) => ({
-    location: np.location,
-    product: np.product,
-    rlt_days: np.lead_time_days ?? 7,
-    on_hand: np.on_hand,
-    dates: plan.buckets.map((b) => b.start),
-    receipts: np.buckets.map((b) => b.scheduled_receipts + b.planned_receipts),
-    other_demand: np.buckets.map((b) => b.gross_independent + b.gross_dependent),
-    promised: np.buckets.map(() => 0),
-    cumulative: np.buckets.map((b) => Math.max(0, b.projected_on_hand)),
-    available: np.buckets.map((b) => Math.max(0, b.projected_on_hand)),
-    shortage_date: np.buckets.find((b) => b.shortage > 0) ? plan.buckets[np.buckets.findIndex((b) => b.shortage > 0)].start : null,
-    shortage_qty: np.buckets.reduce((s, b) => s + b.shortage, 0),
+  const allocations: PromiseResult["allocations"] = allocState.map((st) => ({
+    id: st.raw.id,
+    product: st.raw.product ?? null,
+    family: st.raw.family ?? null,
+    carry_forward: st.raw.carry_forward ?? false,
+    customers: st.raw.customers ?? [],
+    start: st.raw.start,
+    end: st.raw.end,
+    qty: st.raw.qty,
+    used: Math.round(st.used),
+    fallback: st.raw.fallback ?? "backorder",
   }));
 
   return {
-    ok: plan.ok,
-    mode,
-    origin: start,
-    currency: plan.currency,
-    orders: checkOrders ? [] : orders,
+    orders: ordersOut,
     nodes,
-    allocations: [],
-    bop: [],
+    allocations,
     kpis: {
-      orders: orders.length,
-      qty: totalQty,
-      on_time_qty: onTimeQty,
-      confirmed_qty: confQty,
-      unconfirmed_qty: 0,
+      orders: ordersOut.length,
+      qty: Math.round(totalQty),
+      on_time_qty: Math.round(onTimeQty),
+      confirmed_qty: Math.round(confQty),
+      unconfirmed_qty: Math.round(unconfQty),
       on_time_orders: onTimeOrders,
-      value_unconfirmed: 0,
-      unpriced_unconfirmed: 0,
-      rlt_lines: 0,
-      ctp_lines: 0,
-      alternative_lines: 0,
-      at_risk_orders: 0,
+      value_unconfirmed: Math.round(valueUnconfirmed * 100) / 100,
+      unpriced_unconfirmed: Math.round(unpricedUnconfirmed),
+      rlt_lines: rltLines,
+      ctp_lines: ctpLines,
+      alternative_lines: altLines,
+      at_risk_orders: atRiskOrders,
     },
-    checked: checkOrders && orders.length === 1 ? orders[0] : null,
-    checked_lines: checkOrders ? orders : [],
-    issues: plan.issues,
   };
 }
+
+export function runPromise(
+  ds: Dataset,
+  mode: "entry" | "bop" | "check" = "entry",
+  checkOrders?: NonNullable<Dataset["demand"]>,
+): PromiseResult {
+  if (mode !== "check" && !checkOrders) {
+    return memoizeEngine("promise", ds, mode, () => runPromiseUncached(ds, mode));
+  }
+  return runPromiseUncached(ds, mode, checkOrders);
+}
+
+function runPromiseUncached(
+  ds: Dataset,
+  mode: "entry" | "bop" | "check" = "entry",
+  checkOrders?: NonNullable<Dataset["demand"]>,
+): PromiseResult {
+  const bundle = computePlanBundle(ds);
+  const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
+  const salesDem = (ds.demand ?? []).filter((d) => d.kind === "sales_order");
+
+  // Map existing persisted confirmations (from /api/promise/commit) for at-risk tracking
+  const committedByOrder = new Map<string, { confirmed: number; on_time: number; lines: OrderPromise["lines"] }>();
+  for (const c of ds.confirmations ?? []) {
+    const so = salesDem.find((s) => s.id === c.order);
+    const reqDate = so?.date ?? c.date;
+    const prev = committedByOrder.get(c.order) ?? { confirmed: 0, on_time: 0, lines: [] };
+    prev.confirmed += c.qty;
+    if (c.date <= reqDate) prev.on_time += c.qty;
+    prev.lines.push({
+      ship_from: c.ship_from,
+      ship_date: c.ship_date,
+      date: c.date,
+      qty: c.qty,
+      method: c.method ?? "atp",
+      on_time: c.date <= reqDate,
+      goods_issue: c.goods_issue ?? c.ship_date,
+    });
+    committedByOrder.set(c.order, prev);
+  }
+
+  if (mode === "check" && checkOrders) {
+    // First consume existing sales orders in entry order, then evaluate checkOrders against remaining ATP!
+    const existingSeq = salesDem.map((rec, idx) => ({ rec, idx, segment: null, strategy: null }));
+    const checkSeq = checkOrders.map((rec, idx) => ({
+      rec: { ...rec, id: rec.id || `CHK-${idx + 1}` },
+      idx: salesDem.length + idx,
+      segment: null,
+      strategy: null,
+    }));
+    const full = runPromisePass(ds, bundle, [...salesDem, ...checkOrders], [...existingSeq, ...checkSeq], committedByOrder);
+    const checkedLines = full.orders.slice(salesDem.length);
+    return {
+      ok: bundle.plan.ok,
+      mode: "check",
+      origin: start,
+      currency: bundle.plan.currency,
+      orders: [],
+      nodes: full.nodes,
+      allocations: full.allocations,
+      bop: [],
+      kpis: full.kpis,
+      checked: checkedLines.length === 1 ? checkedLines[0] : null,
+      checked_lines: checkedLines,
+      issues: bundle.plan.issues,
+    };
+  }
+
+  // Entry order baseline
+  const entrySeq = salesDem.map((rec, idx) => ({ rec, idx, segment: null as string | null, strategy: null as string | null }));
+  const entryRun = runPromisePass(ds, bundle, salesDem, entrySeq, committedByOrder);
+
+  if (mode === "entry") {
+    return {
+      ok: bundle.plan.ok,
+      mode: "entry",
+      origin: start,
+      currency: bundle.plan.currency,
+      orders: entryRun.orders,
+      nodes: entryRun.nodes,
+      allocations: entryRun.allocations,
+      bop: [],
+      kpis: entryRun.kpis,
+      checked: null,
+      checked_lines: [],
+      issues: bundle.plan.issues,
+    };
+  }
+
+  // BOP mode: re-prioritize by BOP segments + priority asc + requested date asc
+  const strategyRank: Record<string, number> = { win: 0, gain: 1, redistribute: 2, fill: 3, lose: 4 };
+  const segments = ds.promising?.bop_segments ?? [];
+  const tagged = salesDem.map((rec, idx) => {
+    const seg = segments.find(
+      (s) =>
+        (!s.priorities || s.priorities.length === 0 || s.priorities.includes(rec.priority ?? 5)) &&
+        (!s.customers || s.customers.length === 0 || s.customers.includes(rec.location)) &&
+        (!s.products || s.products.length === 0 || s.products.includes(rec.product)),
+    );
+    return {
+      rec,
+      idx,
+      segment: seg?.name ?? (rec.priority && rec.priority <= 2 ? "Priority" : "Standard"),
+      strategy: seg?.strategy ?? (rec.priority && rec.priority <= 2 ? "win" : "redistribute"),
+    };
+  });
+  tagged.sort((a, b) => {
+    const sa = strategyRank[a.strategy ?? "redistribute"] ?? 2;
+    const sb = strategyRank[b.strategy ?? "redistribute"] ?? 2;
+    if (sa !== sb) return sa - sb;
+    const pa = a.rec.priority ?? 5;
+    const pb = b.rec.priority ?? 5;
+    if (pa !== pb) return pa - pb;
+    return a.rec.date.localeCompare(b.rec.date) || (b.rec.qty ?? 0) - (a.rec.qty ?? 0);
+  });
+
+  const beforeMap = new Map(
+    entryRun.orders.map((o) => [o.order, { confirmed: o.confirmed, on_time: o.on_time, lines: o.lines }]),
+  );
+  const bopRun = runPromisePass(ds, bundle, salesDem, tagged, beforeMap);
+
+  const bop: PromiseResult["bop"] = bopRun.orders.map((o) => {
+    const bef = beforeMap.get(o.order) ?? { confirmed: 0, on_time: 0, lines: [] };
+    const outcome: "gained" | "lost" | "unchanged" | "changed" =
+      o.confirmed > bef.confirmed || o.on_time > bef.on_time
+        ? "gained"
+        : o.confirmed < bef.confirmed || o.on_time < bef.on_time
+          ? "lost"
+          : "unchanged";
+    return {
+      order: o.order,
+      location: o.location,
+      product: o.product,
+      priority: o.priority,
+      segment: o.segment,
+      strategy: o.strategy,
+      before_confirmed: bef.confirmed,
+      before_on_time: bef.on_time,
+      after_confirmed: o.confirmed,
+      after_on_time: o.on_time,
+      outcome,
+    };
+  });
+
+  return {
+    ok: bundle.plan.ok,
+    mode: "bop",
+    origin: start,
+    currency: bundle.plan.currency,
+    orders: bopRun.orders,
+    nodes: bopRun.nodes,
+    allocations: bopRun.allocations,
+    bop,
+    kpis: bopRun.kpis,
+    checked: null,
+    checked_lines: [],
+    issues: bundle.plan.issues,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Purchasing, Sales & Actuals Views
+// ---------------------------------------------------------------------------
 
 export function runPurchasing(ds: Dataset): PurchasingView {
   const plan = runPlan(ds);
@@ -1005,7 +1551,7 @@ export function runPurchasing(ds: Dataset): PurchasingView {
   const requisitions: PurchasingView["requisitions"] = buyOrders.map((o) => {
     const src = purById.get(o.source_id);
     const price = src?.price ?? o.unit_cost;
-    const val = Math.round(price * o.qty * 100) / 100;
+    const val = Math.round(toCompanyCurrency(ds, price * o.qty, src?.currency) * 100) / 100;
     const isDueNow = diffDays(start, o.start_date) <= 7;
     if (isDueNow) {
       dueNow += 1;
@@ -1019,7 +1565,7 @@ export function runPurchasing(ds: Dataset): PurchasingView {
         supplier: s.supplier,
         price: s.price ?? price,
         currency: s.currency || plan.currency,
-        value: Math.round((s.price ?? price) * o.qty * 100) / 100,
+        value: Math.round(toCompanyCurrency(ds, (s.price ?? price) * o.qty, s.currency) * 100) / 100,
         qty: o.qty,
         lead_time_days: s.lead_time_days,
         arrives: addDays(start, s.lead_time_days),
@@ -1052,103 +1598,232 @@ export function runPurchasing(ds: Dataset): PurchasingView {
     };
   });
 
+  // Compute real supplier reliability from ds.closed_orders
+  const closedBySup = new Map<string, NonNullable<Dataset["closed_orders"]>>();
+  for (const co of ds.closed_orders ?? []) {
+    if (co.kind !== "purchase" || !co.counterparty) continue;
+    if (!closedBySup.has(co.counterparty)) closedBySup.set(co.counterparty, []);
+    closedBySup.get(co.counterparty)!.push(co);
+  }
+
   const suppliers = (ds.locations ?? []).filter((l) => l.type === "supplier");
-  const vendors: PurchasingView["vendors"] = suppliers.map((s) => ({
-    supplier: s.id,
-    name: s.name || s.id,
-    has_record: true,
-    blocked: false,
-    block_reason: "",
-    confirmation_required: false,
-    payment_terms_days: 30,
-    terms: "Net 30",
-    currency: plan.currency,
-    open_lines: 0,
-    open_value: 0,
-    closed_lines: 0,
-    on_time: null,
-    in_full: null,
-    avg_days_late: null,
-    confirmed_late: 0,
-    last_delivery: null,
-    info_records: [],
-  }));
+  const vendors: PurchasingView["vendors"] = suppliers.map((s) => {
+    const hist = closedBySup.get(s.id) ?? [];
+    const onTimeCnt = hist.filter((h) => (h.last_delivery || h.closed_on) <= h.due_date).length;
+    const inFullCnt = hist.filter((h) => h.delivered_qty >= h.ordered_qty).length;
+    const avgLate =
+      hist.length > 0
+        ? Math.round((hist.reduce((acc, h) => acc + Math.max(0, diffDays(h.due_date, h.last_delivery || h.closed_on)), 0) / hist.length) * 10) / 10
+        : null;
+    const openRecs = (ds.receipts ?? []).filter((r) => r.kind === "purchase" && r.source === s.id);
+    return {
+      supplier: s.id,
+      name: s.name || s.id,
+      has_record: true,
+      blocked: false,
+      block_reason: "",
+      confirmation_required: false,
+      payment_terms_days: 30,
+      terms: "Net 30",
+      currency: plan.currency,
+      open_lines: openRecs.length,
+      open_value: Math.round(openRecs.reduce((acc, r) => acc + r.qty * unitValueOf(ds, r.location, r.product).value, 0)),
+      closed_lines: hist.length,
+      on_time: hist.length > 0 ? Math.round((onTimeCnt / hist.length) * 1000) / 1000 : null,
+      in_full: hist.length > 0 ? Math.round((inFullCnt / hist.length) * 1000) / 1000 : null,
+      avg_days_late: avgLate,
+      confirmed_late: openRecs.filter((r) => r.confirmed_date && r.confirmed_date > r.due_date).length,
+      last_delivery: hist.length > 0 ? hist[hist.length - 1].closed_on : null,
+      info_records: [],
+    };
+  });
+
+  // Build real open Purchase Orders view from ds.purchase_orders + purchase receipts
+  const recByPo = new Map<string, NonNullable<Dataset["receipts"]>>();
+  const orphanPurch: NonNullable<Dataset["receipts"]> = [];
+  for (const r of ds.receipts ?? []) {
+    if (r.kind !== "purchase") continue;
+    if (r.po) {
+      if (!recByPo.has(r.po)) recByPo.set(r.po, []);
+      recByPo.get(r.po)!.push(r);
+    } else {
+      orphanPurch.push(r);
+    }
+  }
+
+  const orders: PurchasingView["orders"] = [];
+  let openValueTotal = 0;
+  let awaitingApproval = 0;
+  let toSend = 0;
+
+  const buildPoLine = (r: NonNullable<Dataset["receipts"]>[number], cur: string): PurchasingView["orders"][number]["lines"][number] => {
+    const ordered = r.ordered_qty ?? r.qty;
+    const received = Math.max(0, Math.round((ordered - r.qty) * 1000) / 1000);
+    const src = purById.get(r.source ?? "");
+    const price = r.price ?? src?.price ?? unitValueOf(ds, r.location, r.product).value;
+    const val = Math.round(toCompanyCurrency(ds, r.qty * price, cur) * 100) / 100;
+    const expected = r.confirmed_date || r.due_date;
+    const daysLate = Math.max(0, diffDays(r.due_date, expected));
+    return {
+      id: r.id,
+      product: r.product,
+      ordered,
+      received,
+      open: r.qty,
+      price,
+      value: val,
+      due_date: r.due_date,
+      confirmed_date: r.confirmed_date ?? null,
+      confirmed_qty: r.confirmed_qty ?? null,
+      expected_date: expected,
+      status: r.qty <= 0 ? "received" : r.confirmed_date ? "confirmed" : "open",
+      days_late: daysLate,
+      closed: r.qty <= 0,
+      last_receipt: null,
+      source: r.source ?? null,
+      confirmations: r.confirmations ?? [],
+      contract: r.contract ?? null,
+      invoiced: 0,
+      returned: 0,
+    };
+  };
+
+  for (const po of ds.purchase_orders ?? []) {
+    const cur = po.currency || plan.currency;
+    const poRecs = recByPo.get(po.id) ?? [];
+    const lines = poRecs.map((r) => buildPoLine(r, cur));
+    const openVal = Math.round(lines.reduce((s, l) => s + l.value, 0) * 100) / 100;
+    const totalVal = Math.round(lines.reduce((s, l) => s + toCompanyCurrency(ds, l.ordered * (l.price ?? 0), cur), 0) * 100) / 100;
+    openValueTotal += openVal;
+    if (!po.approved) awaitingApproval += 1;
+    else if (!po.sent_on) toSend += 1;
+    const status: PurchasingView["orders"][number]["status"] =
+      !po.approved
+        ? "awaiting approval"
+        : !po.sent_on
+          ? "to send"
+          : lines.every((l) => l.closed)
+            ? "received"
+            : lines.some((l) => l.received > 0)
+              ? "partly received"
+              : lines.some((l) => l.confirmed_date)
+                ? "confirmed"
+                : "sent";
+    orders.push({
+      id: po.id,
+      header: true,
+      supplier: po.supplier,
+      location: po.location,
+      order_date: po.order_date,
+      currency: cur,
+      approved: po.approved,
+      sent_on: po.sent_on ?? null,
+      vendor_reference: po.vendor_reference ?? "",
+      note: po.note ?? "",
+      status,
+      value: totalVal,
+      open_value: openVal,
+      lines,
+      attention: lines.some((l) => l.days_late > 0) ? ["Confirmed late"] : [],
+      kind: po.kind ?? "standard",
+      approvals: po.approvals ?? [],
+      levels_needed: [],
+      next_level: null,
+      product: po.product ?? null,
+      valid_to: po.valid_to ?? null,
+      target_qty: po.target_qty ?? null,
+      released_qty: lines.reduce((s, l) => s + l.ordered, 0),
+    });
+  }
+
+  for (const r of orphanPurch) {
+    const src = purById.get(r.source ?? "");
+    const cur = src?.currency || plan.currency;
+    const ln = buildPoLine(r, cur);
+    openValueTotal += ln.value;
+    orders.push({
+      id: r.id,
+      header: false,
+      supplier: src?.supplier ?? r.source ?? null,
+      location: r.location,
+      order_date: r.start_date ?? null,
+      currency: cur,
+      approved: true,
+      sent_on: r.start_date ?? null,
+      vendor_reference: "",
+      note: "",
+      status: r.confirmed_date ? "confirmed" : "sent",
+      value: ln.value,
+      open_value: ln.value,
+      lines: [ln],
+      attention: ln.days_late > 0 ? ["Confirmed late"] : [],
+      kind: "standard",
+      approvals: [],
+      levels_needed: [],
+      next_level: null,
+      product: null,
+      valid_to: null,
+      target_qty: null,
+      released_qty: ln.ordered,
+    });
+  }
+
+  const { payables, spend, blockedCount, payablesOverdue, toInvoiceCount } = buildPayablesAndSpend(
+    ds,
+    plan,
+    orders,
+    vendors,
+  );
 
   return {
     ok: plan.ok,
     as_of: start,
     currency: plan.currency,
-    approval_limit: null,
+    approval_limit: ds.purchasing?.approval_limit ?? null,
     totals: {
       requisitions: requisitions.length,
       due_now: dueNow,
       due_now_value: Math.round(dueNowVal * 100) / 100,
       late_to_order: lateToOrder,
-      open_orders: (ds.purchase_orders ?? []).length,
-      open_value: 0,
-      awaiting_approval: 0,
-      to_send: 0,
+      open_orders: orders.length,
+      open_value: Math.round(openValueTotal * 100) / 100,
+      awaiting_approval: awaitingApproval,
+      to_send: toSend,
       confirmations_overdue: 0,
-      late_lines: 0,
-      blocked_invoices: 0,
-      payables_overdue: 0,
-      to_invoice: 0,
+      late_lines: (ds.receipts ?? []).filter((r) => r.kind === "purchase" && r.confirmed_date && r.confirmed_date > r.due_date).length,
+      blocked_invoices: blockedCount,
+      payables_overdue: payablesOverdue,
+      to_invoice: toInvoiceCount,
     },
     requisitions,
-    orders: [],
+    orders,
     vendors,
-    payables: null,
-    spend: null,
+    payables,
+    spend,
     firming_sha256: plan.firming_sha256,
   };
 }
 
 export function runSales(ds: Dataset): SalesView {
-  const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
-  const currency = ds.settings?.currency ?? "INR";
-  const customers: SalesView["customers"] = (ds.locations ?? [])
-    .filter((l) => l.type === "customer" || l.type === "store")
-    .map((c) => ({
-      customer: c.id,
-      credit_limit: null,
-      open_orders: 0,
-      to_bill: 0,
-      receivable: 0,
-      exposure: 0,
-      overdue: 0,
-      headroom: null,
-      payment_terms: "",
-      blocked: false,
-      reminder_due: 0,
-    }));
-
-  return {
-    currency,
-    as_of: start,
-    orders: [],
-    quotations: [],
-    deliveries: [],
-    invoices: [],
-    returns: [],
-    to_deliver: [],
-    to_bill: [],
-    customers,
-  };
+  return buildSalesView(ds);
 }
 
 export function runActuals(ds: Dataset, asOf?: string): ActualsView {
   const start = asOf || ds.settings?.planning_start || new Date().toISOString().slice(0, 10);
   const stock: ActualsView["stock"] = (ds.location_products ?? []).map((lp) => {
     const qty = lp.on_hand ?? 0;
+    const movs = (ds.movements ?? []).filter((m) => m.location === lp.location && m.product === lp.product);
+    const byType: Record<string, number> = {};
+    for (const m of movs) byType[m.type] = (byType[m.type] ?? 0) + m.qty;
     return {
       location: lp.location,
       product: lp.product,
       master_on_hand: qty,
       movement_stock: qty,
       difference: 0,
-      movements: 0,
-      last_date: null,
-      by_type: {},
+      movements: movs.length,
+      last_date: movs.length > 0 ? movs[movs.length - 1].date : null,
+      by_type: byType,
       negative_on: null,
       opening_from_setup: true,
       unrestricted: qty,

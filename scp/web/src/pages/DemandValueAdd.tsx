@@ -17,7 +17,8 @@ const SHORT: Record<Layer, string> = { naive: "Naïve", statistical: "Statistica
 const sign = (v: number) => (Math.abs(v) < 0.0005 ? "" : v > 0 ? "+" : "−");
 const pts = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `${sign(v)}${(Math.abs(v) * 100).toFixed(1)} pts`);
 const signed = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `${sign(v)}${pct(Math.abs(v))}`);
-const layer = (g: ValueAddGroup, l: Layer) => g.layers.find((x) => x.layer === l)!;
+const layer = (g: ValueAddGroup, l: Layer) =>
+  g.layers.find((x) => x.layer === l) ?? { layer: l, label: SHORT[l], forecast: 0, wape: null, bias: null, value_add: null };
 const tone = (v: number | null | undefined) => (v === null || v === undefined || Math.abs(v) < 0.0005 ? "" : v > 0 ? "good" : "bad");
 
 export function ValueAddView({ ds }: { ds: Dataset }) {

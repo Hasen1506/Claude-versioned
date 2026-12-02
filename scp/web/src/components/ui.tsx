@@ -134,15 +134,39 @@ export function cols(template: string, extra?: CSSProperties): CSSProperties {
 export function StageHeader({ title, kicker, answer, how, howLabel = "How this is calculated", right }: {
   n?: string; title: string; kicker?: ReactNode; answer?: ReactNode; how?: ReactNode; howLabel?: string; right?: ReactNode;
 }) {
+  const [howOpen, setHowOpen] = useState(false);
+  const howBtn = how ? (
+    <button
+      type="button"
+      className="stage-how-toggle"
+      aria-expanded={howOpen}
+      onClick={() => setHowOpen((v) => !v)}
+    >
+      <span>{howLabel}</span>
+      <span aria-hidden>{howOpen ? "▴" : "▾"}</span>
+    </button>
+  ) : null;
   return (
     <header className="stage-head">
-      <div className="grow">
-        <h1 className="title">{title}</h1>
-        {kicker && <div className="kicker">{kicker}</div>}
-        {answer && <p className="answer">{answer}</p>}
-        {how && <details className="how"><summary>{howLabel}</summary><div>{how}</div></details>}
+      <div className="stage-head-top">
+        <div className="stage-head-titles">
+          <h1 className="title">{title}</h1>
+          {kicker && <div className="kicker">{kicker}</div>}
+        </div>
+        {(right || (!answer && howBtn)) && (
+          <div className="stage-head-actions row wrap">
+            {!answer && howBtn}
+            {right}
+          </div>
+        )}
       </div>
-      {right && <div className="row wrap">{right}</div>}
+      {answer && (
+        <div className="stage-head-meta">
+          <div className="stage-head-answer">{answer}</div>
+          {howBtn}
+        </div>
+      )}
+      {how && howOpen && <div className="stage-head-how">{how}</div>}
     </header>
   );
 }

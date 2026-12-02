@@ -9,11 +9,19 @@ import { codeLabel } from "../lib/situations";
 import { day, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { Msg, namesOf } from "../lib/names";
 import { go, href } from "../lib/router";
+import { buildKpiCausalTrace } from "../lib/impact";
+import {
+  buildKpiHistory30d,
+  evaluateSevenDayTrend,
+  type KpiHistoryPoint,
+  type SevenDayTrendSummary,
+} from "../lib/towerTrends";
 import { SchemaForm, type Obj } from "../schema/SchemaForm";
 import { isStale, store, useReadOnly, useStore } from "../state/store";
 import { Ask } from "./Ask";
+import { TowerPlaybooks } from "./TowerPlaybooks";
 
-type View = "kpis" | "inbox" | "worklist" | "ask" | "quality" | "settings";
+type View = "kpis" | "inbox" | "playbooks" | "worklist" | "ask" | "quality" | "settings";
 
 // The §18.2 set, grouped the way a weekly review reads it.
 const GROUPS: { title: string; ids: string[] }[] = [
@@ -85,6 +93,7 @@ export function Tower({ route }: { route: string[] }) {
     <Tabs<View> value={view === "worklist" ? "inbox" : view} onChange={(v) => go("tower", v)} tabs={[
       { id: "kpis", label: "KPIs", count: res?.kpis.length },
       { id: "inbox", label: "Problems", count: res ? live.length : undefined },
+      { id: "playbooks", label: "Self-healing playbooks" },
       { id: "ask", label: "Ask the plan" },
       { id: "quality", label: "Data quality", count: res?.data_quality.reduce((a, r) => a + r.count, 0) },
       { id: "settings", label: "Owners, SLA & targets" },
@@ -117,16 +126,310 @@ export function Tower({ route }: { route: string[] }) {
     {view === "kpis" && <Kpis res={res} cur={cur} sel={route[2]} />}
     {(view === "inbox" || view === "worklist") && lens}
     {view === "inbox" && <Inbox res={res} ds={ds} cur={cur} />}
+    {view === "playbooks" && <TowerPlaybooks ds={ds} cur={cur} />}
     {view === "worklist" && <Worklist res={res} ds={ds} rev={run.revision ?? 0} />}
     {view === "quality" && <Quality res={res} />}
   </>);
 }
 
 // ------------------------------------------------------------------------------------------------
+function KpiSparkline7d({ trend, kpi }: { trend: SevenDayTrendSummary; kpi: Kpi }) {
+  const pts = trend.points7d;
+  if (pts.length < 2) return null;
+  const W = 74;
+  const H = 22;
+  const PAD = 3;
+  const vals = pts.map((p) => p.value);
+  const all = kpi.target !== null && kpi.direction !== "none" ? [...vals, kpi.target] : vals;
+  let lo = Math.min(...all);
+  let hi = Math.max(...all);
+  if (hi - lo < 1e-6) {
+    lo -= 1;
+    hi += 1;
+  }
+  const px = (i: number) => PAD + (i / (pts.length - 1)) * (W - PAD * 2);
+  const py = (v: number) => H - PAD - ((v - lo) / (hi - lo)) * (H - PAD * 2);
+  const d = pts.map((p, i) => `${i === 0 ? "M" : "L"}${px(i).toFixed(1)},${py(p.value).toFixed(1)}`).join(" ");
+  const stroke =
+    trend.direction === "toward"
+      ? "var(--good)"
+      : trend.direction === "away"
+      ? "var(--critical)"
+      : "var(--text-3)";
+  const last = pts[pts.length - 1];
+  const showTarget =
+    kpi.target !== null && kpi.direction !== "none" && kpi.target >= lo && kpi.target <= hi;
+
+  return (
+    <div className={`kpi-spark-row dir-${trend.direction}`} data-testid={`kpi-spark-${kpi.id}`}>
+      <svg className="kpi-spark-svg" width={W} height={H} viewBox={`0 0 ${W} ${H}`} aria-hidden="true">
+        {showTarget && (
+          <line
+            x1={PAD}
+            x2={W - PAD}
+            y1={py(kpi.target!).toFixed(1)}
+            y2={py(kpi.target!).toFixed(1)}
+            stroke="var(--text-3)"
+            strokeWidth={1}
+            strokeDasharray="2 2"
+            opacity={0.7}
+          />
+        )}
+        <path d={d} fill="none" stroke={stroke} strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx={px(pts.length - 1)} cy={py(last.value)} r={2.3} fill={stroke} />
+      </svg>
+      <span className={`kpi-spark-pill dir-${trend.direction}`} title={`7-day trend: ${trend.deltaLabel} (${trend.shortLabel})`}>
+        {trend.direction === "toward" ? "↗" : trend.direction === "away" ? "↘" : "→"}{" "}
+        {trend.direction === "toward"
+          ? "Toward target"
+          : trend.direction === "away"
+          ? "Away"
+          : "Steady"}{" "}
+        <span className="mono">{trend.deltaLabel}</span>
+      </span>
+    </div>
+  );
+}
+
+function KpiThirtyDayChart({
+  kpis,
+  selected,
+  onSelect,
+  history,
+  trend,
+  cur,
+}: {
+  kpis: Kpi[];
+  selected: Kpi;
+  onSelect: (id: string) => void;
+  history: KpiHistoryPoint[];
+  trend: SevenDayTrendSummary | null;
+  cur: string;
+}) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const measurable = kpis.filter((k) => k.value !== null && k.value !== undefined);
+  if (!history.length) return null;
+
+  const W = 760;
+  const H = 200;
+  const ML = 56;
+  const MR = 18;
+  const MT = 16;
+  const MB = 26;
+  const PW = W - ML - MR;
+  const PH = H - MT - MB;
+
+  const vals = history.map((p) => p.value);
+  const withTarget =
+    selected.target !== null && selected.direction !== "none" ? [...vals, selected.target] : vals;
+  let lo = Math.min(...withTarget);
+  let hi = Math.max(...withTarget);
+  const pad = Math.max((hi - lo) * 0.14, selected.unit === "ratio" ? 0.02 : 0.5);
+  lo = selected.id === "forecast_bias" ? lo - pad : Math.max(0, lo - pad);
+  hi = selected.unit === "ratio" && selected.id !== "forecast_bias" ? Math.min(1.02, hi + pad) : hi + pad;
+  if (hi - lo < 1e-6) hi = lo + 1;
+
+  const xAt = (i: number) => ML + (i / Math.max(1, history.length - 1)) * PW;
+  const yAt = (v: number) => MT + PH - ((v - lo) / (hi - lo)) * PH;
+
+  const linePath = history
+    .map((p, i) => `${i === 0 ? "M" : "L"}${xAt(i).toFixed(1)},${yAt(p.value).toFixed(1)}`)
+    .join(" ");
+  const areaPath = `${linePath} L${xAt(history.length - 1).toFixed(1)},${(MT + PH).toFixed(1)} L${xAt(0).toFixed(1)},${(MT + PH).toFixed(1)} Z`;
+
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => lo + f * (hi - lo));
+  const xTickIdxs = [0, 7, 14, 21, history.length - 1];
+  const activeIdx = hoverIdx ?? history.length - 1;
+  const activePt = history[activeIdx];
+  const lineColor =
+    trend?.direction === "away"
+      ? "var(--critical)"
+      : trend?.direction === "toward"
+      ? "var(--good)"
+      : "var(--series-1)";
+
+  const fmtDelta30 = (d: number) => {
+    const sign = d > 0 ? "+" : d < 0 ? "−" : "";
+    const abs = Math.abs(d);
+    if (selected.unit === "ratio") return `${sign}${(abs * 100).toFixed(1)} pp`;
+    if (selected.unit === "days") return `${sign}${abs.toFixed(1)} d`;
+    if (selected.unit === "times") return `${sign}${abs.toFixed(2)}×`;
+    return `${sign}${abs.toFixed(abs < 10 ? 2 : 0)}`;
+  };
+
+  return (
+    <Panel
+      title={
+        <div className="row wrap" style={{ gap: 8 }}>
+          <span>30-day historical performance trend</span>
+          <Badge sev={STATUS_SEV[selected.status]}>{gradeLabel(selected)}</Badge>
+          {trend && (
+            <span className={`kpi-spark-pill dir-${trend.direction}`}>
+              {trend.direction === "toward" ? "↗" : trend.direction === "away" ? "↘" : "→"} {trend.shortLabel} ({trend.deltaLabel})
+            </span>
+          )}
+        </div>
+      }
+      actions={
+        <div className="row wrap" style={{ gap: 6 }}>
+          <label className="small faint" htmlFor="tower-30d-kpi">Measure</label>
+          <select
+            id="tower-30d-kpi"
+            className="select select-inline"
+            value={selected.id}
+            onChange={(e) => onSelect(e.target.value)}
+            data-testid="tower-30d-select"
+          >
+            {measurable.map((k) => (
+              <option key={k.id} value={k.id}>
+                {k.name} ({fmtKpi(k, k.value, cur)})
+              </option>
+            ))}
+          </select>
+        </div>
+      }
+    >
+      <div className="tower-trend-wrap" data-testid="tower-30d-chart">
+        <div className="tower-trend-meta">
+          <div className="tower-trend-stat">
+            <span className="faint small">{activeIdx === history.length - 1 ? "Current" : activePt.label}</span>
+            <strong className="mono">{fmtKpi(selected, activePt.value, cur)}</strong>
+          </div>
+          <div className="tower-trend-stat">
+            <span className="faint small">30-day change</span>
+            <strong className="mono">{trend ? fmtDelta30(trend.delta30d) : "—"}</strong>
+          </div>
+          <div className="tower-trend-stat">
+            <span className="faint small">7-day change</span>
+            <strong className="mono">{trend ? trend.deltaLabel : "—"}</strong>
+          </div>
+          <div className="tower-trend-stat">
+            <span className="faint small">30-day range</span>
+            <strong className="mono">
+              {trend ? `${fmtKpi(selected, trend.min30d, cur)} – ${fmtKpi(selected, trend.max30d, cur)}` : "—"}
+            </strong>
+          </div>
+          <div className="tower-trend-stat">
+            <span className="faint small">Target</span>
+            <strong className="mono">{targetText(selected, cur)}</strong>
+          </div>
+        </div>
+
+        <svg
+          className="tower-trend-svg"
+          viewBox={`0 0 ${W} ${H}`}
+          role="img"
+          aria-label={`30-day historical trend for ${selected.name}`}
+          onMouseLeave={() => setHoverIdx(null)}
+        >
+          {yTicks.map((tv, i) => (
+            <g key={i}>
+              <line x1={ML} x2={W - MR} y1={yAt(tv)} y2={yAt(tv)} className="gridline" />
+              <text x={ML - 8} y={yAt(tv) + 3.5} textAnchor="end" className="tower-axis-txt">
+                {fmtKpi(selected, tv, cur)}
+              </text>
+            </g>
+          ))}
+          {selected.target !== null && selected.direction !== "none" && (
+            <g>
+              <line
+                x1={ML}
+                x2={W - MR}
+                y1={yAt(selected.target)}
+                y2={yAt(selected.target)}
+                stroke="var(--ink)"
+                strokeWidth={1.25}
+                strokeDasharray="5 4"
+                opacity={0.75}
+              />
+              <text x={W - MR - 4} y={yAt(selected.target) - 5} textAnchor="end" className="tower-target-txt">
+                Target {fmtKpi(selected, selected.target, cur)}
+              </text>
+            </g>
+          )}
+          <path d={areaPath} fill={lineColor} opacity={0.11} />
+          <path d={linePath} fill="none" stroke={lineColor} strokeWidth={2.2} strokeLinejoin="round" strokeLinecap="round" />
+
+          {/* Last 7 planning days highlight band */}
+          <rect
+            x={xAt(Math.max(0, history.length - 7))}
+            y={MT}
+            width={xAt(history.length - 1) - xAt(Math.max(0, history.length - 7))}
+            height={PH}
+            fill={lineColor}
+            opacity={0.06}
+            pointerEvents="none"
+          />
+
+          {/* Active hover crosshair & point */}
+          <line x1={xAt(activeIdx)} x2={xAt(activeIdx)} y1={MT} y2={MT + PH} stroke="var(--text-3)" strokeDasharray="2 2" />
+          <circle cx={xAt(activeIdx)} cy={yAt(activePt.value)} r={4.5} fill={lineColor} stroke="var(--surface)" strokeWidth={2} />
+
+          {/* Interactive hit zones for each day */}
+          {history.map((p, i) => {
+            const stepW = PW / Math.max(1, history.length - 1);
+            return (
+              <rect
+                key={p.date}
+                x={xAt(i) - stepW / 2}
+                y={MT}
+                width={stepW}
+                height={PH}
+                fill="transparent"
+                onMouseEnter={() => setHoverIdx(i)}
+                style={{ cursor: "crosshair" }}
+              >
+                <title>{`${p.label}: ${fmtKpi(selected, p.value, cur)}`}</title>
+              </rect>
+            );
+          })}
+
+          {xTickIdxs.map((idx) => (
+            <text key={idx} x={xAt(idx)} y={H - 6} textAnchor={idx === 0 ? "start" : idx === history.length - 1 ? "end" : "middle"} className="tower-axis-txt">
+              {history[idx]?.label}
+            </text>
+          ))}
+        </svg>
+      </div>
+    </Panel>
+  );
+}
+
 function Kpis({ res, cur, sel }: { res: TowerResult; cur: string; sel?: string }) {
+  const ds = useStore((s) => s.dataset);
+  const runs = useStore((s) => s.runs);
   const by = Object.fromEntries(res.kpis.map((k) => [k.id, k]));
   const cur_ = by[sel ?? ""] ?? res.kpis.find((k) => k.status === "critical") ?? res.kpis[0];
   const count = (s: string) => res.kpis.filter((k) => k.status === s).length;
+  const detailRef = useRef<HTMLDivElement>(null);
+
+  const historyById = useMemo(() => {
+    const map: Record<string, KpiHistoryPoint[]> = {};
+    const runBag = {
+      plan: runs.plan.data,
+      forecast: runs.forecast.data,
+      finance: runs.finance.data,
+      promise: runs.promise.data,
+      schedule: runs.schedule.data,
+    };
+    for (const k of res.kpis) {
+      map[k.id] = buildKpiHistory30d(k, res.as_of, ds, runBag);
+    }
+    return map;
+  }, [res, ds, runs.plan.data, runs.forecast.data, runs.finance.data, runs.promise.data, runs.schedule.data]);
+
+  const trendById = useMemo(() => {
+    const map: Record<string, SevenDayTrendSummary | null> = {};
+    for (const k of res.kpis) {
+      map[k.id] = evaluateSevenDayTrend(historyById[k.id] ?? [], k);
+    }
+    return map;
+  }, [res.kpis, historyById]);
+
+  const pickKpi = (id: string) => {
+    go("tower", "kpis", id);
+    requestAnimationFrame(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+  };
   return (
     <div className="stack">
       <div className="grid-auto">
@@ -136,17 +439,29 @@ function Kpis({ res, cur, sel }: { res: TowerResult; cur: string; sel?: string }
         <StatTile label="Not graded" value={count("none")} sub="no data yet, no target, or read only" />
         <StatTile label="Measured up to" value={day(res.as_of)} sub="the planning start" />
       </div>
+      {cur_ && (
+        <KpiThirtyDayChart
+          kpis={res.kpis}
+          selected={cur_}
+          onSelect={(id) => go("tower", "kpis", id)}
+          history={historyById[cur_.id] ?? []}
+          trend={trendById[cur_.id] ?? null}
+          cur={cur}
+        />
+      )}
       {GROUPS.map((g) => (
         <div key={g.title}>
           <SectionBand title={g.title} />
           <div className="kpi-grid">
             {g.ids.filter((id) => by[id]).map((id) => {
               const k = by[id];
+              const tr = trendById[id];
               return (
-                <button key={id} className={`kpi-card ${k.status} ${cur_?.id === id ? "on" : ""}`} onClick={() => go("tower", "kpis", id)}
+                <button key={id} className={`kpi-card ${k.status} ${cur_?.id === id ? "on" : ""}`} onClick={() => pickKpi(id)}
                   aria-pressed={cur_?.id === id} aria-label={`${k.name}: ${fmtKpi(k, k.value, cur)}, ${gradeLabel(k)}`}>
                   <span className="kpi-name">{k.name}</span>
                   <span className="kpi-value">{fmtKpi(k, k.value, cur)}</span>
+                  {tr && <KpiSparkline7d trend={tr} kpi={k} />}
                   <span className="kpi-foot">
                     {STATUS_SEV[k.status] ? <Badge sev={STATUS_SEV[k.status]}>{gradeLabel(k)}</Badge> : <span className="faint">{gradeLabel(k)}</span>}
                     <span className="faint">{targetText(k, cur)}</span>
@@ -159,18 +474,46 @@ function Kpis({ res, cur, sel }: { res: TowerResult; cur: string; sel?: string }
           </div>
         </div>
       ))}
-      {cur_ && <KpiDetail k={cur_} cur={cur} />}
+      {cur_ && <div ref={detailRef}><KpiDetail k={cur_} cur={cur} /></div>}
     </div>
   );
 }
 
 function KpiDetail({ k, cur }: { k: Kpi; cur: string }) {
+  const runs = useStore((s) => s.runs);
+  const trace = useMemo(() => buildKpiCausalTrace(k.id, runs), [k.id, runs]);
   const max = Math.max(1e-9, ...k.breakdown.map((r) => Math.abs(r.value ?? 0)), k.unit === "ratio" ? 1 : 0);
   const ratio = k.unit === "ratio";
   return (
     <>
       <SectionBand title={k.name} right={<span className="faint small">{targetText(k, cur)}</span>} />
-      <div className="grid-2" style={{ alignItems: "start" }}>
+      <Panel
+        title="Why is this here? — Causal trace"
+        actions={
+          <div className="row wrap" style={{ gap: 6 }}>
+            {trace.actions.map((a) => (
+              <a key={a.label} className="btn sm" href={a.href}>{a.label} →</a>
+            ))}
+          </div>
+        }
+      >
+        <div className="causal-panel" data-testid="kpi-causal-trace">
+          <p className="causal-summary">{trace.summary}</p>
+          {trace.causes.length > 0 && (
+            <div className="causal-list">
+              {trace.causes.map((c, idx) => (
+                <a key={`${c.label}-${idx}`} href={c.href} className="causal-row">
+                  <Badge sev={c.severity}>{c.severity === "error" ? "Driver" : c.severity === "warning" ? "Risk" : "Note"}</Badge>
+                  <span className="causal-label">{c.label}</span>
+                  <span className="causal-detail faint small">{c.detail}</span>
+                  <span className="causal-go small">Inspect →</span>
+                </a>
+              ))}
+            </div>
+          )}
+        </div>
+      </Panel>
+      <div className="grid-2" style={{ alignItems: "start", marginTop: 12 }}>
         <div className="stack">
           <Reading formula={k.definition} soWhat={<>Source: {k.source}.{k.note && <> {k.note}</>}</>} />
           {k.value !== null && ratio && <div className="faint small">{qty(k.numerator)} of {qty(k.denominator)} ({k.id === "forecast_bias" ? "Σ forecast − Σ actual over Σ actual" : "numerator over denominator"})</div>}
@@ -331,10 +674,59 @@ function Inbox({ res, ds, cur }: { res: TowerResult; ds: Dataset; cur: string })
   );
 }
 
-/** A tried fix kept: its edits applied to the working copy as one change (one undo step). */
+/** A tried fix or playbook kept: its edits applied to the working copy as one atomic change (one undo step). */
 export function keepEdits(edits: FixEdit[]) {
   store.update((d) => {
     for (const e of edits) {
+      if (e.collection === "settings") {
+        if (d.settings) {
+          (d.settings as unknown as Record<string, unknown>)[e.field] = e.value as unknown;
+        }
+        continue;
+      }
+      if (e.collection === "lanes") {
+        const ln = (d.lanes ?? []).find((x) => x.id === e.id);
+        if (ln) {
+          const m = ln.modes?.find((x) => x.default) ?? ln.modes?.[0];
+          if (m && (e.field === "transit_days" || e.field === "modes.0.transit_days")) {
+            m.transit_days = Number(e.value);
+          } else if (m && (e.field === "cost_per_unit" || e.field === "modes.0.cost_per_unit")) {
+            m.cost_per_unit = Number(e.value);
+          } else if (m && (e.field === "mode" || e.field === "modes.0.mode")) {
+            m.mode = String(e.value) as typeof m.mode;
+          } else {
+            (ln as unknown as Record<string, unknown>)[e.field] = e.value as unknown;
+          }
+        }
+        continue;
+      }
+      if (e.collection === "location_products") {
+        const [loc, prod] = e.id.split("|");
+        const list = (d.location_products ??= []);
+        let row = list.find((lp) => lp.location === loc && lp.product === prod);
+        if (!row && loc && prod) {
+          row = {
+            location: loc,
+            product: prod,
+            on_hand: 0,
+          } as unknown as NonNullable<Dataset["location_products"]>[number];
+          list.push(row);
+        }
+        if (row) {
+          if (e.field === "safety_stock.qty") {
+            row.safety_stock = {
+              method: "fixed",
+              review_period_days: 0,
+              distribution: "normal",
+              ...(row.safety_stock ?? {}),
+              qty: Number(e.value),
+            } as typeof row.safety_stock;
+          } else {
+            (row as unknown as Record<string, unknown>)[e.field] = e.value as unknown;
+          }
+        }
+        continue;
+      }
       const rows = (d as unknown as Record<string, Array<Record<string, unknown>>>)[e.collection];
       const row = rows?.find((r) => r.id === e.id);
       if (row) row[e.field] = e.value as unknown;
@@ -570,7 +962,13 @@ function Quality({ res }: { res: TowerResult }) {
   const total = res.data_quality.reduce((a, r) => a + r.count, 0);
   return (
     <div className="stack">
-      <div className="banner info"><Badge sev="info">Kept apart</Badge>Master-data defects go to data owners, not into planner worklists (S/4 guide §8.6). Fix them in the data check (Set up → Data check).</div>
+      <div className="banner info">
+        <Badge sev="info">Kept apart</Badge>
+        <span>Master-data defects go to data owners, not into planner worklists (S/4 guide §8.6).</span>
+        <a className="btn sm primary" href={href("setup", "hygiene")} style={{ marginLeft: "auto" }}>
+          Open Master Data Hygiene & Auto-Repair
+        </a>
+      </div>
       {total === 0 ? <Panel><Empty title="No data-quality findings"><p>Every readiness check passes.</p></Empty></Panel> : (
         <Panel flush title={`${total} findings by rule`}>
           <div className="table-wrap">

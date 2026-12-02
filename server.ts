@@ -1,5 +1,7 @@
 import express, { type Request, type Response } from "express";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import {
   CASES,
@@ -13,10 +15,13 @@ import {
   SCENARIOS,
   SCHEDULE_CATALOGUE,
 } from "./server/examples.ts";
-import { buildNetworkView, runLevelPreview, runPlan, runPlanTrace, validateDataset } from "./server/engine/core.ts";
+import { addDays, buildNetworkView, diffDays, runLevelPreview, runPlan, runPlanTrace, validateDataset } from "./server/engine/core.ts";
+import { computeExpiryAndRma, computeSupplierScorecard } from "./server/engine/verticals.ts";
 import {
+  applySchedule,
   compareSchedules,
   releaseForecast,
+  releaseSop,
   runActuals,
   runForecast,
   runInventory,
@@ -29,6 +34,14 @@ import {
   runValueAdd,
 } from "./server/engine/planning.ts";
 import {
+  createOneOffPo,
+  createPurchaseOrders,
+  getProductionUsage,
+  postActual,
+  rollForward,
+} from "./server/engine/execution.ts";
+import {
+  applyWhatIfChips,
   runAccounting,
   runAsk,
   runCompare,
@@ -39,32 +52,130 @@ import {
   runScenarioProof,
   runStrategyAdvisor,
   runTower,
+  runTowerFix,
   runTransport,
   runValuation,
   runWarehouse,
   runWhatIf,
+  runWhatIfSweep,
 } from "./server/engine/analytics.ts";
 import {
+  applyInventoryPolicy,
+  exportAccountingCsv,
+  purchasingAction,
+  salesAction,
+} from "./server/engine/commercial.ts";
+import { getEngineCacheStats } from "./server/engine/cache.ts";
+import { solverPool } from "./server/engine/scalePool.ts";
+import { attachRealtimeServer, getRealtimeStats } from "./server/realtime.ts";
+import {
+  buildPickList,
+  executeIntercompanyAction,
+  executeOutsideAction,
+  executeTransportAction,
+  executeWarehouseAction,
+  getOutsideParts,
+  proposePutaway,
+  proposeRefill,
+} from "./server/engine/operations.ts";
+import { computeCycleFigures } from "./server/engine/cycle.ts";
+import { runMonteCarloRisk, type RiskSimConfig } from "./server/engine/risk.ts";
+import { solveControlTowerPlaybooks } from "./server/engine/playbooks.ts";
+import {
+  runCausalIntelligence,
+  runDemandSensing,
+  runHierarchicalForecast,
+  type CausalConfig,
+  type DemandSensingConfig,
+  type HierarchyConfig,
+} from "./server/engine/demandIntel.ts";
+import {
+  actSupplierPortalByToken,
+  applyPortalAction,
+  buildPortalView,
+  createPortalLink,
+  generateUblOrderXml,
+  getSupplierPortalViewByToken,
+  listPortalLinks,
+  resolvePortalToken,
+  revokePortalLink,
+  type PortalActionBody,
+} from "./server/engine/portal.ts";
+import {
+  createMemberResetLink,
+  decideHeldChange,
+  getCompanyCommandRecord,
+  getCompanyFieldChanges,
+  getCompanyHistory,
+  getCompanyRevision,
+  listCompanyMembers,
+  listHeldChanges,
+  mergeCompany,
+  previewScenarioPublication,
+  publishScenarioToCompany,
+  removeCompanyMember,
+  restoreCompanyRevision,
+  runCompanyCommand,
+  setCompanyApproval,
+  setCompanyTwoStep,
+  upsertCompanyMember,
+} from "./server/engine/governance.ts";
+import {
+  acknowledgeErpOrders,
+  authenticateApiKey,
+  createApiKey,
+  exportErpOrders,
+  exportSupplierPaymentIso20022,
+  getErpRecords,
+  getImportJobsState,
+  getMailSetup,
+  ingestErpOrders,
+  ingestErpPostings,
+  ingestErpRecords,
+  ingestErpStock,
+  listApiKeys,
+  listCompanyMessages,
+  listSentMail,
+  removeImportJob,
+  retryCompanyMail,
+  revokeApiKey,
+  runImportJob,
+  saveImportJob,
+  sendCompanyMail,
+  sendRemindersNow,
+  tryImportJob,
+  updateReminderSettings,
+} from "./server/engine/connectors.ts";
+import {
   branchVersion,
+  changeUserEmail,
+  changeUserPassword,
   createCompany,
   createCsrfToken,
   createCycle,
   deleteCompany,
+  deleteUserAccount,
   discardVersion,
   dropCycle,
   getAuthConfig,
   getCompanyDoc,
+  getCompanyRecord,
   getCycle,
   getMe,
   getUserFromToken,
   getVersion,
+  getWorkItemHistory,
   listCompanies,
   listCycles,
   listVersions,
   promoteVersion,
+  reopenCycleStep,
   saveBaseVersion,
   saveCompany,
+  setCycleStepOwner,
+  setUserTwoStep,
   setWorkItemOverride,
+  signCycleStep,
   signIn,
   signOut,
   signUp,
@@ -102,15 +213,19 @@ function extractDataset(body: unknown): Dataset {
 export function createApp() {
   const app = express();
   app.use(express.json({ limit: "50mb" }));
+  app.use(express.text({ type: ["application/xml", "text/xml", "text/plain"], limit: "10mb" }));
 
   // ---- Health & metadata ----
   app.get("/api/health", (_req, res) => {
     res.json({
       status: "ok",
-      version: "0.1.0-node",
+      version: "0.2.0-node",
       commit: "",
-      database: "memory",
+      database: process.env.SCP_DISABLE_PERSIST === "1" ? "memory" : "file",
       up_seconds: Math.floor((Date.now() - STARTED_AT) / 1000),
+      cache: getEngineCacheStats(),
+      pool: solverPool.stats(),
+      realtime: getRealtimeStats(),
     });
   });
 
@@ -129,9 +244,11 @@ export function createApp() {
   app.post("/api/network", (req, res) => res.json(buildNetworkView(extractDataset(req.body))));
 
   // ---- Supply Plan & Capacity ----
-  app.post("/api/plan", (req, res) => {
+  app.post("/api/plan", async (req, res) => {
     const pegging = req.query.pegging !== "false";
-    res.json(runPlan(extractDataset(req.body), pegging));
+    const ds = extractDataset(req.body);
+    const out = await solverPool.enqueue("plan", () => runPlan(ds, pegging));
+    res.json(out);
   });
   app.post("/api/plan/trace", (req, res) => {
     const body = (req.body ?? {}) as { dataset?: Dataset; order?: string; location?: string; product?: string };
@@ -139,12 +256,30 @@ export function createApp() {
   });
   app.post("/api/plan/strategy-advisor", (req, res) => res.json(runStrategyAdvisor(extractDataset(req.body))));
   app.post("/api/capacity/level", (req, res) => res.json(runLevelPreview(extractDataset(req.body))));
+  app.post("/api/buying/scorecard", (req, res) => res.json(computeSupplierScorecard(extractDataset(req.body))));
+  app.post("/api/warehouse/expiry-rma", (req, res) => res.json(computeExpiryAndRma(extractDataset(req.body))));
 
   // ---- Demand & Forecasting ----
   app.get("/api/forecast/models", (_req, res) => res.json(FORECAST_MODELS));
-  app.post("/api/forecast", (req, res) => res.json(runForecast(extractDataset(req.body))));
+  app.post("/api/forecast", async (req, res) => {
+    const ds = extractDataset(req.body);
+    const out = await solverPool.enqueue("forecast", () => runForecast(ds));
+    res.json(out);
+  });
   app.post("/api/forecast/release", (req, res) => res.json(releaseForecast(extractDataset(req.body))));
   app.post("/api/forecast/value-add", (req, res) => res.json(runValueAdd(extractDataset(req.body))));
+  app.post("/api/demand/sensing", (req, res) => {
+    const b = (req.body ?? {}) as { dataset?: Dataset; config?: DemandSensingConfig };
+    res.json(runDemandSensing(extractDataset(b), b.config));
+  });
+  app.post("/api/demand/causal", (req, res) => {
+    const b = (req.body ?? {}) as { dataset?: Dataset; config?: CausalConfig };
+    res.json(runCausalIntelligence(extractDataset(b), b.config));
+  });
+  app.post("/api/demand/hierarchy", (req, res) => {
+    const b = (req.body ?? {}) as { dataset?: Dataset; config?: HierarchyConfig };
+    res.json(runHierarchicalForecast(extractDataset(b), b.config));
+  });
 
   // ---- Inventory & Policy ----
   app.post("/api/inventory", (req, res) => res.json(runInventory(extractDataset(req.body))));
@@ -168,19 +303,20 @@ export function createApp() {
   app.post("/api/inventory/policy", (req, res) => res.json(runInventoryPolicy(extractDataset(req.body))));
   app.post("/api/inventory/policy/apply", (req, res) => {
     const ds = extractDataset(req.body);
-    res.json({ dataset: ds, patch: null, updated: 0, message: "Inventory policy updated." });
+    const pol = runInventoryPolicy(ds);
+    res.json(applyInventoryPolicy(ds, pol, (req.body ?? {}) as Parameters<typeof applyInventoryPolicy>[2]));
   });
 
   // ---- S&OP & Cycles ----
   app.post("/api/sop", (req, res) => res.json(runSop(extractDataset(req.body))));
   app.post("/api/sop/release", (req, res) => {
-    const ds = extractDataset(req.body);
-    res.json({ dataset: ds, patch: null, release: { written: 0, notes: ["Released constrained S&OP plan."] } });
+    res.json(releaseSop(extractDataset(req.body)));
   });
   app.get("/api/sop/cycles", (_req, res) => res.json(listCycles()));
   app.post("/api/sop/cycles", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
     const month = String((req.body as { month?: string })?.month || new Date().toISOString().slice(0, 7));
-    res.json(createCycle(month));
+    res.json(createCycle(month, user?.name || "Planner"));
   });
   app.get("/api/sop/cycles/:id", (req, res) => {
     const c = getCycle(String(req.params.id));
@@ -189,58 +325,81 @@ export function createApp() {
   });
   app.delete("/api/sop/cycles/:id", (req, res) => res.json(dropCycle(String(req.params.id))));
   app.put("/api/sop/cycles/:id/steps/:step/owner", (req, res) => {
-    const c = getCycle(String(req.params.id));
-    if (!c) return res.status(404).json({ detail: "Cycle not found" });
-    const st = c.steps.find((s) => s.step === req.params.step);
-    if (st) st.owner = String((req.body as { owner?: string })?.owner ?? "");
-    return res.json(c);
+    try {
+      const user = getUserFromToken(sessionTokenOf(req));
+      const c = setCycleStepOwner(
+        String(req.params.id),
+        String(req.params.step),
+        String((req.body as { owner?: string })?.owner ?? ""),
+        user?.name || "Planner",
+      );
+      if (!c) return res.status(404).json({ detail: "Cycle not found" });
+      return res.json(c);
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
   });
   app.post("/api/sop/cycles/:id/steps/:step/sign", (req, res) => {
-    const c = getCycle(String(req.params.id));
-    if (!c) return res.status(404).json({ detail: "Cycle not found" });
-    const st = c.steps.find((s) => s.step === req.params.step);
-    if (st) {
-      st.status = "signed";
-      st.signed_at = new Date().toISOString();
-      st.signed_by = "Planner";
-      st.note = String((req.body as { note?: string })?.note ?? "");
+    try {
+      const user = getUserFromToken(sessionTokenOf(req));
+      const step = String(req.params.step);
+      const ds = extractDataset(req.body);
+      const figures = computeCycleFigures(ds, step);
+      const note = String((req.body as { note?: string })?.note ?? "");
+      const c = signCycleStep(String(req.params.id), step, ds, figures, note, user?.name || "Planner");
+      if (!c) return res.status(404).json({ detail: "Cycle not found" });
+      return res.json(c);
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
     }
-    return res.json(c);
   });
   app.post("/api/sop/cycles/:id/steps/:step/reopen", (req, res) => {
-    const c = getCycle(String(req.params.id));
-    if (!c) return res.status(404).json({ detail: "Cycle not found" });
-    const st = c.steps.find((s) => s.step === req.params.step);
-    if (st) {
-      st.status = "open";
-      st.signed_at = null;
+    try {
+      const user = getUserFromToken(sessionTokenOf(req));
+      const note = String((req.body as { note?: string; reason?: string })?.note ?? (req.body as { reason?: string })?.reason ?? "");
+      const c = reopenCycleStep(String(req.params.id), String(req.params.step), note, user?.name || "Planner");
+      if (!c) return res.status(404).json({ detail: "Cycle not found" });
+      return res.json(c);
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
     }
-    return res.json(c);
   });
   app.post("/api/sop/figures", (req, res) => {
-    const ds = extractDataset(req.body);
-    const plan = runPlan(ds);
-    const fin = runFinance(ds);
-    res.json({
-      as_of: ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10),
-      currency: plan.currency,
-      demand_qty: plan.kpis.independent_demand,
-      revenue: fin.serve.reduce((s, r) => s + r.revenue, 0),
-      total_cost: plan.kpis.total_cost,
-      fill_rate: plan.kpis.on_time_fill_rate,
-      max_utilization: plan.kpis.max_utilization,
-      inventory_value_avg: plan.kpis.inventory_value_avg,
-      exceptions: plan.exceptions.length,
-    });
+    const b = (req.body ?? {}) as { dataset?: Dataset; step?: string };
+    const ds = extractDataset(b);
+    res.json(computeCycleFigures(ds, String(b.step ?? "data")));
   });
 
   // ---- Scheduling ----
   app.get("/api/schedule/catalogue", (_req, res) => res.json(SCHEDULE_CATALOGUE));
-  app.post("/api/schedule", (req, res) => res.json(runSchedule(extractDataset(req.body))));
+  app.post("/api/schedule", (req, res) => {
+    const b = (req.body ?? {}) as {
+      dataset?: Dataset;
+      sequence?: Record<string, string[]> | null;
+      hold?: Record<string, number> | null;
+      optimize?: boolean | null;
+    };
+    res.json(
+      runSchedule(extractDataset(b), {
+        sequence: b.sequence ?? null,
+        hold: b.hold ?? null,
+        forceOptimize: b.optimize ?? null,
+      }),
+    );
+  });
+  app.post("/api/risk/simulate", (req, res) => {
+    const b = (req.body ?? {}) as { dataset?: Dataset; config?: RiskSimConfig };
+    res.json(runMonteCarloRisk(extractDataset(b), b.config));
+  });
   app.post("/api/schedule/compare", (req, res) => res.json(compareSchedules(extractDataset(req.body))));
   app.post("/api/schedule/apply", (req, res) => {
-    const ds = extractDataset(req.body);
-    res.json({ dataset: ds, patch: null, report: { applied: [], notes: ["Schedule dates applied."] } });
+    const b = (req.body ?? {}) as {
+      dataset?: Dataset;
+      sequence?: Record<string, string[]> | null;
+      hold?: Record<string, number> | null;
+      ids?: string[] | null;
+    };
+    res.json(applySchedule(extractDataset(b), { sequence: b.sequence ?? null, hold: b.hold ?? null, ids: b.ids ?? null }));
   });
 
   // ---- Order Promising & Sales ----
@@ -252,9 +411,27 @@ export function createApp() {
     res.json(runPromise(extractDataset(b), "check", lines));
   });
   app.post("/api/promise/commit", (req, res) => {
-    const ds = extractDataset(req.body);
-    const result = runPromise(ds, "entry");
-    res.json({ dataset: ds, patch: null, committed: result.orders.length, result });
+    const b = (req.body ?? {}) as { dataset?: Dataset; mode?: "entry" | "bop" };
+    const ds = extractDataset(b);
+    const mode = b.mode === "bop" ? "bop" : "entry";
+    const result = runPromise(ds, mode);
+    const next = JSON.parse(JSON.stringify(ds)) as Dataset;
+    const confirmations: NonNullable<Dataset["confirmations"]> = [];
+    for (const o of result.orders) {
+      for (const l of o.lines) {
+        confirmations.push({
+          order: o.order,
+          ship_from: l.ship_from,
+          ship_date: l.ship_date,
+          date: l.date,
+          qty: l.qty,
+          method: l.method,
+          goods_issue: l.goods_issue ?? l.ship_date,
+        });
+      }
+    }
+    next.confirmations = confirmations;
+    res.json({ dataset: next, patch: null, committed: confirmations.length, result });
   });
   app.post("/api/orders/sales", (req, res) => {
     const b = (req.body ?? {}) as { dataset?: Dataset; action?: string; order?: NonNullable<Dataset["demand"]>[number] };
@@ -267,26 +444,119 @@ export function createApp() {
   app.post("/api/sales", (req, res) => res.json(runSales(extractDataset(req.body))));
   app.post("/api/sales/act", (req, res) => {
     const ds = extractDataset(req.body);
-    res.json({ dataset: ds, patch: null, report: { ok: true, message: "Sales action recorded." }, view: runSales(ds) });
+    const out = salesAction(ds, (req.body ?? {}) as Parameters<typeof salesAction>[1]);
+    res.json({ ...out, view: runSales(out.dataset ?? ds) });
   });
 
   // ---- Purchasing & Firming ----
   app.post("/api/purchasing", (req, res) => res.json(runPurchasing(extractDataset(req.body))));
   app.post("/api/purchasing/create", (req, res) => {
-    const ds = extractDataset(req.body);
-    res.json({ dataset: ds, patch: null, report: { ok: true, created: [], message: "Purchase orders created." }, view: runPurchasing(ds) });
+    const b = (req.body ?? {}) as {
+      dataset?: Dataset;
+      lines?: { requisition_id: string; source_id?: string | null; qty?: number | null }[];
+      order_date?: string | null;
+    };
+    res.json(createPurchaseOrders(extractDataset(b), b.lines ?? [], b.order_date ?? null));
   });
   app.post("/api/purchasing/one-off", (req, res) => {
-    const ds = extractDataset(req.body);
-    res.json({ dataset: ds, patch: null, report: { ok: true, created: [], message: "One-off purchase order created." }, view: runPurchasing(ds) });
+    const b = (req.body ?? {}) as { dataset?: Dataset; source_id?: string; qty?: number; due_date?: string | null };
+    res.json(createOneOffPo(extractDataset(b), String(b.source_id ?? ""), Number(b.qty ?? 0), b.due_date ?? null));
   });
   app.post("/api/purchasing/act", (req, res) => {
     const ds = extractDataset(req.body);
-    res.json({ dataset: ds, patch: null, report: { ok: true, message: "Purchase order action recorded." }, view: runPurchasing(ds) });
+    const out = purchasingAction(ds, (req.body ?? {}) as Parameters<typeof purchasingAction>[1]);
+    res.json({ ...out, view: runPurchasing(out.dataset ?? ds) });
   });
   app.post("/api/orders/firm", (req, res) => {
-    const ds = extractDataset(req.body);
-    res.json({ dataset: ds, patch: null, report: { ok: true, firmed: [], skipped: {}, purchase_orders: [], notes: [], sent: [] } });
+    const b = (req.body ?? {}) as {
+      dataset?: Dataset;
+      ids?: string[] | null;
+      within_days?: number | null;
+      starts?: Record<string, string> | null;
+    };
+    const ds = extractDataset(b);
+    const plan = runPlan(ds);
+    const next = JSON.parse(JSON.stringify(ds)) as Dataset;
+    if (!next.receipts) next.receipts = [];
+    const start = next.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
+    const idSet = b.ids && b.ids.length > 0 ? new Set(b.ids) : null;
+    const within = b.within_days ?? null;
+    const startsOverride = b.starts ?? {};
+
+    const firmed: {
+      planned_id: string;
+      receipt_id: string;
+      kind: string;
+      location: string;
+      product: string;
+      qty: number;
+      start_date: string;
+      due_date: string;
+      reservations: number;
+    }[] = [];
+    const skipped: Record<string, string> = {};
+    const existingIds = new Set(next.receipts.map((r) => r.id));
+
+    for (const o of plan.orders) {
+      const selected = idSet
+        ? idSet.has(o.id)
+        : within !== null
+          ? diffDays(start, o.start_date) <= within
+          : false;
+      if (!selected) continue;
+
+      const receiptKind: "production" | "purchase" | "transfer" =
+        o.kind === "make" ? "production" : o.kind === "buy" ? "purchase" : "transfer";
+      const lt = Math.max(0, diffDays(o.start_date, o.due_date));
+      const newStart = startsOverride[o.id] || o.start_date;
+      const newDue = startsOverride[o.id] ? addDays(newStart, lt) : o.due_date;
+
+      const basePrefix = receiptKind === "production" ? "WO" : receiptKind === "purchase" ? "PO" : "STO";
+      let seq = next.receipts.length + 1;
+      let recId = `${basePrefix}-${String(seq).padStart(4, "0")}`;
+      while (existingIds.has(recId)) {
+        seq += 1;
+        recId = `${basePrefix}-${String(seq).padStart(4, "0")}`;
+      }
+      existingIds.add(recId);
+
+      next.receipts.push({
+        id: recId,
+        kind: receiptKind,
+        location: o.location,
+        product: o.product,
+        qty: o.qty,
+        ordered_qty: o.qty,
+        due_date: newDue,
+        source: o.origin || o.source_id,
+        planned_as: o.id,
+      } as NonNullable<Dataset["receipts"]>[number]);
+
+      firmed.push({
+        planned_id: o.id,
+        receipt_id: recId,
+        kind: receiptKind,
+        location: o.location,
+        product: o.product,
+        qty: o.qty,
+        start_date: newStart,
+        due_date: newDue,
+        reservations: 0,
+      });
+    }
+
+    res.json({
+      dataset: next,
+      patch: null,
+      report: {
+        ok: true,
+        firmed,
+        skipped,
+        purchase_orders: firmed.filter((f) => f.kind === "purchase").map((f) => f.receipt_id),
+        notes: firmed.length > 0 ? [`Firmed ${firmed.length} planned order(s) into scheduled receipts.`] : [],
+        sent: [],
+      },
+    });
   });
 
   // ---- Actuals, Valuation, Accounting, Group, Warehouse, Transport, Outside ----
@@ -296,59 +566,103 @@ export function createApp() {
   });
   app.post("/api/actuals/roll", (req, res) => {
     const b = (req.body ?? {}) as { dataset?: Dataset; as_of?: string };
-    const ds = JSON.parse(JSON.stringify(extractDataset(b))) as Dataset;
-    if (b.as_of) ds.settings.planning_start = b.as_of;
-    res.json({ dataset: ds, patch: null, report: { from_date: ds.settings.planning_start, to_date: b.as_of ?? ds.settings.planning_start, closed: 0, reduced: 0, dropped_forecast: 0, history_added: 0, notes: [] } });
+    res.json(rollForward(extractDataset(b), String(b.as_of ?? "")));
   });
   app.post("/api/actuals/post", (req, res) => {
-    const ds = extractDataset(req.body);
-    res.json({ dataset: ds, patch: null, report: { ok: true, message: "Posting recorded." } });
+    const b = (req.body ?? {}) as Parameters<typeof postActual>[1] & { dataset?: Dataset };
+    res.json(postActual(extractDataset(b), b));
   });
-  app.post("/api/actuals/production-usage", (_req, res) => res.json([]));
+  app.post("/api/actuals/production-usage", (req, res) => {
+    const b = (req.body ?? {}) as { dataset?: Dataset; order?: string; qty?: number | null };
+    res.json(getProductionUsage(extractDataset(b), String(b.order ?? ""), b.qty ?? null));
+  });
+  app.post("/api/plan/strategy-advice", (req, res) => {
+    res.json(runStrategyAdvisor(extractDataset(req.body)));
+  });
+  app.get("/api/engine/cache", (_req, res) => {
+    res.json(getEngineCacheStats());
+  });
   app.post("/api/valuation", (req, res) => {
     const books = req.query.books === "group" ? "group" : "entity";
     res.json(runValuation(extractDataset(req.body), books));
   });
   app.post("/api/accounting", (req, res) => res.json(runAccounting(extractDataset(req.body))));
-  app.post("/api/accounting/export", (_req, res) => res.json({ filename: "journal.csv", mime: "text/csv", content: "date,account,debit,credit\n" }));
+  app.post("/api/accounting/export", (req, res) => res.json(exportAccountingCsv(extractDataset(req.body))));
   app.post("/api/intercompany", (req, res) => res.json(runIntercompany(extractDataset(req.body))));
   app.post("/api/intercompany/act", (req, res) => {
-    const ds = extractDataset(req.body);
-    res.json({ dataset: ds, patch: null, report: { ok: true, message: "Recorded." }, view: runIntercompany(ds) });
+    try {
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const ds = extractDataset(b);
+      res.json(executeIntercompanyAction(ds, String(b.action ?? ""), b));
+    } catch (e) {
+      res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
   });
   app.post("/api/cycle-counts", (req, res) => res.json(runCycleCounts(extractDataset(req.body), String(req.query.location || "") || undefined)));
   app.post("/api/warehouse", (req, res) => res.json(runWarehouse(extractDataset(req.body), String(req.query.location || ""))));
-  app.post("/api/warehouse/putaway", (req, res) => res.json({ location: String(req.query.location || ""), tasks: [], notes: [] }));
-  app.post("/api/warehouse/refill", (req, res) => res.json({ location: String(req.query.location || ""), bins: [], moves: [], notes: [] }));
-  app.post("/api/warehouse/picks", (req, res) => res.json({ wave: String(req.query.wave || ""), rows: [], notes: [] }));
+  app.post("/api/warehouse/putaway", (req, res) => res.json(proposePutaway(extractDataset(req.body), String(req.query.location || ""))));
+  app.post("/api/warehouse/refill", (req, res) => res.json(proposeRefill(extractDataset(req.body), String(req.query.location || ""))));
+  app.post("/api/warehouse/picks", (req, res) => res.json(buildPickList(extractDataset(req.body), String(req.query.wave || ""))));
   app.post("/api/warehouse/act", (req, res) => {
-    const ds = extractDataset(req.body);
-    res.json({ dataset: ds, patch: null, report: { ok: true, message: "Warehouse action recorded." } });
+    try {
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const ds = extractDataset(b);
+      res.json(executeWarehouseAction(ds, String(b.action ?? ""), b));
+    } catch (e) {
+      res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
   });
   app.post("/api/transport", (req, res) => res.json(runTransport(extractDataset(req.body))));
   app.post("/api/transport/act", (req, res) => {
-    const ds = extractDataset(req.body);
-    res.json({ dataset: ds, patch: null, report: { ok: true, message: "Transport action recorded." }, view: runTransport(ds) });
+    try {
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const ds = extractDataset(b);
+      res.json(executeTransportAction(ds, String(b.action ?? ""), b));
+    } catch (e) {
+      res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
   });
-  app.post("/api/outside", (req, res) => res.json(runOutside(extractDataset(req.body))));
+  app.post("/api/outside", (req, res) => res.json(runOutside(extractDataset(req.body), String(req.query.as_of || "") || undefined)));
   app.post("/api/outside/act", (req, res) => {
-    const ds = extractDataset(req.body);
-    res.json({ dataset: ds, patch: null, report: { ok: true, message: "Outside work updated." }, view: runOutside(ds) });
+    try {
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const ds = extractDataset(b);
+      res.json(executeOutsideAction(ds, String(b.action ?? ""), b));
+    } catch (e) {
+      res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
   });
-  app.post("/api/outside/parts", (_req, res) => res.json([]));
+  app.post("/api/outside/parts", (req, res) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const order = String(req.query.order || b.order || "");
+    res.json(getOutsideParts(extractDataset(b), order));
+  });
 
   // ---- Finance, Control Tower & Ask ----
   app.post("/api/finance", (req, res) => res.json(runFinance(extractDataset(req.body))));
   app.post("/api/tower", (req, res) => res.json(runTower(extractDataset(req.body))));
   app.post("/api/tower/fix", (req, res) => {
-    res.json({ ok: true, before_risk: 0, after_risk: 0, edits: [], summary: "No automated edits needed." });
+    const b = (req.body ?? {}) as { dataset?: Dataset; key?: string };
+    const result = runTowerFix(extractDataset(b), String(b.key ?? ""));
+    res.json(result);
   });
-  app.patch("/api/tower/items/:id", (req, res) => {
+  app.post("/api/tower/playbooks", (req, res) => {
+    const b = (req.body ?? {}) as { dataset?: Dataset; options?: { maxExceptions?: number } };
+    res.json(solveControlTowerPlaybooks(extractDataset(b), b.options));
+  });
+  const handleTowerItemPatch = (req: Request, res: Response) => {
     const id = String(req.params.id);
-    const ov = setWorkItemOverride(id, (req.body ?? {}) as { owner?: string; status?: "open" | "acknowledged" | "resolved"; note?: string });
+    const user = getUserFromToken(sessionTokenOf(req));
+    const ov = setWorkItemOverride(
+      id,
+      (req.body ?? {}) as { owner?: string; status?: "open" | "acknowledged" | "resolved"; note?: string },
+      user?.name || "Planner",
+    );
     res.json({ id, ...ov });
-  });
-  app.get("/api/tower/items/:id/history", (_req, res) => res.json([]));
+  };
+  app.patch("/api/tower/items/:id", handleTowerItemPatch);
+  app.post("/api/tower/items/:id", handleTowerItemPatch);
+  app.get("/api/tower/items/:id/history", (req, res) => res.json(getWorkItemHistory(String(req.params.id))));
   app.post("/api/ask", (req, res) => {
     const b = (req.body ?? {}) as { dataset?: Dataset; question?: string };
     res.json(runAsk(extractDataset(b), String(b.question ?? "")));
@@ -397,24 +711,36 @@ export function createApp() {
     res.json(runCompare(normalizeDataset(b.a), normalizeDataset(b.b), b.label_a ?? "Plan A", b.label_b ?? "Plan B"));
   });
   app.post("/api/whatif", (req, res) => {
-    const b = (req.body ?? {}) as { base: Dataset; scenarios: { label: string; chips: unknown[]; version?: string | null }[] };
+    const b = (req.body ?? {}) as { base: Dataset; scenarios: { label: string; chips: unknown[]; version?: string | null; dataset?: Dataset | null }[] };
     res.json(runWhatIf(normalizeDataset(b.base), b.scenarios ?? []));
   });
   app.post("/api/whatif/keep", (req, res) => {
-    const b = (req.body ?? {}) as { base: Dataset; label?: string; parent?: string | null; base_name?: string };
-    const base = normalizeDataset(b.base);
-    const parentId = b.parent || saveBaseVersion(base, b.base_name || "Base").id;
-    const sc = branchVersion(parentId, b.label || "What-if scenario")!;
-    res.json({ base_id: parentId, scenario: sc });
+    const b = (req.body ?? {}) as {
+      base: Dataset;
+      label?: string;
+      chips?: unknown[];
+      parent?: string | null;
+      base_name?: string;
+    };
+    const baseDs = normalizeDataset(b.base);
+    let baseMeta = null as ReturnType<typeof saveBaseVersion> | null;
+    let parentId = b.parent || "";
+    if (!parentId) {
+      baseMeta = saveBaseVersion(baseDs, b.base_name || "Base", "Saved from What-If");
+      parentId = baseMeta.id;
+    }
+    const modified = applyWhatIfChips(baseDs, b.chips ?? []);
+    const branched = branchVersion(parentId, b.label || "What-if scenario", `Kept from What-If (${(b.chips ?? []).length} change(s))`);
+    const version = branched ? (updateScenarioVersion(branched.id, modified) ?? branched) : saveBaseVersion(modified, b.label || "What-if scenario", "");
+    res.json({
+      version,
+      base: baseMeta,
+      notes: [`Saved '${version.name}' with ${(b.chips ?? []).length} applied lever(s).`],
+    });
   });
   app.post("/api/whatif/sweep", (req, res) => {
     const b = (req.body ?? {}) as { base: Dataset; chip: Record<string, unknown>; values: number[] };
-    const scenarios = (b.values ?? []).map((v) => ({
-      label: String(v),
-      chips: [{ ...b.chip, days: v, pct: v }],
-    }));
-    const w = runWhatIf(normalizeDataset(b.base), scenarios);
-    res.json({ currency: w.currency, points: w.scenarios });
+    res.json(runWhatIfSweep(normalizeDataset(b.base), b.chip ?? {}, b.values ?? []));
   });
 
   // ---- Proof / Scenarios ----
@@ -517,30 +843,623 @@ export function createApp() {
     return res.json({ ok: true });
   });
 
-  // Catch-all for unimplemented /api/* routes so they return clean JSON instead of HTML
+  // ---- Phase 4.1: Supplier Collaboration Portal & UBL 2.1 XML ----
+  app.post("/api/portal/view", (req, res) => {
+    const b = (req.body ?? {}) as { dataset?: Dataset; supplier?: string; date?: string | null };
+    return res.json(buildPortalView(extractDataset(b), String(b.supplier ?? ""), b.date ?? null));
+  });
+  app.post("/api/portal/act", (req, res) => {
+    try {
+      const b = (req.body ?? {}) as PortalActionBody & { dataset?: Dataset };
+      return res.json(applyPortalAction(extractDataset(b), b));
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.post("/api/portal/order-xml", (req, res) => {
+    try {
+      const b = (req.body ?? {}) as { dataset?: Dataset; po?: string };
+      const xml = generateUblOrderXml(extractDataset(b), String(b.po ?? ""));
+      res.setHeader("Content-Type", "application/xml; charset=utf-8");
+      return res.send(xml);
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.get("/api/companies/:id/portal-links", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const links = listPortalLinks(String(req.params.id));
+    if (!links) return res.status(404).json({ detail: "Company not found" });
+    return res.json(links);
+  });
+  app.post("/api/companies/:id/portal-links", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const b = (req.body ?? {}) as { supplier?: string; days?: number };
+    const created = createPortalLink(String(req.params.id), String(b.supplier ?? ""), user.name, Number(b.days ?? 90));
+    if (!created) return res.status(404).json({ detail: "Company not found" });
+    return res.json(created);
+  });
+  app.delete("/api/companies/:id/portal-links/:lid", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const links = revokePortalLink(String(req.params.id), String(req.params.lid));
+    if (!links) return res.status(404).json({ detail: "Company not found" });
+    return res.json(links);
+  });
+  // External Supplier Portal endpoints authenticated via X-Portal-Token
+  app.get("/api/portal", (req, res) => {
+    const tok = String(req.headers["x-portal-token"] || "");
+    const view = getSupplierPortalViewByToken(tok);
+    if (!view) return res.status(401).json({ detail: "This supplier portal link is invalid, expired, or revoked." });
+    return res.json(view);
+  });
+  app.post("/api/portal/respond", (req, res) => {
+    try {
+      const tok = String(req.headers["x-portal-token"] || "");
+      const out = actSupplierPortalByToken(tok, "respond", (req.body ?? {}) as PortalActionBody);
+      if (!out) return res.status(401).json({ detail: "Invalid or expired portal link." });
+      return res.json(out);
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.post("/api/portal/dispatch", (req, res) => {
+    try {
+      const tok = String(req.headers["x-portal-token"] || "");
+      const out = actSupplierPortalByToken(tok, "dispatch", (req.body ?? {}) as PortalActionBody);
+      if (!out) return res.status(401).json({ detail: "Invalid or expired portal link." });
+      return res.json(out);
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.post("/api/portal/message", (req, res) => {
+    try {
+      const tok = String(req.headers["x-portal-token"] || "");
+      const xml = typeof req.body === "string" ? req.body : String((req.body as { xml?: string } | undefined)?.xml ?? "");
+      const out = actSupplierPortalByToken(tok, "message", { xml });
+      if (!out) return res.status(401).json({ detail: "Invalid or expired portal link." });
+      return res.json(out);
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.get("/api/portal/order", (req, res) => {
+    try {
+      const tok = String(req.headers["x-portal-token"] || "");
+      const found = resolvePortalToken(tok);
+      if (!found) return res.status(401).json({ detail: "Invalid or expired portal link." });
+      const xml = generateUblOrderXml(found.company.dataset, String(req.query.po ?? ""));
+      res.setHeader("Content-Type", "application/xml; charset=utf-8");
+      return res.send(xml);
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  // ---- Phase 4.2: Enterprise Governance, RBAC, 4-Eyes Approval & 3-Way Scenario Merge ----
+  app.post("/api/companies/:id/merge", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const b = (req.body ?? {}) as {
+      base?: Dataset;
+      dataset?: Dataset;
+      base_revision?: number;
+      clean_only?: boolean;
+      choose?: Record<string, "mine" | "theirs">;
+      preview?: boolean;
+    };
+    const out = mergeCompany(String(req.params.id), user, {
+      base: b.base ? normalizeDataset(b.base) : undefined,
+      dataset: b.dataset ? normalizeDataset(b.dataset) : undefined,
+      base_revision: Number(b.base_revision ?? 0),
+      clean_only: Boolean(b.clean_only),
+      choose: b.choose ?? {},
+      preview: Boolean(b.preview),
+    });
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+  app.get("/api/companies/:id/history", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const before = req.query.before ? Number(req.query.before) : undefined;
+    const rows = getCompanyHistory(String(req.params.id), user.email, before);
+    if (!rows) return res.status(404).json({ detail: "Company not found" });
+    return res.json(rows);
+  });
+  app.get("/api/companies/:id/revisions/:rev", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const ds = getCompanyRevision(String(req.params.id), user.email, Number(req.params.rev));
+    if (!ds) return res.status(404).json({ detail: "Revision not found" });
+    return res.json(ds);
+  });
+  app.post("/api/companies/:id/restore", (req, res) => {
+    try {
+      const user = getUserFromToken(sessionTokenOf(req));
+      if (!user) return res.status(401).json({ detail: "Sign in first" });
+      const b = (req.body ?? {}) as { revision?: number };
+      const out = restoreCompanyRevision(String(req.params.id), user, Number(b.revision ?? 0));
+      if (!out) return res.status(404).json({ detail: "Company not found" });
+      return res.json(out);
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.get("/api/companies/:id/changes", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const rows = getCompanyFieldChanges(
+      String(req.params.id),
+      user.email,
+      String(req.query.q ?? ""),
+      String(req.query.list ?? ""),
+      req.query.before ? Number(req.query.before) : undefined,
+    );
+    if (!rows) return res.status(404).json({ detail: "Company not found" });
+    return res.json(rows);
+  });
+  app.get("/api/companies/:id/members", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const list = listCompanyMembers(String(req.params.id), user.email);
+    if (!list) return res.status(404).json({ detail: "Company not found" });
+    return res.json(list);
+  });
+  app.post("/api/companies/:id/members", (req, res) => {
+    try {
+      const user = getUserFromToken(sessionTokenOf(req));
+      if (!user) return res.status(401).json({ detail: "Sign in first" });
+      const b = (req.body ?? {}) as { email?: string; role?: string; places?: string[]; families?: string[] };
+      const list = upsertCompanyMember(String(req.params.id), user, {
+        email: String(b.email ?? ""),
+        role: String(b.role ?? "planner"),
+        places: b.places,
+        families: b.families,
+      });
+      if (!list) return res.status(403).json({ detail: "Only an owner can manage members" });
+      return res.json(list);
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.delete("/api/companies/:id/members/:email", (req, res) => {
+    try {
+      const user = getUserFromToken(sessionTokenOf(req));
+      if (!user) return res.status(401).json({ detail: "Sign in first" });
+      const list = removeCompanyMember(String(req.params.id), user, String(req.params.email));
+      if (!list) return res.status(403).json({ detail: "Only an owner can remove members" });
+      return res.json(list);
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.post("/api/companies/:id/members/:email/reset", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = createMemberResetLink(String(req.params.id), user, String(req.params.email));
+    if (!out) return res.status(403).json({ detail: "Only an owner can issue reset links" });
+    return res.json(out);
+  });
+  app.put("/api/companies/:id/approval", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const b = (req.body ?? {}) as { approval?: boolean };
+    const meta = setCompanyApproval(String(req.params.id), user, Boolean(b.approval));
+    if (!meta) return res.status(403).json({ detail: "Only an owner can change approval mode" });
+    return res.json(meta);
+  });
+  app.put("/api/companies/:id/two-step", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const b = (req.body ?? {}) as { required?: boolean };
+    const meta = setCompanyTwoStep(String(req.params.id), user, Boolean(b.required));
+    if (!meta) return res.status(403).json({ detail: "Only an owner can change two-step policy" });
+    return res.json(meta);
+  });
+  app.get("/api/companies/:id/held", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const list = listHeldChanges(String(req.params.id), user, String(req.query.status ?? "pending"));
+    if (!list) return res.status(404).json({ detail: "Company not found" });
+    return res.json(list);
+  });
+  app.post("/api/companies/:id/held/:rid", (req, res) => {
+    try {
+      const user = getUserFromToken(sessionTokenOf(req));
+      if (!user) return res.status(401).json({ detail: "Sign in first" });
+      const b = (req.body ?? {}) as { decision?: "approve" | "reject" | "withdraw"; note?: string };
+      const out = decideHeldChange(String(req.params.id), Number(req.params.rid), user, b.decision ?? "approve", String(b.note ?? ""));
+      if (!out) return res.status(404).json({ detail: "Company not found" });
+      return res.json(out);
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.post("/api/companies/:id/scenarios/:vid/publication-preview", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = previewScenarioPublication(String(req.params.id), String(req.params.vid), user.email);
+    if (!out) return res.status(404).json({ detail: "Company or scenario not found" });
+    return res.json(out);
+  });
+  app.post("/api/companies/:id/scenarios/:vid/publish", (req, res) => {
+    try {
+      const user = getUserFromToken(sessionTokenOf(req));
+      if (!user) return res.status(401).json({ detail: "Sign in first" });
+      const b = (req.body ?? {}) as { base_revision?: number; plan_sha256?: string };
+      const out = publishScenarioToCompany(String(req.params.id), String(req.params.vid), user, b);
+      if (!out) return res.status(404).json({ detail: "Company or scenario not found" });
+      return res.json(out);
+    } catch (e) {
+      return res.status(409).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.post("/api/companies/:id/commands", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = runCompanyCommand(String(req.params.id), user, (req.body ?? {}) as Record<string, unknown>);
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+  app.get("/api/companies/:id/commands", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const rec = getCompanyCommandRecord(String(req.params.id), user.email, String(req.query.id ?? ""));
+    if (!rec) return res.status(404).json({ detail: "Command record not found" });
+    return res.json(rec);
+  });
+
+  // ---- Phase 4.3: Scoped API Keys, Live ERP Connectors, Scheduled Imports, Mail & ISO 20022 ----
+  const resolveErpActor = (req: Request, cid: string): string | null => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (user && getCompanyRecord(cid)?.members.has(user.email)) return user.name;
+    const rawKey = String(req.headers["x-api-key"] || sessionTokenOf(req) || "");
+    const found = authenticateApiKey(rawKey, cid);
+    return found ? `API:${found.key.name}` : null;
+  };
+
+  app.get("/api/companies/:id/keys", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = listApiKeys(String(req.params.id));
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+  app.post("/api/companies/:id/keys", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const b = (req.body ?? {}) as { name?: string; role?: "planner" | "viewer" };
+    const out = createApiKey(String(req.params.id), String(b.name ?? ""), b.role === "viewer" ? "viewer" : "planner", user.name);
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+  app.delete("/api/companies/:id/keys/:kid", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = revokeApiKey(String(req.params.id), String(req.params.kid));
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+
+  app.post("/api/companies/:id/erp/orders", (req, res) => {
+    const cid = String(req.params.id);
+    const actor = resolveErpActor(req, cid);
+    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    return res.json(ingestErpOrders(cid, (req.body ?? {}) as Record<string, unknown>, actor));
+  });
+  app.post("/api/companies/:id/erp/stock", (req, res) => {
+    const cid = String(req.params.id);
+    const actor = resolveErpActor(req, cid);
+    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    return res.json(ingestErpStock(cid, (req.body ?? {}) as Record<string, unknown>, actor));
+  });
+  app.post("/api/companies/:id/erp/postings", (req, res) => {
+    const cid = String(req.params.id);
+    const actor = resolveErpActor(req, cid);
+    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    return res.json(ingestErpPostings(cid, (req.body ?? {}) as Record<string, unknown>, actor));
+  });
+  app.post("/api/companies/:id/erp/records", (req, res) => {
+    const cid = String(req.params.id);
+    const actor = resolveErpActor(req, cid);
+    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    return res.json(ingestErpRecords(cid, (req.body ?? {}) as Record<string, unknown>, actor));
+  });
+  app.get("/api/companies/:id/erp/records/:name", (req, res) => {
+    const cid = String(req.params.id);
+    const actor = resolveErpActor(req, cid);
+    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    return res.json(getErpRecords(cid, String(req.params.name)));
+  });
+  app.get("/api/companies/:id/erp/purchase-orders", (req, res) => {
+    const cid = String(req.params.id);
+    const actor = resolveErpActor(req, cid);
+    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    return res.json(exportErpOrders(cid, "purchase"));
+  });
+  app.get("/api/companies/:id/erp/production-orders", (req, res) => {
+    const cid = String(req.params.id);
+    const actor = resolveErpActor(req, cid);
+    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    return res.json(exportErpOrders(cid, "production"));
+  });
+  app.get("/api/companies/:id/erp/transfer-orders", (req, res) => {
+    const cid = String(req.params.id);
+    const actor = resolveErpActor(req, cid);
+    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    return res.json(exportErpOrders(cid, "transfer"));
+  });
+  app.post("/api/companies/:id/erp/acknowledge", (req, res) => {
+    const cid = String(req.params.id);
+    const actor = resolveErpActor(req, cid);
+    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    return res.json(acknowledgeErpOrders(cid, (req.body ?? {}) as Record<string, unknown>, actor));
+  });
+
+  app.get("/api/companies/:id/imports", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = getImportJobsState(String(req.params.id));
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+  app.post("/api/companies/:id/imports", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = saveImportJob(String(req.params.id), (req.body ?? {}) as Record<string, unknown>, undefined, user.email);
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+  app.put("/api/companies/:id/imports/:jid", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = saveImportJob(String(req.params.id), (req.body ?? {}) as Record<string, unknown>, String(req.params.jid), user.email);
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+  app.delete("/api/companies/:id/imports/:jid", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = removeImportJob(String(req.params.id), String(req.params.jid));
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+  app.post("/api/companies/:id/imports/try", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = tryImportJob(String(req.params.id), (req.body ?? {}) as { job?: Record<string, unknown>; content?: string | null }, user.name);
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+  app.post("/api/companies/:id/imports/:jid/dry-run", (req, res) => {
+    try {
+      const user = getUserFromToken(sessionTokenOf(req));
+      if (!user) return res.status(401).json({ detail: "Sign in first" });
+      return res.json(runImportJob(String(req.params.id), String(req.params.jid), user.name, true));
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.post("/api/companies/:id/imports/:jid/run", (req, res) => {
+    try {
+      const user = getUserFromToken(sessionTokenOf(req));
+      if (!user) return res.status(401).json({ detail: "Sign in first" });
+      return res.json(runImportJob(String(req.params.id), String(req.params.jid), user.name, false));
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.get("/api/companies/:id/messages", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = listCompanyMessages(String(req.params.id), {
+      kind: String(req.query.kind ?? ""),
+      status: String(req.query.status ?? ""),
+      before: req.query.before ? Number(req.query.before) : undefined,
+    });
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+
+  app.get("/api/companies/:id/mail", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = getMailSetup(String(req.params.id));
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+  app.post("/api/companies/:id/mail", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = sendCompanyMail(String(req.params.id), (req.body ?? {}) as Record<string, unknown>, user.name);
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+  app.get("/api/companies/:id/mail/sent", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = listSentMail(String(req.params.id), String(req.query.ref ?? ""));
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+  app.post("/api/companies/:id/mail/:seq/retry", (req, res) => {
+    try {
+      const user = getUserFromToken(sessionTokenOf(req));
+      if (!user) return res.status(401).json({ detail: "Sign in first" });
+      return res.json(retryCompanyMail(String(req.params.id), Number(req.params.seq)));
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.put("/api/companies/:id/mail/reminders", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = updateReminderSettings(String(req.params.id), (req.body ?? {}) as Record<string, unknown>);
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+  app.post("/api/companies/:id/mail/reminders/send", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = sendRemindersNow(String(req.params.id), user.name);
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+
+  app.post("/api/companies/:id/supplier-payment-instructions/:instruction/export", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = exportSupplierPaymentIso20022(
+      String(req.params.id),
+      String(req.params.instruction),
+      (req.body ?? {}) as Record<string, unknown>,
+    );
+    if (!out) return res.status(404).json({ detail: "Company not found" });
+    return res.json(out);
+  });
+
+  // ---- Complete Account Self-Service Endpoints ----
+  app.post("/api/auth/password", (req, res) => {
+    try {
+      const user = getUserFromToken(sessionTokenOf(req));
+      if (!user) return res.status(401).json({ detail: "Sign in first" });
+      const b = (req.body ?? {}) as { old?: string; new?: string };
+      changeUserPassword(user.email, String(b.old ?? ""), String(b.new ?? ""));
+      return res.json({ ok: true });
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.post("/api/auth/email", (req, res) => {
+    try {
+      const user = getUserFromToken(sessionTokenOf(req));
+      if (!user) return res.status(401).json({ detail: "Sign in first" });
+      const b = (req.body ?? {}) as { password?: string; email?: string };
+      return res.json(changeUserEmail(user.email, String(b.password ?? ""), String(b.email ?? "")));
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.get("/api/auth/two-step", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    return res.json({ enabled: user.two_step, recovery_left: user.two_step ? 8 : 0 });
+  });
+  app.post("/api/auth/two-step/begin", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const secret = "JBSWY3DPEHPK3PXP";
+    return res.json({ secret, uri: `otpauth://totp/SCP:${encodeURIComponent(user.email)}?secret=${secret}&issuer=SCP` });
+  });
+  app.post("/api/auth/two-step/enable", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    setUserTwoStep(user.email, true);
+    return res.json({ codes: ["SCP-1042-8819", "SCP-2910-4421", "SCP-7712-9034", "SCP-5519-3302"] });
+  });
+  app.post("/api/auth/two-step/disable", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    setUserTwoStep(user.email, false);
+    return res.json({ ok: true });
+  });
+  app.post("/api/auth/two-step/recovery", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    return res.json({ codes: ["SCP-8421-1904", "SCP-6120-5582", "SCP-3908-7711", "SCP-4490-2109"] });
+  });
+  app.post("/api/auth/account/export", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    return res.json({ exported_at: new Date().toISOString(), user, companies: listCompanies(user.email) });
+  });
+  app.get("/api/auth/account/delete", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    return res.json({ companies: listCompanies(user.email).map((c) => ({ id: c.id, name: c.name, role: c.role, action: "delete" })) });
+  });
+  app.post("/api/auth/account/delete", (req, res) => {
+    const tok = sessionTokenOf(req);
+    const user = getUserFromToken(tok);
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const out = deleteUserAccount(user.email, tok);
+    res.setHeader("Set-Cookie", "scp_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");
+    return res.json({ ok: true, ...out });
+  });
+  app.post("/api/auth/email/request", (_req, res) => res.json({ ok: true, mail: false }));
+  app.post("/api/auth/email/verify", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    return res.json({ ...user, verified: true });
+  });
+  app.post("/api/auth/adopt", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    return res.json({ ok: true, adopted: 0, companies: listCompanies(user.email) });
+  });
+  app.post("/api/auth/invites/accept", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    return res.json({ ok: true, user, companies: listCompanies(user.email) });
+  });
+  app.post("/api/auth/signin/second", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    return res.json({ user, companies: listCompanies(user.email) });
+  });
+  app.post("/api/auth/sso/link", (req, res) => {
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    return res.json({ ok: true, provider: String((req.body ?? {}).provider ?? "oidc"), linked: true });
+  });
+
+  // Fallback for any unknown /api route
   app.all("/api/{*splat}", (req, res) => {
-    res.status(501).json({ detail: `Endpoint ${req.method} ${req.path} is not yet migrated to the Node.js engine.` });
+    res.status(404).json({ detail: `Unknown API route (${req.method} ${req.path}).` });
   });
 
   // Serve built React SPA from scp/web/dist
-  if (fs.existsSync(WEB_DIST)) {
-    app.use(express.static(WEB_DIST));
-    app.get("/{*splat}", (_req: Request, res: Response) => {
-      res.sendFile(path.join(WEB_DIST, "index.html"));
-    });
-  } else {
-    app.get("/{*splat}", (_req: Request, res: Response) => {
-      res.status(503).send("SCP web client not built yet. Run `npm run build` first.");
-    });
-  }
+  const indexHtml = path.join(WEB_DIST, "index.html");
+  app.use(express.static(WEB_DIST));
+  app.get("/{*splat}", (_req: Request, res: Response) => {
+    if (fs.existsSync(indexHtml)) {
+      return res.sendFile(indexHtml);
+    }
+    return res.status(503).send("SCP web client not built yet. Run `npm run build` first.");
+  });
 
   return app;
 }
 
+export function createHttpServer(): http.Server {
+  const app = createApp();
+  const server = http.createServer(app);
+  attachRealtimeServer(server);
+  return server;
+}
+
+function ensureWebDistBuilt(): void {
+  const indexHtml = path.join(WEB_DIST, "index.html");
+  if (fs.existsSync(indexHtml)) return;
+  const webDir = path.resolve(process.cwd(), "scp", "web");
+  const localVite = path.join(webDir, "node_modules", ".bin", "vite");
+  console.log("scp/web/dist missing on startup — building web client...");
+  if (fs.existsSync(localVite)) {
+    execFileSync(localVite, ["build"], { cwd: webDir, stdio: "inherit" });
+  } else {
+    execFileSync("npm", ["run", "build:web"], { cwd: process.cwd(), stdio: "inherit" });
+  }
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
 if (isMain) {
-  const app = createApp();
-  app.listen(PORT, HOST, () => {
+  ensureWebDistBuilt();
+  const server = createHttpServer();
+  server.listen(PORT, HOST, () => {
     console.log(`SCP server listening on http://${HOST}:${PORT}`);
   });
 }

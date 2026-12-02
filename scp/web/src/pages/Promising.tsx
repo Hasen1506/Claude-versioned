@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { AtpNode, CtpStep, Dataset, DemandRecord, OrderPromise, PromiseResult, ScheduleLine, SubstituteOffer, WhyStep } from "../api/types";
 import { BucketChart } from "../components/charts";
@@ -161,6 +161,14 @@ function Orders({ res, sel, ds, onDone }: { res: PromiseResult; sel?: string; ds
   const [filter, setFilter] = useState<"all" | "issues">("all");
   const rows = res.orders.filter((o) => filter === "all" || o.status !== "on_time" || o.at_risk);
   const cur = res.orders.find((o) => o.order === sel);
+  useEffect(() => {
+    if (!sel) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") go("promise", "orders");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sel]);
   return (
     <div className="stack">
       <Kpis res={res} />
@@ -201,20 +209,50 @@ function Orders({ res, sel, ds, onDone }: { res: PromiseResult; sel?: string; ds
         </div>
       </Panel>
       {sel && !cur && <Panel><Empty title={`${sel} is not open`}>It was delivered or cancelled: see <a href={href("execution", "orders")}>Stock & actuals → Goods in & out</a>.</Empty></Panel>}
-      {cur && <OrderCard o={cur} currency={res.currency} actions={<OrderActions o={cur} ds={ds} currency={res.currency} onDone={onDone} />} />}
+      {cur && (
+        <div
+          className="md-drawer-backdrop"
+          onClick={() => go("promise", "orders")}
+          data-testid="promise-order-drawer"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Order ${cur.order} promise details`}
+        >
+          <aside className="md-drawer md-drawer-wide" onClick={(e) => e.stopPropagation()}>
+            <div className="md-drawer-inner">
+              <div className="md-drawer-head">
+                <div className="stack" style={{ gap: 2, minWidth: 0 }}>
+                  <div className="small faint">Sales order promise detail</div>
+                  <h2 style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {cur.order} · {qty(cur.qty)} {n.prod(cur.product)}
+                  </h2>
+                  <div className="small muted">
+                    Customer: <b>{n.loc(cur.location)}</b> · Requested {day(cur.requested)}
+                  </div>
+                </div>
+                <button type="button" className="btn sm ghost" onClick={() => go("promise", "orders")} aria-label="Close order details">
+                  ✕ Close
+                </button>
+              </div>
+              <div className="md-drawer-body">
+                <OrderCard o={cur} currency={res.currency} actions={<OrderActions o={cur} ds={ds} currency={res.currency} onDone={onDone} />} embedded />
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
       <Reading formula="ATP(d) = min over later days e of [Σ receipts(≤ e) − Σ outflows(≤ e)] — the look-ahead keeps a new promise from taking stock an earlier promise needs later. Beyond the replenishment lead time everything is confirmable."
         soWhat="Commit promises to persist the schedule lines; after that, every check (and MRP's supply changes) is measured against them, and backorder processing decides who gives way in a shortage." />
     </div>
   );
 }
 
-function OrderCard({ o, currency, actions }: { o: OrderPromise; currency: string; actions?: React.ReactNode }) {
+function OrderCard({ o, currency, actions, embedded = false }: { o: OrderPromise; currency: string; actions?: React.ReactNode; embedded?: boolean }) {
   const n = useNames();
-  return (
-    <Panel title={`${o.order}: ${qty(o.qty)} ${n.prod(o.product)} for ${n.loc(o.location)}, asked for ${day(o.requested)}`}
-      actions={actions ? <button className="btn sm ghost" onClick={() => go("promise", "orders")}>Close</button> : undefined}>
+  const inner = (
+    <div className="stack" style={{ gap: 12 }}>
       {actions}
-      <div className="grid-auto" style={{ marginBottom: 12 }}>
+      <div className="grid-auto">
         <StatTile label="On time" value={qty(o.on_time)} sub={pct(o.qty ? o.on_time / o.qty : 0)} />
         <StatTile label="Confirmed" value={qty(o.confirmed)} sub={o.unconfirmed > 1e-6 ? `${qty(o.unconfirmed)} open` : "complete"} />
         <StatTile label="Order value" value={o.value === null || o.value === undefined ? "—" : money(o.value, currency)}
@@ -225,19 +263,28 @@ function OrderCard({ o, currency, actions }: { o: OrderPromise; currency: string
       {o.at_risk && <div className="banner error"><Badge sev="error">At risk</Badge>Supply no longer covers this confirmation: run backorder processing to re-promise it.</div>}
       {!actions && o.substitutes.map((x) => <div key={x.product} className="banner info" role="note" aria-label="Substitute">
         <Badge sev="info">Substitute</Badge><Offer o={o} x={x} currency={currency} /> Take the order, then ship it as the substitute from the order.</div>)}
-      <table className="t nowrap">
-        <thead><tr><th>Ships from</th>{o.lines.some((l) => l.goods_issue) ? <><th>There to pick</th><th>Leaves</th></> : <th>Ship date</th>}<th>Delivery</th><th className="num">Qty</th><th>Method</th><th>On time</th></tr></thead>
-        <tbody>
-          {o.lines.map((l, i) => (
-            <tr key={i}><td><Loc id={l.ship_from} /></td><td>{day(l.ship_date)}</td>{o.lines.some((x) => x.goods_issue) && <td>{day(l.goods_issue ?? l.ship_date)}</td>}<td>{day(l.date)}</td><td className="num">{qty(l.qty)}</td>
-              <td>{l.method === "atp" ? "available-to-promise" : l.method === "rlt" ? <Badge sev="warning">beyond RLT</Badge> : <Badge sev="info">capable-to-promise</Badge>}</td>
-              <td>{l.on_time ? <Badge sev="ok">yes</Badge> : <Badge sev="warning">late</Badge>}</td></tr>
-          ))}
-        </tbody>
-      </table>
+      <div className="table-wrap">
+        <table className="t nowrap">
+          <thead><tr><th>Ships from</th>{o.lines.some((l) => l.goods_issue) ? <><th>There to pick</th><th>Leaves</th></> : <th>Ship date</th>}<th>Delivery</th><th className="num">Qty</th><th>Method</th><th>On time</th></tr></thead>
+          <tbody>
+            {o.lines.map((l, i) => (
+              <tr key={i}><td><Loc id={l.ship_from} /></td><td>{day(l.ship_date)}</td>{o.lines.some((x) => x.goods_issue) && <td>{day(l.goods_issue ?? l.ship_date)}</td>}<td>{day(l.date)}</td><td className="num">{qty(l.qty)}</td>
+                <td>{l.method === "atp" ? "available-to-promise" : l.method === "rlt" ? <Badge sev="warning">beyond RLT</Badge> : <Badge sev="info">capable-to-promise</Badge>}</td>
+                <td>{l.on_time ? <Badge sev="ok">yes</Badge> : <Badge sev="warning">late</Badge>}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       {o.why.length > 0 && <WhyDate steps={o.why} />}
       {o.previous.length > 0 && <p className="faint small">Committed before: {o.previous.map((l) => `${qty(l.qty)} on ${day(l.date)} from ${l.ship_from}`).join(" · ")}</p>}
       {o.ctp.length > 0 && <><SectionBand step="CTP" title="How the new supply gets there" /><CtpTimeline steps={o.ctp} /></>}
+    </div>
+  );
+  if (embedded) return inner;
+  return (
+    <Panel title={`${o.order}: ${qty(o.qty)} ${n.prod(o.product)} for ${n.loc(o.location)}, asked for ${day(o.requested)}`}
+      actions={actions ? <button className="btn sm ghost" onClick={() => go("promise", "orders")}>Close</button> : undefined}>
+      {inner}
     </Panel>
   );
 }

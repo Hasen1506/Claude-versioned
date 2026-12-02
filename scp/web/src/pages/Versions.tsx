@@ -222,7 +222,7 @@ export function Versions() {
                           {company?.role === "owner" && current?.id === v.id && <button className="btn sm accent"
                             disabled={busy || modified} onClick={() => previewPublication(v)}>Review live publication</button>}
                           <button className="btn sm" disabled={busy} onClick={() => promote(v)} aria-label={`Promote ${v.id}`}>Promote</button>
-                          <button className="btn sm ghost" disabled={busy} onClick={() => discard(v)} aria-label={`Discard ${v.id}`}>Discard</button></>}
+                          <button className="btn sm danger" disabled={busy} onClick={() => discard(v)} aria-label={`Discard ${v.id}`}>Discard</button></>}
                       </div></td>
                     </tr>
                   ))}

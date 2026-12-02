@@ -71,6 +71,14 @@ export type OutsideView = S["OutsideView"];
 export type CyclePlan = S["CyclePlan"];
 export type CycleSummary = S["CycleSummary"];
 export type Cycle = S["Cycle"];
+export type CycleFigures = S["Figures"];
 export type ValueAdd = S["ValueAdd"];
 export type StrategyAdvisor = S["StrategyAdvisor"];
 export type ServeRow = S["ServeRow"];
+export type FixEdit = S["FixEdit"];
+export type FixResult = S["FixResult"];
+export type KeepResult = S["KeepResult"];
+export type SweepPoint = S["SweepPoint"];
+export type SweepResult = S["SweepResult"];
+export type LevelMove = S["LevelMove"];
+

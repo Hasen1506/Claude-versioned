@@ -1,13 +1,14 @@
 // The monthly S&OP cycle (enterprise 4.1, S/4 guide §4): data → demand review → supply review → pre-S&OP →
 // executive S&OP, each step with an owner, signed off in order, each sign-off freezing the company as a plan version
 // with its figures (volume and revenue against the budget).
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Cycle, CycleFigures, CycleStep, Dataset } from "../api/types";
 import { Badge, Edits, Empty, Panel, StageHeader } from "../components/ui";
 import { money, pct, qty } from "../lib/format";
 import { useLatest } from "../lib/latest";
 import { href } from "../lib/router";
+import { buildSopCycleAlerts, type AlertSeverity } from "../lib/sopAlerts";
 import { useStore } from "../state/store";
 
 const HELP: Record<string, string> = {
@@ -26,6 +27,115 @@ function nextMonth(m: string): string {
 }
 const monthName = (m: string) => new Date(`${m}-01T00:00:00`).toLocaleDateString(undefined, { month: "long", year: "numeric" });
 const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
+
+function SopDiscrepancyAlerts({ ds, revision }: { ds: Dataset; revision: number }) {
+  const sop = useStore((s) => s.runs.sop.data);
+  const plan = useStore((s) => s.runs.plan.data);
+  const company = useStore((s) => s.company);
+  const [sevFilter, setSevFilter] = useState<"all" | AlertSeverity>("all");
+
+  // Always compute fresh demand-vs-supply figures for automated discrepancy detection
+  const liveSupply = useLatest(() => api.cycleFigures(ds, "supply"), [revision, company?.id]);
+  const report = useMemo(
+    () => buildSopCycleAlerts({ figures: liveSupply.value, sop, plan, ds }),
+    [liveSupply.value, sop, plan, ds],
+  );
+  const shown = sevFilter === "all" ? report.alerts : report.alerts.filter((a) => a.severity === sevFilter);
+
+  return (
+    <Panel
+      className="sop-alerts-panel"
+      title={
+        <div className="row wrap" style={{ gap: 8 }}>
+          <span>Automated demand vs. supply discrepancy alerts</span>
+          {report.criticalCount > 0 && <Badge sev="error">{report.criticalCount} critical</Badge>}
+          {report.warningCount > 0 && <Badge sev="warning">{report.warningCount} warning</Badge>}
+          {report.criticalCount === 0 && report.warningCount === 0 && <Badge sev="ok">Balanced</Badge>}
+        </div>
+      }
+      actions={
+        report.alerts.length > 1 ? (
+          <div className="seg" role="group" aria-label="Filter discrepancy alerts">
+            <button className={sevFilter === "all" ? "on" : ""} onClick={() => setSevFilter("all")}>
+              All ({report.alerts.length})
+            </button>
+            <button className={sevFilter === "critical" ? "on" : ""} onClick={() => setSevFilter("critical")}>
+              Critical ({report.criticalCount})
+            </button>
+            <button className={sevFilter === "warning" ? "on" : ""} onClick={() => setSevFilter("warning")}>
+              Warning ({report.warningCount})
+            </button>
+          </div>
+        ) : undefined
+      }
+    >
+      <div className="stack" style={{ gap: 10 }} data-testid="sop-discrepancy-alerts">
+        <div className="sop-alert-summary">
+          <div className="sop-alert-kpi">
+            <span className="faint small">Horizon demand</span>
+            <b>{qty(report.totalDemandUnits)} units</b>
+          </div>
+          <div className="sop-alert-kpi">
+            <span className="faint small">Feasible supply</span>
+            <b>{qty(report.totalSupplyUnits)} units</b>
+          </div>
+          <div className={`sop-alert-kpi ${report.totalShortfallUnits > 0 ? "is-err" : "is-ok"}`}>
+            <span className="faint small">Unmet gap</span>
+            <b>
+              {report.totalShortfallUnits > 0
+                ? `−${qty(report.totalShortfallUnits)} units`
+                : "0 units"}
+            </b>
+          </div>
+          <div className="sop-alert-kpi">
+            <span className="faint small">Fill rate</span>
+            <b>{report.fillRate !== null ? pct(report.fillRate, 1) : "—"}</b>
+          </div>
+          <div className={`sop-alert-kpi ${report.peakUtilization >= 0.98 ? "is-warn" : ""}`}>
+            <span className="faint small">Peak resource load</span>
+            <b>{report.peakUtilization > 0 ? pct(report.peakUtilization, 0) : "—"}</b>
+          </div>
+        </div>
+
+        {liveSupply.error && (
+          <div className="banner warning" style={{ margin: 0 }}>
+            <Badge sev="warning">Live balance unavailable</Badge>
+            <span>{liveSupply.error}</span>
+          </div>
+        )}
+
+        {shown.length === 0 ? (
+          <div className="banner info" style={{ margin: 0 }}>
+            <Badge sev="ok">No active discrepancies</Badge>
+            <span>
+              {sevFilter === "all"
+                ? "Demand forecasts, supply capacity, bottlenecks and financial targets are aligned across the planning horizon."
+                : `No ${sevFilter} alerts active right now.`}
+            </span>
+          </div>
+        ) : (
+          <div className="sop-alert-list">
+            {shown.map((a) => (
+              <div key={a.id} className={`sop-alert-item sev-${a.severity}`} data-testid={`sop-alert-${a.id}`}>
+                <div className="sop-alert-left">
+                  <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
+                    <Badge sev={a.severity === "critical" ? "error" : a.severity === "warning" ? "warning" : "info"}>
+                      {a.severity === "critical" ? "Critical" : a.severity === "warning" ? "Warning" : "Info"}
+                    </Badge>
+                    <b className="sop-alert-title">{a.title}</b>
+                    <span className="mono small sop-alert-metric">{a.metric}</span>
+                  </div>
+                  <p className="small faint" style={{ margin: "4px 0 0" }}>{a.detail}</p>
+                </div>
+                <a className="btn sm" href={a.actionHref}>{a.actionLabel} →</a>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </Panel>
+  );
+}
 
 export function CycleView({ ds }: { ds: Dataset }) {
   const company = useStore((s) => s.company);
@@ -74,10 +184,16 @@ export function CycleView({ ds }: { ds: Dataset }) {
       {(err || list.error) && <div className="banner error" style={{ marginTop: 10 }}><Badge sev="error">Not done</Badge>{err ?? list.error}</div>}
     </Panel>
   );
-  if (!cid) return <div className="stack">{head}<Panel><Empty title="No cycle yet">
-    Start this month's cycle: its first step checks the data. {ds.budgets?.length ? null : <>Add the year's budget under <a href={href("data", "budgets")}>Budgets</a> to set the plan against it.</>}
-  </Empty></Panel></div>;
-  return <div className="stack">{head}
+  if (!cid) return <div className="stack">
+    <SopDiscrepancyAlerts ds={ds} revision={revision} />
+    {head}
+    <Panel><Empty title="No cycle yet">
+      Start this month's cycle: its first step checks the data. {ds.budgets?.length ? null : <>Add the year's budget under <a href={href("data", "budgets")}>Budgets</a> to set the plan against it.</>}
+    </Empty></Panel>
+  </div>;
+  return <div className="stack">
+    <SopDiscrepancyAlerts ds={ds} revision={revision} />
+    {head}
     {cyc.error && <div className="banner error"><Badge sev="error">Not read</Badge>{cyc.error}</div>}
     {cyc.value && <CycleBody key={cyc.value.id} c={cyc.value} ds={ds} revision={revision}
       onChange={(c) => { cyc.show(c); list.reload(); }} onDrop={() => { setPick(null); list.reload(); }} />}

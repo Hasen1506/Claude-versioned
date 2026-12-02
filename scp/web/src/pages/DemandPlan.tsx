@@ -230,8 +230,13 @@ export function DemandPlan({ ds }: { ds: Dataset }) {
                         onKeyDown={(e) => { if (fill(e, row, i)) return; if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} /></td>)}
                     <td className="num"><b>{qty(Math.round(fcT + soT))}</b></td>
                   </tr>,
-                  soT > 0 && <tr key={`${s.location}|${s.product}|so`} className="dp-so">
-                    <td className="dp-stub small muted">customer orders</td>
+                  soT > 0 && <tr key={`${s.location}|${s.product}|so`} className="dp-so" title="Firm booked customer orders — managed on the Orders page">
+                    <td className="dp-stub small muted">
+                      <span className="row" style={{ gap: 6, justifyContent: "space-between" }}>
+                        <span>Customer orders (firm)</span>
+                        <a href={href("promise")} className="small" style={{ fontWeight: 600 }}>Manage →</a>
+                      </span>
+                    </td>
                     {series.some((x) => x.before > 0) && <td />}
                     {s.so.map((v, i) => <td key={i} className="num small">{v ? qty(Math.round(v)) : ""}</td>)}
                     <td className="num small">{qty(Math.round(soT))}</td>
@@ -247,10 +252,10 @@ export function DemandPlan({ ds }: { ds: Dataset }) {
       <div className="row wrap">
         <span className="small muted">Add a row:</span>
         <select className="select" style={{ width: "auto" }} value={addProd} onChange={(e) => setAddProd(e.target.value)} aria-label="Product">
-          <option value="">product…</option>{(ds.products ?? []).filter((p) => p.type === "FG" || p.type === "SFG").map((p) => <option key={p.id} value={p.id}>{p.name || p.id}</option>)}</select>
+          <option value="">Product…</option>{(ds.products ?? []).filter((p) => p.type === "FG" || p.type === "SFG").map((p) => <option key={p.id} value={p.id}>{p.name || p.id}</option>)}</select>
         <span className="small muted">at</span>
         <select className="select" style={{ width: "auto" }} value={addLoc} onChange={(e) => setAddLoc(e.target.value)} aria-label="Place">
-          <option value="">place…</option>{places.map((l) => <option key={l.id} value={l.id}>{l.name || l.id}</option>)}</select>
+          <option value="">Place…</option>{places.map((l) => <option key={l.id} value={l.id}>{l.name || l.id}</option>)}</select>
         <Edits><button className="btn sm" disabled={!addLoc || !addProd} onClick={addSeries}>Add</button></Edits>
       </div>
     </div>

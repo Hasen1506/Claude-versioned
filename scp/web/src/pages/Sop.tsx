@@ -95,7 +95,7 @@ export function Sop({ route }: { route: string[] }) {
     {banners}
     {stale && <StaleMark what="S&OP plan" onRerun={() => store.run("sop")} busy={run.running} />}
     <Nav view={view} res={res} />
-    {view === "overview" && <Overview res={res} />}
+    {view === "overview" && <Overview res={res} ds={ds} />}
     {view === "demand" && <DemandView res={res} sel={route[2]} />}
     {view === "capacity" && <CapacityView res={res} sel={route[2]} />}
     {view === "prices" && <PricesView res={res} />}
@@ -117,11 +117,67 @@ function Nav({ view, res }: { view: View; res: SopResult | null }) {
 }
 
 // ------------------------------------------------------------------------------------------------
-function Overview({ res }: { res: SopResult }) {
+interface SopMilpMeta {
+  enabled: boolean;
+  binary_vars: number;
+  integer_vars: number;
+  setup_activations: number;
+  moq_orders: number;
+  integer_trucks: number;
+  total_co2_kg: number;
+  co2_cap_kg: number | null;
+  co2_utilization: number | null;
+  co2_shadow_price: number;
+  lp_relaxation_objective: number;
+  mip_integrality_premium: number;
+}
+
+function Overview({ res, ds }: { res: SopResult; ds: Dataset }) {
   const k = res.kpis!;
   const e = res.economics!;
   const c = res.currency;
   const [, force] = useState(0);
+  const milp = (res as SopResult & { milp?: SopMilpMeta }).milp;
+  const sopCfg = (ds.sop ?? {}) as Record<string, unknown>;
+  const [milpOn, setMilpOn] = useState<boolean>(Boolean(sopCfg.milp));
+  const [enSetup, setEnSetup] = useState<boolean>(sopCfg.enforce_setup !== false);
+  const [enMoq, setEnMoq] = useState<boolean>(sopCfg.enforce_moq !== false);
+  const [enFtl, setEnFtl] = useState<boolean>(sopCfg.enforce_ftl !== false);
+  const [co2Input, setCo2Input] = useState<string>(sopCfg.co2_cap_kg ? String(sopCfg.co2_cap_kg) : "");
+  const [applyingMilp, setApplyingMilp] = useState(false);
+
+  const applyMilpSettings = async (override?: { milp?: boolean; co2?: string }) => {
+    const nextMilp = override?.milp ?? milpOn;
+    const rawCo2 = override?.co2 ?? co2Input;
+    const capNum = rawCo2.trim() === "" ? null : Number(rawCo2);
+    const nextCap = capNum != null && Number.isFinite(capNum) && capNum > 0 ? capNum : null;
+    setApplyingMilp(true);
+    try {
+      store.update((d) => {
+        const cur = (d.sop ?? {
+          mode: "cost",
+          bucket: "month",
+          backlog_rate_per_day: 0.005,
+          lost_sale_rate: 2,
+          ss_shortfall_rate_per_day: 0.002,
+          allow_overtime: true,
+          demand_factor: 1,
+          capacity_factor: 1,
+          capacity_add_hours_per_week: {},
+        }) as Record<string, unknown>;
+        cur.milp = nextMilp;
+        cur.enforce_setup = enSetup;
+        cur.enforce_moq = enMoq;
+        cur.enforce_ftl = enFtl;
+        cur.co2_cap_kg = nextCap;
+        d.sop = cur as Dataset["sop"];
+      });
+      await store.run("sop");
+    } finally {
+      setApplyingMilp(false);
+    }
+  };
+
   const base = pinned && pinned.res !== res ? pinned : null;
   const costs: [string, number][] = [
     ["Purchases", e.purchase], ["Production", e.production], ["Transport & handling", e.transport], ["Holding", e.holding],
@@ -142,6 +198,80 @@ function Overview({ res }: { res: SopResult }) {
     .filter((x) => Number.isFinite(x.u)).sort((a, b) => b.u - a.u)[0];
   return (
     <div className="stack">
+      <div className="milp-bar" data-testid="sop-milp-bar">
+        <div className="row wrap" style={{ gap: 12, alignItems: "center" }}>
+          <Badge sev={milp?.enabled ? "ok" : "info"}>
+            {milp?.enabled ? "HiGHS MILP (Discrete)" : "HiGHS LP (Continuous)"}
+          </Badge>
+          <Edits>
+            <label className="row small" style={{ gap: 5, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={milpOn}
+                onChange={(ev) => setMilpOn(ev.target.checked)}
+                data-testid="sop-milp-toggle"
+              />
+              <b>Discrete MILP</b>
+            </label>
+            {milpOn && (
+              <>
+                <label className="row small muted" style={{ gap: 4 }}>
+                  <input type="checkbox" checked={enSetup} onChange={(ev) => setEnSetup(ev.target.checked)} />
+                  Setups & min-lot
+                </label>
+                <label className="row small muted" style={{ gap: 4 }}>
+                  <input type="checkbox" checked={enMoq} onChange={(ev) => setEnMoq(ev.target.checked)} />
+                  Supplier MOQ
+                </label>
+                <label className="row small muted" style={{ gap: 4 }}>
+                  <input type="checkbox" checked={enFtl} onChange={(ev) => setEnFtl(ev.target.checked)} />
+                  Integer FTL trucks
+                </label>
+              </>
+            )}
+            <label className="row small" style={{ gap: 6 }}>
+              <span className="muted">Scope-3 CO₂ cap (kg):</span>
+              <input
+                type="number"
+                className="input sm"
+                style={{ width: 108 }}
+                min={0}
+                step={500}
+                placeholder="No cap"
+                value={co2Input}
+                onChange={(ev) => setCo2Input(ev.target.value)}
+                data-testid="sop-co2-cap-input"
+              />
+            </label>
+            <button
+              type="button"
+              className="btn sm primary"
+              onClick={() => applyMilpSettings()}
+              disabled={applyingMilp}
+              data-testid="sop-milp-apply-btn"
+            >
+              {applyingMilp ? "Solving…" : "Solve with constraints"}
+            </button>
+          </Edits>
+        </div>
+        {milp && (
+          <div className="row wrap small mono" style={{ gap: 14 }} data-testid="sop-milp-summary">
+            <span>
+              Scope-3 CO₂: <b>{qty(Math.round(milp.total_co2_kg))} kg</b>
+              {milp.co2_cap_kg ? ` / ${qty(Math.round(milp.co2_cap_kg))} kg` : ""}
+              {milp.co2_shadow_price > 0 ? ` (${money(milp.co2_shadow_price, c)}/kg dual)` : ""}
+            </span>
+            {milp.enabled && (
+              <>
+                <span>Setups: <b>{milp.setup_activations}</b></span>
+                <span>MOQ POs: <b>{milp.moq_orders}</b></span>
+                <span>FTL trucks: <b>{milp.integer_trucks}</b></span>
+                <span>Integrality cost: <b>{money(Math.max(0, milp.mip_integrality_premium), c)}</b></span>
+              </>
+            )}
+          </div>
+        )}
+      </div>
       <div className="grid-auto">
         <StatTile label="Demand served" value={pct(k.fill_rate)} sub={delta(k.fill_rate * 100, base ? base.res.kpis!.fill_rate * 100 : undefined, (v) => `${v.toFixed(1)} pts`) ?? `${qty(k.sales)} of ${qty(k.demand)} units`} />
         <StatTile label="On time" value={pct(k.on_time_rate)} sub={`${qty(k.backlog_end)} still open at the end`} />

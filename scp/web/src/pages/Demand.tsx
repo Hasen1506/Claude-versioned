@@ -1,15 +1,20 @@
 // 03 · Demand planning (IBP Demand analogue): statistical forecast competition per series, cleansing,
 // segmentation, events, NPI, consensus overrides, and release as forecast demand for supply planning.
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, DemandEvent, ForecastModels, ForecastPoint, ForecastResult, ForecastSeries } from "../api/types";
 import { BucketChart, type Mark, type Span } from "../components/charts";
+import { HistoryCleanPanel } from "../components/HistoryCleanPanel";
+import { ImportPanel } from "../components/Import";
+import { PromoStudio } from "../components/PromoStudio";
 import { DemandPlan } from "./DemandPlan";
+import { DemandIntelligence } from "./DemandIntelligence";
 import { ValueAddView } from "./DemandValueAdd";
 import {
   Badge, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term,
   MoreRows, ROW_LIMIT,
 } from "../components/ui";
+import { auditHistoryQuality } from "../lib/dataClean";
 import { day, pct, plural, qty } from "../lib/format";
 import { highEnd, overEvery } from "../lib/safe";
 import { Loc, namesOf, Prod, useNames } from "../lib/names";
@@ -17,7 +22,7 @@ import { go, href } from "../lib/router";
 import { SchemaForm, type Obj } from "../schema/SchemaForm";
 import { isStale, store, useReadOnly, useStore } from "../state/store";
 
-type View = "plan" | "overview" | "series" | "consensus" | "value" | "settings";
+type View = "plan" | "overview" | "intelligence" | "series" | "consensus" | "value" | "settings";
 
 const PATTERN_HELP: Record<string, string> = {
   smooth: "Regular demand, low size variation",
@@ -37,6 +42,8 @@ export function Demand({ route }: { route: string[] }) {
   const view = ((route[1] as View) || "plan") as View;
   const [released, setReleased] = useState<ReleaseInfo | null>(null);
   const [releasing, setReleasing] = useState(false);
+  const [tool, setTool] = useState<"none" | "upload" | "clean" | "promo">("none");
+  const quality = useMemo(() => auditHistoryQuality(ds), [ds]);
 
   const release = async () => {
     setReleasing(true);
@@ -74,6 +81,7 @@ export function Demand({ route }: { route: string[] }) {
   const tabs = <Tabs<View> value={view} onChange={(v) => go("demand", v)} tabs={[
     { id: "plan", label: "Demand plan" },
     { id: "overview", label: "Forecast" },
+    { id: "intelligence", label: "Demand intelligence" },
     // REFRESH-01: the tabs stay while the forecast is being calculated (after a reload it is calculated again)
     ...(fc?.ok && fc.series.length ? [{ id: "series" as View, label: "Series workbench", count: fc.series.length }, { id: "consensus" as View, label: "Consensus grid" }]
       : run.running && (view === "series" || view === "consensus") ? [{ id: "series" as View, label: "Series workbench" }, { id: "consensus" as View, label: "Consensus grid" }] : []),
@@ -85,8 +93,62 @@ export function Demand({ route }: { route: string[] }) {
       last used in the supply plan. Recalculate the forecast and press <i>Use this forecast in the supply plan</i>.</span>
     {view === "plan" && <><span className="spacer" /><button className="btn sm" onClick={() => go("demand", "overview")}>Open the forecast</button></>}
   </div>;
-  const body = (children: React.ReactNode) => <div>{head}<div className="content">{tabs}{notYet}{children}</div></div>;
+  const dataBar = view === "overview" && (
+    <div className="demand-data-bar" data-testid="demand-data-bar">
+      <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
+        <span className="small"><b>Sales history</b></span>
+        <Badge sev={quality.totalRows === 0 ? "warning" : quality.healthScore >= 90 ? "ok" : quality.healthScore >= 70 ? "warning" : "error"}>
+          {quality.totalRows === 0 ? "No history loaded" : `Health ${quality.healthScore}/100`}
+        </Badge>
+        {quality.totalRows > 0 && (
+          <span className="faint small">
+            {qty(quality.totalRows)} rows · {quality.seriesCount} series
+            {quality.missingCount > 0 ? ` · ${quality.missingCount} missing` : ""}
+            {quality.outlierCount > 0 ? ` · ${quality.outlierCount} outliers` : ""}
+            {quality.stockoutCount > 0 ? ` · ${quality.stockoutCount} stockouts` : ""}
+            {quality.duplicateCount > 0 ? ` · ${quality.duplicateCount} duplicates` : ""}
+          </span>
+        )}
+      </div>
+      <div className="row wrap" style={{ gap: 6 }}>
+        <Edits>
+          <button
+            className={`btn sm ${tool === "promo" ? "primary" : ""}`}
+            onClick={() => setTool((t) => (t === "promo" ? "none" : "promo"))}
+            data-testid="demand-promo-studio-btn"
+          >
+            {tool === "promo" ? "Hide promo studio" : "+ Multi-store promo"}
+          </button>
+          <button
+            className={`btn sm ${tool === "upload" ? "primary" : ""}`}
+            onClick={() => setTool((t) => (t === "upload" ? "none" : "upload"))}
+            data-testid="demand-upload-history-btn"
+          >
+            {tool === "upload" ? "Hide upload" : "Upload history"}
+          </button>
+          {quality.totalRows > 0 && (
+            <button
+              className={`btn sm ${tool === "clean" ? "primary" : ""}`}
+              onClick={() => setTool((t) => (t === "clean" ? "none" : "clean"))}
+              data-testid="demand-clean-history-btn"
+            >
+              {tool === "clean" ? "Hide cleaning" : "Clean history"}
+            </button>
+          )}
+        </Edits>
+      </div>
+    </div>
+  );
+  const dataDrawer = view === "overview" && tool !== "none" && (
+    <div style={{ marginBottom: 14 }}>
+      {tool === "promo" && <PromoStudio ds={ds} fc={fc} onClose={() => setTool("none")} />}
+      {tool === "upload" && <ImportPanel ds={ds} ckey="history" onClose={() => setTool("none")} />}
+      {tool === "clean" && <HistoryCleanPanel ds={ds} onClose={() => setTool("none")} />}
+    </div>
+  );
+  const body = (children: React.ReactNode) => <div>{head}<div className="content">{tabs}{notYet}{dataBar}{dataDrawer}{children}</div></div>;
   if (view === "plan") return body(<>{released && <ReleaseBanner info={released} ds={ds} onClose={() => setReleased(null)} />}<DemandPlan ds={ds} /></>);
+  if (view === "intelligence") return body(<DemandIntelligence ds={ds} />);
   if (view === "value") return body(<ValueAddView ds={ds} />);
 
   if (run.error) return body(<div className="banner error"><Badge sev="error">Forecast failed</Badge>{run.error}</div>);
@@ -98,9 +160,8 @@ export function Demand({ route }: { route: string[] }) {
         feeds="Forecast demand (PIRs) for supply planning, and forecast-error σ for safety stock." />
       <Panel><Empty title={blocking ? "Fix blocking readiness issues first" : (ds.history?.length ?? 0) === 0 ? "No sales history yet" : "No forecast yet"}>
         {blocking ? <a className="btn" href={href("readiness")}>Open readiness</a>
-          : (ds.history?.length ?? 0) === 0 ? <><p>A forecast needs past sales: one row per place, product, date and quantity sold. Upload them in
-            Sales history, or skip the forecast and <a href={href("demand", "plan")}>enter the demand plan directly</a>.</p>
-            <a className="btn" href={href("data", "history", "upload")}>Upload sales history</a></>
+          : (ds.history?.length ?? 0) === 0 ? <><p>A forecast needs past sales: one row per place, product, date and quantity sold. Upload a CSV or Excel sheet right here, or skip the forecast and <a href={href("demand", "plan")}>enter the demand plan directly</a>.</p>
+            <button className="btn primary" onClick={() => setTool("upload")}>Upload sales history (CSV / Excel)</button></>
           : <p>Run the forecast to see every series' leaderboard, cleansed history, forecast range and consensus grid.</p>}
       </Empty></Panel>
       <ForecastSettingsPanel ds={ds} />
@@ -157,6 +218,7 @@ function ReleaseBanner({ info, ds, onClose }: { info: ReleaseInfo; ds: Dataset; 
 function Overview({ fc }: { fc: ForecastResult }) {
   const s = fc.summary;
   const [cell, setCell] = useState<string | null>(null);
+  const seriesPanelRef = useRef<HTMLDivElement>(null);
   const matrix = useMemo(() => {
     const m = new Map<string, number>();
     fc.series.forEach((x) => m.set(`${x.segment.abc}${x.segment.xyz}`, (m.get(`${x.segment.abc}${x.segment.xyz}`) ?? 0) + 1));
@@ -166,6 +228,11 @@ function Overview({ fc }: { fc: ForecastResult }) {
   const maxC = Math.max(1, ...champions.map(([, v]) => v));
   const label = (id: string) => fc.series.find((x) => x.champion === id)?.champion_label ?? (id === "npi" ? "NPI curve" : id === "average" ? "Average (short history)" : id);
   const filtered = cell ? fc.series.filter((x) => `${x.segment.abc}${x.segment.xyz}` === cell) : fc.series;
+  const pickCell = (k: string) => {
+    const next = cell === k ? null : k;
+    setCell(next);
+    if (next) requestAnimationFrame(() => seriesPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+  };
   return (
     <div className="stack">
       <div className="grid-auto">
@@ -192,7 +259,7 @@ function Overview({ fc }: { fc: ForecastResult }) {
                     const k = `${a}${x}`;
                     const n = matrix.get(k) ?? 0;
                     return (
-                      <div key={k} role="gridcell" onClick={() => n && setCell(cell === k ? null : k)}
+                      <div key={k} role="gridcell" onClick={() => n && pickCell(k)}
                         style={{ cursor: n ? "pointer" : "default", background: cell === k ? "var(--hl)" : n ? "var(--surface)" : "var(--surface-2)",
                           color: cell === k ? "var(--on-hl)" : n ? "var(--text)" : "var(--text-3)" }}>{n || "·"}</div>
                     );
@@ -202,26 +269,48 @@ function Overview({ fc }: { fc: ForecastResult }) {
             </div>
             <div className="small muted" style={{ maxWidth: 320 }}>
               <b>ABC</b> ranks series by revenue share (A = top 80 %). <b>XYZ</b> ranks by forecast-error CV (X &lt; 0.5 &lt; Y &lt; 1.0 &lt; Z).
-              Together they set the suggested service level: AX items get 98 %, CZ items 90 %. Click a cell to filter.
+              Together they set the suggested service level: AX items get 98 %, CZ items 90 %. <b>Click any cell to filter the table below ↓</b>
             </div>
           </div>
         </Panel>
-        <Panel title="Champion models">
+        <Panel
+          title="Champion models (19-model competition)"
+          actions={
+            <span className="faint small">
+              {fc.series.filter((x) => {
+                const c = x.leaderboard.find((m) => m.model === x.champion);
+                return c?.family === "ml" || c?.family === "ensemble";
+              }).length}/{fc.series.length} ML &amp; Ensemble wins
+            </span>
+          }
+        >
           <div className="bar-list">
-            {champions.map(([id, n]) => (
-              <div key={id} className="bar-row">
-                <span className="small" title={label(id)} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label(id)}</span>
-                <div className="bar-track"><div className="bar-fill" style={{ width: `${(n / maxC) * 100}%` }} /></div>
-                <span className="num small">{n} series</span>
-              </div>
-            ))}
+            {champions.map(([id, n]) => {
+              const fam = fc.series.find((x) => x.champion === id)?.leaderboard.find((m) => m.model === id)?.family ?? "statistical";
+              const famTag = fam === "ml" ? "ML" : fam === "ensemble" ? "Ensemble" : fam === "intermittent" ? "Intermittent" : "Stat";
+              return (
+                <div key={id} className="bar-row" style={{ gridTemplateColumns: "minmax(185px, 230px) 1fr 68px" }}>
+                  <span className="small" title={label(id)} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", display: "flex", alignItems: "center", gap: 6 }}>
+                    <span className={`ml-fam-tag fam-${famTag.toLowerCase()}`}>{famTag}</span>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{label(id)}</span>
+                  </span>
+                  <div className="bar-track"><div className="bar-fill" style={{ width: `${(n / maxC) * 100}%` }} /></div>
+                  <span className="num small">{n} series</span>
+                </div>
+              );
+            })}
           </div>
-          <div className="small muted" style={{ marginTop: 8 }}>Demand patterns: {Object.entries(s.patterns).map(([p, n]) => `${n} ${p}`).join(" · ")}</div>
+          <div className="small muted" style={{ marginTop: 8 }}>
+            Competes <b>3 ML</b> (GBDT, Random Forest, Ridge Lag), <b>2 Ensembles</b> (CV-Stacked Meta, Inv-WAPE), <b>11 Statistical</b> (SARIMA, Theta, STL-ETS, HW Mult/Add, Holt, Causal, SES, MA, Naive), and <b>3 Intermittent</b> (Croston, SBA, TSB).
+            {" "}Demand patterns: {Object.entries(s.patterns).map(([p, n]) => `${n} ${p}`).join(" · ")}.
+          </div>
         </Panel>
       </div>
-      <Panel flush title={<h3>{cell ? `Series in ${cell}` : "All series"}</h3>} actions={cell && <button className="btn sm" onClick={() => setCell(null)}>Clear filter</button>}>
-        <SeriesTable series={filtered} />
-      </Panel>
+      <div ref={seriesPanelRef}>
+        <Panel flush title={<h3>{cell ? `Series in ${cell} (${filtered.length})` : "All series"}</h3>} actions={cell && <button className="btn sm" onClick={() => setCell(null)}>Clear filter</button>}>
+          <SeriesTable series={filtered} />
+        </Panel>
+      </div>
     </div>
   );
 }
@@ -282,29 +371,35 @@ function Workbench({ fc, sel }: { fc: ForecastResult; sel?: string }) {
   const list = fc.series.filter((s) => !q || `${s.location} ${s.product}`.toLowerCase().includes(q.toLowerCase()));
   if (!current) return <Panel><Empty title="No series to forecast" /></Panel>;
   return (
-    <div className="split" style={cols("minmax(220px, 280px) minmax(0, 1fr)")}>
-      <Panel flush title={<input className="input" placeholder="Filter series…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Filter series" />}>
-        <div className="table-wrap" style={{ maxHeight: "calc(100vh - 260px)" }}>
-          <table className="t">
-            <tbody>
-              {list.slice(0, ROW_LIMIT).map((s) => (
-                <tr key={s.key} className={`clickable ${s.key === current.key ? "selected" : ""}`} onClick={() => go("demand", "series", s.key)}>
-                  <td><b><Prod id={s.product} /></b><div className="faint small"><Loc id={s.location} /></div></td>
-                  <td className="num"><Badge>{s.segment.abc}{s.segment.xyz}</Badge></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <MoreRows shown={ROW_LIMIT} total={list.length} what="series" how="Type in the filter to find one." />
-        </div>
-      </Panel>
+    <div className="split series-workbench-split" style={cols("minmax(220px, 270px) minmax(0, 1fr)")}>
+      <div className="series-sidebar">
+        <Panel flush title={<input className="input" placeholder="Filter series…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Filter series" />}>
+          <div className="table-wrap" style={{ maxHeight: "calc(100vh - 220px)" }}>
+            <table className="t">
+              <tbody>
+                {list.slice(0, ROW_LIMIT).map((s) => (
+                  <tr key={s.key} className={`clickable ${s.key === current.key ? "selected" : ""}`} onClick={() => go("demand", "series", s.key)}>
+                    <td><b><Prod id={s.product} /></b><div className="faint small"><Loc id={s.location} /></div></td>
+                    <td className="num"><Badge>{s.segment.abc}{s.segment.xyz}</Badge></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <MoreRows shown={ROW_LIMIT} total={list.length} what="series" how="Type in the filter to find one." />
+          </div>
+        </Panel>
+      </div>
       <SeriesDetail s={current} fc={fc} />
     </div>
   );
 }
 
-function SeriesDetail({ s, fc }: { s: ForecastSeries; fc: ForecastResult }) {
+type SeriesSubTab = "periods" | "events" | "models" | "drivers";
+
+function SeriesDetail({ s, fc: _fc }: { s: ForecastSeries; fc: ForecastResult }) {
   const intervalSetting = useStore((x) => x.dataset?.forecasting?.interval);
+  const [subTab, setSubTab] = useState<SeriesSubTab>("periods");
+  const [famFilter, setFamFilter] = useState<"all" | "ml" | "statistical" | "ensemble" | "intermittent">("all");
   const hist = s.history;
   const fut = s.forecast;
   const short = (l: string) => l.replace(/^W\d+ /, "");
@@ -329,6 +424,7 @@ function SeriesDetail({ s, fc }: { s: ForecastSeries; fc: ForecastResult }) {
   const lo = (100 - interval) / 2;
   const champ = s.leaderboard.find((m) => m.model === s.champion);
   const flagged = hist.filter((h) => h.flag);
+  const overrideCount = fut.filter((p) => p.override !== null).length;
   return (
     <div className="stack" style={{ minWidth: 0 }}>
       <Panel title={<div className="row wrap" style={{ gap: 8 }}>
@@ -337,7 +433,7 @@ function SeriesDetail({ s, fc }: { s: ForecastSeries; fc: ForecastResult }) {
         {s.segment.lifecycle !== "mature" && <Badge sev="warning">{s.segment.lifecycle}</Badge>}
         <span className="faint small">Champion: <b>{s.champion_label || "—"}</b>{champ && <> · WAPE {pct(champ.wape)} · MASE {champ.mase?.toFixed(2)}</>}</span>
       </div>}>
-        <BucketChart labels={labels} height={280} divider={H} dividerLabel="TODAY" spans={spans} marks={marks}
+        <BucketChart labels={labels} height={260} divider={H} dividerLabel="TODAY" spans={spans} marks={marks}
           series={[
             { name: "Actual (raw)", color: "var(--text-3)", values: pad(hist.map((h) => h.raw), 0, fut.length) },
             { name: "Cleansed", color: "var(--series-1)", values: pad(hist.map((h) => h.cleaned), 0, fut.length) },
@@ -348,30 +444,193 @@ function SeriesDetail({ s, fc }: { s: ForecastSeries; fc: ForecastResult }) {
           band={{ name: `P${lo}–P${100 - lo} range`, color: "var(--series-1)", lower: pad(fut.map((p) => p.lower), H, 0), upper: pad(fut.map((p) => p.upper), H, 0) }} />
         {s.notes.length > 0 && <div className="banner warning" style={{ marginTop: 10, marginBottom: 0 }}>{s.notes.join(" ")}</div>}
       </Panel>
-      <SeriesEvents s={s} />
-      <div className="grid-2">
-        <Panel flush title="Model leaderboard">
-          <div className="table-wrap">
-            <table className="t nowrap">
-              <thead><tr><th>#</th><th>Model</th><th className="num">MASE</th><th className="num">WAPE</th><th className="num">Bias</th><th className="num">RMSE</th></tr></thead>
-              <tbody>
-                {s.leaderboard.map((m) => (
-                  <tr key={m.model} className={m.model === s.champion ? "selected" : ""} title={m.reason}>
-                    <td className="num">{m.rank ?? "—"}</td>
-                    <td>{m.label}{!m.eligible && <div className="faint small">{m.reason}</div>}</td>
-                    <td className="num">{m.mase?.toFixed(2) ?? "—"}</td><td className="num">{pct(m.wape)}</td>
-                    <td className="num">{pct(m.bias)}</td><td className="num">{m.rmse === null ? "—" : qty(m.rmse)}</td>
-                  </tr>
-                ))}
-                {!s.leaderboard.length && <tr><td colSpan={6} className="faint">No competition: {s.champion_label}</td></tr>}
-              </tbody>
-            </table>
+
+      <div className="row wrap" role="tablist" aria-label="Series detail sections" style={{ gap: 6 }}>
+        <button type="button" role="tab" aria-selected={subTab === "periods"} className={`btn sm ${subTab === "periods" ? "primary" : ""}`} onClick={() => setSubTab("periods")} data-testid="series-subtab-periods">
+          Forecast &amp; overrides{overrideCount > 0 ? ` (${overrideCount})` : ""}
+        </button>
+        <button type="button" role="tab" aria-selected={subTab === "events"} className={`btn sm ${subTab === "events" ? "primary" : ""}`} onClick={() => setSubTab("events")} data-testid="series-subtab-events">
+          Events &amp; promos
+        </button>
+        <button type="button" role="tab" aria-selected={subTab === "models"} className={`btn sm ${subTab === "models" ? "primary" : ""}`} onClick={() => setSubTab("models")} data-testid="series-subtab-models">
+          Model competition ({s.leaderboard.length})
+        </button>
+        <button type="button" role="tab" aria-selected={subTab === "drivers"} className={`btn sm ${subTab === "drivers" ? "primary" : ""}`} onClick={() => setSubTab("drivers")} data-testid="series-subtab-drivers">
+          ML drivers &amp; cleansing{flagged.length > 0 ? ` (${flagged.length})` : ""}
+        </button>
+      </div>
+
+      {subTab === "periods" && (
+        <Panel
+          flush
+          title="Forecast by period"
+          actions={
+            <span className="row wrap small muted" style={{ gap: 10 }}>
+              <span className="override-key"><i aria-hidden />Manual override active</span>
+              <span>Type an override or clear to revert to statistical</span>
+            </span>
+          }
+        >
+          <PeriodTable s={s} />
+        </Panel>
+      )}
+
+      {subTab === "events" && <SeriesEvents s={s} />}
+
+      {subTab === "models" && <Panel
+        flush
+        title={`Model competition (${s.leaderboard.length} models)`}
+        actions={
+          <div className="ml-filter-seg" role="group" aria-label="Filter model family">
+            {(
+              [
+                ["all", "All"],
+                ["ml", "ML"],
+                ["ensemble", "Ensemble"],
+                ["statistical", "Statistical"],
+                ["intermittent", "Intermittent"],
+              ] as const
+            ).map(([id, lbl]) => (
+              <button
+                key={id}
+                type="button"
+                className={`ml-filter-btn ${famFilter === id ? "on" : ""}`}
+                onClick={() => setFamFilter(id)}
+                data-testid={`ml-filter-${id}`}
+              >
+                {lbl}
+              </button>
+            ))}
           </div>
-          <div style={{ padding: "0 12px 12px" }}>
-            <Reading formula={<>MASE = MAE ÷ mean |yₜ − yₜ₋₁| (below 1 beats a naïve one-step forecast). Backtest: {fc.series.length ? "rolling origins spread over the last season" : ""}.</>}
-              soWhat={s.fva !== null ? `${s.champion_label} saves ${(s.fva * 100).toFixed(1)} WAPE points over naïve on this series.` : undefined} />
+        }
+      >
+        {(() => {
+          const groupOf = (fam: string) =>
+            fam === "ml"
+              ? "ml"
+              : fam === "ensemble"
+                ? "ensemble"
+                : fam === "intermittent"
+                  ? "intermittent"
+                  : "statistical";
+          const visible = famFilter === "all" ? s.leaderboard : s.leaderboard.filter((m) => groupOf(m.family) === famFilter);
+          const maxWape = Math.max(0.05, ...visible.map((m) => m.wape ?? 0));
+          return (
+            <div className="table-wrap" data-testid="ml-model-leaderboard" style={{ maxHeight: 380 }}>
+              <table className="t nowrap">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Model</th>
+                    <th>Type</th>
+                    <th className="num">WAPE</th>
+                    <th style={{ width: 110 }}>Relative error</th>
+                    <th className="num">MASE</th>
+                    <th className="num">Bias</th>
+                    <th className="num">RMSE</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visible.map((m) => {
+                    const g = groupOf(m.family);
+                    const tag = g === "ml" ? "ML" : g === "ensemble" ? "Ensemble" : g === "intermittent" ? "Interm." : "Stat";
+                    const barPct = m.wape != null ? Math.min(100, Math.round((m.wape / maxWape) * 100)) : 0;
+                    return (
+                      <tr key={m.model} className={m.model === s.champion ? "selected" : ""} title={m.reason}>
+                        <td className="num">{m.rank ?? "—"}</td>
+                        <td>
+                          <b>{m.label}</b>
+                          {!m.eligible && <div className="faint small">{m.reason}</div>}
+                        </td>
+                        <td><span className={`ml-fam-tag fam-${g === "intermittent" ? "intermittent" : g === "statistical" ? "stat" : g}`}>{tag}</span></td>
+                        <td className="num">{pct(m.wape)}</td>
+                        <td>
+                          {m.wape != null ? (
+                            <div className="ml-err-track" style={{ width: 96 }}>
+                              <div className={`ml-err-fill ${m.model === s.champion ? "win" : ""}`} style={{ width: `${barPct}%` }} />
+                            </div>
+                          ) : (
+                            <span className="faint">—</span>
+                          )}
+                        </td>
+                        <td className="num">{m.mase?.toFixed(2) ?? "—"}</td>
+                        <td className="num">{pct(m.bias)}</td>
+                        <td className="num">{m.rmse === null ? "—" : qty(m.rmse)}</td>
+                      </tr>
+                    );
+                  })}
+                  {!visible.length && <tr><td colSpan={8} className="faint">No models in this family.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          );
+        })()}
+        <div style={{ padding: "0 12px 12px" }}>
+          <Reading formula={<>MASE = MAE ÷ mean |yₜ − yₜ₋₁| (below 1 beats a naïve one-step forecast). Rolling-origin backtest across all 19 ML, ensemble, statistical, and intermittent candidates.</>}
+            soWhat={s.fva !== null ? `${s.champion_label} saves ${(s.fva * 100).toFixed(1)} WAPE points over naïve on this series.` : undefined} />
+        </div>
+      </Panel>}
+
+      {subTab === "drivers" && <div className="stack">
+      <div className="grid-2" style={{ alignItems: "start" }}>
+        <Panel title="ML Explainability & Feature Importance" actions={<Badge sev="info">GBDT Split-Gain</Badge>}>
+          <div data-testid="ml-feature-importance" className="stack" style={{ gap: 12 }}>
+            {s.ml_summary && (s.ml_summary.best_ml_wape != null || s.ml_summary.best_stat_wape != null) && (
+              <div className="ml-vs-grid">
+                <div className="ml-vs-card">
+                  <div className="faint small">Best Machine Learning</div>
+                  <div style={{ fontWeight: 650, marginTop: 2 }}>{s.ml_summary.best_ml_label ?? "—"}</div>
+                  <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>{pct(s.ml_summary.best_ml_wape)} WAPE</div>
+                </div>
+                <div className="ml-vs-card">
+                  <div className="faint small">Best Statistical Model</div>
+                  <div style={{ fontWeight: 650, marginTop: 2 }}>{s.ml_summary.best_stat_label ?? "—"}</div>
+                  <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>{pct(s.ml_summary.best_stat_wape)} WAPE</div>
+                </div>
+              </div>
+            )}
+
+            {(s.feature_importance ?? []).length > 0 ? (
+              <div>
+                <div className="small muted" style={{ marginBottom: 6 }}>
+                  <b>What drives demand (GBDT tree split gain):</b>
+                </div>
+                <div className="bar-list">
+                  {(s.feature_importance ?? []).slice(0, 6).map((fi) => {
+                    const pctVal = Math.round(fi.importance * 1000) / 10;
+                    const maxImp = Math.max(0.05, (s.feature_importance ?? [])[0]?.importance ?? 1);
+                    return (
+                      <div key={fi.feature} className="bar-row" style={{ gridTemplateColumns: "minmax(175px, 210px) 1fr 48px" }}>
+                        <span className="small" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{fi.label}</span>
+                        <div className="bar-track"><div className="bar-fill" style={{ width: `${Math.round((fi.importance / maxImp) * 100)}%` }} /></div>
+                        <span className="num small">{pctVal.toFixed(1)}%</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="faint small">Needs at least 10 historical periods to compute GBDT feature split importances.</div>
+            )}
+
+            {(s.ml_summary?.stack_weights ?? []).length > 0 && (
+              <div style={{ borderTop: "1px solid var(--border)", paddingTop: 10 }}>
+                <div className="small muted" style={{ marginBottom: 6 }}>
+                  <b>CV-Stacked Meta-Ensemble learned blend:</b>
+                </div>
+                <div className="row wrap" style={{ gap: 6 }}>
+                  {(s.ml_summary?.stack_weights ?? []).map((w) => (
+                    <span key={w.model} className="ml-weight-chip">
+                      <span>{w.label}</span>
+                      <b className="num">{Math.round(w.weight * 100)}%</b>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </Panel>
+
         <Panel title="Segment & variability">
           <table className="t">
             <tbody>
@@ -388,9 +647,6 @@ function SeriesDetail({ s, fc }: { s: ForecastSeries; fc: ForecastResult }) {
             soWhat="Safety stock uses the forecast error, not raw demand variance: a good forecast lowers the buffer you need." />
         </Panel>
       </div>
-      <Panel flush title="Forecast by period">
-        <PeriodTable s={s} />
-      </Panel>
       {flagged.length > 0 && (
         <Panel flush title={`History cleansing (${flagged.length})`}>
           <div className="table-wrap" style={{ maxHeight: 260 }}>
@@ -404,16 +660,40 @@ function SeriesDetail({ s, fc }: { s: ForecastSeries; fc: ForecastResult }) {
           </div>
         </Panel>
       )}
+      </div>}
     </div>
   );
 }
 
 function PeriodTable({ s }: { s: ForecastSeries }) {
+  const ro = useReadOnly();
+  const me = useStore((st) => st.session?.user.email ?? "");
+  const setOverride = (p: ForecastPoint, raw: string) => {
+    const v = raw.trim() === "" ? null : Number(raw.replace(/,/g, ""));
+    if (v !== null && (!Number.isFinite(v) || v < 0)) return;
+    store.update((d) => {
+      d.overrides = (d.overrides ?? []).filter(
+        (o) => !(o.location === s.location && o.product === s.product && o.date >= p.start && o.date < p.end),
+      );
+      if (v !== null) {
+        d.overrides.push({
+          location: s.location,
+          product: s.product,
+          date: p.start,
+          qty: v,
+          change: null,
+          reason: "Series workbench override",
+          author: me,
+        });
+      }
+    });
+    void store.run("forecast");
+  };
   return (
     <div className="table-wrap">
-      <table className="t nowrap">
+      <table className="t nowrap" data-testid="series-period-table">
         <thead><tr><th>Period</th><th className="num">Statistical</th><th className="num">Event ×</th><th>Events</th>
-          <th className="num">Cannibalised</th><th className="num">Override</th><th className="num">Final</th><th className="num">Range</th><th className="num">Released</th></tr></thead>
+          <th className="num">Cannibalised</th><th className="num">Override ✎</th><th className="num">Final</th><th className="num">Range</th><th className="num">Released</th></tr></thead>
         <tbody>{s.forecast.map((p) => (
           <tr key={p.start}>
             <td>{p.label}{p.share < 1 && <span className="faint small"> ({Math.round(p.share * 100)}% in horizon)</span>}</td>
@@ -421,7 +701,21 @@ function PeriodTable({ s }: { s: ForecastSeries }) {
             <td className="num">{p.event_factor === 1 ? "" : p.event_factor.toFixed(2)}</td>
             <td>{p.events.join(", ")}</td>
             <td className="num">{p.cannibalised ? `−${qty(p.cannibalised)}` : ""}</td>
-            <td className="num" title={p.override_reason}>{p.override === null ? "" : qty(p.override)}</td>
+            <td className={`num ${p.override !== null ? "edit" : ""}`} title={p.override_reason || "Click to type an override quantity"}>
+              <input
+                className="cell-editable"
+                disabled={ro}
+                defaultValue={p.override !== null ? String(Math.round(p.override)) : ""}
+                placeholder="override…"
+                aria-label={`Override for ${p.label}`}
+                key={`${p.start}-${p.override}`}
+                onBlur={(e) => {
+                  const prev = p.override !== null ? String(Math.round(p.override)) : "";
+                  if (e.target.value !== prev) setOverride(p, e.target.value);
+                }}
+                onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+              />
+            </td>
             <td className="num"><b>{qty(p.final)}</b></td>
             <td className="num faint">{qty(p.lower)}–{qty(p.upper)}</td>
             <td className="num">{qty(p.released_qty)}</td>
@@ -464,8 +758,11 @@ function Consensus({ fc, ds }: { fc: ForecastResult; ds: Dataset }) {
   const families = fc.families ?? [];
   return (
     <div className="stack">
-      <div className="banner info">Type a quantity into a cell to set a consensus override for that period; clear it to fall back to the
-        statistical forecast. The forecast re-runs after each edit. {ds.overrides?.length ?? 0} overrides in the dataset.</div>
+      <div className="banner info">
+        <span>Type a quantity into any cell to set a consensus override (highlighted in warm amber); clear a cell to revert to the statistical forecast. <b>{ds.overrides?.length ?? 0}</b> active override{(ds.overrides?.length ?? 0) === 1 ? "" : "s"}.</span>
+        <span className="spacer" />
+        <span className="override-key"><i aria-hidden />Manual override</span>
+      </div>
       {families.length > 0 && <Panel flush title="By product family" actions={<span className="small faint">all places together</span>}><Edits>
         <p className="small" style={{ margin: "10px 14px", maxWidth: "75ch" }}>Type a family's total for a period: it is spread over the family's
           series in proportion to their own forecast; a series with an override of its own keeps it, and the rest of the total goes to the others.</p>
@@ -567,6 +864,7 @@ function SeriesEvents({ s }: { s: ForecastSeries }) {
   const ds = useStore((x) => x.dataset)!;
   const ro = useReadOnly();
   const nm = useNames();
+  const [showStudio, setShowStudio] = useState(false);
   const all = ds.events ?? [];
   const here = all.map((e, i) => ({ e, i })).filter(({ e }) => (!e.products?.length || e.products.includes(s.product))
     && (!e.locations?.length || e.locations.includes(s.location)));
@@ -584,46 +882,60 @@ function SeriesEvents({ s }: { s: ForecastSeries }) {
     : !e.locations?.length ? `${e.products.map((p) => nm.prod(p)).join(", ")} everywhere`
     : e.products.length === 1 && e.locations.length === 1 ? "this series" : `${plural(e.products.length, "product")} at ${plural(e.locations.length, "place")}`;
   return (
-    <Panel flush title={`Demand events for ${nm.prod(s.product)} at ${nm.loc(s.location)} (${here.length})`}
-      actions={!ro && <button className="btn sm" onClick={add}>+ Event for this series</button>}>
-      {here.length === 0 ? <div className="faint small" style={{ padding: 12 }}>
-        No promotion, price change or launch touches this series. Past events are taken out of the history before the forecast is
-        made and their lift measured; a future one lifts the forecast while it runs.</div> : (
-        <div className="table-wrap">
-          <table className="t">
-            <thead><tr><th>Event</th><th>Kind</th><th>From</th><th>To</th><th className="num">Lift</th><th>Applies to</th><th /></tr></thead>
-            <tbody>
-              {here.map(({ e, i }) => {
-                const measured = s.lifts[e.kind ?? "promo"];
-                return (
-                  <tr key={e.id}>
-                    <td><input className="input" aria-label="Event name" value={e.name ?? ""} placeholder={e.id} disabled={ro}
-                      onChange={(x) => edit(i, (v) => { v.name = x.target.value; })} /></td>
-                    <td><select className="input" aria-label="Kind" value={e.kind ?? "promo"} disabled={ro}
-                      onChange={(x) => edit(i, (v) => { v.kind = x.target.value as DemandEvent["kind"]; })}>
-                      {EVENT_KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></td>
-                    <td><input className="input" type="date" aria-label="From" value={e.start} disabled={ro}
-                      onChange={(x) => x.target.value && edit(i, (v) => { v.start = x.target.value; if (v.end < v.start) v.end = v.start; })} /></td>
-                    <td><input className="input" type="date" aria-label="To" value={e.end} min={e.start} disabled={ro}
-                      onChange={(x) => x.target.value && edit(i, (v) => { v.end = x.target.value < v.start ? v.start : x.target.value; })} /></td>
-                    <td className="num"><input className="input num" style={{ width: 80 }} type="number" step={5} aria-label="Lift %" disabled={ro}
-                      value={e.lift === null || e.lift === undefined ? "" : Math.round(e.lift * 1000) / 10}
-                      placeholder={measured !== undefined ? `${Math.round(measured * 100)}` : "measured"}
-                      onChange={(x) => edit(i, (v) => { v.lift = x.target.value === "" ? null : Number(x.target.value) / 100; })} /> %
-                      {measured !== undefined && Math.abs((e.lift ?? NaN) - measured) > 0.005 && !ro && (
-                        <div><button className="btn sm ghost" onClick={() => edit(i, (v) => { v.lift = Math.round(measured * 1000) / 1000; })}
-                          title={`The lift measured on past ${e.kind} events in this series' history`}>use measured {pct(measured, 0)}</button></div>)}
-                      {(e.lift === null || e.lift === undefined) && <div className="faint small">{measured !== undefined ? `measured ${pct(measured, 0)}` : "none measured: no effect"}</div>}</td>
-                    <td className="small">{scope(e)}</td>
-                    <td>{!ro && <button className="btn sm" aria-label={`Remove ${e.id}`} onClick={() => store.update((d) => { d.events = d.events!.filter((_, k) => k !== i); })}>Remove</button>}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>)}
-      <div className="small muted" style={{ padding: "6px 12px 12px" }}>A new event starts at 0 %: it changes nothing until a lift is typed.
-        Empty takes the lift measured on past events of the kind. Run the forecast again to see it.</div>
-    </Panel>
+    <div className="stack">
+      {showStudio && <PromoStudio ds={ds} onClose={() => setShowStudio(false)} />}
+      <Panel flush title={`Demand events for ${nm.prod(s.product)} at ${nm.loc(s.location)} (${here.length})`}
+        actions={!ro && (
+          <div className="row wrap" style={{ gap: 6 }}>
+            <button className="btn sm" onClick={() => setShowStudio((v) => !v)}>
+              {showStudio ? "Hide promo studio" : "+ Multi-store promo"}
+            </button>
+            <button className="btn sm" onClick={add}>+ Event for this series</button>
+          </div>
+        )}>
+        {here.length === 0 ? <div className="faint small" style={{ padding: 12 }}>
+          No promotion, price change or launch touches this series. Past events are taken out of the history before the forecast is
+          made and their lift measured; a future one lifts the forecast while it runs.</div> : (
+          <div className="table-wrap">
+            <table className="t series-events-table" data-testid="series-events-table">
+              <thead><tr><th style={{ minWidth: 190 }}>Event</th><th style={{ minWidth: 145 }}>Kind</th><th style={{ minWidth: 136 }}>From</th><th style={{ minWidth: 136 }}>To</th><th className="num" style={{ minWidth: 130 }}>Lift</th><th style={{ minWidth: 140 }}>Applies to</th><th /></tr></thead>
+              <tbody>
+                {here.map(({ e, i }) => {
+                  const measured = s.lifts[e.kind ?? "promo"];
+                  return (
+                    <tr key={e.id}>
+                      <td><input className="input" style={{ minWidth: 175 }} aria-label="Event name" value={e.name ?? ""} placeholder={e.id} disabled={ro}
+                        onChange={(x) => edit(i, (v) => { v.name = x.target.value; })} /></td>
+                      <td><select className="select" style={{ minWidth: 135 }} aria-label="Kind" value={e.kind ?? "promo"} disabled={ro}
+                        onChange={(x) => edit(i, (v) => { v.kind = x.target.value as DemandEvent["kind"]; })}>
+                        {EVENT_KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></td>
+                      <td><input className="input" style={{ minWidth: 128 }} type="date" aria-label="From" value={e.start} disabled={ro}
+                        onChange={(x) => x.target.value && edit(i, (v) => { v.start = x.target.value; if (v.end < v.start) v.end = v.start; })} /></td>
+                      <td><input className="input" style={{ minWidth: 128 }} type="date" aria-label="To" value={e.end} min={e.start} disabled={ro}
+                        onChange={(x) => x.target.value && edit(i, (v) => { v.end = x.target.value < v.start ? v.start : x.target.value; })} /></td>
+                      <td className="num">
+                        <div className="row" style={{ justifyContent: "flex-end", gap: 4, flexWrap: "nowrap" }}>
+                          <input className="input num" style={{ width: 76 }} type="number" step={5} aria-label="Lift %" disabled={ro}
+                            value={e.lift === null || e.lift === undefined ? "" : Math.round(e.lift * 1000) / 10}
+                            placeholder={measured !== undefined ? `${Math.round(measured * 100)}` : "auto"}
+                            onChange={(x) => edit(i, (v) => { v.lift = x.target.value === "" ? null : Number(x.target.value) / 100; })} />
+                          <span className="small muted">%</span>
+                        </div>
+                        {measured !== undefined && Math.abs((e.lift ?? NaN) - measured) > 0.005 && !ro && (
+                          <div style={{ marginTop: 2 }}><button className="btn sm ghost" onClick={() => edit(i, (v) => { v.lift = Math.round(measured * 1000) / 1000; })}
+                            title={`The lift measured on past ${e.kind} events in this series' history`}>use measured {pct(measured, 0)}</button></div>)}
+                        {(e.lift === null || e.lift === undefined) && <div className="faint small">{measured !== undefined ? `measured ${pct(measured, 0)}` : "none measured: no effect"}</div>}</td>
+                      <td className="small">{scope(e)}</td>
+                      <td>{!ro && <button className="btn sm" aria-label={`Remove ${e.id}`} onClick={() => store.update((d) => { d.events = d.events!.filter((_, k) => k !== i); })}>Remove</button>}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>)}
+        <div className="small muted" style={{ padding: "6px 12px 12px" }}>A new event starts at 0 %: it changes nothing until a lift is typed.
+          Empty takes the lift measured on past events of the kind. Run the forecast again to see it.</div>
+      </Panel>
+    </div>
   );
 }

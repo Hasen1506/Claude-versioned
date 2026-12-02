@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { CaseInfo, Dataset, ExampleInfo, ForecastModels, RuleInfo, ScenarioInfo, ScheduleCatalogue } from "./types.ts";
+import { DATASET_SCHEMA_DEFS } from "./schema_defs.ts";
+import { INDUSTRY_PACKS, INDUSTRY_PACK_MAP } from "./industryPacks.ts";
 
 const EXAMPLES_DIR = path.resolve(process.cwd(), "scp", "examples");
 
@@ -48,30 +50,73 @@ export const CASES: Record<string, CaseInfo> = {
   },
 };
 
-export function listExamples(): ExampleInfo[] {
-  if (!fs.existsSync(EXAMPLES_DIR)) return [];
-  const files = fs
-    .readdirSync(EXAMPLES_DIR)
-    .filter((f) => f.endsWith(".json"))
-    .sort();
-  return files.map((file) => {
-    const name = file.replace(/\.json$/, "");
-    const raw = JSON.parse(fs.readFileSync(path.join(EXAMPLES_DIR, file), "utf-8")) as Dataset;
-    const c = CASES[name];
+const FILE_INDUSTRY: Record<string, { industry: string; tagline: string; highlights: string[] }> = {
+  kitchenware_network: {
+    industry: "Consumer Manufacturing",
+    tagline: "Multi-echelon appliances network: Pune plant, regional DCs, distributors & 2-year sales history",
+    highlights: ["Multi-echelon MRP", "52w ML forecast", "BOM & capacity", "Control tower"],
+  },
+  chennai_port_pumps: {
+    industry: "Industrial & Maritime",
+    tagline: "Pump manufacturer facing north-east monsoon port delays & imported seal disruption",
+    highlights: ["Port disruption", "What-if shocks", "Export & domestic", "Overtime trade-off"],
+  },
+  single_product_plant: {
+    industry: "Beverage & Bottling",
+    tagline: "Focused single-plant bottling starter twin ideal for learning MRP & lot sizing",
+    highlights: ["Starter twin", "Alternative lines", "Fixed/Min-Max lots", "Fast onboarding"],
+  },
+};
+
+export function listExamples(): (ExampleInfo & { industry?: string; tagline?: string; highlights?: string[] })[] {
+  const fromFiles = fs.existsSync(EXAMPLES_DIR)
+    ? fs
+        .readdirSync(EXAMPLES_DIR)
+        .filter((f) => f.endsWith(".json"))
+        .sort()
+        .map((file) => {
+          const name = file.replace(/\.json$/, "");
+          const raw = JSON.parse(fs.readFileSync(path.join(EXAMPLES_DIR, file), "utf-8")) as Dataset;
+          const c = CASES[name];
+          const meta = FILE_INDUSTRY[name];
+          return {
+            name,
+            title: raw.settings?.company_name || name,
+            locations: raw.locations?.length ?? 0,
+            products: raw.products?.length ?? 0,
+            case: Boolean(c),
+            label: c?.label ?? "",
+            brief: c?.brief ?? meta?.tagline ?? "",
+            industry: meta?.industry ?? "Manufacturing",
+            tagline: meta?.tagline ?? "",
+            highlights: meta?.highlights ?? [],
+          };
+        })
+    : [];
+
+  const fromPacks = INDUSTRY_PACKS.map((p) => {
+    const ds = p.build();
     return {
-      name,
-      title: raw.settings?.company_name || name,
-      locations: raw.locations?.length ?? 0,
-      products: raw.products?.length ?? 0,
-      case: Boolean(c),
-      label: c?.label ?? "",
-      brief: c?.brief ?? "",
+      name: p.name,
+      title: ds.settings?.company_name || p.name,
+      locations: ds.locations?.length ?? 0,
+      products: ds.products?.length ?? 0,
+      case: false,
+      label: p.industry,
+      brief: p.tagline,
+      industry: p.industry,
+      tagline: p.tagline,
+      highlights: p.highlights,
     };
   });
+
+  return [...fromFiles, ...fromPacks];
 }
 
 export function getExample(name: string): Dataset | null {
   if (!/^[a-zA-Z0-9_-]+$/.test(name)) return null;
+  const pack = INDUSTRY_PACK_MAP.get(name);
+  if (pack) return normalizeDataset(pack.build());
   const filePath = path.join(EXAMPLES_DIR, `${name}.json`);
   if (!fs.existsSync(filePath)) return null;
   const raw = JSON.parse(fs.readFileSync(filePath, "utf-8")) as Dataset;
@@ -171,20 +216,32 @@ export const RULES: RuleInfo[] = [
 
 export const FORECAST_MODELS: ForecastModels = {
   models: [
-    { id: "naive", label: "Naive (last value)", family: "baseline", description: "Repeats the last observed period." },
+    { id: "naive", label: "Naive (last period)", family: "baseline", description: "Repeats the last observed period." },
     { id: "seasonal_naive", label: "Seasonal naive", family: "baseline", description: "Repeats the same period from the previous seasonal cycle." },
     { id: "moving_average", label: "Moving average (4-period)", family: "smoothing", description: "Average of the most recent four periods." },
-    { id: "ses", label: "Simple exponential smoothing", family: "smoothing", description: "Exponentially weighted moving average." },
-    { id: "holt_damped", label: "Damped Holt trend", family: "smoothing", description: "Level and damped trend smoothing." },
-    { id: "holt_winters", label: "Holt-Winters seasonal", family: "smoothing", description: "Level, trend, and seasonal components." },
-    { id: "croston", label: "Croston (intermittent)", family: "intermittent", description: "Separates demand interval from non-zero size." },
+    { id: "ses", label: "Simple exponential smoothing", family: "smoothing", description: "Exponentially weighted moving average with optimal alpha." },
+    { id: "holt_damped", label: "Holt damped trend", family: "trend", description: "Level and damped trend smoothing for sustained growth/decay." },
+    { id: "theta", label: "Theta method (M3/M4)", family: "statistical", description: "Decomposes series into linear drift plus high-curvature SES (M3/M4 benchmark winner)." },
+    { id: "sarima", label: "Seasonal AR / SARIMA", family: "statistical", description: "First-differenced autoregressive seasonal model over lags 1, 2, 3 and seasonal cycle." },
+    { id: "holt_winters", label: "Holt-Winters additive", family: "seasonal", description: "Additive level, trend, and seasonal exponential smoothing." },
+    { id: "hw_mult", label: "Holt-Winters multiplicative", family: "seasonal", description: "Proportional amplitude seasonality where peaks scale with demand level." },
+    { id: "stl_ets", label: "STL decomposition + ETS", family: "seasonal", description: "Robust Loess-style seasonal-trend decomposition paired with damped ETS." },
+    { id: "regression", label: "Causal harmonic regression", family: "causal", description: "Ridge-regularized OLS combining trend, Fourier harmonics, and promo indicators." },
+    { id: "croston", label: "Croston (intermittent)", family: "intermittent", description: "Separates inter-demand arrival interval from non-zero order size." },
+    { id: "sba", label: "Croston-SBA (unbiased)", family: "intermittent", description: "Syntetos-Boylan bias-corrected intermittent demand estimator." },
+    { id: "tsb", label: "TSB (obsolescence)", family: "intermittent", description: "Teunter-Syntetos-Babai model tracking demand occurrence probability directly." },
+    { id: "gbdt_ml", label: "Gradient Boosted Trees (GBDT ML)", family: "ml", description: "XGBoost/LightGBM-style stagewise regularized CART ensemble on 11 lag, rolling, calendar, and promo features with split-gain explainability." },
+    { id: "rf_ml", label: "Random Forest Regressor (ML)", family: "ml", description: "24 bagged feature-subsampled CART trees capturing nonlinear interactions resistant to outliers." },
+    { id: "ridge_lag_ml", label: "Ridge Lag Autoregressive (ML)", family: "ml", description: "Standardized L2-regularized ML regression across multi-horizon lags, rolling volatility, momentum, and seasonality." },
+    { id: "combination", label: "Inverse-WAPE ensemble (top 3)", family: "ensemble", description: "Inverse-error weighted blend of the top 3 eligible base models." },
+    { id: "stack_meta", label: "CV-Stacked Meta-Ensemble (ML + Stat)", family: "ensemble", description: "Simplex-projected out-of-sample Ridge meta-learner combining top ML and statistical models." },
   ],
   foundation: {
     enabled: false,
     available: false,
     model: "TimesFM",
     license: "Apache-2.0",
-    detail: "Statistical models active in Node.js runtime",
+    detail: "19-model Statistical + Machine Learning (GBDT, Random Forest, Ridge Lag, SARIMA, Theta, STL-ETS, CV-Stacked Meta) active in Node.js runtime",
   },
 };
 
@@ -226,7 +283,7 @@ export const SCENARIO_EXAMPLES: Record<string, string> = {
 export const SCENARIOS: ScenarioInfo[] = [
   {
     id: "s1-coffee",
-    title: "S1 · Coffee roaster (single-plant MRP)",
+    title: "S1 · Single-plant MRP & BOM explosion",
     company: "Single-product bottler (fictional)",
     story: "Checks stock netting, fixed lot sizing, safety stock and BOM explosion.",
     proves: ["Netting against on-hand stock", "BOM explosion to raw materials", "Finance reconciliation"],
@@ -237,7 +294,7 @@ export const SCENARIOS: ScenarioInfo[] = [
   {
     id: "s2-network",
     title: "S2 · Multi-echelon kitchenware network",
-    company: "Kitchenware network (fictional)",
+    company: "Kaveri Kitchenware Pvt Ltd (fictional)",
     story: "Checks DRP transfers across plants, DCs, stores, purchasing and finance reconciliation.",
     proves: ["Multi-echelon DRP transfers", "Supplier purchase requisitions", "Finance reconciliation"],
     stages: ["Validate", "Network", "Plan", "Finance"],
@@ -247,7 +304,7 @@ export const SCENARIOS: ScenarioInfo[] = [
   {
     id: "s3-monsoon",
     title: "S3 · Chennai pump maker (disruption & what-if)",
-    company: "Example case: Coromandel Pumps, Chennai (fictional)",
+    company: "Coromandel Pumps, Chennai (fictional)",
     story: "Checks port delay sensitivity, seal lead times, and assembly shift capacity.",
     proves: ["Port delay sensitivity", "Seal lead time impact", "Assembly capacity check"],
     stages: ["Validate", "Plan", "What-if"],
@@ -261,29 +318,54 @@ export function getJsonSchema(): Record<string, unknown> {
     title: "Dataset",
     type: "object",
     properties: {
-      settings: {
-        type: "object",
-        title: "Settings",
-        properties: {
-          company_name: { type: "string", title: "Company name" },
-          currency: { type: "string", title: "Currency", default: "INR" },
-          planning_start: { type: "string", format: "date", title: "Planning start" },
-          horizon_days: { type: "integer", title: "Horizon days", default: 84 },
-          bucket: { type: "string", enum: ["day", "week", "month"], default: "week" },
-          wacc: { type: "number", title: "WACC", default: 0.12 },
-          holding_spread: { type: "number", title: "Holding spread", default: 0.06 },
-        },
-      },
-      locations: { type: "array", items: { type: "object" } },
-      products: { type: "array", items: { type: "object" } },
-      location_products: { type: "array", items: { type: "object" } },
-      resources: { type: "array", items: { type: "object" } },
-      production_sources: { type: "array", items: { type: "object" } },
-      purchasing_sources: { type: "array", items: { type: "object" } },
-      lanes: { type: "array", items: { type: "object" } },
-      demand: { type: "array", items: { type: "object" } },
-      receipts: { type: "array", items: { type: "object" } },
+      settings: { $ref: "#/$defs/Settings" },
+      locations: { type: "array", items: { $ref: "#/$defs/Location" } },
+      products: { type: "array", items: { $ref: "#/$defs/Product" } },
+      location_products: { type: "array", items: { $ref: "#/$defs/LocationProduct" } },
+      mrp_groups: { type: "array", items: { $ref: "#/$defs/MrpGroup" } },
+      resources: { type: "array", items: { $ref: "#/$defs/Resource" } },
+      production_sources: { type: "array", items: { $ref: "#/$defs/ProductionSource" } },
+      purchasing_sources: { type: "array", items: { $ref: "#/$defs/PurchasingSource" } },
+      lanes: { type: "array", items: { $ref: "#/$defs/TransportLane" } },
+      demand: { type: "array", items: { $ref: "#/$defs/DemandRecord" } },
+      receipts: { type: "array", items: { $ref: "#/$defs/ScheduledReceipt" } },
+      purchase_orders: { type: "array", items: { $ref: "#/$defs/PurchaseOrder" } },
+      sales_orders: { type: "array", items: { $ref: "#/$defs/SalesOrder" } },
+      quotations: { type: "array", items: { $ref: "#/$defs/Quotation" } },
+      deliveries: { type: "array", items: { $ref: "#/$defs/Delivery" } },
+      invoices: { type: "array", items: { $ref: "#/$defs/Invoice" } },
+      returns: { type: "array", items: { $ref: "#/$defs/ReturnOrder" } },
+      contracts: { type: "array", items: { $ref: "#/$defs/PurchaseContract" } },
+      supplier_invoices: { type: "array", items: { $ref: "#/$defs/SupplierInvoice" } },
+      supplier_returns: { type: "array", items: { $ref: "#/$defs/SupplierReturn" } },
+      payment_terms: { type: "array", items: { $ref: "#/$defs/PaymentTerms" } },
+      customer_prices: { type: "array", items: { $ref: "#/$defs/CustomerPrice" } },
+      allocations: { type: "array", items: { $ref: "#/$defs/Allocation" } },
+      substitutions: { type: "array", items: { $ref: "#/$defs/Substitution" } },
+      confirmations: { type: "array", items: { $ref: "#/$defs/Confirmation" } },
+      batches: { type: "array", items: { $ref: "#/$defs/Batch" } },
+      storage_types: { type: "array", items: { $ref: "#/$defs/StorageType" } },
+      bins: { type: "array", items: { $ref: "#/$defs/Bin" } },
+      putaway_rules: { type: "array", items: { $ref: "#/$defs/PutawayRule" } },
+      carriers: { type: "array", items: { $ref: "#/$defs/Carrier" } },
+      entities: { type: "array", items: { $ref: "#/$defs/LegalEntity" } },
+      transfer_prices: { type: "array", items: { $ref: "#/$defs/TransferPrice" } },
+      closed_orders: { type: "array", items: { $ref: "#/$defs/ClosedOrder" } },
+      history: { type: "array", items: { $ref: "#/$defs/SalesHistory" } },
+      events: { type: "array", items: { $ref: "#/$defs/DemandEvent" } },
+      npi: { type: "array", items: { $ref: "#/$defs/NpiRule" } },
+      overrides: { type: "array", items: { $ref: "#/$defs/ForecastOverride" } },
+      family_overrides: { type: "array", items: { $ref: "#/$defs/FamilyOverride" } },
+      budgets: { type: "array", items: { $ref: "#/$defs/Budget" } },
+      changeovers: { type: "array", items: { $ref: "#/$defs/Changeover" } },
+      calendars: { type: "array", items: { $ref: "#/$defs/Calendar" } },
+      vendors: { type: "array", items: { $ref: "#/$defs/Vendor" } },
+      customers: { type: "array", items: { $ref: "#/$defs/Customer" } },
+      accuracy: { type: "array", items: { $ref: "#/$defs/AccuracyRecord" } },
+      forecast_snapshots: { type: "array", items: { $ref: "#/$defs/ForecastSnapshot" } },
+      rolled_weeks: { type: "array", items: { $ref: "#/$defs/RolledWeek" } },
+      movements: { type: "array", items: { $ref: "#/$defs/GoodsMovement" } },
     },
-    $defs: {},
+    $defs: DATASET_SCHEMA_DEFS,
   };
 }

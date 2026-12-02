@@ -33,7 +33,8 @@ const SKIP = new Set(["from_journal"]);
 export function columnsFor(schema: JsonSchema, ckey: CollectionKey, kind: ImportKind = "records"): Col[] {
   if (kind === "bom") return BOM_COLS;
   if (kind === "routing") return ROUTING_COLS;
-  const def = schema.$defs[byKey[ckey].defName];
+  const def = schema.$defs?.[byKey[ckey]?.defName];
+  if (!def) return [];
   const out: Col[] = [];
   const walk = (d: JsonSchemaNode, prefix: string, req: string[], depth: number) => {
     for (const [k, raw] of Object.entries(d.properties ?? {})) {
@@ -61,8 +62,9 @@ export function columnsFor(schema: JsonSchema, ckey: CollectionKey, kind: Import
       else if (item && (item.type === "string" || item.type === "integer" || item.format === "date")) ck = "list";
       else continue; // nested lists of objects, maps
       const percent = node["x-unit"] === "fraction";
+      const inferredRef = node["x-ref"] ?? item?.["x-ref"] ?? inferColRef(path, ckey);
       out.push({
-        path, kind: ck, required, enum: node.enum, ref: node["x-ref"] ?? item?.["x-ref"], percent, help: raw.description,
+        path, kind: ck, required, enum: node.enum, ref: inferredRef, percent, help: raw.description,
         header: path.replace(/^modes\.0\./, "") + (percent ? " %" : ""),
         label: humanize(path.split(".").pop()!) + (percent ? " (%)" : ""),
       });
@@ -73,6 +75,27 @@ export function columnsFor(schema: JsonSchema, ckey: CollectionKey, kind: Import
   if (ckey === "movements") for (const c of out) if (c.path === "id") { c.required = false; c.help = "Leave out: new movements are numbered GM-00001, GM-00002, …"; }
   // required first, keeping the schema's order otherwise
   return [...out.filter((c) => c.required), ...out.filter((c) => !c.required)];
+}
+
+/** Fallback entity reference inference when a schema property omits explicit x-ref metadata. */
+function inferColRef(path: string, _ckey: CollectionKey): string | undefined {
+  const leaf = path.split(".").pop()?.toLowerCase() ?? "";
+  if (leaf === "product" || leaf === "component" || leaf === "like_product" || leaf === "item") return "product";
+  if (
+    leaf === "location" ||
+    leaf === "supplier" ||
+    leaf === "customer" ||
+    leaf === "origin" ||
+    leaf === "destination" ||
+    leaf === "ship_from" ||
+    leaf === "plant" ||
+    leaf === "warehouse"
+  ) {
+    return "location";
+  }
+  if (leaf === "resource" || leaf === "work_center") return "resource";
+  if (leaf === "calendar") return "calendar";
+  return undefined;
 }
 
 /** Tables whose date may be a month or a week (a total over it). */

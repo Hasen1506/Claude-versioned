@@ -100,7 +100,7 @@ export function Transport({ route }: { route: string[] }) {
       {err && <div className="banner error" role="alert"><Badge sev="error">Could not plan the transport</Badge>{err}</div>}
       {step.banners}
       {!v && !err && <p className="faint">Building the loads…</p>}
-      {v && view === "load" && <ToLoad v={v} step={step} />}
+      {v && view === "load" && <ToLoad ds={ds} v={v} step={step} />}
       {v && view === "orders" && <Orders v={v} step={step} planningStart={ds.settings.planning_start} />}
       {v && view === "carriers" && <Carriers ds={ds} v={v} />}
     </div></div>
@@ -109,7 +109,7 @@ export function Transport({ route }: { route: string[] }) {
 
 type Step = ReturnType<typeof useStep>;
 
-function ToLoad({ v, step }: { v: TransportView; step: Step }) {
+function ToLoad({ ds, v, step }: { ds: Dataset; v: TransportView; step: Step }) {
   const nm = useNames();
   const cur = v.currency;
   const vehicles = v.groups.flatMap((g) => g.vehicles);
@@ -129,7 +129,7 @@ function ToLoad({ v, step }: { v: TransportView; step: Step }) {
         {`Make the ${plural(vehicles.length, "freight order")} (${exactMoney(cost, cur)})`}</button></Edits>}>
         <div className="table-wrap"><table className="t" aria-label="Vehicles to load">
           <thead><tr><th>From</th><th>To</th><th>Loads</th><th>Carrier</th><th>Carries</th><th className="num">Weight</th>
-            <th className="num">Volume</th><th>Full</th><th className="num">Cost</th><th>Others would cost</th></tr></thead>
+            <th className="num">Volume</th><th>Cube / Weight Fill</th><th className="num">Cost</th><th>Others would cost</th></tr></thead>
           <tbody>{v.groups.flatMap((g: LoadGroup) => g.vehicles.map((x, i) => (
             <tr key={`${g.lane}|${g.planned_on}|${i}`}>
               <td>{nm.loc(x.ship_from)}</td><td>{nm.loc(x.ship_to)}</td><td>{day(x.planned_on)}</td>
@@ -148,6 +148,7 @@ function ToLoad({ v, step }: { v: TransportView; step: Step }) {
         </table></div>
       </Panel>
     </>}
+    <LaneCarrierMatrix ds={ds} cur={cur} />
   </>;
 }
 
@@ -265,9 +266,108 @@ function FreightCreditForm({ id, voucher, earliest, planningStart, busy, post }:
   </details>;
 }
 
+function LaneCarrierMatrix({ ds, cur }: { ds: Dataset; cur: string }) {
+  const nm = useNames();
+  const rows = (ds.lanes ?? []).flatMap((lane) =>
+    (lane.modes ?? []).map((m, idx) => {
+      const modeKey = (m as unknown as { mode?: string }).mode ?? "truck_ftl";
+      const transit = (m as unknown as { transit_days?: number }).transit_days ?? 0;
+      const unitCost = (m as unknown as { unit_cost?: number }).unit_cost ?? 0;
+      const fixedCost = (m as unknown as { fixed_cost?: number }).fixed_cost ?? 0;
+      const co2 = (m as unknown as { co2_kg_per_unit?: number }).co2_kg_per_unit ?? 0;
+      const matchingCarriers = (ds.carriers ?? []).filter((c) =>
+        (c.rates ?? []).some((r) => (!r.lane || r.lane === lane.id) && (!r.mode || r.mode === modeKey)),
+      );
+      return {
+        key: `${lane.id}-${modeKey}-${idx}`,
+        laneId: lane.id,
+        origin: lane.origin,
+        destination: lane.destination,
+        mode: modeKey,
+        transit,
+        unitCost,
+        fixedCost,
+        co2,
+        carriers: matchingCarriers.map((c) => c.name || c.id),
+      };
+    }),
+  );
+  if (!rows.length) return null;
+  const maxCost = Math.max(1e-6, ...rows.map((r) => r.unitCost));
+  const maxCo2 = Math.max(1e-6, ...rows.map((r) => r.co2));
+  const totalCarriers = (ds.carriers ?? []).length;
+
+  return (
+    <Panel
+      flush
+      title="Lane & Carrier Economics · Scope-3 CO₂ Matrix"
+      actions={
+        <div className="row" style={{ gap: 8 }}>
+          <span className="faint small">{rows.length} lane mode{rows.length === 1 ? "" : "s"} · {totalCarriers} configured carrier{totalCarriers === 1 ? "" : "s"}</span>
+          <a className="btn sm" href={href("data", "lanes")}>Edit lanes</a>
+        </div>
+      }
+    >
+      <div className="table-wrap" data-testid="tms-carrier-matrix">
+        <table className="t nowrap" aria-label="Lane and carrier economics matrix">
+          <thead>
+            <tr>
+              <th>Lane</th>
+              <th>Corridor</th>
+              <th>Mode</th>
+              <th className="num">Transit</th>
+              <th className="num">Unit Cost</th>
+              <th>Cost Intensity</th>
+              <th className="num">CO₂ / Unit</th>
+              <th>Carbon Intensity</th>
+              <th>Contracted Carriers</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const costPct = Math.min(100, (r.unitCost / maxCost) * 100);
+              const co2Pct = r.co2 > 0 ? Math.min(100, (r.co2 / maxCo2) * 100) : 0;
+              const isHighCarbon = r.co2 > 0 && co2Pct >= 70;
+              return (
+                <tr key={r.key}>
+                  <td><code>{r.laneId}</code></td>
+                  <td>{nm.loc(r.origin)} → {nm.loc(r.destination)}</td>
+                  <td><Badge sev={r.mode === "air" ? "warning" : r.mode === "reefer" ? "info" : undefined}>{MODE[r.mode] ?? r.mode}</Badge></td>
+                  <td className="num">{r.transit} d</td>
+                  <td className="num">
+                    {exactMoney(r.unitCost, cur)}
+                    {r.fixedCost > 0 && <div className="faint small">+{money(r.fixedCost, cur)} fixed</div>}
+                  </td>
+                  <td>
+                    <div className="tms-bar-track">
+                      <div className="tms-bar-fill cost" style={{ width: `${costPct}%` }} />
+                    </div>
+                  </td>
+                  <td className="num">{r.co2 > 0 ? `${r.co2.toFixed(2)} kg` : <span className="faint">—</span>}</td>
+                  <td>
+                    {r.co2 > 0 ? (
+                      <div className="tms-bar-track">
+                        <div className={`tms-bar-fill ${isHighCarbon ? "co2-high" : "co2"}`} style={{ width: `${co2Pct}%` }} />
+                      </div>
+                    ) : <span className="faint small">not set</span>}
+                  </td>
+                  <td className="small">
+                    {r.carriers.length > 0 ? r.carriers.join(", ") : <span className="faint">Lane default tariff</span>}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
+  );
+}
+
 function Carriers({ ds, v }: { ds: Dataset; v: TransportView }) {
   const cur = v.currency;
   return <>
+    <LaneCarrierMatrix ds={ds} cur={cur} />
     <Panel flush title="Carriers" actions={<a className="btn sm" href={href("data", "carriers")}>Carriers and their rates</a>}>
       {v.carriers.length ? <div className="table-wrap"><table className="t" aria-label="Carriers">
         <thead><tr><th>Carrier</th><th className="num">Freight orders</th><th className="num">Planned</th><th className="num">Billed</th>

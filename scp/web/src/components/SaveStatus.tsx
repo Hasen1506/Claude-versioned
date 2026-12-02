@@ -27,8 +27,8 @@ export function SaveChip() {
   const label = (long: string, short: string) => <><span className="save-long">{long}</span><span className="save-short" aria-hidden>{short}</span></>;
   if (!company) {
     return <a className={`save-chip ${save.localError ? "bad" : ""}`} href={href("account")}
-      title="This company is kept only in this browser. Sign in to keep it on the server, where colleagues can work on it too.">
-      {save.localError ? label("Not kept · this browser's storage failed", "Not kept") : label("In this browser only", "Local")}</a>;
+      title="Saved locally in this browser's storage (clearing browser site data resets local drafts). Sign in or export JSON to keep it permanently on the server.">
+      {save.localError ? label("Not saved · browser storage full", "Not saved") : label("Browser draft · Sign in to sync", "Local draft")}</a>;
   }
   if (!company.live) {
     return <a className="save-chip warn" href={href("versions")} title="A plan version is open, not the company's live data">

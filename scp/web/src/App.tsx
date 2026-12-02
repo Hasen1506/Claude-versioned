@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Component, lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type ErrorInfo, type ReactNode } from "react";
 import { api } from "./api/client";
 import type { Dataset, ExampleInfo } from "./api/types";
 import { Badge, Empty, ThemeSwitch } from "./components/ui";
@@ -9,41 +9,75 @@ import { Home, markVisited } from "./pages/Home";
 import { blankCompany, CompanyForm, nextMonday, type CompanyValues } from "./pages/Company";
 import { Account, CompanyList, SignIn, useAuthConfig } from "./pages/Account";
 import { SaveBanner, SaveChip } from "./components/SaveStatus";
+import { ImpactStrip } from "./components/ImpactStrip";
+import { CommandPalette } from "./components/CommandPalette";
+import { FlowRibbon } from "./components/FlowRibbon";
+import { collab, useRealtimePresence } from "./lib/realtime";
+import { filterNavForMode, MODE_META, setWorkspaceMode, useWorkspaceMode, type WorkspaceMode } from "./lib/workspaceMode";
 import { freshness, isModified, planFreshness, store, useStore, NO_ISSUES } from "./state/store";
 
-// Each page loads when it is first opened, so the first screen does not wait for all of them.
-const Demand = lazy(() => import("./pages/Demand").then((m) => ({ default: m.Demand })));
-const Buying = lazy(() => import("./pages/Buying").then((m) => ({ default: m.Buying })));
-const Selling = lazy(() => import("./pages/Selling").then((m) => ({ default: m.Selling })));
-const Execution = lazy(() => import("./pages/Execution").then((m) => ({ default: m.Execution })));
-const Warehouse = lazy(() => import("./pages/Warehouse").then((m) => ({ default: m.Warehouse })));
-const Transport = lazy(() => import("./pages/Transport").then((m) => ({ default: m.Transport })));
-const Group = lazy(() => import("./pages/Group").then((m) => ({ default: m.Group })));
-const InventoryPolicy = lazy(() => import("./pages/InventoryPolicy").then((m) => ({ default: m.InventoryPolicy })));
-const Accounts = lazy(() => import("./pages/Accounts").then((m) => ({ default: m.Accounts })));
-const Outside = lazy(() => import("./pages/Outside").then((m) => ({ default: m.Outside })));
-const Scan = lazy(() => import("./pages/Scan").then((m) => ({ default: m.Scan })));
-const Finance = lazy(() => import("./pages/Finance").then((m) => ({ default: m.Finance })));
-const Tower = lazy(() => import("./pages/Tower").then((m) => ({ default: m.Tower })));
-const Versions = lazy(() => import("./pages/Versions").then((m) => ({ default: m.Versions })));
-const WhatIf = lazy(() => import("./pages/WhatIf").then((m) => ({ default: m.WhatIf })));
-const Inventory = lazy(() => import("./pages/Inventory").then((m) => ({ default: m.Inventory })));
-const Promising = lazy(() => import("./pages/Promising").then((m) => ({ default: m.Promising })));
-const Proof = lazy(() => import("./pages/Proof").then((m) => ({ default: m.Proof })));
-const Schedule = lazy(() => import("./pages/Schedule").then((m) => ({ default: m.Schedule })));
-const Sop = lazy(() => import("./pages/Sop").then((m) => ({ default: m.Sop })));
-const SopCycle = lazy(() => import("./pages/SopCycle").then((m) => ({ default: m.SopCyclePage })));
-const MasterData = lazy(() => import("./pages/MasterData").then((m) => ({ default: m.MasterData })));
-const Network = lazy(() => import("./pages/Network").then((m) => ({ default: m.Network })));
-const Plan = lazy(() => import("./pages/Plan").then((m) => ({ default: m.Plan })));
-const Readiness = lazy(() => import("./pages/Readiness").then((m) => ({ default: m.Readiness })));
-const Setup = lazy(() => import("./pages/Setup").then((m) => ({ default: m.Setup })));
-const Material = lazy(() => import("./pages/Material").then((m) => ({ default: m.Material })));
-const Machines = lazy(() => import("./pages/Machines").then((m) => ({ default: m.Machines })));
-const Capacity = lazy(() => import("./pages/Capacity").then((m) => ({ default: m.Capacity })));
-const History = lazy(() => import("./pages/History").then((m) => ({ default: m.History })));
-const Connections = lazy(() => import("./pages/Connections").then((m) => ({ default: m.Connections })));
-const SupplierPortal = lazy(() => import("./pages/SupplierPortal").then((m) => ({ default: m.SupplierPortal })));
+// Core high-frequency planning workspaces are bundled upfront so switching tabs is instant with zero chunk lag.
+import { Demand } from "./pages/Demand";
+import { Plan } from "./pages/Plan";
+import { Inventory } from "./pages/Inventory";
+import { Promising } from "./pages/Promising";
+import { Capacity } from "./pages/Capacity";
+import { Tower } from "./pages/Tower";
+import { Finance } from "./pages/Finance";
+import { MasterData } from "./pages/MasterData";
+import { Buying } from "./pages/Buying";
+import { Schedule } from "./pages/Schedule";
+
+/** Retry a dynamic chunk once and perform a single guarded reload if a server rebuild rotated hashed asset filenames. */
+function lazyWithRetry<T extends ComponentType<any>>(factory: () => Promise<{ default: T }>) {
+  return lazy(async () => {
+    try {
+      const mod = await factory();
+      try { sessionStorage.removeItem("scm_chunk_reloaded"); } catch { /* ignore */ }
+      return mod;
+    } catch (firstErr) {
+      const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      const isChunkError = /Failed to fetch dynamically imported module|Importing a module script failed|ChunkLoadError|Loading chunk/i.test(msg);
+      if (isChunkError) {
+        try {
+          const already = sessionStorage.getItem("scm_chunk_reloaded");
+          if (!already) {
+            sessionStorage.setItem("scm_chunk_reloaded", "1");
+            window.location.reload();
+            return new Promise<{ default: T }>(() => {});
+          }
+          sessionStorage.removeItem("scm_chunk_reloaded");
+        } catch { /* ignore */ }
+      }
+      throw firstErr;
+    }
+  });
+}
+
+// Secondary workspaces load on demand with stale-chunk auto-recovery.
+const Selling = lazyWithRetry(() => import("./pages/Selling").then((m) => ({ default: m.Selling })));
+const Execution = lazyWithRetry(() => import("./pages/Execution").then((m) => ({ default: m.Execution })));
+const Warehouse = lazyWithRetry(() => import("./pages/Warehouse").then((m) => ({ default: m.Warehouse })));
+const Transport = lazyWithRetry(() => import("./pages/Transport").then((m) => ({ default: m.Transport })));
+const Group = lazyWithRetry(() => import("./pages/Group").then((m) => ({ default: m.Group })));
+const InventoryPolicy = lazyWithRetry(() => import("./pages/InventoryPolicy").then((m) => ({ default: m.InventoryPolicy })));
+const Accounts = lazyWithRetry(() => import("./pages/Accounts").then((m) => ({ default: m.Accounts })));
+const Outside = lazyWithRetry(() => import("./pages/Outside").then((m) => ({ default: m.Outside })));
+const Scan = lazyWithRetry(() => import("./pages/Scan").then((m) => ({ default: m.Scan })));
+const Versions = lazyWithRetry(() => import("./pages/Versions").then((m) => ({ default: m.Versions })));
+const WhatIf = lazyWithRetry(() => import("./pages/WhatIf").then((m) => ({ default: m.WhatIf })));
+const Proof = lazyWithRetry(() => import("./pages/Proof").then((m) => ({ default: m.Proof })));
+const Sop = lazyWithRetry(() => import("./pages/Sop").then((m) => ({ default: m.Sop })));
+const SopCycle = lazyWithRetry(() => import("./pages/SopCycle").then((m) => ({ default: m.SopCyclePage })));
+const Network = lazyWithRetry(() => import("./pages/Network").then((m) => ({ default: m.Network })));
+const Readiness = lazyWithRetry(() => import("./pages/Readiness").then((m) => ({ default: m.Readiness })));
+const Setup = lazyWithRetry(() => import("./pages/Setup").then((m) => ({ default: m.Setup })));
+const Material = lazyWithRetry(() => import("./pages/Material").then((m) => ({ default: m.Material })));
+const Machines = lazyWithRetry(() => import("./pages/Machines").then((m) => ({ default: m.Machines })));
+const History = lazyWithRetry(() => import("./pages/History").then((m) => ({ default: m.History })));
+const Connections = lazyWithRetry(() => import("./pages/Connections").then((m) => ({ default: m.Connections })));
+const SupplierPortal = lazyWithRetry(() => import("./pages/SupplierPortal").then((m) => ({ default: m.SupplierPortal })));
+const ExecutiveBrief = lazyWithRetry(() => import("./pages/ExecutiveBrief").then((m) => ({ default: m.ExecutiveBrief })));
 
 /** Open a dataset and calculate everything, so no page opens empty. */
 function openAndPlan(ds: Dataset) {
@@ -61,9 +95,16 @@ export function App() {
     store.restore();
     if (store.get().dataset) void store.planAll();
   }, [supplier]);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [wsMode] = useWorkspaceMode();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+        return;
+      }
       const typing = (e.target as HTMLElement)?.closest("input, textarea, select");
       if (!mod || typing) return;
       if (e.key === "z" && !e.shiftKey) { e.preventDefault(); store.undo(); }
@@ -76,18 +117,48 @@ export function App() {
   setPlanYear(ds?.settings.planning_start);   // idempotent: dates print their year only outside the planning year
   // the S&OP cycle moved out of the capacity plan's tabs (N351): its old link opens it where it is now
   const page = route[0] === "sop" && route[1] === "cycle" ? "cycle" : route[0] || "home";
+  const companyId = useStore((s) => s.company?.id);
+  const userName = useStore((s) => s.session?.user.name);
+  const collabState = useRealtimePresence();
   useEffect(() => { if (ds) markVisited(page); }, [page, ds]);
+  useEffect(() => {
+    if (supplier || !ds) {
+      collab.disconnect();
+      return;
+    }
+    const room = companyId ? `co:${companyId}` : `ds:${(ds.settings.company_name || "local").slice(0, 48)}`;
+    collab.connect(room, userName || "Planner", page);
+  }, [supplier, ds?.settings.company_name, companyId, userName]);
+  useEffect(() => {
+    if (!supplier && ds) collab.updatePage(page);
+  }, [supplier, ds, page]);
   const item = ds ? navItemFor(page) : undefined;
   const [navOpen, setNavOpen] = useState(false);   // phones: the rail opens over the page from the Menu button
-  useEffect(() => setNavOpen(false), [route.join("/")]);
+  const [railCollapsed, setRailCollapsed] = useState<boolean>(() => {
+    try { return localStorage.getItem("scp_rail_collapsed") === "1"; } catch { return false; }
+  });
+  const toggleRail = () => {
+    setRailCollapsed((prev) => {
+      const next = !prev;
+      try { localStorage.setItem("scp_rail_collapsed", next ? "1" : "0"); } catch { /* ignore */ }
+      return next;
+    });
+  };
+  const mainRef = useRef<HTMLElement>(null);
+  // Only reset scroll when switching top-level pages (NOT when clicking a row or sub-item on the same screen!)
+  useEffect(() => {
+    setNavOpen(false);
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+  }, [page, Boolean(ds)]);
   if (supplier) {
     return <Suspense fallback={<p className="faint">Opening your orders…</p>}><SupplierPortal token={route[1]} /></Suspense>;
   }
   return (
-    <div className={`app ${navOpen ? "nav-open" : ""}`}>
-      <TopBar navOpen={navOpen} onNav={() => setNavOpen((o) => !o)} />
+    <div className={`app ${navOpen ? "nav-open" : ""} ${railCollapsed ? "rail-collapsed" : ""}`}>
+      <TopBar navOpen={navOpen} onNav={() => setNavOpen((o) => !o)} railCollapsed={railCollapsed} onToggleRail={toggleRail} />
+      <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
       {navOpen && <div className="nav-scrim" onClick={() => setNavOpen(false)} aria-hidden />}
-      {ds ? <Rail page={page} /> : (
+      {ds ? <Rail page={page} onOpenCmd={() => setCmdOpen(true)} onCollapse={toggleRail} /> : (
         <nav className="rail" id="main-nav" aria-label="Main">
           <div className="rail-group">
             <a className={`rail-item ${page !== "proof" && page !== "account" ? "active" : ""}`} href="#/">Start</a>
@@ -96,9 +167,19 @@ export function App() {
           </div>
         </nav>
       )}
-      <main className="main">
+      <main className="main" ref={mainRef}>
+        {ds && <FlowRibbon page={page} />}
         {item?.tabs && <SectionTabs item={item} page={page} />}
         <SaveBanner />
+        {collabState.notice && (
+          <div className="banner info" role="status" data-testid="collab-notice">
+            <span><b>{collabState.notice.byName}</b>: {collabState.notice.summary}</span>
+            <span className="spacer" />
+            <button className="btn sm ghost" onClick={() => collab.dismissNotice()} aria-label="Dismiss update notice">✕</button>
+          </div>
+        )}
+        {ds && <ImpactStrip />}
+        <PageErrorBoundary resetKey={route.join("/")}>
         <Suspense fallback={<div className="content"><p className="muted" aria-live="polite">Opening the page…</p></div>}>
         {page === "proof" ? <Proof route={route} />
           : page === "account" ? <Account route={route} />
@@ -134,11 +215,56 @@ export function App() {
           : page === "whatif" ? <WhatIf />
           : page === "history" ? <History />
           : page === "connections" ? <Connections route={route} />
+          : page === "executive" || (wsMode === "executive" && (page === "home" || !page)) ? <ExecutiveBrief ds={ds} />
           : <div className="content"><Home ds={ds} /></div>}
         </Suspense>
+        </PageErrorBoundary>
       </main>
     </div>
   );
+}
+
+class PageErrorBoundary extends Component<
+  { resetKey: string; children: ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("Page render error:", error, info.componentStack);
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    const isChunk = /Failed to fetch dynamically imported module|Importing a module script failed|ChunkLoadError|Loading chunk/i.test(this.state.error.message || "");
+    return (
+      <div className="content">
+        <div className="banner error" role="alert" data-testid="page-error-boundary">
+          <Badge sev="error">{isChunk ? "App updated" : "View error"}</Badge>
+          <span>
+            {isChunk
+              ? <>A newer version of this screen is ready. Reload once to sync the latest assets. Your dataset is safe.</>
+              : <>This screen hit an unexpected error: <b>{this.state.error.message || "Render failed"}</b>. Your dataset is safe.</>}
+          </span>
+          <span className="spacer" />
+          {isChunk
+            ? <button className="btn sm primary" onClick={() => window.location.reload()}>Reload app</button>
+            : <button className="btn sm" onClick={() => this.setState({ error: null })}>Retry view</button>}
+          <a className="btn sm ghost" href={href("home")}>Back to Home</a>
+        </div>
+      </div>
+    );
+  }
 }
 
 /** The one button that calculates everything. Yellow only when something needs calculating. */
@@ -179,7 +305,7 @@ function Menu({ children, label }: { children: React.ReactNode; label: string })
   );
 }
 
-function TopBar({ navOpen, onNav }: { navOpen: boolean; onNav: () => void }) {
+function TopBar({ navOpen, onNav, railCollapsed, onToggleRail }: { navOpen: boolean; onNav: () => void; railCollapsed: boolean; onToggleRail: () => void }) {
   const ds = useStore((s) => s.dataset);
   const canUndo = useStore((s) => s.canUndo);
   const canRedo = useStore((s) => s.canRedo);
@@ -207,7 +333,18 @@ function TopBar({ navOpen, onNav }: { navOpen: boolean; onNav: () => void }) {
   return (
     <header className="topbar">
       <button className="btn ghost nav-toggle" aria-expanded={navOpen} aria-controls="main-nav" onClick={onNav}>{navOpen ? "✕ Close" : "☰ Menu"}</button>
-      <a className="brand" href={ds ? href("home") : "#/"} aria-label="Home"><span className="brand-mark">S</span><span className="brand-name">SCP</span></a>
+      <button
+        type="button"
+        className="btn ghost icon-btn rail-collapse-btn"
+        onClick={onToggleRail}
+        aria-label={railCollapsed ? "Show navigation menu" : "Hide navigation menu"}
+        aria-expanded={!railCollapsed}
+        title={railCollapsed ? "Show left navigation menu" : "Hide left navigation menu for wider workspace"}
+        data-testid="toggle-left-rail"
+      >
+        {railCollapsed ? "☰" : "«"}
+      </button>
+      <a className="brand" href={ds ? href("home") : "#/"} aria-label="SCM Home"><span className="brand-mark">S</span><span className="brand-name">SCM</span></a>
       {ds && <span className="company" title={ds.settings.company_name}>{ds.settings.company_name}</span>}
       {ds && <SaveChip />}
       {ds && version && (!company || company.live) && <a className="version-chip" href={href("versions")} title="Versions and what-ifs: save, branch and compare">
@@ -215,6 +352,7 @@ function TopBar({ navOpen, onNav }: { navOpen: boolean; onNav: () => void }) {
       {ds && engineError && <Badge sev="error">Engine not answering</Badge>}
       {ds && !engineError && schemaBad && <a href={href("readiness")}><Badge sev="error">Invalid values</Badge></a>}
       <span className="spacer" />
+      {ds && <PresenceAvatars />}
       {ds && <>
         <PlanButton />
         <button className="btn ghost icon-btn" aria-label="Undo" disabled={!canUndo} onClick={() => store.undo()}
@@ -258,17 +396,54 @@ function TopBar({ navOpen, onNav }: { navOpen: boolean; onNav: () => void }) {
   );
 }
 
-/** The rail: one link per question, grouped. A dot marks a result that is out of date or not calculated. */
-function Rail({ page }: { page: string }) {
+/** Connected collaborator badges in the top bar (only visible when real peers are online in the same company/plan). */
+function PresenceAvatars() {
+  const { connected, peers, clientId } = useRealtimePresence();
+  const others = peers.filter((p) => p.clientId !== clientId);
+  if (!connected || others.length === 0) return null;
+  const shown = others.slice(0, 3);
+  const extra = others.length - shown.length;
+  const summary = others.map((p) => `${p.name} (${p.page || "home"})`).join(", ");
+  return (
+    <div
+      className="presence-bar"
+      data-testid="presence-avatars"
+      title={`Live viewers in this plan: ${summary}`}
+      aria-label={`${others.length} other ${others.length === 1 ? "session" : "sessions"} viewing this plan`}
+    >
+      <span className="presence-live-dot" aria-hidden />
+      <span className="presence-label">{others.length} live</span>
+      {shown.map((p) => {
+        const initials = p.name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("") || "P";
+        return (
+          <span
+            key={p.clientId}
+            className="presence-avatar"
+            style={{ background: p.color }}
+            title={`${p.name} · viewing ${p.page || "home"}`}
+          >
+            {initials}
+          </span>
+        );
+      })}
+      {extra > 0 && <span className="presence-extra">+{extra}</span>}
+    </div>
+  );
+}
+
+/** The rail: one link per question, grouped. Adapts cleanly to Executive / Guided / Expert persona. */
+function Rail({ page, onOpenCmd, onCollapse }: { page: string; onOpenCmd: () => void; onCollapse: () => void }) {
   const s = useStore((x) => x);
+  const [mode, setMode] = useWorkspaceMode();
   const issues = s.validation?.issues ?? NO_ISSUES;
   const errors = issues.filter((i) => i.severity === "error").length + s.schemaErrors.length;
   const tower = s.runs.tower.data;
   const offTrack = tower?.ok ? tower.kpis.filter((k) => k.status === "critical").length : 0;
   const active = navItemFor(page);
   const live = !!s.company?.live;
+  const navGroups = filterNavForMode(NAV, mode);
   const right = (it: NavItem) => {
-    if (it.id === "setup" && errors) return <Badge sev="error">{errors}</Badge>;   // the data check is a tab of Set up
+    if (it.id === "setup" && errors) return <Badge sev="error">{errors}</Badge>;
     if (it.id === "tower" && offTrack && freshness(s, "tower") !== "none") return <span className="rail-count" title={`${offTrack} measures off target`}>{offTrack}</span>;
     if (!it.run || s.planning || !s.dataset?.locations?.length) return null;
     const f = freshness(s, it.run);
@@ -278,11 +453,52 @@ function Rail({ page }: { page: string }) {
   };
   return (
     <nav className="rail" id="main-nav" aria-label="Main">
-      {NAV.map((g, i) => (
+      <div className="rail-tools">
+        <div className="row" style={{ gap: 6 }}>
+          <button
+            type="button"
+            className="rail-cmdk-btn"
+            onClick={onOpenCmd}
+            aria-label="Open quick jump command palette"
+            data-testid="rail-cmdk-trigger"
+          >
+            <span>Jump to…</span>
+            <kbd>⌘K</kbd>
+          </button>
+          <button
+            type="button"
+            className="btn sm ghost"
+            onClick={onCollapse}
+            title="Hide left navigation menu"
+            aria-label="Hide navigation menu"
+            style={{ padding: "0 7px", height: 30 }}
+          >
+            «
+          </button>
+        </div>
+        <div className="rail-mode-bar" role="group" aria-label="Workspace mode">
+          {(["executive", "guided", "expert"] as WorkspaceMode[]).map((m) => (
+            <button
+              key={m}
+              type="button"
+              className={`rail-mode-btn ${mode === m ? "on" : ""}`}
+              title={`${MODE_META[m].label}: ${MODE_META[m].summary}`}
+              onClick={() => {
+                setMode(m);
+                if (m === "executive") go("home");
+              }}
+              data-testid={`mode-btn-${m}`}
+            >
+              {MODE_META[m].short}
+            </button>
+          ))}
+        </div>
+      </div>
+      {navGroups.map((g, i) => (
         <div className="rail-group" key={g.label ?? i}>
           {g.label && <div className="rail-label">{g.label}</div>}
           {g.items.map((it) => (
-            <a key={it.id} className={`rail-item ${active?.id === it.id ? "active" : ""}`} href={href(it.id)} title={it.question}
+            <a key={it.id} className={`rail-item ${active?.id === it.id || (it.id === "home" && page === "executive") ? "active" : ""}`} href={href(it.id)} title={it.question}
               aria-current={active?.id === it.id ? "page" : undefined} data-fresh={it.run ? freshness(s, it.run) : undefined}>
               <span className="rail-text">{it.label}</span>{right(it)}
             </a>
@@ -359,16 +575,39 @@ function Welcome() {
     store.load(ds);
     go("setup");
   };
+  const [indFilter, setIndFilter] = useState<string>("All");
+  const [launchMode, setLaunchMode] = useState<WorkspaceMode>("expert");
+  const industries = useMemo(() => {
+    const set = new Set<string>();
+    for (const x of examples ?? []) set.add(x.industry || "Manufacturing");
+    return ["All", ...set];
+  }, [examples]);
+  const filteredExamples = useMemo(
+    () => (examples ?? []).filter((x) => indFilter === "All" || (x.industry || "Manufacturing") === indFilter),
+    [examples, indFilter],
+  );
+  const openExample = async (x: ExampleInfo) => {
+    const context = store.captureContext();
+    const request = ++opening.current;
+    try {
+      const ds = await api.example(x.name);
+      if (request === opening.current && store.currentContext(context, true)) {
+        setWorkspaceMode(launchMode);
+        openAndPlan(ds);
+      }
+    } catch (e) {
+      if (request === opening.current && store.currentContext(context)) setErr(String(e));
+    }
+  };
   return (
-    <div className="welcome animate-in">
+    <div className="welcome animate-in" style={{ maxWidth: 1220 }}>
       <h1>Plan your supply chain, from forecast to delivery</h1>
-      <p className="lede">Tell it your plants, warehouses, suppliers, products and customers. It works out what to make, buy and
-        move each day, and tells you whether customers will get their orders, what to do this week, what it costs and
-        what's off track.</p>
+      <p className="lede">One mathematical &amp; machine-learning twin across demand, MILP S&amp;OP, multi-echelon inventory, scheduling,
+        warehouse bins, and freight—adapted for executives, ops teams, and expert planners across every industry.</p>
       <ul className="welcome-points">
-        <li><b>For planners:</b> every page opens with the answer and what needs you.</li>
-        <li><b>For managers:</b> Home sums up service, cost and performance on one screen.</li>
-        <li><b>For analysts and students:</b> the method and formulas behind every number are one click away.</li>
+        <li><b>For executives:</b> plain-English Boardroom Brief with 1-click what-if shock simulations.</li>
+        <li><b>For planners:</b> 19 statistical + ML forecast models, MILP S&amp;OP, MEIO, PP/DS, WMS &amp; TMS.</li>
+        <li><b>For analysts:</b> every formula, shadow price, and proof check is transparent and auditable.</li>
       </ul>
       {(session || config?.require_signin) && <div className="welcome-grid" style={{ marginBottom: 16 }}>
         <section className="hcard">
@@ -376,44 +615,96 @@ function Welcome() {
           {session ? <CompanyList /> : <SignIn config={config} />}
         </section>
       </div>}
-      {!locked && <div className="welcome-grid">
-        <section className="hcard">
-          <h2 className="q">Try an example</h2>
-          <p className="muted">A fictional company, fully set up. It opens planned, so you can look around straight away. Change anything you like.</p>
-          {err && <div className="banner error">The planning engine isn't answering: {err}. Start it with <code>uvicorn scp.api.app:app</code>.</div>}
-          {!examples && !err && <div className="faint">Loading…</div>}
-          <div className="stack" style={{ gap: 8 }}>
-            {examples?.map((x) => (
-              <button key={x.name} className="example" onClick={async () => {
-                const context = store.captureContext();
-                const request = ++opening.current;
-                try {
-                  const ds = await api.example(x.name);
-                  if (request === opening.current && store.currentContext(context, true)) openAndPlan(ds);
-                } catch (e) { if (request === opening.current && store.currentContext(context)) setErr(String(e)); }
-              }}>
-                <b>{x.title}</b>
-                {x.case && <span><Badge sev="info">Example case</Badge> <span className="small muted">{x.label}</span></span>}
-                <span className="faint small">{x.locations} locations · {x.products} products</span>
-                {x.case && x.brief && <span className="small muted" style={{ whiteSpace: "normal", textAlign: "left" }}>{x.brief}</span>}
-              </button>
-            ))}
-          </div>
-          {examples && examples.length === 0 && <Empty title="No examples found" />}
-        </section>
-        <section className="hcard">
-          <h2 className="q">Start your own</h2>
-          <p className="muted">Name your company, its currency and working week, then set up places, products and demand step by step.
-            Home shows what to fill in next.</p>
-          {starting ? <CompanyForm ds={null} submit={blank} submitLabel="Create the company" cancel={() => setStarting(false)}
-            initial={{ name: "", currency: "INR", start: nextMonday(), workdays: [0, 1, 2, 3, 4], cover: "week", fx: {} }} />
-            : <div><button className="btn" onClick={() => setStarting(true)}>Start with an empty company</button></div>}
-          <p className="muted small">Or open a file you exported earlier with <b>Import a file</b>, top right.</p>
-          {!session && <p className="muted small">To work on it with colleagues and keep it safe on the server, <a href={href("account")}>sign in</a>.</p>}
-          {session && <p className="muted small">Signed in as {session.user.name}: the company is kept on the server, and you are its owner.</p>}
-          {createErr && <div className="banner warning">{createErr}</div>}
-        </section>
-      </div>}
+      {!locked && (
+        <div className="stack" style={{ gap: 16 }}>
+          <section className="hcard" data-testid="industry-gallery">
+            <div className="row wrap" style={{ justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 10 }}>
+              <div>
+                <h2 className="q" style={{ margin: 0 }}>Cross-industry digital twin gallery</h2>
+                <p className="muted small" style={{ margin: "4px 0 0" }}>
+                  8 production-ready supply chain blueprints—each pre-built with 52-week history, BOMs, lanes, and capacity. Pick an industry and click to launch planned.
+                </p>
+              </div>
+              <div className="row" style={{ gap: 8 }}>
+                <span className="faint small">Open as:</span>
+                <div className="mode-seg" role="group" aria-label="Launch workspace mode">
+                  {(["executive", "guided", "expert"] as WorkspaceMode[]).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className={`mode-seg-btn ${launchMode === m ? "on" : ""}`}
+                      onClick={() => setLaunchMode(m)}
+                      data-testid={`launch-mode-${m}`}
+                    >
+                      {MODE_META[m].short}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {industries.length > 2 && (
+              <div className="row wrap" style={{ gap: 6, marginBottom: 12 }} role="tablist" aria-label="Filter by industry">
+                {industries.map((ind) => {
+                  const count = ind === "All" ? (examples?.length ?? 0) : (examples ?? []).filter((e) => (e.industry || "Manufacturing") === ind).length;
+                  return (
+                    <button
+                      key={ind}
+                      type="button"
+                      role="tab"
+                      aria-selected={indFilter === ind}
+                      className={`btn sm ${indFilter === ind ? "primary" : ""}`}
+                      onClick={() => setIndFilter(ind)}
+                      data-testid={`ind-filter-${ind.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
+                    >
+                      {ind} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {err && <div className="banner error">The planning engine isn't answering: {err}.</div>}
+            {!examples && !err && <div className="faint">Loading industry twins…</div>}
+            <div className="ind-grid">
+              {filteredExamples.map((x) => (
+                <button
+                  key={x.name}
+                  type="button"
+                  className="ind-card"
+                  data-testid={`example-card-${x.name}`}
+                  onClick={() => void openExample(x)}
+                >
+                  <div className="row" style={{ justifyContent: "space-between", alignItems: "center", width: "100%", gap: 8 }}>
+                    <span className="ind-tag">{x.industry || "Manufacturing"}</span>
+                    <span className="faint small mono">{x.locations} sites · {x.products} SKUs</span>
+                  </div>
+                  <div className="ind-title">{x.title}</div>
+                  <p className="ind-desc">{x.tagline || x.brief}</p>
+                  {x.highlights && x.highlights.length > 0 && (
+                    <div className="ind-chips">
+                      {x.highlights.map((h) => <span key={h} className="ind-chip">{h}</span>)}
+                    </div>
+                  )}
+                </button>
+              ))}
+            </div>
+            {examples && filteredExamples.length === 0 && <Empty title="No matching industry twins" />}
+          </section>
+
+          <section className="hcard">
+            <h2 className="q">Start your own company</h2>
+            <p className="muted">Name your company, its currency and working week, then import your ERP spreadsheets in one shot or build places, products and demand step by step.</p>
+            {starting ? <CompanyForm ds={null} submit={blank} submitLabel="Create the company" cancel={() => setStarting(false)}
+              initial={{ name: "", currency: "INR", start: nextMonday(), workdays: [0, 1, 2, 3, 4], cover: "week", fx: {} }} />
+              : <div><button className="btn" onClick={() => setStarting(true)}>Start with an empty company</button></div>}
+            <p className="muted small">Or open a file you exported earlier with <b>Import a file</b>, top right.</p>
+            {!session && <p className="muted small">To work on it with colleagues and keep it safe on the server, <a href={href("account")}>sign in</a>.</p>}
+            {session && <p className="muted small">Signed in as {session.user.name}: the company is kept on the server, and you are its owner.</p>}
+            {createErr && <div className="banner warning">{createErr}</div>}
+          </section>
+        </div>
+      )}
       <p className="welcome-proof">Can you trust the numbers? Eight companies were worked out by hand and checked against the engine
         step by step, and one more flow runs over many generated companies. <a href={href("proof")}>See the proof</a></p>
     </div>

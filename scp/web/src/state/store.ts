@@ -9,6 +9,8 @@ import { api, ApiError, COOKIE_SESSION, cookieSession, SchemaRejected, setAuth, 
 import { makePatch, patchIsSmall, type Patch } from "../lib/patch";
 import { leavingScreen } from "../lib/router";
 import { keepSteps, stepsFor } from "./undoStore";
+import { capturePlanMetrics, computeImpactDelta, type ImpactDelta, type PlanMetricsSnapshot } from "../lib/impact";
+import { collab } from "../lib/realtime";
 import type { CompanyCommand, CompanyDoc, CompanyMeta, PlanTrace, User, ActualsView, PurchasingView, SalesView, Dataset, FinanceResult, TowerResult, ForecastResult, InventoryResult, NetworkView, PlanResult, PromiseResult, ScheduleResult, SopResult, SchemaError, ValidationResult } from "../api/types";
 
 export interface RunResults {
@@ -118,6 +120,8 @@ export interface State {
   redoElsewhere: string | null;
   /** "Plan everything" in progress: which step of how many, and what it is doing now. */
   planning: { done: number; of: number; label: string; since: number } | null;   // since: when this step began (ms)
+  /** Cross-module before/after impact delta computed after an edit + recalculation. */
+  impact: ImpactDelta | null;
 }
 
 /** What "Plan everything" calculates, in order. Every step only reads the dataset; none changes it. */
@@ -174,8 +178,10 @@ const localSave = (): SaveState => ({ status: "local", at: null, error: null, co
 let state: State = {
   session: null, company: null, save: localSave(),
   dataset: null, version: null, revision: 0, touched: {}, validation: null, schemaErrors: [], network: null, runs: emptyRuns(),
-  checking: false, engineError: null, canUndo: false, canRedo: false, undoElsewhere: null, redoElsewhere: null, planning: null,
+  checking: false, engineError: null, canUndo: false, canRedo: false, undoElsewhere: null, redoElsewhere: null, planning: null, impact: null,
 };
+let lastPlanSnapshot: { epoch: number; snap: PlanMetricsSnapshot } | null = null;
+let pendingEditParts: string[] = [];
 const listeners = new Set<() => void>();
 const past: Dataset[] = [];
 const future: Dataset[] = [];
@@ -558,7 +564,7 @@ async function checkNewer() {
     /* offline: the next save says so */
   }
 }
-setInterval(() => { void checkNewer(); }, CHECK_EVERY);
+if (typeof window !== "undefined") setInterval(() => { void checkNewer(); }, CHECK_EVERY);
 // coming back to the tab (after sending a supplier their link, say): look at once rather than at the next minute
 if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => { if (!document.hidden) void checkNewer(); });
 if (typeof window !== "undefined") {
@@ -622,7 +628,11 @@ function changedParts(a: Dataset | null, b: Dataset): string[] {
 function advance(next: Dataset) {
   const rev = state.revision + 1;
   const touched = { ...state.touched };
-  for (const k of changedParts(state.dataset, next)) touched[k] = rev;
+  const parts = changedParts(state.dataset, next);
+  for (const k of parts) {
+    touched[k] = rev;
+    if (k !== "*" && !pendingEditParts.includes(k)) pendingEditParts.push(k);
+  }
   set({ dataset: next, revision: rev, touched });
 }
 
@@ -701,7 +711,9 @@ export const store = {
     clearTimeout(saveTimer);
     const company = state.company && version ? { ...state.company, live: false } : null;
     if (!company) setBase(null);
-    set({ dataset: ds, version: v, revision: rev, runs: emptyRuns(), validation: null, network: null, company,
+    lastPlanSnapshot = null;
+    pendingEditParts = [];
+    set({ dataset: ds, version: v, revision: rev, runs: emptyRuns(), validation: null, network: null, company, impact: null,
       save: company ? { ...state.save, status: "saved", conflict: null, newer: null } : { ...localSave(), localError: state.save.localError } });
     persistCompany();
     scheduleCheck();
@@ -737,7 +749,9 @@ export const store = {
     clearTimeout(saveTimer);
     const m = doc.meta;
     setBase(ds, m.revision);
-    set({ dataset: ds, version: null, revision: rev, runs: emptyRuns(), validation: null, network: null,
+    lastPlanSnapshot = null;
+    pendingEditParts = [];
+    set({ dataset: ds, version: null, revision: rev, runs: emptyRuns(), validation: null, network: null, impact: null,
       company: { id: m.id, name: m.name, role: m.role, revision: m.revision, savedRevision: rev, live: true, ...fromMeta(m) },
       save: { ...localSave(), status: m.role === "viewer" ? "readonly" : "saved", at: null, localError: state.save.localError } });
     persistCompany();
@@ -859,7 +873,9 @@ export const store = {
     future.length = 0;
     persist(null);
     persistVersion(null, false);
-    set({ dataset: null, version: null, revision: state.revision + 1, runs: emptyRuns(), validation: null, network: null,
+    lastPlanSnapshot = null;
+    pendingEditParts = [];
+    set({ dataset: null, version: null, revision: state.revision + 1, runs: emptyRuns(), validation: null, network: null, impact: null,
       schemaErrors: [], company: null, save: localSave() });
     persistCompany();
     setBase(null);
@@ -894,6 +910,10 @@ export const store = {
     }
     if (!changed) return;
     commit(next as unknown as Dataset);
+    const touchedNames = [...parts].filter((k) => next[k] !== base[k]).slice(0, 3);
+    if (touchedNames.length) {
+      collab.broadcastEdit(`Updated ${touchedNames.map((k) => k.replace(/_/g, " ")).join(", ")}`, state.revision);
+    }
   },
 
   /** Replace the dataset with an engine-produced version (e.g. a released forecast), undoable. */
@@ -965,6 +985,10 @@ export const store = {
       return;
     }
     const epoch = planningEpoch = loadEpoch;
+    const beforeSnap = lastPlanSnapshot?.epoch === epoch
+      ? lastPlanSnapshot.snap
+      : capturePlanMetrics(state.runs, state.dataset, state.revision);
+    const editParts = [...pendingEditParts];
     const of = PLAN_STEPS.length + 1;
     const done = () => {
       set({ planning: null });
@@ -983,6 +1007,15 @@ export const store = {
       set({ planning: { done: i + 1, of, label: st.label, since: Date.now() } });
       await store.run(st.key);
     }
+    if (epoch === loadEpoch && state.dataset) {
+      const afterSnap = capturePlanMetrics(state.runs, state.dataset, state.revision);
+      if (beforeSnap && afterSnap && (editParts.length > 0 || beforeSnap.revision !== afterSnap.revision)) {
+        const delta = computeImpactDelta(beforeSnap, afterSnap, editParts);
+        if (delta) set({ impact: delta });
+      }
+      if (afterSnap) lastPlanSnapshot = { epoch, snap: afterSnap };
+      pendingEditParts = [];
+    }
     done();
   },
 
@@ -990,10 +1023,22 @@ export const store = {
    *  the same key still in flight: that answer was asked for before this one and is dropped when it arrives, so a
    *  hand move made while "Recalculate" is still running is not overwritten by the older, profile-made schedule. */
   put<K extends RunKey>(key: K, data: RunResults[K], rev: number) {
+    const beforeSnap = key === "schedule"
+      ? (lastPlanSnapshot?.epoch === loadEpoch ? lastPlanSnapshot.snap : capturePlanMetrics(state.runs, state.dataset, state.revision))
+      : null;
     runRequests[key] = (runRequests[key] ?? 0) + 1;
     pendingCalc.delete(key);
     setRun(key, { data, revision: rev, on: rev === state.revision ? state.dataset : null, running: false, error: null,
       at: new Date().toLocaleTimeString("en-GB") } as Partial<Run<RunResults[K]>>);
+    if (key === "schedule" && beforeSnap && state.dataset) {
+      const afterSnap = capturePlanMetrics(state.runs, state.dataset, state.revision);
+      const delta = computeImpactDelta(beforeSnap, afterSnap, ["scheduling"]);
+      if (delta?.hasChanges) set({ impact: delta });
+    }
+  },
+
+  dismissImpact() {
+    if (state.impact) set({ impact: null });
   },
 
   restore() {

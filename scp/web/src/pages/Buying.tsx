@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, PoLineInput, PoView, PurchasingView, Requisition, ShortOrder, VendorRow } from "../api/types";
 import {
@@ -17,7 +17,7 @@ import { LotFields, lotExtra, NO_LOT, ShortOrders, type LotInput } from "./Execu
 import { applyPurchasing, Contracts, Invoices, Owed, Returns, usePoAction } from "./BuyingPay";
 import { PortalTab } from "./BuyingPortal";
 
-type View = "order" | "orders" | "invoices" | "owed" | "returns" | "contracts" | "suppliers" | "spend" | "portal";
+type View = "order" | "orders" | "invoices" | "owed" | "returns" | "contracts" | "suppliers" | "scorecard" | "spend" | "portal";
 type Sev = "error" | "warning" | "info" | "ok";
 
 const STATUS_SEV: Record<string, Sev> = {
@@ -66,6 +66,7 @@ export function Buying({ route }: { route: string[] }) {
       { id: "returns", label: "Returns", count: res.payables?.returns.length ?? 0 },
       { id: "contracts", label: "Contracts", count: res.payables?.contracts.length ?? 0 },
       { id: "suppliers", label: "Suppliers", count: res.vendors.length },
+      { id: "scorecard", label: "Quality, CAPA & ESG" },
       { id: "spend", label: "Spend & sourcing", count: res.spend?.single_products || undefined },
       { id: "portal", label: "Supplier portal", count: (ds.shipping_notices ?? []).filter((n) => !n.received_on && !n.cancelled).length || undefined },
     ]} />
@@ -77,6 +78,7 @@ export function Buying({ route }: { route: string[] }) {
     {view === "returns" && res.payables && <Returns res={res} ds={ds} />}
     {view === "contracts" && res.payables && <Contracts res={res} ds={ds} />}
     {view === "suppliers" && <Suppliers res={res} ds={ds} />}
+    {view === "scorecard" && <SupplierScorecardView ds={ds} />}
     {view === "spend" && <Spend res={res} ds={ds} />}
     {view === "portal" && <PortalTab ds={ds} />}
   </>);
@@ -677,3 +679,112 @@ function SupplierDetail({ v, currency, ds }: { v: VendorRow; currency: string; d
     </Panel>
   );
 }
+
+
+/** Phase 9.4: Supplier Quality, OTIF, CAPA & ESG Risk Scorecard */
+function SupplierScorecardView({ ds }: { ds: Dataset }) {
+  const [data, setData] = useState<Awaited<ReturnType<typeof api.supplierScorecard>> | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [tierFilter, setTierFilter] = useState<string>("all");
+
+  useEffect(() => {
+    let live = true;
+    api.supplierScorecard(ds).then(
+      (res) => { if (live) { setData(res); setErr(null); } },
+      (e) => { if (live) setErr(String(e)); },
+    );
+    return () => { live = false; };
+  }, [ds]);
+
+  if (err) return <div className="banner error" role="alert"><Badge sev="error">Scorecard error</Badge>{err}</div>;
+  if (!data) return <Panel><p className="muted small">Scoring suppliers across OTIF, quality PPM, ESG, and single-source risk…</p></Panel>;
+
+  const s = data.summary;
+  const rows = tierFilter === "all" ? data.suppliers : data.suppliers.filter((r) => r.tier === tierFilter);
+  const tierSev = (tier: string): Sev =>
+    tier === "Strategic A" ? "ok" : tier === "Preferred B" ? "info" : tier === "Watchlist C" ? "warning" : "error";
+
+  return (
+    <div className="stack" data-testid="supplier-scorecard">
+      <div className="grid-auto">
+        <StatTile label="Composite score" value={`${s.avg_composite_score}/100`} sub={`across ${plural(s.supplier_count, "supplier")}`} />
+        <StatTile label="Average OTIF" value={pct(s.avg_otif, 1)} sub="on-time & in-full delivery" />
+        <StatTile label="Single-sourced SKUs" value={qty(s.single_sourced_skus)} sub="backup vendor recommended" tone={s.single_sourced_skus > 0 ? "hl" : undefined} />
+        <StatTile label="Open CAPA actions" value={qty(s.open_capa_count)} sub={`${s.watchlist_or_critical} supplier(s) on watchlist`} />
+        <StatTile label="Evaluated spend" value={money(s.total_annualized_spend, data.currency)} sub="active PO & sourcing base" />
+      </div>
+
+      <Panel
+        flush
+        title="Supplier Quality, Delivery & ESG Scorecard"
+        actions={
+          <div className="row wrap" style={{ gap: 6 }}>
+            {(["all", "Strategic A", "Preferred B", "Watchlist C", "Critical D"] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                className={`btn sm ${tierFilter === t ? "primary" : "ghost"}`}
+                onClick={() => setTierFilter(t)}
+              >
+                {t === "all" ? `All (${data.suppliers.length})` : t}
+              </button>
+            ))}
+          </div>
+        }
+      >
+        {rows.length === 0 ? (
+          <Empty title="No suppliers match this tier">Adjust the tier filter or add purchasing sources in Master Data.</Empty>
+        ) : (
+          <div className="table-wrap">
+            <table className="t">
+              <thead>
+                <tr>
+                  <th>Supplier</th>
+                  <th>Tier</th>
+                  <th className="num">Composite</th>
+                  <th className="num">OTIF</th>
+                  <th className="num">Quality</th>
+                  <th className="num">Defect PPM</th>
+                  <th className="num">ESG</th>
+                  <th className="num">Single-Source</th>
+                  <th className="num">Spend</th>
+                  <th>Open CAPA &amp; Risk Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.supplier_id}>
+                    <td>
+                      <b>{r.supplier_name}</b>
+                      <div className="faint small">{r.supplier_id} · {r.region} · {r.active_skus} SKUs · {r.avg_lead_time_days}d LT</div>
+                    </td>
+                    <td><Badge sev={tierSev(r.tier)}>{r.tier}</Badge></td>
+                    <td className="num"><b>{r.composite_score}</b>/100</td>
+                    <td className="num">{pct(r.otif_rate, 1)}</td>
+                    <td className="num">{r.quality_score}/100</td>
+                    <td className="num">{r.defect_ppm.toLocaleString("en-US")}</td>
+                    <td className="num">{r.esg_score}/100</td>
+                    <td className="num">{r.single_sourced_skus > 0 ? <Badge sev="warning">{r.single_sourced_skus}</Badge> : <span className="faint">0</span>}</td>
+                    <td className="num">{money(r.total_spend, data.currency)}</td>
+                    <td className="small">
+                      {r.open_capas.length === 0 ? (
+                        <span className="faint">No open CAPAs</span>
+                      ) : (
+                        r.open_capas.map((c, idx) => <div key={idx}>• {c}</div>)
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
+      <Reading
+        formula="Composite = 40% OTIF + 30% Quality Score (from defect PPM & holds) + 15% ESG Score (regional & Scope-3 transit footprint) + 15% Dual-Source Resilience."
+        soWhat="Use this scorecard in quarterly business reviews (QBRs) to qualify second sources on single-sourced SKUs and track 8D CAPA closures."
+      />
+    </div>
+  );
+}
+

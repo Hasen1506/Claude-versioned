@@ -33,3 +33,4 @@ scp/web/openapi.json
 scp/web/test-results/
 scp/web/playwright-report/
 scp/web/*.tsbuildinfo
+.scp-data/

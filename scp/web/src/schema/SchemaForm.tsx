@@ -1,7 +1,7 @@
 // One form generator for every master-data object, driven by the engine's JSON schema.
 // The schema's `x-unit` picks the unit suffix (fractions are shown as %, stored as 0–1),
 // `x-ref` turns a string into a picker of existing ids. No page hand-builds its own inputs.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type JsonSchema, type JsonSchemaNode } from "../api/client";
 import type { Dataset } from "../api/types";
 import { useReadOnly, useStore } from "../state/store";
@@ -170,7 +170,8 @@ export function unitLabel(unit: string | undefined, currency: string): string | 
 
 /** Build a new object with schema defaults (required fields without a default get an empty value). */
 export function defaults(schema: JsonSchema, defName: string, seed: Obj = {}): Obj {
-  const def = schema.$defs[defName];
+  const def = schema.$defs?.[defName];
+  if (!def) return { ...seed };
   const out: Obj = {};
   for (const [k, raw] of Object.entries(def.properties ?? {})) {
     if (k in seed) continue;
@@ -181,24 +182,256 @@ export function defaults(schema: JsonSchema, defName: string, seed: Obj = {}): O
       else if (node.type === "number" || node.type === "integer") out[k] = node.minimum ?? 0;
       else if (node.type === "array") out[k] = [];
       else if (node.type === "boolean") out[k] = false;
-      else if (node.type === "object" && node.properties) out[k] = defaults(schema, raw.$ref!.split("/").pop()!);
+      else if (node.type === "object" && node.properties && raw.$ref) out[k] = defaults(schema, raw.$ref.split("/").pop()!);
       else out[k] = "";
     }
   }
   return { ...out, ...seed };
 }
 
-function refOptions(ds: Dataset | null, kind: string): { id: string; label: string }[] {
+export interface RefOption {
+  id: string;
+  label: string;
+  name?: string;
+  meta?: string;
+}
+
+export function refOptions(ds: Dataset | null, kind: string): RefOption[] {
   if (!ds) return [];
+  if (kind === "family") {
+    const fams = [...new Set((ds.products ?? []).map((p) => p.family).filter(Boolean) as string[])].sort();
+    return fams.map((f) => ({ id: f, label: f, name: f, meta: "family" }));
+  }
+  if (kind === "region") {
+    const regs = [...new Set((ds.locations ?? []).map((l) => l.region).filter(Boolean) as string[])].sort();
+    return regs.map((r) => ({ id: r, label: r, name: r, meta: "region" }));
+  }
+  if (kind === "storage_type") {
+    const seen = new Map<string, string>();
+    for (const s of ds.storage_types ?? []) {
+      if (s.id && !seen.has(s.id)) seen.set(s.id, s.name || s.id);
+    }
+    return [...seen.entries()].map(([id, name]) => ({ id, label: name !== id ? `${name} · ${id}` : id, name, meta: "zone" }));
+  }
+  if (kind === "bin") {
+    return (ds.bins ?? []).map((b) => ({ id: b.id, label: `${b.id} · ${b.location}`, name: b.id, meta: b.location }));
+  }
+  if (kind === "uom") {
+    const uoms = [...new Set(["EA", "kg", "L", "box", "case", "pallet", ...(ds.products ?? []).map((p) => p.base_uom).filter(Boolean) as string[]])];
+    return uoms.map((u) => ({ id: u, label: u, name: u, meta: "unit" }));
+  }
   const list =
     kind === "location" ? ds.locations : kind === "product" ? ds.products : kind === "resource" ? ds.resources
       : kind === "calendar" ? ds.calendars ?? [] : kind === "mrp_group" ? ds.mrp_groups ?? []
       : kind === "payment_terms" ? ds.payment_terms ?? [] : kind === "lane" ? ds.lanes ?? []
       : kind === "carrier" ? ds.carriers ?? [] : kind === "entity" ? ds.entities ?? [] : [];
   return (list ?? []).map((x) => {
-    const o = x as { id: string; name?: string; type?: string };
-    return { id: o.id, label: o.name && o.name !== o.id ? `${o.name} · ${o.id}` : o.id };
+    const o = x as { id: string; name?: string; type?: string; kind?: string; region?: string };
+    const name = o.name && o.name !== o.id ? o.name : undefined;
+    const meta = o.type || o.kind || o.region || undefined;
+    return {
+      id: o.id,
+      label: name ? `${name} · ${o.id}` : o.id,
+      name,
+      meta,
+    };
   });
+}
+
+/** Infer master-entity autocomplete source for plain string fields even without explicit schema x-ref. */
+export function inferEntityKind(fieldName: string): string | null {
+  const k = fieldName.toLowerCase();
+  if (k === "product" || k === "component" || k === "planning_material" || k === "similar_product" || k === "like_product" || k === "substitute") return "product";
+  if (k === "location" || k === "origin" || k === "destination" || k === "supplier" || k === "customer" || k === "plant" || k === "ship_from") return "location";
+  if (k === "resource" || k === "machine") return "resource";
+  if (k === "calendar" || k === "default_calendar") return "calendar";
+  if (k === "lane") return "lane";
+  if (k === "carrier") return "carrier";
+  if (k === "family") return "family";
+  if (k === "region") return "region";
+  if (k === "storage_type") return "storage_type";
+  if (k === "bin" || k === "from_bin" || k === "to_bin") return "bin";
+  if (k === "uom") return "uom";
+  if (k === "mrp_group") return "mrp_group";
+  return null;
+}
+
+/** Custom Swiss-editorial searchable combobox hydrated from live Master Data.
+ *  Opens immediately on focus/click showing all available options and matches the app UI seamlessly. */
+export function EntityAutocomplete({
+  id,
+  kind,
+  value,
+  onChange,
+  placeholder,
+  className = "input",
+  nullable = false,
+  strict = false,
+  ariaLabel,
+}: {
+  id: string;
+  kind: string;
+  value: string;
+  onChange: (v: string | null) => void;
+  placeholder?: string;
+  className?: string;
+  nullable?: boolean;
+  strict?: boolean;
+  ariaLabel?: string;
+}) {
+  const ds = useStore((s) => s.dataset);
+  const opts = useMemo(() => refOptions(ds, kind), [ds, kind]);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState(value);
+  const [hi, setHi] = useState(0);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setQuery(value);
+  }, [value]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [open]);
+
+  const matched = opts.find((o) => o.id === value);
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    // When the field already holds an exact matched ID and the user clicks it, show all options so they can easily switch!
+    if (!q || (matched && q === matched.id.toLowerCase())) return opts;
+    return opts.filter(
+      (o) =>
+        o.id.toLowerCase().includes(q) ||
+        (o.name ?? "").toLowerCase().includes(q) ||
+        (o.meta ?? "").toLowerCase().includes(q),
+    );
+  }, [opts, query, matched]);
+
+  useEffect(() => {
+    setHi(0);
+  }, [query, open]);
+
+  const selectOption = (opt: RefOption) => {
+    setQuery(opt.id);
+    onChange(opt.id);
+    setOpen(false);
+  };
+
+  const handleInputChange = (raw: string) => {
+    setQuery(raw);
+    setOpen(true);
+    const t = raw.trim();
+    if (!t) {
+      onChange(nullable ? null : "");
+      return;
+    }
+    const exact = opts.find((o) => o.id === t || o.id.toLowerCase() === t.toLowerCase() || o.label.toLowerCase() === t.toLowerCase());
+    onChange(exact ? exact.id : t);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setOpen(true);
+      setHi((i) => Math.min(i + 1, Math.max(0, filtered.length - 1)));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setOpen(true);
+      setHi((i) => Math.max(0, i - 1));
+    } else if (e.key === "Enter" && open && filtered.length > 0) {
+      e.preventDefault();
+      selectOption(filtered[Math.min(hi, filtered.length - 1)]);
+    } else if (e.key === "Escape") {
+      setOpen(false);
+    }
+  };
+
+  const listId = `ac-list-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+
+  return (
+    <div className="entity-ac-wrap" ref={wrapRef}>
+      <div className="entity-ac-box">
+        <input
+          id={id}
+          role="combobox"
+          aria-expanded={open}
+          aria-controls={listId}
+          aria-autocomplete="list"
+          className={`${className} entity-ac-input`}
+          value={query}
+          aria-label={ariaLabel}
+          placeholder={placeholder ?? (opts.length ? `Pick ${kind.replace(/_/g, " ")} (${opts.length})…` : `Enter ${kind.replace(/_/g, " ")}…`)}
+          onFocus={() => setOpen(true)}
+          onClick={() => setOpen(true)}
+          onChange={(e) => handleInputChange(e.target.value)}
+          onKeyDown={handleKeyDown}
+          autoComplete="off"
+        />
+        <button
+          type="button"
+          tabIndex={-1}
+          className="entity-ac-caret"
+          aria-label={`Toggle ${kind.replace(/_/g, " ")} options`}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            setOpen((v) => !v);
+          }}
+        >
+          {open ? "▴" : "▾"}
+        </button>
+      </div>
+
+      {open && (
+        <div
+          id={listId}
+          role="listbox"
+          className="entity-ac-menu"
+          data-testid={`ac-menu-${kind}`}
+        >
+          {filtered.length === 0 ? (
+            <div className="entity-ac-empty">
+              {opts.length === 0
+                ? `No ${kind.replace(/_/g, " ")}s defined yet`
+                : `No match for “${query.trim()}”`}
+            </div>
+          ) : (
+            filtered.slice(0, 60).map((o, idx) => (
+              <button
+                key={o.id}
+                type="button"
+                role="option"
+                aria-selected={o.id === value}
+                className={`entity-ac-opt ${idx === hi ? "hi" : ""} ${o.id === value ? "sel" : ""}`}
+                onMouseEnter={() => setHi(idx)}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  selectOption(o);
+                }}
+              >
+                <span className="entity-ac-opt-main">
+                  <span className="entity-ac-opt-name">{o.name ?? o.id}</span>
+                  {o.name && <span className="entity-ac-opt-id mono">{o.id}</span>}
+                </span>
+                {o.meta && <span className="entity-ac-opt-meta">{o.meta}</span>}
+              </button>
+            ))
+          )}
+        </div>
+      )}
+
+      {matched && matched.name && !open && (
+        <span className="entity-ac-hint" title={matched.label}>{matched.name}</span>
+      )}
+      {strict && value && !matched && opts.length > 0 && !open && (
+        <span className="entity-ac-warn">not in Master Data</span>
+      )}
+    </div>
+  );
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -339,15 +572,17 @@ function Widget({ id, name, node, nullable, value, onChange, currency, invalid, 
       onChange={(v) => onChange(v.length ? v : nullable ? null : [])} />;
   }
   if (node["x-ref"]) {
-    const opts = refOptions(ds, node["x-ref"]);
     const v = (value as string | null | undefined) ?? "";
     return (
-      <select id={id} className={`select ${invalid ? "invalid" : ""}`} value={v}
-        onChange={(e) => onChange(e.target.value === "" ? (nullable ? null : "") : e.target.value)}>
-        <option value="">{nullable ? "—" : "Select…"}</option>
-        {v && !opts.some((o) => o.id === v) && <option value={v}>{v} (unknown)</option>}
-        {opts.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
-      </select>
+      <EntityAutocomplete
+        id={id}
+        kind={node["x-ref"]}
+        value={v}
+        nullable={nullable}
+        strict
+        className={`input ${invalid ? "invalid" : ""}`}
+        onChange={(next) => onChange(next)}
+      />
     );
   }
   if (node.type === "boolean") {
@@ -379,6 +614,19 @@ function Widget({ id, name, node, nullable, value, onChange, currency, invalid, 
       onChange={(e) => onChange(e.target.value === "" && nullable ? null : e.target.value)} />;
   }
   if (name === "id" && required) return <IdInput id={id} cls={cls} value={(value as string) ?? ""} onChange={onChange} />;
+  const inferred = inferEntityKind(name);
+  if (inferred) {
+    return (
+      <EntityAutocomplete
+        id={id}
+        kind={inferred}
+        value={(value as string) ?? ""}
+        nullable={nullable}
+        className={cls}
+        onChange={(next) => onChange(next)}
+      />
+    );
+  }
   return <input id={id} className={cls} value={(value as string) ?? ""}
     onChange={(e) => onChange(e.target.value === "" && nullable ? null : e.target.value)} />;
 }

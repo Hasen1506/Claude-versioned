@@ -97,7 +97,7 @@ export function unpackRows(x: unknown): unknown {
   return x;
 }
 
-const API_ORIGIN = import.meta.env.VITE_API_ORIGIN || "";
+const API_ORIGIN = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_ORIGIN || "";
 const co = (id: string) => `/api/companies/${encodeURIComponent(id)}`;
 /** Where the browser goes to sign in with the company's identity provider. */
 export const SSO_START = `${API_ORIGIN}/api/auth/sso/start`;
@@ -320,8 +320,15 @@ export const api = {
     write<PromiseCommitResponse>("/api/promise/commit", dataset, { mode }),
   /** Detailed schedule; `sequence` (resource → operation keys) fixes the order on those resources and puts a step
    *  listed on an alternative machine there; `hold` = not-before times (clock hours) per order. */
-  schedule: (dataset: Dataset, sequence?: Record<string, string[]>, hold?: Record<string, number>) =>
-    withDataset<ScheduleResult>("/api/schedule", dataset, { sequence: sequence ?? null, hold: hold ?? null }),
+  schedule: (dataset: Dataset, sequence?: Record<string, string[]>, hold?: Record<string, number>, optimize?: boolean) =>
+    withDataset<ScheduleResult>("/api/schedule", dataset, {
+      sequence: sequence ?? null,
+      hold: hold ?? null,
+      ...(optimize !== undefined ? { optimize } : {}),
+    }),
+  /** Correlated Monte Carlo stochastic risk simulation across demand, supplier, lane, and capacity shocks. */
+  riskSimulate: (dataset: Dataset, config?: Record<string, unknown>) =>
+    withDataset<any>("/api/risk/simulate", dataset, { config: config ?? {} }),
   /** Fix the schedule's dates on its orders (planned ones become dated production orders); `ids` = only these.
    *  Send the shown schedule's sequences and holds: the optimiser may not give the same answer twice. */
   applySchedule: (dataset: Dataset, sequence?: Record<string, string[]>, ids?: string[], hold?: Record<string, number>) =>
@@ -428,8 +435,51 @@ export const api = {
     location?: string; deliveries?: string[] | null; task?: string; qty?: number | null; bin?: string | null;
     product?: string | null; from_bin?: string; to_bin?: string; batch?: string | null; date?: string | null; by?: string;
   } = {}) => write<WarehouseActionResponse>("/api/warehouse/act", dataset, { action, ...extra }),
+  /** Phase 9.4: FEFO shelf-life expiry risk & reverse logistics RMA control. */
+  warehouseExpiryRma: (ds: Dataset) => planPost<{
+    ok: true;
+    currency: string;
+    as_of: string;
+    expiry_summary: {
+      tracked_batches: number;
+      expired_qty: number; expired_value: number;
+      critical_14d_qty: number; critical_14d_value: number;
+      watch_45d_qty: number; watch_45d_value: number;
+      healthy_qty: number; healthy_value: number;
+      total_at_risk_value: number;
+    };
+    batches: {
+      batch_id: string; product: string; product_name: string; location: string; location_name: string;
+      qty: number; unit_value: number; value_at_risk: number; expires_on: string; days_remaining: number;
+      bucket: "expired" | "critical_14d" | "watch_45d" | "healthy"; recommended_action: string;
+    }[];
+    rma_summary: {
+      total_rma_lines: number; total_rma_units: number; gross_rma_value: number; recoverable_value: number;
+      recovery_rate: number; by_disposition: Record<string, { count: number; units: number; value: number }>;
+    };
+    rmas: {
+      id: string; date: string; product: string; product_name: string; location: string; location_name: string;
+      qty: number; value: number; reason: string; disposition: string; recovery_value: number;
+    }[];
+  }>("/api/warehouse/expiry-rma", ds),
   /** Requisitions from the supply plan, every purchase order and the supplier scorecard. */
   purchasing: (ds: Dataset) => planPost<PurchasingView>("/api/purchasing", ds),
+  /** Phase 9.4: Supplier quality, OTIF, CAPA & ESG risk scorecard. */
+  supplierScorecard: (ds: Dataset) => planPost<{
+    ok: true;
+    currency: string;
+    as_of: string;
+    summary: {
+      supplier_count: number; avg_composite_score: number; avg_otif: number;
+      single_sourced_skus: number; open_capa_count: number; watchlist_or_critical: number; total_annualized_spend: number;
+    };
+    suppliers: {
+      supplier_id: string; supplier_name: string; region: string; active_skus: number; single_sourced_skus: number;
+      po_count: number; total_spend: number; avg_lead_time_days: number; otif_rate: number; defect_ppm: number;
+      quality_score: number; esg_score: number; composite_score: number;
+      tier: "Strategic A" | "Preferred B" | "Watchlist C" | "Critical D"; open_capas: string[];
+    }[];
+  }>("/api/buying/scorecard", ds),
   /** Turn the reviewed requisitions into purchase orders. */
   createPurchaseOrders: (dataset: Dataset, lines: RequisitionPick[], planSha256: string, orderDate?: string) =>
     write<CreatePoResponse>("/api/purchasing/create", dataset, {
@@ -619,6 +669,8 @@ export const api = {
   tower: (ds: Dataset) => planPost<TowerResult>("/api/tower", ds),
   /** Try an inbox item's action on a copy of the company: money at risk before and after, and the edits (nothing kept). */
   towerFix: (ds: Dataset, key: string) => withDataset<FixResult>("/api/tower/fix", ds, { key }),
+  towerPlaybooks: (ds: Dataset, options?: { maxExceptions?: number }) =>
+    withDataset<unknown>("/api/tower/playbooks", ds, { options }),
   /** Ask the plan (enterprise plan 5.2): a question in plain words, answered from the plan with the records cited. */
   ask: (ds: Dataset, question: string) => withDataset<AskAnswer>("/api/ask", ds, { question }),
   /** Assign (owner "" = back to the rules), acknowledge / resolve / reopen, or annotate a worklist item. */
@@ -629,6 +681,12 @@ export const api = {
   forecast: (ds: Dataset) => planPost<ForecastResult>("/api/forecast", ds),
   /** Forecast value add: each layer of the kept forecasts against the sales of the periods that have sold. */
   valueAdd: (ds: Dataset) => planPost<ValueAdd>("/api/forecast/value-add", ds),
+  demandSensing: (ds: Dataset, config?: Record<string, unknown>) =>
+    withDataset<unknown>("/api/demand/sensing", ds, { config }),
+  demandCausal: (ds: Dataset, config?: Record<string, unknown>) =>
+    withDataset<unknown>("/api/demand/causal", ds, { config }),
+  demandHierarchy: (ds: Dataset, config?: Record<string, unknown>) =>
+    withDataset<unknown>("/api/demand/hierarchy", ds, { config }),
   strategyAdvice: (ds: Dataset) => planPost<StrategyAdvisor>("/api/plan/strategy-advice", ds),
   release: (dataset: Dataset, keys?: string[]) =>
     write<ReleaseResponse>("/api/forecast/release", dataset, { keys: keys ?? null }),

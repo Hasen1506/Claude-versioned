@@ -11,6 +11,7 @@ import { money, pct, qty } from "../lib/format";
 import { href } from "../lib/router";
 import { store, useReadOnly, useStore } from "../state/store";
 import { RiskOverTime, Sweep } from "./WhatIfSweep";
+import { RiskTwin } from "./RiskTwin";
 
 interface Scenario { label: string; chips: WhatIfChip[]; version?: string | null }
 
@@ -45,7 +46,7 @@ export function WhatIf() {
   const [res, setRes] = useState<WhatIfResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [view, setView] = useState<"side" | "sweep">("side");
+  const [view, setView] = useState<"side" | "sweep" | "risk">("side");
   // stored versions of this company, each can be a column (read on the server, chips go on top)
   const [versions, setVersions] = useState<VersionMeta[]>([]);
   const [verId, setVerId] = useState("");
@@ -144,21 +145,29 @@ export function WhatIf() {
           others show their difference from it, and the cost of one point of service where cost and service move together.
           To compare stored versions instead, use <a href={href("versions")}>Versions</a>.</>} />
       <div className="content">
-        <Tabs tabs={[{ id: "side", label: "Side by side" }, { id: "sweep", label: "Sweep one change" }]} value={view} onChange={setView} />
-        {view === "sweep" ? <Sweep ds={ds} /> : <>
+        <Tabs
+          tabs={[
+            { id: "side", label: "Side by side" },
+            { id: "sweep", label: "Sweep one change" },
+            { id: "risk", label: "Risk Twin (Monte Carlo)" },
+          ]}
+          value={view}
+          onChange={setView}
+        />
+        {view === "sweep" ? <Sweep ds={ds} /> : view === "risk" ? <RiskTwin ds={ds} /> : <>
         {kase && <Panel title={kase.title} actions={<Badge sev="info">Example case</Badge>}>
           <p className="small muted" style={{ marginTop: 0 }}>{kase.label}</p>
           <p style={{ marginTop: 0 }}>{kase.brief}</p>
           {kase.questions.length > 0 && <ol className="small">{kase.questions.map((q) => <li key={q}>{q}</li>)}</ol>}
           <button className="btn" onClick={() => loadCase(kase)}>Load the case's scenarios</button>
         </Panel>}
-        <Panel title="Scenarios" actions={scen.length < MAX && <div className="row wrap" style={{ gap: 6 }}>
-          <button className="btn sm" onClick={addScenario}>+ Add a scenario</button>
+        <Panel title="Scenarios" actions={scen.length < MAX && <div className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
+          <button className="btn sm nowrap" onClick={addScenario}>+ Add a scenario</button>
           {versions.length > 0 && <>
-            <select className="input" aria-label="Stored version" value={verId} onChange={(e) => setVerId(e.target.value)}>
+            <select className="input select-inline" aria-label="Stored version" value={verId} onChange={(e) => setVerId(e.target.value)}>
               <option value="">Stored version…</option>
               {versions.map((v) => <option key={v.id} value={v.id}>{v.id} · {v.name}</option>)}</select>
-            <button className="btn sm" disabled={!verId} onClick={addVersion}>+ Add it as a column</button></>}
+            <button className="btn sm nowrap" disabled={!verId} onClick={addVersion}>+ Add column</button></>}
         </div>}>
           <div className="row" aria-label="Scenarios" style={{ gap: 8, flexWrap: "wrap", alignItems: "flex-start" }}>
             {scen.map((s, i) => (
@@ -190,41 +199,41 @@ export function WhatIf() {
                 {chipLabel({ kind: "demand", pct: p, products: [] })}</button>)}
             </div>
             <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 8 }}>
-              <select className="input" aria-label="Supplier" value={sup} onChange={(e) => setSup(e.target.value)}>
+              <select className="input select-inline" aria-label="Supplier" value={sup} onChange={(e) => setSup(e.target.value)}>
                 <option value="">Supplier…</option>{suppliers.map((s) => <option key={s} value={s}>{s}</option>)}</select>
               <button className="btn sm" disabled={!sup} onClick={() => addChip({ kind: "supplier_out", supplier: sup })}>Supplier out</button>
-              <input className="input" type="number" aria-label="Lead time change in days" value={lt} style={{ width: 70 }} onChange={(e) => setLt(e.target.value)} />
+              <input className="input" type="number" aria-label="Lead time change in days" value={lt} style={{ width: 68 }} onChange={(e) => setLt(e.target.value)} />
               <button className="btn sm" disabled={!(Number(lt) !== 0 && Number.isFinite(Number(lt)))}
                 onClick={() => addChip({ kind: "lead_time", days: Number(lt), supplier: sup || null })}>{sup ? `Lead time at ${sup}` : "Lead time, every supplier"}</button>
-              <input className="input" type="number" aria-label="Change of purchase prices in per cent" value={buyPct} style={{ width: 70 }} onChange={(e) => setBuyPct(e.target.value)} />
+              <input className="input" type="number" aria-label="Change of purchase prices in per cent" value={buyPct} style={{ width: 68 }} onChange={(e) => setBuyPct(e.target.value)} />
               <button className="btn sm" disabled={!num(buyPct) || Number(buyPct) === 0}
                 onClick={() => addChip({ kind: "supplier_price", pct: Number(buyPct), supplier: sup || null, products: [] })}>{sup ? `Purchase prices at ${sup}` : "Purchase prices, every supplier"}</button>
             </div>
             <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 8 }}>
-              <select className="input" aria-label="Machine or line" value={resId} onChange={(e) => setResId(e.target.value)}>
+              <select className="input select-inline" aria-label="Machine or line" value={resId} onChange={(e) => setResId(e.target.value)}>
                 <option value="">Machine or line…</option>{resources.map((r) => <option key={r} value={r}>{r}</option>)}</select>
               <button className="btn sm" disabled={!resId} onClick={() => addChip({ kind: "add_shift", resource: resId })}>Add a shift</button>
-              <select className="input" aria-label="Place on the routes" value={place} onChange={(e) => setPlace(e.target.value)}>
+              <select className="input select-inline" aria-label="Place on the routes" value={place} onChange={(e) => setPlace(e.target.value)}>
                 <option value="">Every route</option>{places.map((p) => <option key={p} value={p}>Routes via {p}</option>)}</select>
-              <input className="input" type="number" min={0} aria-label="Route delay in days" value={delay} style={{ width: 70 }} onChange={(e) => setDelay(e.target.value)} />
+              <input className="input" type="number" min={0} aria-label="Route delay in days" value={delay} style={{ width: 68 }} onChange={(e) => setDelay(e.target.value)} />
               <button className="btn sm" disabled={!(Number(delay) > 0)} onClick={() => addChip({ kind: "lane_delay", days: Number(delay), location: place || null })}>Delay routes</button>
             </div>
             <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 8 }}>
-              <input className="input" type="number" min={1} aria-label="Days the machine is down" value={down} style={{ width: 70 }} onChange={(e) => setDown(e.target.value)} />
+              <input className="input" type="number" min={1} aria-label="Days the machine is down" value={down} style={{ width: 68 }} onChange={(e) => setDown(e.target.value)} />
               <button className="btn sm" disabled={!resId || !(Number(down) >= 1)}
                 onClick={() => addChip({ kind: "machine_down", resource: resId, days: Math.round(Number(down)), start: null })}>{resId ? `${resId} down` : "Machine down (pick one above)"}</button>
-              <input className="input" type="number" min={0} aria-label="Safety stock in days" value={ssDays} style={{ width: 70 }} onChange={(e) => setSsDays(e.target.value)} />
+              <input className="input" type="number" min={0} aria-label="Safety stock in days" value={ssDays} style={{ width: 68 }} onChange={(e) => setSsDays(e.target.value)} />
               <button className="btn sm" disabled={!(Number(ssDays) >= 0) || !num(ssDays)} onClick={() => addChip({ kind: "safety_days", days: Number(ssDays), products: [] })}>Safety stock in days</button>
             </div>
             <div className="row" style={{ gap: 6, flexWrap: "wrap", marginTop: 8 }}>
-              <select className="input" aria-label="Customer" value={cust} onChange={(e) => setCust(e.target.value)}>
+              <select className="input select-inline" aria-label="Customer" value={cust} onChange={(e) => setCust(e.target.value)}>
                 <option value="">Customer…</option>{customers.map((c) => <option key={c} value={c}>{c}</option>)}</select>
-              <input className="input" type="number" aria-label="Price change in per cent" value={custPct} style={{ width: 70 }} onChange={(e) => setCustPct(e.target.value)} />
+              <input className="input" type="number" aria-label="Price change in per cent" value={custPct} style={{ width: 68 }} onChange={(e) => setCustPct(e.target.value)} />
               <button className="btn sm" disabled={!cust || !num(custPct) || Number(custPct) === 0} onClick={() => addChip({ kind: "customer_price", customer: cust, pct: Number(custPct) })}>Price change for the customer</button>
               {currencies.length > 0 && <>
-                <select className="input" aria-label="Currency" value={fxCur} onChange={(e) => setFxCur(e.target.value)}>
+                <select className="input select-inline" aria-label="Currency" value={fxCur} onChange={(e) => setFxCur(e.target.value)}>
                   <option value="">Currency…</option>{currencies.map((c) => <option key={c} value={c}>{c}</option>)}</select>
-                <input className="input" type="number" aria-label="Exchange rate change in per cent" value={fxPct} style={{ width: 70 }} onChange={(e) => setFxPct(e.target.value)} />
+                <input className="input" type="number" aria-label="Exchange rate change in per cent" value={fxPct} style={{ width: 68 }} onChange={(e) => setFxPct(e.target.value)} />
                 <button className="btn sm" disabled={!fxCur || !num(fxPct) || Number(fxPct) === 0} onClick={() => addChip({ kind: "fx", currency: fxCur, pct: Number(fxPct) })}>Exchange rate move</button>
               </>}
             </div>

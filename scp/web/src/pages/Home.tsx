@@ -38,38 +38,22 @@ export function markVisited(page: string) {
   }
 }
 
-function Guide({ planned }: { planned: boolean }) {
-  const [hidden, setHidden] = useState(() => {
-    try {
-      return localStorage.getItem(GUIDE_KEY) === "hidden";
-    } catch {
-      return false;
-    }
-  });
-  if (hidden) return null;
+function Guide({ planned, onHide }: { planned: boolean; onHide: () => void }) {
   const seen = readSet(VISITED_KEY);
   const did = guideDone();
   const steps: { done: boolean; title: string; body: ReactNode; to?: string }[] = [
-    { done: planned, title: "Plan everything", body: <>Calculates every result from your data. It never changes the data itself.</> },
-    { done: seen.has("plan"), title: "See what will be late, and why", body: <>The supply plan: what to make, buy and move.</>, to: href("plan") },
-    { done: did.has("check"), title: "Check a new customer order", body: <>When could you deliver it, and from where?</>, to: href("promise", "simulate") },
-    { done: did.has("whatif"), title: "Try a what-if", body: <>Save a version, change something, compare the two.</>, to: href("versions") },
+    { done: planned, title: "Plan everything", body: <>Calculates every result from your data without modifying inputs.</> },
+    { done: seen.has("plan"), title: "See what will be late, and why", body: <>Supply plan: what to make, buy, and transfer.</>, to: href("plan") },
+    { done: did.has("check"), title: "Check a new customer order", body: <>When can you deliver it, and from which site?</>, to: href("promise", "simulate") },
+    { done: did.has("whatif"), title: "Try a what-if scenario", body: <>Save a version, adjust a lever, and compare side by side.</>, to: href("versions") },
   ];
   const next = steps.findIndex((s) => !s.done);
-  const close = () => {
-    try {
-      localStorage.setItem(GUIDE_KEY, "hidden");
-    } catch {
-      /* ignore */
-    }
-    setHidden(true);
-  };
   return (
-    <section className="guide" aria-label="Getting started">
+    <section className="guide" aria-label="Getting started" data-testid="home-guide">
       <div className="guide-title">
         <b>New here?</b>
-        <span>Four things to try</span>
-        <button className="linkish small" onClick={close}>Hide</button>
+        <span>Four steps to try</span>
+        <button type="button" className="linkish small" onClick={onHide} data-testid="home-guide-hide">Hide guide</button>
       </div>
       <ol>
         {steps.map((s, i) => {
@@ -122,7 +106,7 @@ function fmtKpi(k: Kpi, v: number | null, cur: string): string {
 function targetText(k: Kpi, cur: string): string {
   if (k.target === null) return "";
   const t = fmtKpi(k, k.target, cur);
-  return k.direction === "up" ? `target ${t} or more` : k.direction === "down" ? `target ${t} or less` : k.direction === "zero" ? `target within ±${t}` : `target ${t}`;
+  return k.direction === "up" ? `Target ${t} or more` : k.direction === "down" ? `Target ${t} or less` : k.direction === "zero" ? `Target within ±${t}` : `Target ${t}`;
 }
 
 // ---- the page ----------------------------------------------------------------------------------------
@@ -149,6 +133,22 @@ function realAccuracy(ds: Dataset): { accuracy: number; bias: number; weeks: num
 
 export function Home({ ds }: { ds: Dataset }) {
   const s = useStore((x) => x);
+  const [guideHidden, setGuideHidden] = useState(() => {
+    try {
+      return localStorage.getItem(GUIDE_KEY) === "hidden";
+    } catch {
+      return false;
+    }
+  });
+  const setGuideVisibility = (hidden: boolean) => {
+    try {
+      if (hidden) localStorage.setItem(GUIDE_KEY, "hidden");
+      else localStorage.removeItem(GUIDE_KEY);
+    } catch {
+      /* ignore */
+    }
+    setGuideHidden(hidden);
+  };
   // Home is where each job starts (N354): what someone else changed since is calculated again on opening it, so the
   // work waiting is never yesterday's. A page opened elsewhere recalculates its own result the same way.
   useEffect(() => {
@@ -261,7 +261,7 @@ export function Home({ ds }: { ds: Dataset }) {
         {fin && rev > 0 && <><dt>Revenue</dt><dd>{money(rev, cur)}</dd>
           <dt>Margin</dt><dd>{money(mar, cur)} · {pct(mar / rev, 0)}</dd></>}
         {fin && unpriced.length > 0 && <><dt>{rev > 0 ? "Not in revenue" : "Revenue"}</dt>
-          <dd>{plural(unpriced.length, "product")} without a selling price · <a href={href("setup", "products")}>set prices</a></dd></>}
+          <dd>{plural(unpriced.length, "product")} without a selling price · <a href={href("setup", "products")}>Set prices</a></dd></>}
         <dt>Average stock value</dt><dd>{money(plan.kpis.inventory_value_avg, cur)}</dd>
       </dl>
       {t && t.saving_vs_current > 0.5 && <p className="muted">Safety stock worth {money(t.current_ss_value, cur)} today could be{" "}
@@ -315,15 +315,25 @@ export function Home({ ds }: { ds: Dataset }) {
     </Card>
   );
 
-  const staleNote = (keys: RunKey[]) => keys.some(stale) ? <span className="stale-tag">out of date</span> : null;
+  const staleNote = (keys: RunKey[]) => keys.some(stale) ? <span className="stale-tag">Out of date</span> : null;
 
   return (
     <div className="home animate-in">
       <header className="home-head">
         <div>
           <h1>Plan for {dayName(start, year)} to {dayName(end, year)}</h1>
-          <p className="muted">{weeks} weeks · {shape || "no locations yet"}</p>
+          <p className="muted">{weeks} weeks · {shape || "No locations yet"}</p>
         </div>
+        {locations.length > 0 && !settingUp && guideHidden && (
+          <button
+            type="button"
+            className="btn sm ghost"
+            onClick={() => setGuideVisibility(false)}
+            data-testid="home-guide-show"
+          >
+            Show quick guide
+          </button>
+        )}
       </header>
 
       <Status />
@@ -333,7 +343,7 @@ export function Home({ ds }: { ds: Dataset }) {
         <a href={href("history")}>See {s.company.pending === 1 ? "it" : "them"}</a>
       </div>}
       {locations.length > 0 && !settingUp && <StockAlert ds={ds} />}
-      {locations.length > 0 && !settingUp && <Guide planned={planned !== "none"} />}
+      {locations.length > 0 && !settingUp && !guideHidden && <Guide planned={planned !== "none"} onHide={() => setGuideVisibility(true)} />}
 
       {locations.length === 0 ? (
         <section className="hcard attn">

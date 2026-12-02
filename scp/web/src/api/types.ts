@@ -26,7 +26,11 @@ export type ForecastSettings = S["ForecastSettings"];
 export type Issue = S["Issue"];
 export type ValidationResult = S["ValidationResult"];
 export type RuleInfo = S["RuleInfo"];
-export type ExampleInfo = S["ExampleInfo"];
+export type ExampleInfo = S["ExampleInfo"] & {
+  industry?: string;
+  tagline?: string;
+  highlights?: string[];
+};
 
 export type NetworkView = S["NetworkView"];
 export type NetLocation = S["NetLocation"];

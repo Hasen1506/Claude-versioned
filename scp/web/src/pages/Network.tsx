@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { Dataset, NetEdge, NetLocation, NetworkView, PlanResult } from "../api/types";
 import { Badge, Empty, Panel, StageHeader, cols, useTooltip } from "../components/ui";
-import { TYPE_LABEL } from "../lib/format";
+import { TYPE_LABEL, qty } from "../lib/format";
 import { go, href } from "../lib/router";
 import { useStore, NO_ISSUES } from "../state/store";
 
@@ -96,6 +96,32 @@ function health(ds: Dataset, issues: { object_type: string; object_id: string; s
   return out;
 }
 
+function computeBlastRadius(edges: NetEdge[], root: string): { upstream: Set<string>; downstream: Set<string> } {
+  const upstream = new Set<string>([root]);
+  const downstream = new Set<string>([root]);
+  const upStack = [root];
+  while (upStack.length) {
+    const cur = upStack.pop()!;
+    for (const e of edges) {
+      if (e.destination === cur && !upstream.has(e.origin)) {
+        upstream.add(e.origin);
+        upStack.push(e.origin);
+      }
+    }
+  }
+  const downStack = [root];
+  while (downStack.length) {
+    const cur = downStack.pop()!;
+    for (const e of edges) {
+      if (e.origin === cur && !downstream.has(e.destination)) {
+        downstream.add(e.destination);
+        downStack.push(e.destination);
+      }
+    }
+  }
+  return { upstream, downstream };
+}
+
 export function Network({ route }: { route: string[] }) {
   const ds = useStore((s) => s.dataset);
   const net = useStore((s) => s.network);
@@ -104,6 +130,9 @@ export function Network({ route }: { route: string[] }) {
   const [product, setProduct] = useState("");
   const [withBom, setWithBom] = useState(true);
   const [geo, setGeo] = useState(false);
+  const [animateFlows, setAnimateFlows] = useState(true);
+  const [blastMode, setBlastMode] = useState(true);
+  const [zoom, setZoom] = useState(1);
   const tip = useTooltip();
   const selected = route[1];
 
@@ -112,6 +141,39 @@ export function Network({ route }: { route: string[] }) {
     [ds, product, withBom]);
   const hp = useMemo(() => (net && ds ? health(ds, issues, plan) : new Map()), [net, ds, issues, plan]);
 
+  // Planned flow volume per edge (origin -> destination)
+  const edgeVolume = useMemo(() => {
+    const m = new Map<string, number>();
+    if (!plan?.ok) return m;
+    for (const o of plan.orders ?? []) {
+      const from = o.origin;
+      const to = o.location;
+      if (from && to && from !== to) {
+        const k = `${from}|${to}`;
+        m.set(k, (m.get(k) ?? 0) + (o.qty ?? 0));
+      }
+    }
+    return m;
+  }, [plan]);
+  const maxEdgeVol = useMemo(() => Math.max(1, ...edgeVolume.values()), [edgeVolume]);
+
+  // Peak machine utilization per plant location
+  const peakUtilByLoc = useMemo(() => {
+    const m = new Map<string, number>();
+    if (!plan?.ok) return m;
+    for (const r of plan.resources ?? []) {
+      const pk = Math.max(0, ...(r.buckets ?? []).map((b) => b.utilization ?? 0));
+      m.set(r.location, Math.max(m.get(r.location) ?? 0, pk));
+    }
+    return m;
+  }, [plan]);
+
+  // Upstream + downstream blast radius when a node is selected
+  const blast = useMemo(
+    () => (net && selected && blastMode ? computeBlastRadius(net.edges, selected) : null),
+    [net, selected, blastMode],
+  );
+
   if (!ds) return null;
   if (!net || !lay) return <Empty title="Building the network…" />;
   if (!net.locations.length) {
@@ -119,25 +181,51 @@ export function Network({ route }: { route: string[] }) {
       <a className="btn primary" href={href("setup", "network")}>Set up places and routes</a></Empty>;
   }
 
-  const active = (l: NetLocation) => !focus || l.products.some((p) => focus.has(p));
+  const active = (l: NetLocation) => {
+    const prodOk = !focus || l.products.some((p) => focus.has(p));
+    if (!prodOk) return false;
+    if (blast) return blast.upstream.has(l.id) || blast.downstream.has(l.id);
+    return true;
+  };
   const edgeActive = (e: NetEdge) => {
-    if (!focus) return true;
     const a = lay.placed.get(e.origin)?.loc;
     const b = lay.placed.get(e.destination)?.loc;
-    if (!a || !b || !active(a) || !active(b)) return false;
-    return !e.products || e.products.some((p) => focus.has(p));
+    if (!a || !b) return false;
+    if (focus) {
+      const prodA = a.products.some((p) => focus.has(p));
+      const prodB = b.products.some((p) => focus.has(p));
+      if (!prodA || !prodB) return false;
+      if (e.products && !e.products.some((p) => focus.has(p))) return false;
+    }
+    if (blast) {
+      const upLink = blast.upstream.has(e.origin) && blast.upstream.has(e.destination);
+      const downLink = blast.downstream.has(e.origin) && blast.downstream.has(e.destination);
+      return upLink || downLink;
+    }
+    return true;
   };
   const geoOk = net.locations.filter((l) => l.lat !== null && l.lon !== null).length >= 2;
   const products = (ds.products ?? []).map((p) => p.id);
 
   return (
-    <div>
-      <StageHeader title="Network" kicker="Your supply network, from suppliers to customers. Pick a product to trace its path, with its components, through every place that stocks, makes, buys or moves it." right={<>
-          <select className="select" value={product} onChange={(e) => setProduct(e.target.value)} style={{ width: 220 }} aria-label="Trace product">
+    <div data-testid="network-topology-page">
+      <StageHeader title="Network" kicker="Interactive live-flow supply chain topology. Click any node to trace its upstream supplier lineage and downstream customer blast radius." right={<>
+          <select className="select" value={product} onChange={(e) => setProduct(e.target.value)} style={{ width: 200 }} aria-label="Trace product">
             <option value="">All products</option>
             {products.map((p) => <option key={p} value={p}>{p}</option>)}
           </select>
-          <label className="row small"><input type="checkbox" checked={withBom} onChange={(e) => setWithBom(e.target.checked)} /> incl. components</label>
+          <label className="row small"><input type="checkbox" checked={withBom} onChange={(e) => setWithBom(e.target.checked)} /> BOM</label>
+          <label className="row small"><input type="checkbox" checked={animateFlows} onChange={(e) => setAnimateFlows(e.target.checked)} /> Live flows</label>
+          {selected && (
+            <label className="row small"><input type="checkbox" checked={blastMode} onChange={(e) => setBlastMode(e.target.checked)} /> Blast radius</label>
+          )}
+          {!geo && (
+            <div className="row" role="group" aria-label="Zoom">
+              <button type="button" className="btn sm" onClick={() => setZoom((z) => Math.max(0.65, Math.round((z - 0.15) * 100) / 100))} aria-label="Zoom out">−</button>
+              <button type="button" className="btn sm" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
+              <button type="button" className="btn sm" onClick={() => setZoom((z) => Math.min(1.6, Math.round((z + 0.15) * 100) / 100))} aria-label="Zoom in">+</button>
+            </div>
+          )}
           <div className="row" role="group" aria-label="View">
             <button className={`btn sm ${!geo ? "primary" : ""}`} onClick={() => setGeo(false)}>Flow</button>
             <button className={`btn sm ${geo ? "primary" : ""}`} onClick={() => setGeo(true)} disabled={!geoOk}
@@ -146,6 +234,13 @@ export function Network({ route }: { route: string[] }) {
       </>} />
       <div className="content">
       {net.cycles.length > 0 && <div className="banner error"><Badge sev="error">Circular sourcing</Badge>{net.cycles.length} loop(s) — see Readiness.</div>}
+      {blast && selected && (
+        <div className="banner info" style={{ marginBottom: 10 }}>
+          <span><b>Blast radius for {selected}:</b> {blast.upstream.size - 1} upstream source(s) → <b>{selected}</b> → {blast.downstream.size - 1} downstream site(s) impacted.</span>
+          <span className="spacer" />
+          <a className="btn sm" href={href("network")}>Clear selection</a>
+        </div>
+      )}
       <div className="split" style={cols(selected ? "minmax(0,1fr) 380px" : "minmax(0,1fr)")}>
         <Panel flush>
           <div className="legend" style={{ padding: "10px 14px 0" }}>
@@ -154,11 +249,18 @@ export function Network({ route }: { route: string[] }) {
             ))}
             <span><span className="key" style={{ background: "var(--text-3)" }} />Transport lane</span>
             <span><span className="key" style={{ background: "var(--series-2)" }} />Purchasing</span>
+            <span><span className="key box" style={{ background: "var(--critical)" }} />Bottleneck (&ge;90% load)</span>
           </div>
           <div className="net" style={{ overflowX: "auto" }}>
             {geo ? <GeoMap net={net} selected={selected} active={active} edgeActive={edgeActive} tip={tip} />
               : (
-                <svg viewBox={`0 0 ${lay.width} ${lay.height}`} style={{ minWidth: selected ? undefined : lay.width * 0.75 }} role="img" aria-label="Network flow map">
+                <svg
+                  viewBox={`0 0 ${lay.width} ${lay.height}`}
+                  style={{ width: `${Math.round(zoom * 100)}%`, minWidth: selected ? undefined : lay.width * 0.78 * zoom }}
+                  role="img"
+                  aria-label="Network flow map"
+                  data-testid="network-flow-svg"
+                >
                   {Array.from({ length: lay.cols }, (_, ci) => {
                     const any = [...lay.placed.values()].find((p) => p.loc.layer === ci);
                     return any ? <text key={ci} className="col-label" x={any.x} y={22}>{colName([...lay.placed.values()].filter((p) => p.loc.layer === ci).map((p) => p.loc.type))}</text> : null;
@@ -174,25 +276,53 @@ export function Network({ route }: { route: string[] }) {
                       : `M${x1},${y1} C${(x1 + x2) / 2},${y1} ${(x1 + x2) / 2},${y2} ${x2},${y2}`;
                     const on = edgeActive(e);
                     const hot = selected && (e.origin === selected || e.destination === selected);
+                    const vol = edgeVolume.get(`${e.origin}|${e.destination}`) ?? 0;
+                    const strokeW = vol > 0 ? 1.8 + 2.8 * Math.sqrt(vol / maxEdgeVol) : 1.5;
                     return (
                       <g key={`${e.kind}-${e.origin}-${e.destination}`}>
-                        <path className={`edge ${e.kind} ${on ? "" : "dim"} ${hot ? "hot" : ""}`} d={d} markerEnd="" />
-                        <path className="edge-hit" d={d} onMouseMove={(ev) => tip.show(ev, <EdgeTip e={e} />)} onMouseLeave={tip.hide} />
+                        <path
+                          className={`edge ${e.kind} ${on ? "" : "dim"} ${hot ? "hot" : ""}`}
+                          d={d}
+                          style={{ strokeWidth: strokeW }}
+                        />
+                        {animateFlows && on && (vol > 0 || !plan?.ok) && (
+                          <path
+                            className={`edge-flow-pulse ${e.kind}`}
+                            d={d}
+                            style={{ strokeWidth: Math.max(1.5, strokeW * 0.65) }}
+                          />
+                        )}
+                        <path className="edge-hit" d={d} onMouseMove={(ev) => tip.show(ev, <EdgeTip e={e} vol={vol} />)} onMouseLeave={tip.hide} />
                       </g>
                     );
                   })}
                   {[...lay.placed.values()].map(({ loc, x, y }) => {
                     const h = hp.get(loc.id);
+                    const pk = peakUtilByLoc.get(loc.id) ?? 0;
+                    const isHotPlant = pk >= 0.9;
+                    const isUpstream = blast && loc.id !== selected && blast.upstream.has(loc.id);
+                    const isDownstream = blast && loc.id !== selected && blast.downstream.has(loc.id);
                     return (
-                      <g key={loc.id} className={`node ${selected === loc.id ? "sel" : ""} ${active(loc) ? "" : "dim"}`}
+                      <g key={loc.id} className={`node ${selected === loc.id ? "sel" : ""} ${active(loc) ? "" : "dim"} ${isHotPlant ? "bottleneck" : ""}`}
                         transform={`translate(${x},${y})`} style={{ cursor: "pointer" }}
-                        onClick={() => go("network", loc.id)} onMouseMove={(ev) => tip.show(ev, <NodeTip loc={loc} />)}
+                        onClick={() => go("network", loc.id)} onMouseMove={(ev) => tip.show(ev, <NodeTip loc={loc} peakUtil={pk} />)}
                         onMouseLeave={tip.hide}>
-                        <rect width={NODE_W} height={NODE_H} />
+                        <rect width={NODE_W} height={NODE_H} rx={2} />
                         <circle cx={20} cy={NODE_H / 2} r={11} fill={TYPE_COLOR[loc.type]} />
                         <text x={20} y={NODE_H / 2 + 4} textAnchor="middle" style={{ fill: "#fff", fontSize: 11 }}>{TYPE_GLYPH[loc.type]}</text>
-                        <text x={38} y={19}>{trunc(loc.name || loc.id, 20)}</text>
-                        <text className="sub" x={38} y={34}>{trunc(loc.name && loc.name !== loc.id ? loc.id : TYPE_LABEL[loc.type], 24)}</text>
+                        <text x={38} y={19}>{trunc(loc.name || loc.id, 19)}</text>
+                        <text className="sub" x={38} y={34}>
+                          {isUpstream ? "↑ upstream · " : isDownstream ? "↓ downstream · " : ""}
+                          {trunc(loc.name && loc.name !== loc.id ? loc.id : TYPE_LABEL[loc.type], 18)}
+                        </text>
+                        {isHotPlant && (
+                          <g transform={`translate(${NODE_W - 44},${NODE_H - 13})`}>
+                            <rect x={0} y={0} width={42} height={14} rx={2} style={{ fill: "var(--critical)", stroke: "none" }} />
+                            <text x={21} y={10} textAnchor="middle" style={{ fill: "#fff", fontSize: 9.5, fontWeight: 700 }}>
+                              {Math.round(pk * 100)}%
+                            </text>
+                          </g>
+                        )}
                         {h && (h.errors > 0 || h.warnings > 0) && (
                           <g transform={`translate(${NODE_W - 8},-6)`}>
                             <rect x={-26} y={0} width={28} height={16} style={{ fill: h.errors ? "var(--critical)" : "var(--warning)", stroke: "none" }} />
@@ -224,23 +354,25 @@ function colName(types: string[]): string {
 
 const trunc = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
-function EdgeTip({ e }: { e: NetEdge }) {
+function EdgeTip({ e, vol = 0 }: { e: NetEdge; vol?: number }) {
   return (
     <div>
       <div style={{ fontWeight: 600 }}>{e.origin} → {e.destination}</div>
       <div className="muted">{e.kind === "lane" ? `Lane ${e.ids.join(", ")}` : `Purchasing ${e.ids.join(", ")}`}</div>
       {e.modes.length > 0 && <div>Modes: {e.modes.join(", ")}{e.transit_days !== null && ` · ${e.transit_days} d transit`}</div>}
+      {vol > 0 && <div><b>Planned flow:</b> {qty(Math.round(vol))} units across horizon</div>}
       <div>Products: {e.products ? e.products.join(", ") : "all"}</div>
     </div>
   );
 }
 
-function NodeTip({ loc }: { loc: NetLocation }) {
+function NodeTip({ loc, peakUtil = 0 }: { loc: NetLocation; peakUtil?: number }) {
   return (
     <div>
       <div style={{ fontWeight: 600 }}>{loc.name}</div>
       <div className="muted">{TYPE_LABEL[loc.type]}{loc.region && ` · ${loc.region}`}</div>
       <div>{loc.products.length} product(s){loc.resources.length > 0 && ` · ${loc.resources.length} resource(s)`}</div>
+      {peakUtil > 0 && <div><b>Peak resource load:</b> {Math.round(peakUtil * 100)}%</div>}
     </div>
   );
 }
