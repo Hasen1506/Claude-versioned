@@ -771,9 +771,8 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
     const lp = lpByKey.get(nk);
     const hasSo = list.some((x) => x.kind === "sales_order");
     const hasFc = list.some((x) => x.kind === "forecast");
-    // Default to MTS_CONSUME when both forecast and sales orders exist at a node unless explicitly MTO
-    const rawStrat = lp?.strategy ?? (hasSo && hasFc ? "MTS_CONSUME" : "MTS");
-    const effectiveStrat = rawStrat === "MTS" && hasSo && hasFc ? "MTS_CONSUME" : rawStrat;
+    // Respect explicit strategy (e.g. SAP Strategy 10 pure MTS); default to Strategy 40 (MTS_CONSUME) when unspecified and both SO + forecast exist
+    const effectiveStrat = lp?.strategy ?? (hasSo && hasFc ? "MTS_CONSUME" : "MTS");
     const backDays = lp?.consumption_backward_days ?? 14;
     const fwdDays = lp?.consumption_forward_days ?? 14;
     const eff = applyForecastConsumption(list, effectiveStrat, backDays, fwdDays);
@@ -1055,18 +1054,6 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
     const totalNodeDemand = ind.reduce((s, x) => s + x, 0) + dep.reduce((s, x) => s + x, 0);
     const avgDaily = totalNodeDemand / Math.max(1, horizonDays);
 
-    // Safety stock
-    let ssQty = 0;
-    const ssMethod = lp?.safety_stock?.method ?? "none";
-    if (lp?.safety_stock?.method === "fixed") ssQty = lp.safety_stock.qty ?? 0;
-    else if (lp?.safety_stock?.method === "days_of_supply") ssQty = Math.round(avgDaily * (lp.safety_stock.days ?? 0));
-    else if (lp?.safety_stock?.method === "service_level") {
-      const sl = lp.safety_stock.service_level ?? ds.settings?.default_service_level ?? 0.95;
-      const z = sl >= 0.99 ? 2.33 : sl >= 0.98 ? 2.05 : sl >= 0.95 ? 1.65 : 1.28;
-      const cv = lp.safety_stock.demand_cv ?? 0.25;
-      ssQty = Math.round(z * cv * avgDaily * Math.sqrt(7));
-    }
-
     const { value: unitVal, basis: valBasis } = unitValueOf(ds, locId, prodId);
     let onHand = lp?.on_hand ?? 0;
     const startOnHand = onHand;
@@ -1103,6 +1090,56 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
     const rounding = lp?.lot_sizing?.rounding_qty ?? 0;
     const poqPeriods = Math.max(1, lp?.lot_sizing?.periods ?? 2);
 
+    // Safety stock: all 5 methods (none, fixed, days_of_supply, service_level, fill_rate)
+    let ssQty = 0;
+    const ssMethod = lp?.safety_stock?.method ?? "none";
+    if (ssMethod === "fixed") {
+      ssQty = Math.max(0, Math.round(lp?.safety_stock?.qty ?? 0));
+    } else if (ssMethod === "days_of_supply") {
+      ssQty = Math.max(0, Math.round(avgDaily * Math.max(0, lp?.safety_stock?.days ?? 0)));
+    } else if ((ssMethod === "service_level" || ssMethod === "fill_rate") && avgDaily > EPS) {
+      const sl = Math.min(0.999, Math.max(0.5, lp?.safety_stock?.service_level ?? ds.settings?.default_service_level ?? 0.95));
+      const cv = Math.max(0, lp?.safety_stock?.demand_cv ?? 0.25);
+      const ltDays = Math.max(1, leadTimeDays ?? 7);
+      const reviewDays = Math.max(0, lp?.safety_stock?.review_period_days ?? 7);
+      const ssExt = lp?.safety_stock as { lead_time_std_days?: number; lead_time_cv?: number } | undefined;
+      const ltStd = Math.max(0, ssExt?.lead_time_std_days != null ? ssExt.lead_time_std_days : ltDays * (ssExt?.lead_time_cv ?? 0.1));
+      const sdDaily = avgDaily * cv * Math.sqrt(7);
+      const sigmaLT = Math.sqrt(sdDaily * sdDaily * (ltDays + reviewDays) + avgDaily * avgDaily * ltStd * ltStd);
+      const erfApprox = (x: number) => {
+        const sign = x < 0 ? -1 : 1;
+        const ax = Math.abs(x);
+        const t = 1 / (1 + 0.3275911 * ax);
+        const y = 1 - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t) * Math.exp(-ax * ax);
+        return sign * y;
+      };
+      const normCdf = (z: number) => 0.5 * (1 + erfApprox(z / Math.SQRT2));
+      const normPdf = (z: number) => Math.exp(-0.5 * z * z) / Math.sqrt(2 * Math.PI);
+      let z = 1.645;
+      if (ssMethod === "service_level") {
+        // Exact bisection for Phi(z) = sl
+        let lo = 0, hi = 3.5;
+        for (let iter = 0; iter < 28; iter++) {
+          const mid = 0.5 * (lo + hi);
+          if (normCdf(mid) < sl) lo = mid; else hi = mid;
+        }
+        z = 0.5 * (lo + hi);
+      } else {
+        // Unit fill rate (beta): solve unit-normal loss L(z) = (1 - beta) * Q_cycle / sigmaLT
+        const cycleDays = Math.max(7, reviewDays || (lotPolicy === "POQ" ? poqPeriods * 7 : 7));
+        const qCycle = Math.max(1, fixedLot > 0 ? fixedLot : avgDaily * cycleDays);
+        const targetLoss = ((1 - sl) * qCycle) / Math.max(EPS, sigmaLT);
+        let lo = -0.5, hi = 4.0;
+        for (let iter = 0; iter < 30; iter++) {
+          const mid = 0.5 * (lo + hi);
+          const loss = normPdf(mid) - mid * (1 - normCdf(mid));
+          if (loss > targetLoss) lo = mid; else hi = mid;
+        }
+        z = Math.max(0, 0.5 * (lo + hi));
+      }
+      ssQty = Math.max(0, Math.round(z * sigmaLT));
+    }
+
     // Build supply pool for FIFO pegging at this node
     const supplies: InternalSupply[] = [];
     if (startOnHand > EPS) {
@@ -1124,7 +1161,8 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
       let plannedQty = 0;
       let shortage = 0;
 
-      if (projectedBefore < ssQty - EPS && (needBeforeOrder > EPS || (loc?.type !== "customer" && ssQty > EPS))) {
+      const skipMrp = lp?.mrp_type === "none";
+      if (!skipMrp && projectedBefore < ssQty - EPS && (needBeforeOrder > EPS || (loc?.type !== "customer" && ssQty > EPS))) {
         const netReq = Math.max(0, ssQty - projectedBefore);
         if (primaryKind && netReq > EPS) {
           let qty = netReq;

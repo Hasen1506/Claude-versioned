@@ -15,8 +15,11 @@
     "test": "tsx --test server/engine.test.ts"
   },
   "dependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@types/ws": "^8.18.2",
+    "eslint": "^10.16.0",
     "express": "^5.1.0",
+    "firebase": "^13.4.0",
     "highs": "^1.16.0",
     "ws": "^8.23.1"
   },

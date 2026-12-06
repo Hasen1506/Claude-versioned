@@ -10,6 +10,7 @@ import {
 import { day, pct, plural, qty } from "../lib/format";
 import { filterScheduleBoard, type RoutingLink } from "../lib/impact";
 import { Prod, useNames } from "../lib/names";
+import { buildOrderTimelineStats, buildResourceDailyLoad } from "../lib/planningViews";
 import { go, href } from "../lib/router";
 import { SchemaForm, type Obj } from "../schema/SchemaForm";
 import { isStale, store, useStore } from "../state/store";
@@ -43,7 +44,7 @@ function hours(h: number): string {
 /** Setup groups get categorical hues in a fixed (alphabetical) order, so colour follows the group. */
 function groupColors(res: ScheduleResult): Record<string, string> {
   const groups = [...new Set(res.ops.map((o) => o.group))].sort();
-  return Object.fromEntries(groups.map((g, i) => [g, i < 7 ? `var(--series-${i + 1})` : "var(--text-3)"]));
+  return Object.fromEntries(groups.map((g, i) => [g, i < 7 ? `var(--gantt-${i + 1})` : "var(--surface-3)"]));
 }
 
 export function Schedule({ route }: { route: string[] }) {
@@ -209,11 +210,8 @@ export function Schedule({ route }: { route: string[] }) {
   };
 
   const head = (
-    <StageHeader title="Shop floor" kicker="In what order each machine and line should run its jobs, hour by hour, so orders finish on time with the fewest changeovers."
-      how={<>Production orders are sequenced on each machine and line in clock time on its shift calendar, with
-        <Term t="Changeover"> changeovers</Term> that depend on what ran before, parallel units, alternative machines and queue times.
-        A profile picks how: a start rule (due date, shortest first, least slack, campaigns or backward from the due date), a local
-        search, and optionally a constraint solver, all scored by the same weights. Drag a step on the board to change it by hand.</>}
+    <StageHeader title="Detailed scheduling (PP/DS)" kicker="Finite-capacity shop-floor scheduling in clock time: run DS Heuristics or the DS Optimizer (Simulated Annealing) on shift calendars and setup matrices."
+      how={<>Production orders from MRP (especially materials flagged <b>Advanced Planning (PP/DS)</b> in <a href={href("material")}>MRP 1</a>) are sequenced on each machine and line in finite clock time with sequence-dependent <Term t="Changeover">changeovers</Term>, parallel units, alternative work centers, and component availability checks. Pick a <b>DS Heuristic</b> (EDD, SPT, Least Slack, Critical Ratio, Campaign, Backward JIT) or run the <b>DS Optimizer</b> (Multi-Start Simulated Annealing + Local Search minimizing weighted tardiness, setups, earliness &amp; makespan).</>}
       answer={res && (res.kpis.orders ? <>{res.kpis.late_orders ? <>{res.kpis.late_orders} of {plural(res.kpis.orders, "production order")} finish late,
         the worst by {hours(res.kpis.max_lateness_hours)}.</> : <>All {plural(res.kpis.orders, "production order")} finish on time.</>}{" "}
         {plural(res.kpis.changeovers, "changeover")} take {hours(res.kpis.setup_hours)}.
@@ -222,7 +220,7 @@ export function Schedule({ route }: { route: string[] }) {
       right={<>
       {res && <Provenance kind="solved" at={run.at} stale={stale} />}
       {res?.ok && res.orders.length > 0 && <Edits><button className="btn" onClick={() => setAsking(true)} disabled={busy || stale || run.running}
-        title={stale ? "Schedule again first" : "Give the orders on this schedule its dates, so the supply plan and promises use them"}>Use these dates in the plan</button></Edits>}
+        title={stale ? "Schedule again first" : "Write finite PP/DS dates back onto production orders so MRP and ATP/BOP use realistic finish dates"}>Commit PP/DS dates to MRP</button></Edits>}
       {res?.search.mode === "manual" && <button className="btn" onClick={() => { setUndoStack([]); setMoved(null); void store.run("schedule"); }} disabled={run.running}>Reset to auto-schedule</button>}
       <RunButton running={run.running} has={!!res} onClick={() => { setUndoStack([]); setMoved(null); void store.run("schedule"); }} disabled={blocking} /></>} />
   );
@@ -372,7 +370,7 @@ function Kpis({ res }: { res: ScheduleResult }) {
 }
 
 // ------------------------------------------------------------------------------------------------
-const ZOOMS: [string, number][] = [["Month", 1.2], ["2 weeks", 2.6], ["Week", 5.2], ["Days", 12]];
+const ZOOMS: [string, number][] = [["Month", 1.8], ["2 weeks", 4.4], ["Week", 7.2], ["Days", 13]];
 const QUICK_RULES: { id: "edd" | "spt" | "slack" | "cr" | "campaign" | "backward"; label: string }[] = [
   { id: "edd", label: "EDD" },
   { id: "spt", label: "SPT" },
@@ -395,9 +393,10 @@ function Board({ res, ds, sel, busy, onMove, onRule, onOptimize, ruleDelta, onCl
   ruleDelta: { rule: string; dLate: number; dTardy: number; dSetup: number } | null;
   onClearRuleDelta: () => void;
 }) {
-  const [zoom, setZoom] = useState(2.6);
+  const [zoom, setZoom] = useState(4.4);
   const [lateOnly, setLateOnly] = useState(false);
   const [bottleneckOnly, setBottleneckOnly] = useState(false);
+  const [ppdsOnly, setPpdsOnly] = useState(false);
   const [showLinks, setShowLinks] = useState(true);
   const [query, setQuery] = useState("");
   const order = res.orders.find((o) => o.id === sel) ?? null;
@@ -407,11 +406,29 @@ function Board({ res, ds, sel, busy, onMove, onRule, onOptimize, ruleDelta, onCl
     () => Object.fromEntries((ds.products ?? []).map((p) => [p.id, p.name || p.id])),
     [ds.products],
   );
-  const filtered = useMemo(
+  const ppdsKeys = useMemo(
+    () => new Set((ds.location_products ?? []).filter((lp) => Boolean(lp.advanced_planning)).map((lp) => `${lp.location}|${lp.product}`)),
+    [ds.location_products],
+  );
+  const ppdsOrderIds = useMemo(
+    () => new Set(res.orders.filter((o) => ppdsKeys.has(`${o.location}|${o.product}`)).map((o) => o.id)),
+    [res.orders, ppdsKeys],
+  );
+  const baseFiltered = useMemo(
     () => filterScheduleBoard(res, { lateOnly, bottleneckOnly, query }, productNames),
     [res, lateOnly, bottleneckOnly, query, productNames],
   );
+  const filtered = useMemo(() => {
+    if (!ppdsOnly) return baseFiltered;
+    const matchingOrderIds = new Set([...baseFiltered.matchingOrderIds].filter((id) => ppdsOrderIds.has(id)));
+    return {
+      ...baseFiltered,
+      matchingOrderIds,
+      routingLinks: baseFiltered.routingLinks.filter((l) => matchingOrderIds.has(l.orderId)),
+    };
+  }, [baseFiltered, ppdsOnly, ppdsOrderIds]);
   const activeRule = res.search.mode === "manual" || res.search.mode === "optimized" ? null : res.search.start_rule;
+  const schedCfg = ds.scheduling;
 
   const fmtSigned = (n: number, fmt: (v: number) => string) =>
     Math.abs(n) < 1e-6 ? "0" : `${n < 0 ? "−" : "+"}${fmt(Math.abs(n))}`;
@@ -419,9 +436,10 @@ function Board({ res, ds, sel, busy, onMove, onRule, onOptimize, ruleDelta, onCl
   return (
     <div className="stack">
       <Kpis res={res} />
-      <Panel flush title="Planning board" actions={
+      <Panel flush title="PP/DS Planning Board — DS Heuristics & DS Optimizer" actions={
         <div className="row wrap" style={{ gap: 8 }}>
-          <div className="seg" role="group" aria-label="Quick dispatch rule" data-testid="gantt-rule-switcher">
+          <span className="faint small" style={{ fontWeight: 600 }}>DS Heuristics:</span>
+          <div className="seg" role="group" aria-label="DS Heuristics and DS Optimizer" data-testid="gantt-rule-switcher">
             {QUICK_RULES.map((r) => (
               <button
                 key={r.id}
@@ -429,7 +447,7 @@ function Board({ res, ds, sel, busy, onMove, onRule, onOptimize, ruleDelta, onCl
                 className={activeRule === r.id ? "on" : ""}
                 disabled={busy}
                 onClick={() => onRule(r.id)}
-                title={`Re-sequence live using ${RULE_NAME[r.id]}`}
+                title={`Run PP/DS Heuristic: ${RULE_NAME[r.id]}`}
               >
                 {r.label}
               </button>
@@ -440,9 +458,9 @@ function Board({ res, ds, sel, busy, onMove, onRule, onOptimize, ruleDelta, onCl
               disabled={busy}
               onClick={onOptimize}
               data-testid="optimize-sa-btn"
-              title="Run Multi-Start Simulated Annealing metaheuristic across all 6 seeds to minimize tardiness and changeovers"
+              title={`Run DS Optimizer (Multi-Start Simulated Annealing + Local Search; weights: tardy=${schedCfg?.tardiness_weight ?? 4}, setup=${schedCfg?.setup_weight ?? 1}, early=${schedCfg?.earliness_weight ?? 0}, makespan=${schedCfg?.makespan_weight ?? 0})`}
             >
-              Optimize (SA)
+              DS Optimizer (SA)
             </button>
           </div>
           <div className="row" style={{ gap: 4 }}>
@@ -469,6 +487,15 @@ function Board({ res, ds, sel, busy, onMove, onRule, onOptimize, ruleDelta, onCl
             </button>
             <button
               type="button"
+              className={`btn sm ${ppdsOnly ? "primary" : ""}`}
+              onClick={() => setPpdsOnly((v) => !v)}
+              data-testid="filter-ppds-only"
+              title="Filter to orders whose material is flagged Advanced Planning (PP/DS) in MRP 1"
+            >
+              PP/DS flagged ({ppdsOrderIds.size})
+            </button>
+            <button
+              type="button"
               className={`btn sm ${showLinks ? "primary" : ""}`}
               onClick={() => setShowLinks((v) => !v)}
               data-testid="toggle-routing-links"
@@ -492,7 +519,7 @@ function Board({ res, ds, sel, busy, onMove, onRule, onOptimize, ruleDelta, onCl
             </div>
           </div>
           <div className="row wrap" style={{ gap: 8 }}>
-            {(lateOnly || bottleneckOnly || query) && (
+            {(lateOnly || bottleneckOnly || ppdsOnly || query) && (
               <span className="small faint mono">
                 Showing {filtered.matchingOrderIds.size}/{res.orders.length} orders · {filtered.visibleResourceIds.size}/{res.resources.length} resources
               </span>
@@ -530,17 +557,220 @@ function Board({ res, ds, sel, busy, onMove, onRule, onOptimize, ruleDelta, onCl
         </div>
       </Panel>
       {order ? <OrderDetail res={res} id={order.id} busy={busy} onMove={onMove} />
-        : <p className="faint small" style={{ margin: 0 }}>Drag a step along its row to run it earlier or later, or onto another machine's row that can run it
-          (an alternative); the schedule is re-timed at once. Click any step to follow its multi-machine routing and trace parts.</p>}
+        : <p className="faint small" style={{ margin: 0 }}>Drag any operation block left/right to re-sequence or drop onto an alternative work center row. Click any operation bar (or an order row below) to inspect its routing, setup, and component arrivals.</p>}
+
+      {/* Synchronized SAP PP/DS Planning Board Charts: Resource Load Histogram + Order Due-vs-Finish Product View */}
+      <div className="ds-charts-grid" data-testid="ds-synchronized-charts">
+        <ResourceLoadChart res={res} />
+        <OrderTimelineChart res={res} sel={order?.id ?? null} />
+      </div>
+
       <Reading formula={<>Each resource works its sequence in order; an operation starts at max(order release or predecessor end + queue, unit free),
         sets up (nothing before → full setup; same product → 0; same group → minor setup; other group → setup matrix), then runs
         work ÷ OEE clock hours inside shift windows. Weighted score = w<sub>late</sub>·Σ hours late + w<sub>setup</sub>·Σ changeover hours
         + w<sub>early</sub>·Σ hours early + w<sub>span</sub>·hours to clear the window. A dragged step keeps its new machine and place; every
         other step keeps its machine and order, and frozen orders keep theirs.</>}
-        soWhat={<>Late orders here are ones the supply plan did not see: it plans machines by the day, the schedule by the hour and with parts arriving.
-          Change the order, switch dispatch rules live, add a shift or overtime, or use these dates in the plan so promises quote them. To plan within capacity
-          from the start, see <a href={href("capacity")}>Capacity levelling</a>.</>} />
+        soWhat={<>Late orders here are ones the infinite-capacity MRP run did not see: MRP plans by the day, whereas PP/DS schedules by the clock hour with shift calendars, setups, and parts arriving. Switch DS Heuristics, run the DS Optimizer, drag steps, or commit finite PP/DS dates back to MRP &amp; aATP.</>} />
     </div>
+  );
+}
+
+/** SAP PP/DS Resource Utilization Chart: Daily Stacked Run + Setup Hours vs Available Shift Capacity. */
+function ResourceLoadChart({ res }: { res: ScheduleResult }) {
+  const tip = useTooltip();
+  const sortedRes = useMemo(() => [...res.resources].sort((a, b) => b.utilization - a.utilization), [res.resources]);
+  const [rid, setRid] = useState<string>(sortedRes[0]?.id ?? "");
+  const activeId = res.resources.some((r) => r.id === rid) ? rid : (sortedRes[0]?.id ?? "");
+  const activeRes = res.resources.find((r) => r.id === activeId);
+  const daily = useMemo(() => buildResourceDailyLoad(res, activeId, 21), [res, activeId]);
+
+  if (!activeRes || !daily.length) return null;
+
+  const W = 560, H = 220, ML = 42, MR = 16, MT = 22, MB = 36;
+  const plotW = W - ML - MR;
+  const plotH = H - MT - MB;
+  const maxY = Math.max(
+    4,
+    ...daily.map((d) => Math.max(d.totalLoadHours, d.availableHours)),
+  ) * 1.15;
+  const slotW = plotW / daily.length;
+  const barW = Math.max(6, Math.min(20, slotW * 0.68));
+  const yOf = (h: number) => MT + ((maxY - h) / maxY) * plotH;
+
+  // Step path for daily available shift capacity
+  const capPath = daily
+    .map((d, i) => {
+      const x1 = ML + i * slotW;
+      const x2 = x1 + slotW;
+      const y = yOf(d.availableHours);
+      return `${i === 0 ? "M" : "L"} ${x1} ${y} L ${x2} ${y}`;
+    })
+    .join(" ");
+
+  const overloadDays = daily.filter((d) => d.overload).length;
+  const highDays = daily.filter((d) => !d.overload && d.utilizationPct >= 85).length;
+
+  return (
+    <Panel
+      title="Resource Load & Utilization Chart (PP/DS)"
+      actions={
+        <div className="row wrap" style={{ gap: 4 }}>
+          {sortedRes.map((r) => (
+            <button
+              key={r.id}
+              type="button"
+              className={`btn sm ${r.id === activeId ? "primary" : "ghost"}`}
+              onClick={() => setRid(r.id)}
+            >
+              {r.name || r.id} ({pct(r.utilization, 0)})
+            </button>
+          ))}
+        </div>
+      }
+    >
+      <div className="ds-chart-meta small">
+        <span><b>{activeRes.name || activeRes.id}</b> · Avg util <b>{pct(activeRes.utilization, 0)}</b></span>
+        <span>·</span>
+        <span>Run {hours(activeRes.busy_hours)} · Setup {hours(activeRes.setup_hours)}</span>
+        <span>·</span>
+        <span className={overloadDays ? "neg" : highDays ? "warnc" : "faint"}>
+          {overloadDays ? `${overloadDays} overloaded days` : highDays ? `${highDays} peak days (≥85%)` : "Within daily capacity"}
+        </span>
+      </div>
+      <div className="ds-svg-wrap" data-testid="ds-resource-load-chart">
+        <svg viewBox={`0 0 ${W} ${H}`} className="ds-chart-svg" role="img" aria-label={`Daily load and capacity chart for ${activeRes.name || activeRes.id}`}>
+          {[0, 0.25, 0.5, 0.75, 1].map((f) => {
+            const val = maxY * f;
+            const yy = yOf(val);
+            return (
+              <g key={f}>
+                <line x1={ML} x2={W - MR} y1={yy} y2={yy} className="gridline" />
+                <text x={ML - 6} y={yy + 3.5} textAnchor="end" className="md04-axis-txt">{Math.round(val)}h</text>
+              </g>
+            );
+          })}
+
+          {daily.map((d, i) => {
+            const cx = ML + i * slotW + slotW / 2;
+            const bx = cx - barW / 2;
+            const yBase = yOf(0);
+            const runH = Math.max(0, yBase - yOf(d.runHours));
+            const setupH = Math.max(0, yOf(d.runHours) - yOf(d.totalLoadHours));
+            const runColor = d.overload ? "var(--critical)" : d.utilizationPct >= 85 ? "var(--warning)" : "var(--series-1)";
+            const showDate = i === 0 || i === daily.length - 1 || i % Math.max(1, Math.ceil(daily.length / 7)) === 0;
+            return (
+              <g
+                key={d.isoDate}
+                style={{ cursor: "pointer" }}
+                onMouseMove={(e) =>
+                  tip.show(
+                    e,
+                    <div>
+                      <b>{d.dateLabel}</b> · {activeRes.name || activeRes.id}
+                      <div className="small">Run: <b>{d.runHours} h</b> · Setup: <b>{d.setupHours} h</b></div>
+                      <div className="small">Total load: <b>{d.totalLoadHours} h</b> / Available: <b>{d.availableHours} h</b></div>
+                      <div className="small">Utilization: <b style={{ color: d.overload ? "var(--critical)" : d.utilizationPct >= 85 ? "var(--warning)" : "var(--good)" }}>{d.utilizationPct}%</b></div>
+                    </div>,
+                  )
+                }
+                onMouseLeave={tip.hide}
+              >
+                {/* Invisible full-height hover column */}
+                <rect x={ML + i * slotW} y={MT} width={slotW} height={plotH} fill="transparent" />
+                {/* Run hours bar */}
+                {runH > 0.5 && <rect x={bx} y={yBase - runH} width={barW} height={runH} rx={2} fill={runColor} opacity={0.9} />}
+                {/* Setup hours stacked bar */}
+                {setupH > 0.5 && <rect x={bx} y={yBase - runH - setupH} width={barW} height={setupH} rx={1.5} fill="var(--hl)" opacity={0.95} />}
+                {/* Top utilization label for busy days */}
+                {d.utilizationPct >= 75 && (
+                  <text x={cx} y={Math.max(MT + 9, yBase - runH - setupH - 4)} textAnchor="middle" className="ds-bar-pct">
+                    {d.utilizationPct}%
+                  </text>
+                )}
+                {showDate && (
+                  <text x={cx} y={H - 12} textAnchor="middle" className="md04-axis-txt">
+                    {d.dateLabel}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+
+          {/* Available shift capacity step line */}
+          <path d={capPath} fill="none" stroke="var(--text)" strokeWidth={1.6} strokeDasharray="4 3" opacity={0.85} />
+        </svg>
+        {tip.node}
+      </div>
+      <div className="legend small" style={{ paddingTop: 6 }}>
+        <span><span className="key box" style={{ background: "var(--series-1)" }} />Run hours</span>
+        <span><span className="key box" style={{ background: "var(--hl)" }} />Setup / changeover</span>
+        <span><span className="key box" style={{ background: "var(--warning)" }} />Peak ≥85%</span>
+        <span><span className="key box" style={{ background: "var(--critical)" }} />Overload &gt;100%</span>
+        <span><span className="key box" style={{ background: "transparent", borderTop: "2px dashed var(--text)", height: 2 }} />Available shift capacity</span>
+      </div>
+    </Panel>
+  );
+}
+
+/** SAP PP/DS Order / Product View Chart: Finite Start-to-Finish Span vs. MRP Due Date Diamond. */
+function OrderTimelineChart({ res, sel }: { res: ScheduleResult; sel: string | null }) {
+  const nm = useNames();
+  const origin = res.origin!;
+  const stats = useMemo(() => buildOrderTimelineStats(res), [res]);
+  const visible = stats.slice(0, 10);
+  if (!visible.length) return null;
+
+  const maxH = Math.max(24, res.span_hours, ...visible.map((o) => Math.max(o.finishHour, o.dueHour)));
+
+  return (
+    <Panel
+      title={`Order Due vs. Finite Finish (Top ${visible.length} of ${stats.length} by Lateness)`}
+      actions={<a className="btn sm ghost" href={href("schedule", "orders")}>All {stats.length} orders →</a>}
+    >
+      <div className="ds-chart-meta small">
+        <span>Click any order to focus on the Gantt above</span>
+        <span>·</span>
+        <span>Diamond (<b style={{ color: "var(--accent-text)" }}>◆</b>) = MRP due date</span>
+      </div>
+      <div className="ds-order-bars" data-testid="ds-order-timeline-chart">
+        {visible.map((o) => {
+          const leftPct = Math.max(0, Math.min(96, (o.startHour / maxH) * 100));
+          const widthPct = Math.max(2.5, Math.min(100 - leftPct, ((o.finishHour - o.startHour) / maxH) * 100));
+          const duePct = Math.max(1, Math.min(99, (o.dueHour / maxH) * 100));
+          const isSel = sel === o.id;
+          return (
+            <button
+              key={o.id}
+              type="button"
+              className={`ds-order-row ${isSel ? "selected" : ""}`}
+              onClick={() => go("schedule", "board", isSel ? undefined : o.id)}
+              title={`${o.id} · ${nm.prod(o.product)} (${qty(o.qty)} u) · Start ${when(origin, o.startHour)} → Finish ${when(origin, o.finishHour)} · Due ${when(origin, o.dueHour)}`}
+            >
+              <div className="ds-order-lbl">
+                <span className="mono ds-order-id">{o.id}</span>
+                <span className="ds-order-prod">{nm.prod(o.product)} · {qty(o.qty)}u</span>
+              </div>
+              <div className="ds-order-track">
+                {/* Bar from finite start to finite finish */}
+                <div
+                  className={`ds-order-span ${o.tardy ? "tardy" : "ontime"}`}
+                  style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                />
+                {/* MRP due-date diamond marker */}
+                <div
+                  className={`ds-due-diamond ${o.tardy ? "tardy" : "ontime"}`}
+                  style={{ left: `${duePct}%` }}
+                  aria-label={`Due ${when(origin, o.dueHour)}`}
+                />
+              </div>
+              <div className={`ds-order-delta mono ${o.tardy ? "neg" : "pos"}`}>
+                {o.tardy ? `+${hours(o.latenessHours)}` : `−${hours(Math.abs(o.latenessHours))}`}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </Panel>
   );
 }
 
@@ -594,10 +824,10 @@ function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, matching
   }, [res]);
   const orderById = useMemo(() => Object.fromEntries(res.orders.map((o) => [o.id, o])), [res]);
   const selOrder = sel ? orderById[sel] : null;
-  const LABEL = 150, TOP = 34, RH = 26;
+  const LABEL = 192, TOP = 42, RH = 52;
   const span = Math.ceil(res.span_hours / 24) * 24;
-  const W = span * pxh;
-  const H = TOP + lanes.length * RH + 6;
+  const W = Math.max(760, span * pxh);
+  const H = TOP + lanes.length * RH + 10;
   const x = (h: number) => h * pxh;
   const laneOf = (op: ScheduledOp) => {
     const u = unitIndex.get(`${op.resource}|${op.unit}`) ?? op.unit;
@@ -610,7 +840,7 @@ function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, matching
     // bring the selected order into view (release a little in from the left edge)
     if (focus !== null && scroller.current) scroller.current.scrollTo({ left: Math.max(0, focus * pxh - 60), behavior: "smooth" });
   }, [focus, pxh]);
-  const dayLabel = pxh * 24 >= 44;
+  const dayLabel = pxh * 24 >= 42;
   /** Where a drag would drop: the lane under the pointer, whether that machine can run the step, the time, and the step
    *  it would go before. */
   const target = (d: Drag) => {
@@ -628,23 +858,42 @@ function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, matching
   };
   const drop = drag?.moved ? target(drag) : null;
   return (
-    <div className="gantt">
+    <div className="gantt" data-testid="ppds-gantt">
       <div className="gantt-labels" style={{ width: LABEL }}>
-        <div style={{ height: TOP }} />
-        {lanes.map((l) => (
-          <div key={`${l.resource.id}-${l.unit}`} className={`gantt-lane-label ${l.first ? "first" : ""}`} style={{ height: RH }}>
-            {l.first ? <><b className="lane-name" title={l.resource.id}>{l.resource.name || l.resource.id}</b><span className="faint small"> {pct(l.resource.utilization, 0)}</span></> : <span className="faint small">unit {l.unit + 1}</span>}
-          </div>
-        ))}
+        <div className="gantt-label-head" style={{ height: TOP }}>Work Center · Load</div>
+        {lanes.map((l) => {
+          const utilPct = Math.round(l.resource.utilization * 100);
+          const utilTone = utilPct > 100 ? "var(--critical)" : utilPct >= 85 ? "var(--warning)" : "var(--good)";
+          return (
+            <div key={`${l.resource.id}-${l.unit}`} className={`gantt-lane-label ${l.first ? "first" : ""}`} style={{ height: RH }}>
+              {l.first ? (
+                <div className="gantt-lane-info">
+                  <div className="gantt-lane-top">
+                    <b className="lane-name" title={l.resource.name || l.resource.id}>{l.resource.name || l.resource.id}</b>
+                    <span className="mono small" style={{ color: utilTone, fontWeight: 700 }}>{utilPct}%</span>
+                  </div>
+                  <div className="gantt-lane-meter">
+                    <div className="gantt-lane-fill" style={{ width: `${Math.min(100, utilPct)}%`, background: utilTone }} />
+                  </div>
+                  <div className="faint" style={{ fontSize: 10.5 }}>
+                    {l.resource.sequence.length} ops · {hours(l.resource.setup_hours)} setup
+                  </div>
+                </div>
+              ) : (
+                <span className="faint small">Parallel unit {l.unit + 1}</span>
+              )}
+            </div>
+          );
+        })}
       </div>
       <div className="gantt-scroll" ref={scroller}>
         <svg className="chart" width={W} height={H} role="img" aria-label="Gantt chart of the detailed schedule">
           <defs>
             <pattern id="gantt-off" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-              <rect width="6" height="6" fill="var(--surface-2)" /><line x1="0" y1="0" x2="0" y2="6" stroke="var(--surface-3)" strokeWidth="3" />
+              <rect width="6" height="6" fill="var(--surface-2)" /><line x1="0" y1="0" x2="0" y2="6" stroke="var(--surface-3)" strokeWidth="2.5" />
             </pattern>
             <pattern id="gantt-setup" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(135)">
-              <rect width="5" height="5" fill="var(--surface)" /><line x1="0" y1="0" x2="0" y2="5" stroke="var(--text-2)" strokeWidth="2" />
+              <rect width="5" height="5" fill="var(--hl)" fillOpacity="0.28" /><line x1="0" y1="0" x2="0" y2="5" stroke="var(--hl)" strokeWidth="1.6" />
             </pattern>
             <marker id="gantt-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
               <path d="M0,1 L7,4 L0,7 z" fill="var(--ink)" />
@@ -653,33 +902,35 @@ function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, matching
               <path d="M0,1 L7,4 L0,7 z" fill="var(--critical)" />
             </marker>
           </defs>
-          {/* day grid + axis */}
+          {/* day grid + alternating subtle bands + axis */}
           {days.map((d) => {
             const dt = clock(origin, d * 24);
             const monday = dt.getDay() === 1;
             return (
               <g key={d}>
-                <line x1={x(d * 24)} x2={x(d * 24)} y1={TOP - 6} y2={H} className="gridline" style={monday ? { stroke: "var(--text-3)" } : undefined} />
-                {(dayLabel || monday) && <text x={x(d * 24) + 3} y={TOP - 18}>{dayLabel ? WD[dt.getDay()] : "wk"}</text>}
-                {(dayLabel || monday) && <text x={x(d * 24) + 3} y={TOP - 6}>{dt.toLocaleDateString("en-GB", { day: "2-digit", month: "short" })}</text>}
+                {d % 2 === 1 && <rect x={x(d * 24)} y={TOP} width={x(24)} height={H - TOP} fill="var(--surface-2)" opacity={0.35} />}
+                <line x1={x(d * 24)} x2={x(d * 24)} y1={TOP - 6} y2={H} className="gridline" style={monday ? { stroke: "var(--border-strong)" } : undefined} />
+                {(dayLabel || monday) && <text x={x(d * 24) + 5} y={TOP - 22} className="gantt-day-lbl">{dayLabel ? WD[dt.getDay()] : "WK"}</text>}
+                {(dayLabel || monday) && <text x={x(d * 24) + 5} y={TOP - 8} className="gantt-date-lbl">{dt.toLocaleDateString("en-GB", { day: "2-digit", month: "short" })}</text>}
               </g>
             );
           })}
           {/* lanes: off-shift hatch, working windows on top */}
           {lanes.map((l, i) => (
             <g key={`${l.resource.id}-${l.unit}`}>
-              <rect x={0} y={TOP + i * RH} width={W} height={RH} fill="url(#gantt-off)" />
-              {l.resource.windows.map(([s, e]) => <rect key={s} x={x(s)} y={TOP + i * RH} width={x(e) - x(s)} height={RH} fill="var(--surface)" />)}
-              {l.first && i > 0 && <line x1={0} x2={W} y1={TOP + i * RH} y2={TOP + i * RH} stroke="var(--ink)" strokeWidth={1.5} />}
+              <rect x={0} y={TOP + i * RH} width={W} height={RH} fill="url(#gantt-off)" opacity={0.65} />
+              {l.resource.windows.map(([s, e]) => <rect key={s} x={x(s)} y={TOP + i * RH} width={x(e) - x(s)} height={RH} fill="var(--surface)" opacity={0.85} />)}
+              <line x1={0} x2={W} y1={TOP + (i + 1) * RH} y2={TOP + (i + 1) * RH} stroke="var(--border)" strokeWidth={1} />
+              {l.first && i > 0 && <line x1={0} x2={W} y1={TOP + i * RH} y2={TOP + i * RH} stroke="var(--border-strong)" strokeWidth={1.5} />}
             </g>
           ))}
           {selOrder && <>
             {selOrder.parts_ready > selOrder.release + 1e-6 && <>
-              <line x1={x(selOrder.parts_ready)} x2={x(selOrder.parts_ready)} y1={TOP} y2={H} stroke="var(--warning)" strokeDasharray="1 3" strokeWidth={2} />
-              <text x={x(selOrder.parts_ready) + 4} y={H - 18} style={{ fill: "var(--text)" }}>last parts</text></>}
+              <line x1={x(selOrder.parts_ready)} x2={x(selOrder.parts_ready)} y1={TOP} y2={H} stroke="var(--warning)" strokeDasharray="2 3" strokeWidth={2} />
+              <text x={x(selOrder.parts_ready) + 4} y={TOP + 12} style={{ fill: "var(--warning-text)", fontSize: 10.5, fontWeight: 600 }}>parts ready</text></>}
             <line x1={x(selOrder.release)} x2={x(selOrder.release)} y1={TOP} y2={H} stroke="var(--text-2)" strokeDasharray="2 3" strokeWidth={1.5} />
             <line x1={x(selOrder.due)} x2={x(selOrder.due)} y1={TOP} y2={H} stroke={selOrder.tardy ? "var(--critical)" : "var(--good)"} strokeDasharray="5 3" strokeWidth={2} />
-            <text x={x(selOrder.due) + 4} y={H - 6} style={{ fill: "var(--text)" }}>due {selOrder.id}</text>
+            <text x={x(selOrder.due) + 4} y={H - 6} style={{ fill: selOrder.tardy ? "var(--critical)" : "var(--good)", fontSize: 10.5, fontWeight: 700 }}>◆ due {selOrder.id}</text>
           </>}
           {drop && (
             <g pointerEvents="none">
@@ -772,17 +1023,65 @@ function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, matching
                   onMove(op.key, d.to, d.before, holdHour);
                 }}
                 onPointerCancel={() => setDrag(null)}>
-                {segments(op.setup_start, op.run_start, wins).map(([a, b]) => (
-                  <rect key={`s${a}`} x={x(a)} y={y} width={Math.max(1, x(b) - x(a))} height={h} fill="url(#gantt-setup)" stroke="var(--surface)" strokeWidth={1} />
-                ))}
-                {run.map(([a, b]) => (
-                  <rect key={`r${a}`} x={x(a)} y={y} width={Math.max(1.5, x(b) - x(a))} height={h} fill={c}
-                    stroke={op.late ? "var(--critical)" : locked ? "var(--ink)" : "var(--surface)"} strokeWidth={op.late || locked ? 2 : 1}
-                    strokeDasharray={locked && !op.late ? "3 2" : undefined} />
-                ))}
-                {run.length > 0 && x(run[0][1]) - x(run[0][0]) > 46 && (
-                  <text x={x(run[0][0]) + 4} y={y + h / 2 + 3.5} style={{ fill: "var(--surface)", fontWeight: 700, pointerEvents: "none" }}>{op.order.replace(/^MO-0*/, "")}</text>
-                )}
+                {segments(op.setup_start, op.run_start, wins).map(([a, b]) => {
+                  const sw = Math.max(2, x(b) - x(a));
+                  return (
+                    <g key={`s${a}`}>
+                      <rect x={x(a)} y={y + 4} width={sw} height={h - 8} rx={2} fill="url(#gantt-setup)" stroke="var(--hl)" strokeWidth={1} />
+                      {sw >= 13 && (
+                        <text x={x(a) + sw / 2} y={y + h / 2 + 3} textAnchor="middle" style={{ fill: "var(--text)", fontSize: 9.5, fontWeight: 700, pointerEvents: "none" }}>
+                          S
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+                {run.map(([a, b], segIdx) => {
+                  const rw = Math.max(2.5, x(b) - x(a));
+                  const shortOrd = op.order.replace(/^MO-0*/, "#");
+                  const shortProd = nm.prod(op.product).split(/\s+/).slice(0, 2).join(" ");
+                  const lateTag = ord?.tardy ? `+${hours(ord.lateness_hours)}` : "";
+                  return (
+                    <g key={`r${a}`}>
+                      <rect
+                        x={x(a)}
+                        y={y + 4}
+                        width={rw}
+                        height={h - 8}
+                        rx={3}
+                        fill={c}
+                        stroke={op.late ? "var(--critical)" : locked ? "var(--ink)" : "rgba(0,0,0,0.22)"}
+                        strokeWidth={op.late || locked ? 2 : 1}
+                        strokeDasharray={locked && !op.late ? "3 2" : undefined}
+                      />
+                      {segIdx === 0 && rw >= 104 && (
+                        <>
+                          <text x={x(a) + 6} y={y + 18} style={{ fill: "var(--gantt-ink)", fontSize: 11, fontWeight: 700, pointerEvents: "none" }}>
+                            {shortOrd} · {shortProd.slice(0, Math.max(6, Math.floor((rw - 36) / 6.2)))}
+                          </text>
+                          <text x={x(a) + 6} y={y + 31} style={{ fill: "var(--gantt-sub)", fontSize: 10, fontWeight: 600, pointerEvents: "none" }}>
+                            {qty(op.qty)}u · {hours(op.run_hours)}{lateTag ? ` · ${lateTag}` : ""}
+                          </text>
+                        </>
+                      )}
+                      {segIdx === 0 && rw >= 48 && rw < 104 && (
+                        <>
+                          <text x={x(a) + 5} y={y + 18} style={{ fill: "var(--gantt-ink)", fontSize: 10.5, fontWeight: 700, pointerEvents: "none" }}>
+                            {shortOrd} · {qty(op.qty)}u
+                          </text>
+                          <text x={x(a) + 5} y={y + 30} style={{ fill: "var(--gantt-sub)", fontSize: 9.5, fontWeight: 600, pointerEvents: "none" }}>
+                            {lateTag || hours(op.run_hours)}
+                          </text>
+                        </>
+                      )}
+                      {segIdx === 0 && rw >= 18 && rw < 48 && (
+                        <text x={x(a) + rw / 2} y={y + h / 2 + 3.5} textAnchor="middle" style={{ fill: "var(--gantt-ink)", fontSize: 10, fontWeight: 700, pointerEvents: "none" }}>
+                          {shortOrd}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
               </g>
             );
           })}

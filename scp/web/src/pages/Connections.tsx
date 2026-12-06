@@ -19,7 +19,7 @@ const TABS: { id: Tab; label: string }[] = [
 
 const STATUS: Record<string, [string, Severity | undefined]> = {
   applied: ["taken", "ok"], partly: ["partly taken", "warning"], refused: ["refused", "error"], unchanged: ["as here already", undefined],
-  duplicate: ["sent before", undefined], sent: ["sent", "ok"], failed: ["failed", "error"],
+  duplicate: ["sent before", undefined], sent: ["sent", "ok"], preview: ["preview only (no SMTP)", "warning"], failed: ["failed", "error"],
 };
 const ITEM: Record<string, Severity | undefined> = { applied: "ok", refused: "error", unchanged: undefined, duplicate: undefined };
 
@@ -379,11 +379,10 @@ function Mail({ id, owner }: { id: string; owner: boolean }) {
   };
   return <>
     <Panel title="E-mail from the server">
-      {setup.mail ? <p className="small" style={{ marginTop: 0 }}>The server sends mail from <b>{setup.sender}</b>. Purchase orders, delivery schedules,
-        order confirmations, invoices, credit notes, statements and payment reminders have <i>Send from here</i> on Buying and Selling: the document goes to
-        the supplier's or customer's address in their purchasing or sales data, attached as a PDF and as the page Print shows, and replies come to whoever sent it.</p>
-        : <p className="small muted" style={{ marginTop: 0 }}>This server sends no mail (its administrator has not set up a mail server). <i>E-mail</i> on a document
-          opens your own mail program instead, and worklist reminders cannot be sent.</p>}
+      {setup.mail ? <p className="small" style={{ marginTop: 0 }}>Live SMTP is configured — the server sends mail from <b>{setup.sender}</b>. Purchase orders,
+        order confirmations, GST invoices, credit notes, and payment reminders can be sent directly with PDF attachments.</p>
+        : <p className="small muted" style={{ marginTop: 0 }}><b>Preview mode (SMTP not configured):</b> No live SMTP server is configured on this server (<code>SMTP_HOST</code> is unset).
+          Any message queued here is logged honestly as <b>preview only</b> and never leaves the server. Use <b>Quotes &amp; Invoices → Billing Studio</b> to print/save PDF or copy ready-made Email &amp; WhatsApp text.</p>}
     </Panel>
     <Panel title="Worklist reminders">
       <p className="small muted" style={{ marginTop: 0 }}>On the days set, each person who owns open exceptions on the <a href={href("tower")}>worklist</a> gets one

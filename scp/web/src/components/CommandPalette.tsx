@@ -37,6 +37,11 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       void store.planAll();
       return;
     }
+    if (item.action === "mode_msme") {
+      setWorkspaceMode("msme");
+      go("msme");
+      return;
+    }
     if (item.action === "mode_executive") {
       setWorkspaceMode("executive");
       go("home");

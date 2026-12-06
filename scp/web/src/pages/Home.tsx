@@ -158,8 +158,9 @@ export function Home({ ds }: { ds: Dataset }) {
   const planned = planFreshness(s);
   const loading = (key: RunKey) => !s.runs[key].data;
   const cur = ds.settings.currency;
-  const start = ds.settings.planning_start;
-  const end = addDays(start, ds.settings.horizon_days - 1);
+  const start = ds.settings.planning_start || new Date().toISOString().slice(0, 10);
+  const horizonDays = Number(ds.settings.horizon_days) > 0 ? Number(ds.settings.horizon_days) : 84;
+  const end = addDays(start, horizonDays - 1);
   const year = new Date(start + "T00:00:00").getFullYear();
   const locations = ds.locations ?? [];
   const locName = Object.fromEntries(locations.map((l) => [l.id, l.name])) as Record<string, string>;
@@ -167,7 +168,7 @@ export function Home({ ds }: { ds: Dataset }) {
   const byType = new Map<string, number>();
   locations.forEach((l) => byType.set(l.type, (byType.get(l.type) ?? 0) + 1));
   const shape = [...byType].map(([t, n]) => `${n} ${(TYPE_WORDS[t] ?? [t, t])[n === 1 ? 0 : 1]}`).join(", ");
-  const weeks = Math.round(ds.settings.horizon_days / 7);
+  const weeks = Math.round(horizonDays / 7);
 
   const issues = s.validation?.issues ?? [];
   const errors = issues.filter((i) => i.severity === "error").length;

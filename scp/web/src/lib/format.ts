@@ -87,14 +87,18 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 export function dayName(iso: string | null | undefined, year?: number): string {
   if (!iso) return "—";
   const d = new Date(iso + "T00:00:00");
+  if (Number.isNaN(d.getTime())) return iso;
   const s = `${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
   return year !== undefined && d.getFullYear() !== year ? `${s} ${d.getFullYear()}` : s;
 }
 
 /** ISO date plus whole days. */
 export function addDays(iso: string, n: number): string {
-  const d = new Date(iso + "T00:00:00Z");
-  d.setUTCDate(d.getUTCDate() + n);
+  const safeIso = iso && /^\d{4}-\d{2}-\d{2}/.test(iso) ? iso.slice(0, 10) : new Date().toISOString().slice(0, 10);
+  const delta = Number.isFinite(n) ? Math.trunc(n) : 0;
+  const d = new Date(safeIso + "T00:00:00Z");
+  if (Number.isNaN(d.getTime())) return safeIso;
+  d.setUTCDate(d.getUTCDate() + delta);
   return d.toISOString().slice(0, 10);
 }
 

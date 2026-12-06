@@ -1,0 +1,118 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile and workspace preferences stored per Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified Google account email address."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "User display name shown in workspace header."
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "classic", "noir", "sepia"],
+          "description": "Preferred UI color theme."
+        },
+        "font": {
+          "type": "string",
+          "enum": ["jakarta", "inter"],
+          "description": "Preferred UI font family."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile update."
+        }
+      },
+      "required": ["uid", "email", "displayName", "theme", "font", "createdAt", "updatedAt"]
+    },
+    "CloudCompany": {
+      "title": "CloudCompany",
+      "description": "Cloud-persisted supply chain company dataset owned by a verified Firebase user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Stable cloud company document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owning user."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Company display name."
+        },
+        "currency": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8,
+          "description": "ISO currency code (e.g. INR, USD, EUR)."
+        },
+        "locationsCount": {
+          "type": "integer",
+          "description": "Number of locations in the saved dataset."
+        },
+        "productsCount": {
+          "type": "integer",
+          "description": "Number of products in the saved dataset."
+        },
+        "dataset": {
+          "type": "object",
+          "description": "Native Firestore Map representation of the company supply chain dataset."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this cloud company was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest cloud save."
+        }
+      },
+      "required": ["id", "ownerId", "name", "currency", "locationsCount", "productsCount", "dataset", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and appearance preferences, strictly accessible only to the owning verified UID."
+    },
+    "/users/{userId}/companies/{companyId}": {
+      "schema": { "$ref": "#/entities/CloudCompany" },
+      "description": "User-owned cloud-persisted SAPINAXIS 67 supply chain companies synced across browsers and devices."
+    }
+  }
+}

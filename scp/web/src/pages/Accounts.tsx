@@ -304,11 +304,11 @@ function Tally({ ds, v, co, start, end }: { ds: Dataset; v: AccountingView; co: 
     if (Object.keys(l).length || field === "ledgers") f[field] = l; else delete f[field];
     d.finance = f;
   });
-  const save = async (format: "tally" | "csv", bankDetail = false) => {
+  const save = async (format: "tally" | "csv" | "gstr1", bankDetail = false) => {
     setBusy(true); setErr(null);
     try {
       const out = await api.accountingExport(ds, format, co, start || undefined, end || undefined, bankDetail);
-      download(out.name, out.text, format === "csv" ? "text/csv" : "application/xml");
+      download(out.name, out.text, format === "tally" ? "application/xml" : "text/csv");
     } catch (e) {
       setErr(String(e).replace(/^Error:\s*/, ""));
     } finally {
@@ -316,19 +316,19 @@ function Tally({ ds, v, co, start, end }: { ds: Dataset; v: AccountingView; co: 
     }
   };
   return <>
-    <Panel title={`Tally's file for ${c.name}`} actions={<div className="row wrap">
+    <Panel title={`Tally Prime & GSTR-1 exports for ${c.name}`} actions={<div className="row wrap">
       {bankAccounts.length > 0 && <button className="btn sm primary" disabled={busy || pending}
-        onClick={() => save("tally", true)}>Download bank-detail Tally file</button>}
+        onClick={() => save("tally", true)}>Download bank-detail Tally XML</button>}
       <button className={`btn sm${bankAccounts.length ? "" : " primary"}`} disabled={busy}
-        onClick={() => save("tally")}>{bankAccounts.length ? "Download consolidated Tally file" : "Download the Tally file"}</button>
-      <button className="btn sm" disabled={busy} onClick={() => save("csv")}>Download the journal (CSV)</button>
+        onClick={() => save("tally")}>{bankAccounts.length ? "Download Tally Prime XML" : "Download Tally Prime XML"}</button>
+      <button className="btn sm" disabled={busy} onClick={() => save("gstr1")}>Download GSTR-1 (CSV)</button>
+      <button className="btn sm" disabled={busy} onClick={() => save("csv")}>Download Journal (CSV)</button>
       {!!ds.carrier_bank_accounts?.length && <button className="btn sm" disabled={busy || pending}
         onClick={() => save("csv", true)}>Download bank-detail CSV</button>}</div>}>
       {err && <div className="banner error" role="alert"><Badge sev="error">Not made</Badge>{err}</div>}
-      <p>{plural(c.vouchers, "voucher")} from {day(v.period_start)} to {day(v.period_end)} for the company <b>{c.tally_name}</b> in
-        Tally, with the ledgers they post to (customers and suppliers by name, under Sundry Debtors and Sundry Creditors).
-        In Tally Prime: <i>Gateway of Tally → Import → Vouchers</i>, then choose the file. A debit is a negative amount,
-        as Tally keeps it; a ledger that does not exist yet is created under the group shown below.</p>
+      <p>{plural(c.vouchers, "voucher")} from {day(v.period_start)} to {day(v.period_end)} for <b>{c.tally_name}</b>.
+        In Tally Prime: <i>Gateway of Tally → Import → Vouchers</i> and choose the XML file (with proper debit/credit signs and GST split).
+        For Indian GST filing, use <b>Download GSTR-1 (CSV)</b> for a ready B2B/B2C sales register with CGST, SGST, and IGST columns.</p>
       {co === "" && <Edits><label className="field">Company name in Tally
         <input className="input" aria-label="Company name in Tally" placeholder={ds.settings.company_name || ""}
           value={ds.finance?.tally_company ?? ""} maxLength={120}

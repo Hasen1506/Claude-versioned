@@ -377,13 +377,28 @@ export const api = {
     if (end) q.set("period_end", end);
     return planPost<AccountingView>(`/api/accounting${q.size ? `?${q}` : ""}`, ds);
   },
-  /** One company's vouchers as Tally's import file, or the journal as a spreadsheet. */
-  accountingExport: (ds: Dataset, format: "tally" | "csv", company = "", start?: string, end?: string, bankDetail = false) => {
-    const q = new URLSearchParams({ format: bankDetail ? `${format}_bank_detail` : format, company });
+  /** One company's vouchers as Tally's XML import file, GSTR-1 sales register, GST IRP E-Invoice JSON, or journal CSV. */
+  accountingExport: (ds: Dataset, format: "tally" | "csv" | "gstr1" | "einvoice", company = "", start?: string, end?: string, bankDetail = false) => {
+    const q = new URLSearchParams({ format: bankDetail && format === "tally" ? `${format}_bank_detail` : format, company });
     if (start) q.set("period_start", start);
     if (end) q.set("period_end", end);
     return planPost<AccountingExport>(`/api/accounting/export?${q}`, ds);
   },
+  /** Quality Management (QM) inspection lots, QA KPIs, and defect pareto. */
+  quality: (ds: Dataset) => planPost<QmViewClient>("/api/quality", ds),
+  /** Create an inspection lot, record split Usage Decision (pass/rework/scrap/return), or toggle inspect_on_receipt. */
+  qualityAct: (dataset: Dataset, action: "create_lot" | "decide" | "toggle_product", extra: Record<string, unknown> = {}) =>
+    write<QmActionClientResult>("/api/quality/act", dataset, { action, ...extra }),
+  /** Configurable Product Variants (ATO/CTO Super-BOMs): models, customers, and booked variant orders. */
+  variants: (ds: Dataset) => planPost<VariantsViewClient>("/api/variants", ds),
+  /** Live Super-BOM explosion, component ATP check, and margin calculation for a selected option configuration. */
+  configureVariant: (ds: Dataset, model_id: string, selections: Record<string, string>, qty: number) =>
+    withDataset<VariantConfigClientResult>("/api/variants/configure", ds, { model_id, selections, qty }),
+  /** Materialize configured variant SKU + resolved Super-BOM + book MTO sales order. */
+  commitVariantOrder: (
+    dataset: Dataset,
+    input: { model_id: string; selections: Record<string, string>; qty: number; customer: string; due_date?: string | null; note?: string },
+  ) => write<CommitVariantClientResult>("/api/variants/commit", dataset, input),
   /** Bill the shipments due between companies, cancel an inter-company invoice, or settle one. */
   intercompanyAct: (dataset: Dataset, action: IntercompanyAction, extra: Partial<IntercompanyActionInput> = {}) =>
     write<IntercompanyActionResponse>("/api/intercompany/act", dataset, { action, ...extra }),
@@ -480,6 +495,9 @@ export const api = {
       tier: "Strategic A" | "Preferred B" | "Watchlist C" | "Critical D"; open_capas: string[];
     }[];
   }>("/api/buying/scorecard", ds),
+  /** 100x Unified Verticals Intelligence Hub across 6 industry lenses. */
+  verticalsHub: (ds: Dataset, recallQuery?: string) =>
+    withDataset<VerticalsHubClient>("/api/verticals/hub", ds, recallQuery ? { recall_query: recallQuery } : {}),
   /** Turn the reviewed requisitions into purchase orders. */
   createPurchaseOrders: (dataset: Dataset, lines: RequisitionPick[], planSha256: string, orderDate?: string) =>
     write<CreatePoResponse>("/api/purchasing/create", dataset, {
@@ -702,7 +720,7 @@ export interface JsonSchemaNode {
   title?: string;
   description?: string;
   default?: unknown;
-  enum?: string[];
+  enum?: (string | number)[];
   $ref?: string;
   anyOf?: JsonSchemaNode[];
   items?: JsonSchemaNode;
@@ -722,3 +740,277 @@ export interface JsonSchemaNode {
 export interface JsonSchema extends JsonSchemaNode {
   $defs: Record<string, JsonSchemaNode>;
 }
+
+// Section 5A — Quality Management (QM) Client Contracts
+export interface QmCharacteristicClient {
+  code: string;
+  name: string;
+  spec: string;
+  measured?: string;
+  result: "pending" | "pass" | "fail";
+}
+
+export interface QmLotClient {
+  id: string;
+  created_on: string;
+  origin: "purchase_receipt" | "production_receipt" | "stock_audit" | "customer_return";
+  order_ref?: string | null;
+  counterparty?: string | null;
+  location: string;
+  location_name: string;
+  product: string;
+  product_name: string;
+  batch?: string | null;
+  lot_qty: number;
+  remaining_qty: number;
+  passed_qty: number;
+  rework_qty: number;
+  scrapped_qty: number;
+  returned_qty: number;
+  status: "open" | "partial" | "closed";
+  inspector?: string;
+  defect_code?: string;
+  unit_cost: number;
+  qa_value: number;
+  characteristics: QmCharacteristicClient[];
+  decisions: {
+    date: string;
+    inspector: string;
+    pass_qty: number;
+    rework_qty: number;
+    scrap_qty: number;
+    return_qty: number;
+    defect_code?: string;
+    rework_order_id?: string | null;
+    note?: string;
+  }[];
+  note?: string;
+}
+
+export interface QmViewClient {
+  as_of: string;
+  currency: string;
+  kpis: {
+    open_lots: number;
+    closed_lots: number;
+    units_in_qa: number;
+    qa_value: number;
+    blocked_rework_units: number;
+    first_pass_yield_pct: number | null;
+    scrap_rate_pct: number | null;
+    total_inspected_units: number;
+  };
+  lots: QmLotClient[];
+  defect_pareto: { code: string; qty: number; lots: number; share_pct: number }[];
+  inspect_enabled_products: string[];
+}
+
+export interface QmActionClientResult {
+  ok: boolean;
+  message: string;
+  lot: QmLotClient | null;
+  rework_order_id?: string | null;
+  movements: string[];
+  dataset: Dataset;
+  view: QmViewClient;
+}
+
+// Section 5B — Configurable Product Variants (Super-BOM) Client Contracts
+export interface VariantOptionChoiceClient {
+  id: string;
+  code: string;
+  label: string;
+  description: string;
+  price_delta: number;
+  cost_delta: number;
+  lead_time_delta_days: number;
+  bom_scale?: number;
+}
+
+export interface VariantModelClient {
+  id: string;
+  base_product: string;
+  base_product_name: string;
+  plant_location: string;
+  plant_name: string;
+  description: string;
+  base_price: number;
+  base_cost: number;
+  base_lead_time_days: number;
+  option_groups: {
+    id: string;
+    label: string;
+    choices: VariantOptionChoiceClient[];
+  }[];
+  inferred?: boolean;
+}
+
+export interface VariantConfigClientResult {
+  ok: boolean;
+  model_id: string;
+  variant_sku: string;
+  variant_name: string;
+  plant_location: string;
+  qty: number;
+  unit_cost: number;
+  unit_price: number;
+  total_cost: number;
+  total_price: number;
+  gross_margin_pct: number;
+  lead_time_days: number;
+  promised_date: string;
+  bom_lines: {
+    product: string;
+    product_name: string;
+    qty_per_unit: number;
+    required_qty: number;
+    on_hand: number;
+    shortage_qty: number;
+    unit_cost: number;
+    ext_cost: number;
+    source: "base_bom" | "variant_option";
+    status: "ready" | "short";
+  }[];
+  all_components_ready: boolean;
+  short_components: number;
+  selected_summary: string;
+}
+
+export interface VariantsViewClient {
+  as_of: string;
+  currency: string;
+  models: VariantModelClient[];
+  customers: { id: string; name: string }[];
+  booked_variants: {
+    order_id: string;
+    product: string;
+    product_name: string;
+    customer: string;
+    qty: number;
+    due_date: string;
+    price: number;
+  }[];
+}
+
+export interface CommitVariantClientResult {
+  ok: boolean;
+  message: string;
+  order_id: string | null;
+  variant_sku: string | null;
+  config: VariantConfigClientResult | null;
+  dataset: Dataset;
+  view: VariantsViewClient;
+}
+
+// 100x Multi-Vertical Intelligence Hub Client Contracts
+export type VerticalIdClient =
+  | "omnichannel"
+  | "working_capital"
+  | "expiry_rma"
+  | "spares_mro"
+  | "batch_carbon"
+  | "supplier_scorecard";
+
+export interface VerticalsHubClient {
+  ok: true;
+  currency: string;
+  as_of: string;
+  recommended_vertical: VerticalIdClient;
+  recommended_reason: string;
+  omnichannel: {
+    summary: {
+      total_revenue: number;
+      blended_margin_pct: number;
+      stockout_risk_value: number;
+      avg_rto_pct: number;
+      active_channels: number;
+      promo_event_count: number;
+    };
+    channels: {
+      channel: string; order_lines: number; units: number; revenue: number; cogs: number;
+      contribution_margin_pct: number; stockout_risk_value: number; rto_return_pct: number; share_pct: number;
+    }[];
+    skus: {
+      product: string; product_name: string; on_hand: number; weekly_demand: number; days_cover: number;
+      promo_weeks: number; revenue_at_risk: number; status: "Healthy" | "Stockout Risk" | "Overstocked";
+    }[];
+  };
+  working_capital: {
+    summary: {
+      dio_days: number; dso_days: number; dpo_days: number; ccc_days: number; inventory_turns: number;
+      total_inventory_value: number; open_receivables: number; open_payables: number; excess_cash_release: number;
+    };
+    aging: { bucket: string; count: number; amount: number; share_pct: number }[];
+    slow_stock: {
+      location: string; location_name: string; product: string; product_name: string;
+      on_hand: number; days_cover: number; inventory_value: number; excess_value: number; recommended_action: string;
+    }[];
+  };
+  expiry_rma: {
+    expiry_summary: {
+      tracked_batches: number; expired_qty: number; expired_value: number; critical_14d_qty: number;
+      critical_14d_value: number; watch_45d_qty: number; watch_45d_value: number;
+      healthy_qty: number; healthy_value: number; total_at_risk_value: number;
+    };
+    batches: {
+      batch_id: string; product: string; product_name: string; location: string; location_name: string;
+      qty: number; unit_value: number; value_at_risk: number; expires_on: string; days_remaining: number;
+      bucket: "expired" | "critical_14d" | "watch_45d" | "healthy"; recommended_action: string;
+    }[];
+    rma_summary: {
+      total_rma_lines: number; total_rma_units: number; gross_rma_value: number;
+      recoverable_value: number; recovery_rate: number;
+      by_disposition: Record<string, { count: number; units: number; value: number }>;
+    };
+    rmas: {
+      id: string; date: string; product: string; product_name: string; location: string; location_name: string;
+      qty: number; value: number; reason: string; disposition: string; recovery_value: number;
+    }[];
+  };
+  spares_mro: {
+    summary: {
+      tracked_skus: number; lumpy_or_intermittent: number; critical_shortfalls: number;
+      total_downtime_exposure: number; fill_readiness_pct: number;
+      pattern_counts: Record<"Smooth" | "Erratic" | "Intermittent" | "Lumpy", number>;
+    };
+    skus: {
+      product: string; product_name: string; adi: number; cv2: number;
+      pattern: "Smooth" | "Erratic" | "Intermittent" | "Lumpy";
+      criticality: "A-Critical" | "B-Essential" | "C-Standard";
+      on_hand: number; recommended_buffer: number; buffer_gap: number;
+      unit_cost: number; downtime_risk_cost: number; recommended_policy: string;
+    }[];
+  };
+  batch_carbon: {
+    available_targets: { id: string; label: string }[];
+    recall: {
+      query: string; matched_product: string; matched_product_name: string; matched_batch: string | null;
+      upstream_suppliers: { supplier_id: string; supplier_name: string; component: string; lead_days: number }[];
+      production_orders: { order_id: string; plant: string; date: string; qty: number }[];
+      warehouse_stock: { location: string; location_name: string; batch: string; qty: number; expires_on: string | null }[];
+      downstream_customers: { customer_id: string; customer_name: string; order_id: string; date: string; qty: number }[];
+      total_affected_units: number; containment_value: number;
+    };
+    carbon: {
+      total_co2_kg: number; scope3_transport_kg: number; scope12_plant_kg: number; modal_shift_saving_kg: number;
+      by_mode: { mode: string; co2_kg: number; share_pct: number }[];
+      lanes: {
+        lane_id: string; origin: string; destination: string; mode: string; estimated_units: number;
+        co2_kg_per_unit: number; total_co2_kg: number; share_pct: number; abatement_opportunity_kg: number;
+      }[];
+    };
+  };
+  supplier_scorecard: {
+    summary: {
+      supplier_count: number; avg_composite_score: number; avg_otif: number;
+      single_sourced_skus: number; open_capa_count: number; watchlist_or_critical: number; total_annualized_spend: number;
+    };
+    suppliers: {
+      supplier_id: string; supplier_name: string; region: string; active_skus: number; single_sourced_skus: number;
+      po_count: number; total_spend: number; avg_lead_time_days: number; otif_rate: number; defect_ppm: number;
+      quality_score: number; esg_score: number; composite_score: number;
+      tier: "Strategic A" | "Preferred B" | "Watchlist C" | "Critical D"; open_capas: string[];
+    }[];
+  };
+}
+

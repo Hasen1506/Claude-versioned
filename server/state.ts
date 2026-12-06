@@ -91,7 +91,7 @@ export interface StoredMessageRow {
   direction: "in" | "out";
   kind: string;
   message_id: string;
-  status: "applied" | "partly" | "refused" | "unchanged" | "duplicate" | "sent" | "failed";
+  status: "applied" | "partly" | "refused" | "unchanged" | "duplicate" | "sent" | "preview" | "failed";
   summary: string;
   revision: number | null;
   items: { key: string; status: string; detail: string }[];
@@ -126,7 +126,7 @@ export interface StoredMailRow {
   to: string[];
   cc: string[];
   subject: string;
-  status: "sending" | "sent" | "failed" | "unknown";
+  status: "sending" | "sent" | "preview" | "failed" | "unknown";
   error: string;
   attachment: string;
   body?: string;

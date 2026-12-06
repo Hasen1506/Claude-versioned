@@ -11,11 +11,12 @@ import { go, href } from "../lib/router";
 import { SchemaForm, type Obj } from "../schema/SchemaForm";
 import { isStale, store, useFreshResult, useReadOnly, useStore } from "../state/store";
 import { CycleCounts } from "./CycleCounts";
+import { Quality } from "./Quality";
 import {
   daysBetween, hasDetail, LotFields, lotExtra, LotsDetail, NO_LOT, PhysicalInventory, postAct, ShortOrders, StockRules, StockTypeCells, type LotInput,
 } from "./ExecutionStock";
 
-type View = "stock" | "count" | "orders" | "journal" | "roll" | "accuracy" | "yield";
+type View = "stock" | "count" | "orders" | "quality" | "journal" | "roll" | "accuracy" | "yield";
 
 // The last roll-forward report, kept across tab switches (the roll itself is an undoable dataset edit).
 type RollSnapshot = { report: RollReport; on: Dataset };
@@ -81,6 +82,7 @@ export function Execution({ route }: { route: string[] }) {
   const nav = <Nav view={view} res={res} ds={ds} />;
   if (view === "journal") return body(<>{nav}<Journal ds={ds} /></>);
   if (view === "count") return body(<>{nav}<Count ds={ds} res={res ?? null} /></>);
+  if (view === "quality") return body(<>{nav}<Quality ds={ds} embedded /></>);
   if (view === "roll") return body(<>{nav}<Roll ds={ds} /></>);
   if (run.error) return body(<div className="banner error"><Badge sev="error">Could not read the journal</Badge>{run.error}</div>);
   if (!res) {
@@ -110,6 +112,7 @@ function Nav({ view, res, ds }: { view: View; res: ActualsView | null; ds: Datas
       { id: "stock", label: "Stock from movements", count: res?.stock.length },
       { id: "count", label: "Count stock" },
       { id: "orders", label: "Goods in & out", count: res?.open_orders.length },
+      { id: "quality", label: "Quality & QM" },
       { id: "journal", label: "Movement journal", count: ds.movements?.length ?? 0 },
       { id: "roll", label: "Start a new week" },
       { id: "accuracy", label: "Forecast accuracy", count: res?.accuracy.series.length },

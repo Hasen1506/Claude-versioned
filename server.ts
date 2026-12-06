@@ -16,7 +16,7 @@ import {
   SCHEDULE_CATALOGUE,
 } from "./server/examples.ts";
 import { addDays, buildNetworkView, diffDays, runLevelPreview, runPlan, runPlanTrace, validateDataset } from "./server/engine/core.ts";
-import { computeExpiryAndRma, computeSupplierScorecard } from "./server/engine/verticals.ts";
+import { buildVerticalsHub, computeExpiryAndRma, computeSupplierScorecard } from "./server/engine/verticals.ts";
 import {
   applySchedule,
   compareSchedules,
@@ -61,7 +61,7 @@ import {
 } from "./server/engine/analytics.ts";
 import {
   applyInventoryPolicy,
-  exportAccountingCsv,
+  exportAccounting,
   purchasingAction,
   salesAction,
 } from "./server/engine/commercial.ts";
@@ -81,6 +81,8 @@ import {
 import { computeCycleFigures } from "./server/engine/cycle.ts";
 import { runMonteCarloRisk, type RiskSimConfig } from "./server/engine/risk.ts";
 import { solveControlTowerPlaybooks } from "./server/engine/playbooks.ts";
+import { buildQmView, createQmLot, recordQmDecision, toggleProductInspection } from "./server/engine/quality.ts";
+import { buildVariantsView, commitVariantOrder, configureVariant } from "./server/engine/variants.ts";
 import {
   runCausalIntelligence,
   runDemandSensing,
@@ -258,6 +260,10 @@ export function createApp() {
   app.post("/api/capacity/level", (req, res) => res.json(runLevelPreview(extractDataset(req.body))));
   app.post("/api/buying/scorecard", (req, res) => res.json(computeSupplierScorecard(extractDataset(req.body))));
   app.post("/api/warehouse/expiry-rma", (req, res) => res.json(computeExpiryAndRma(extractDataset(req.body))));
+  app.post("/api/verticals/hub", (req, res) => {
+    const b = (req.body ?? {}) as { recall_query?: string };
+    res.json(buildVerticalsHub(extractDataset(b), b.recall_query));
+  });
 
   // ---- Demand & Forecasting ----
   app.get("/api/forecast/models", (_req, res) => res.json(FORECAST_MODELS));
@@ -587,7 +593,67 @@ export function createApp() {
     res.json(runValuation(extractDataset(req.body), books));
   });
   app.post("/api/accounting", (req, res) => res.json(runAccounting(extractDataset(req.body))));
-  app.post("/api/accounting/export", (req, res) => res.json(exportAccountingCsv(extractDataset(req.body))));
+  app.post("/api/accounting/export", (req, res) => {
+    const format = String(req.query.format || "csv");
+    const start = req.query.period_start ? String(req.query.period_start) : undefined;
+    const end = req.query.period_end ? String(req.query.period_end) : undefined;
+    res.json(exportAccounting(extractDataset(req.body), format, start, end));
+  });
+
+  // ---- Quality Management (QM) Inspection Lots & Usage Decisions ----
+  app.post("/api/quality", (req, res) => res.json(buildQmView(extractDataset(req.body))));
+  app.post("/api/quality/act", (req, res) => {
+    try {
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const ds = extractDataset(b);
+      const action = String(b.action ?? "");
+      if (action === "create_lot") {
+        return res.json(createQmLot(ds, b as unknown as Parameters<typeof createQmLot>[1]));
+      }
+      if (action === "decide") {
+        return res.json(recordQmDecision(ds, b as unknown as Parameters<typeof recordQmDecision>[1]));
+      }
+      if (action === "toggle_product") {
+        return res.json(toggleProductInspection(ds, String(b.product ?? ""), Boolean(b.enabled)));
+      }
+      return res.status(400).json({ detail: `Unknown QM action '${action}'` });
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  // ---- Configurable Product Variants / Super-BOMs (ATO/CTO) ----
+  app.post("/api/variants", (req, res) => res.json(buildVariantsView(extractDataset(req.body))));
+  app.post("/api/variants/configure", (req, res) => {
+    const b = (req.body ?? {}) as { dataset?: Dataset; model_id?: string; selections?: Record<string, string>; qty?: number };
+    res.json(configureVariant(extractDataset(b), { model_id: String(b.model_id ?? ""), selections: b.selections, qty: b.qty }));
+  });
+  app.post("/api/variants/commit", (req, res) => {
+    try {
+      const b = (req.body ?? {}) as {
+        dataset?: Dataset;
+        model_id?: string;
+        selections?: Record<string, string>;
+        qty?: number;
+        customer?: string;
+        due_date?: string | null;
+        note?: string;
+      };
+      res.json(
+        commitVariantOrder(extractDataset(b), {
+          model_id: String(b.model_id ?? ""),
+          selections: b.selections ?? {},
+          qty: Number(b.qty ?? 1),
+          customer: String(b.customer ?? ""),
+          due_date: b.due_date ?? null,
+          note: b.note,
+        }),
+      );
+    } catch (e) {
+      res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
   app.post("/api/intercompany", (req, res) => res.json(runIntercompany(extractDataset(req.body))));
   app.post("/api/intercompany/act", (req, res) => {
     try {
@@ -1235,20 +1301,20 @@ export function createApp() {
     if (!out) return res.status(404).json({ detail: "Company not found" });
     return res.json(out);
   });
-  app.post("/api/companies/:id/imports/:jid/dry-run", (req, res) => {
+  app.post("/api/companies/:id/imports/:jid/dry-run", async (req, res) => {
     try {
       const user = getUserFromToken(sessionTokenOf(req));
       if (!user) return res.status(401).json({ detail: "Sign in first" });
-      return res.json(runImportJob(String(req.params.id), String(req.params.jid), user.name, true));
+      return res.json(await runImportJob(String(req.params.id), String(req.params.jid), user.name, true));
     } catch (e) {
       return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
     }
   });
-  app.post("/api/companies/:id/imports/:jid/run", (req, res) => {
+  app.post("/api/companies/:id/imports/:jid/run", async (req, res) => {
     try {
       const user = getUserFromToken(sessionTokenOf(req));
       if (!user) return res.status(401).json({ detail: "Sign in first" });
-      return res.json(runImportJob(String(req.params.id), String(req.params.jid), user.name, false));
+      return res.json(await runImportJob(String(req.params.id), String(req.params.jid), user.name, false));
     } catch (e) {
       return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
     }

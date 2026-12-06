@@ -41,19 +41,21 @@ export function Demand({ route }: { route: string[] }) {
   const ds = useStore((s) => s.dataset)!;
   const view = ((route[1] as View) || "plan") as View;
   const [released, setReleased] = useState<ReleaseInfo | null>(null);
+  const [releaseErr, setReleaseErr] = useState<string | null>(null);
   const [releasing, setReleasing] = useState(false);
   const [tool, setTool] = useState<"none" | "upload" | "clean" | "promo">("none");
   const quality = useMemo(() => auditHistoryQuality(ds), [ds]);
 
   const release = async () => {
     setReleasing(true);
+    setReleaseErr(null);
     try {
       const r = await api.release(ds);
       store.replace(r.dataset, ds);
       setReleased({ ...r.release, at: new Date().toLocaleTimeString("en-GB") });
       void store.run("forecast");
     } catch (e) {
-      window.alert(`Release failed: ${String(e)}`);
+      setReleaseErr(`Forecast release failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setReleasing(false);
     }
@@ -74,12 +76,28 @@ export function Demand({ route }: { route: string[] }) {
       {fc && <Provenance kind="solved" at={run.at} stale={stale} />}
       <RunButton running={run.running} has={!!fc} onClick={() => store.run("forecast")} disabled={blocking} />
       <Edits><button className="btn primary" onClick={release} disabled={!fc || !fc.ok || !fc.series.length || stale || releasing || run.running}
-        title={stale ? "Recalculate first: the data changed" : "Writes this forecast into your demand data, replacing the forecast records there. Undo reverts it."}>
-        {releasing ? "Saving…" : "Use this forecast in the supply plan"}
+        title={stale ? "Recalculate first: the data changed" : "Releases this consensus forecast as PIRs (Planned Independent Requirements) into your demand data for Safety Stock & MRP netting. Undo reverts it."}>
+        {releasing ? "Releasing PIRs…" : "Release consensus as PIRs"}
       </button></Edits></>} />
   );
+  const pirFlowStrip = (
+    <div className="sap-flow-strip" data-testid="demand-pir-flow-strip">
+      <div className="sap-flow-steps">
+        <span className="sap-flow-node current">1. Forecast &amp; Consensus</span>
+        <span className="sap-flow-arrow">→</span>
+        <span className="sap-flow-node">2. Release PIRs (Planned Independent Req.)</span>
+        <span className="sap-flow-arrow">→</span>
+        <a className="sap-flow-node" href={href("inventory")}>3. Safety Stock &amp; MEIO</a>
+        <span className="sap-flow-arrow">→</span>
+        <a className="sap-flow-node" href={href("sop")}>4. pMRP / S&amp;OP</a>
+        <span className="sap-flow-arrow">→</span>
+        <a className="sap-flow-node" href={href("plan")}>5. MRP Live</a>
+      </div>
+      <span className="faint small">Customer Requirements (Sales Orders) enter via <a href={href("promise")}>ATP / BOP</a> and consume PIRs per <a href={href("material")}>MRP 3 Strategy</a>.</span>
+    </div>
+  );
   const tabs = <Tabs<View> value={view} onChange={(v) => go("demand", v)} tabs={[
-    { id: "plan", label: "Demand plan" },
+    { id: "plan", label: "Demand plan (PIRs & SO)" },
     { id: "overview", label: "Forecast" },
     { id: "intelligence", label: "Demand intelligence" },
     // REFRESH-01: the tabs stay while the forecast is being calculated (after a reload it is calculated again)
@@ -88,11 +106,14 @@ export function Demand({ route }: { route: string[] }) {
     { id: "value", label: "Value add" },
     { id: "settings", label: "Forecast settings" },
   ]} />;
-  const notYet = outdated && !released && <div className="banner warning" role="status">
-    <span><b>Not in the plan yet:</b> a demand event, new-product rule, override or forecast setting changed after the forecast was
-      last used in the supply plan. Recalculate the forecast and press <i>Use this forecast in the supply plan</i>.</span>
-    {view === "plan" && <><span className="spacer" /><button className="btn sm" onClick={() => go("demand", "overview")}>Open the forecast</button></>}
-  </div>;
+  const notYet = <>
+    {pirFlowStrip}
+    {outdated && !released && <div className="banner warning" role="status">
+      <span><b>Not released as PIRs yet:</b> a demand event, new-product rule, override or forecast setting changed after the forecast was
+        last released. Recalculate the forecast and press <i>Release consensus as PIRs</i>.</span>
+      {view === "plan" && <><span className="spacer" /><button className="btn sm" onClick={() => go("demand", "overview")}>Open the forecast</button></>}
+    </div>}
+  </>;
   const dataBar = view === "overview" && (
     <div className="demand-data-bar" data-testid="demand-data-bar">
       <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
@@ -146,7 +167,14 @@ export function Demand({ route }: { route: string[] }) {
       {tool === "clean" && <HistoryCleanPanel ds={ds} onClose={() => setTool("none")} />}
     </div>
   );
-  const body = (children: React.ReactNode) => <div>{head}<div className="content">{tabs}{notYet}{dataBar}{dataDrawer}{children}</div></div>;
+  const releaseErrBanner = releaseErr && (
+    <div className="banner error" role="alert">
+      <span>{releaseErr}</span>
+      <span className="spacer" />
+      <button className="btn sm ghost" onClick={() => setReleaseErr(null)} aria-label="Dismiss">✕</button>
+    </div>
+  );
+  const body = (children: React.ReactNode) => <div>{head}<div className="content">{tabs}{notYet}{releaseErrBanner}{dataBar}{dataDrawer}{children}</div></div>;
   if (view === "plan") return body(<>{released && <ReleaseBanner info={released} ds={ds} onClose={() => setReleased(null)} />}<DemandPlan ds={ds} /></>);
   if (view === "intelligence") return body(<DemandIntelligence ds={ds} />);
   if (view === "value") return body(<ValueAddView ds={ds} />);

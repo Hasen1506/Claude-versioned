@@ -2576,6 +2576,7 @@ export interface components {
       "float_after_workdays": number;
       "strategy": components["schemas"]["Strategy"];
       "mrp_type": components["schemas"]["MrpType"];
+      "advanced_planning"?: boolean;
       "on_hand": number;
       "order_stock"?: (components["schemas"]["OrderStock"])[];
       "unit_cost"?: (number | null);
@@ -4403,6 +4404,9 @@ export interface components {
       "days"?: (number | null);
       "service_level"?: (number | null);
       "demand_cv"?: (number | null);
+      "lead_time_std_days"?: (number | null);
+      "underage_cost"?: (number | null);
+      "overage_cost"?: (number | null);
       "review_period_days": number;
       "review_from"?: (string | null);
       "distribution": ("normal" | "gamma" | "poisson");

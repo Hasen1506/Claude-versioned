@@ -8,7 +8,6 @@ import { day, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { earnings, listNames } from "../lib/earnings";
 import { useNames } from "../lib/names";
 import { go, href } from "../lib/router";
-import { SchemaForm, type Obj } from "../schema/SchemaForm";
 import { Books } from "./Books";
 import { WorkList } from "../components/WorkWaiting";
 import { isStale, store, useFreshResult, useStore } from "../state/store";
@@ -69,7 +68,7 @@ export function Finance({ route }: { route: string[] }) {
         from="The supply plan (orders, pegging, projected stock), unit values and carrying rate, selling prices, and for investments the S&OP plan and its shadow prices."
         feeds="Pricing and customer decisions, the capacity business case, the control tower's cost-to-serve KPI." />
       <div style={{ height: 14 }} />
-      {view === "capacity" ? <>{nav}<OptionsEditor ds={ds} /></> : <Panel><Empty title="Not costed yet">
+      {view === "capacity" ? <>{nav}<OptionsEditor ds={ds} cur={cur} onReappraise={() => store.run("finance")} running={run.running} /></> : <Panel><Empty title="Not costed yet">
         <p>Costing runs the supply plan and follows its pegging. {ds.finance?.capacity_options?.length ?? 0} capacity options are set up.</p>
       </Empty></Panel>}
     </>);
@@ -350,16 +349,19 @@ function Inventory({ res, cur }: { res: FinanceResult; cur: string }) {
 function Capacity({ res, cur, ds, sel }: { res: FinanceResult; cur: string; ds: Dataset; sel?: string }) {
   const opts = res.capacity;
   const cur_ = opts.find((o) => o.id === sel) ?? opts[0];
+  const running = useStore((s) => s.runs.finance.running);
+  const stale = useStore((s) => isStale(s, "finance"));
   return (
     <div className="stack">
-      {opts.length === 0 ? <Panel><Empty title="No capacity options">
-        <p>Add an option below — a resource, the hours a week it adds, its investment and running cost — then re-cost.</p>
+      <OptionsEditor ds={ds} cur={cur} onReappraise={() => store.run("finance")} running={running} stale={stale} />
+      {opts.length === 0 ? <Panel><Empty title="No capacity investments appraised yet">
+        <p>Add or edit a capacity option above (pick any resource from your company, enter added weekly hours &amp; Capex), then click <b>Appraise investments</b>.</p>
       </Empty></Panel> : <>
-        <div className="banner info"><Badge sev="info">S&OP {res.sop_mode} mode</Badge>
-          Savings are what the S&OP plan gains with the hours; NPV discounts the cash effect over each option's life.</div>
-        <Panel flush title="Options">
+        <div className="banner info"><Badge sev="info">S&amp;OP {res.sop_mode} mode</Badge>
+          Savings are computed by HiGHS LP shadow prices first, then confirmed by re-solving the entire S&amp;OP plan with the extra hours; NPV discounts net cash over each asset's life.</div>
+        <Panel flush title={`Appraisal results (${opts.length})`}>
           <div className="table-wrap">
-            <table className="t">
+            <table className="t" data-testid="capacity-appraisal-table">
               <thead><tr><th>Option</th><th>Resource</th><th className="num">+ h / week</th><th className="num">Dual estimate</th>
                 <th className="num">Re-solve saving</th><th className="num">Cash Δ / year</th><th className="num">Net / year</th>
                 <th className="num">Capex</th><th className="num">NPV</th><th className="num">IRR</th><th className="num">Payback</th><th>Verdict</th></tr></thead>
@@ -386,7 +388,6 @@ function Capacity({ res, cur, ds, sel }: { res: FinanceResult; cur: string; ds: 
         </Panel>
         {cur_ && <OptionDetail o={cur_} cur={cur} />}
       </>}
-      <OptionsEditor ds={ds} />
     </div>
   );
 }
@@ -435,15 +436,239 @@ function OptionDetail({ o, cur }: { o: CapacityAppraisal; cur: string }) {
   );
 }
 
-function OptionsEditor({ ds }: { ds: Dataset }) {
+type CapOptItem = NonNullable<NonNullable<Dataset["finance"]>["capacity_options"]>[number];
+
+function OptionsEditor({
+  ds,
+  cur = ds.settings.currency,
+  onReappraise,
+  running = false,
+  stale = false,
+}: {
+  ds: Dataset;
+  cur?: string;
+  onReappraise?: () => void;
+  running?: boolean;
+  stale?: boolean;
+}) {
+  const resources = ds.resources ?? [];
+  const options = ds.finance?.capacity_options ?? [];
+  const discountRate = ds.finance?.discount_rate;
+  const wacc = ds.settings.wacc ?? 0.1;
+
+  const updateFinance = (mutate: (f: NonNullable<Dataset["finance"]>) => void) => {
+    store.update((d) => {
+      const f: NonNullable<Dataset["finance"]> = {
+        ...d.finance,
+        control_roles: d.finance?.control_roles ?? {},
+        separate_payments: d.finance?.separate_payments ?? false,
+        tally_company: d.finance?.tally_company ?? "",
+        capacity_options: [...(d.finance?.capacity_options ?? [])],
+      };
+      mutate(f);
+      d.finance = f;
+    });
+  };
+
+  const addOption = () => {
+    const firstRes = resources[0];
+    const nextNum = options.length + 1;
+    const id = `CAP-${String(nextNum).padStart(2, "0")}`;
+    const item: CapOptItem = {
+      id,
+      name: firstRes ? `Extra shift on ${firstRes.name || firstRes.id}` : `Capacity option ${nextNum}`,
+      resource: firstRes?.id ?? "",
+      added_hours_per_week: 40,
+      capex: 500000,
+      fixed_cost_per_year: 120000,
+      life_years: 5,
+    };
+    updateFinance((f) => {
+      f.capacity_options = [...(f.capacity_options ?? []), item];
+    });
+  };
+
+  const patchOption = (idx: number, patch: Partial<CapOptItem>) => {
+    updateFinance((f) => {
+      const list = [...(f.capacity_options ?? [])];
+      if (!list[idx]) return;
+      list[idx] = { ...list[idx], ...patch };
+      f.capacity_options = list;
+    });
+  };
+
+  const removeOption = (idx: number) => {
+    updateFinance((f) => {
+      f.capacity_options = (f.capacity_options ?? []).filter((_, i) => i !== idx);
+    });
+  };
+
+  const duplicateOption = (idx: number) => {
+    const src = options[idx];
+    if (!src) return;
+    updateFinance((f) => {
+      const list = [...(f.capacity_options ?? [])];
+      list.splice(idx + 1, 0, {
+        ...src,
+        id: `${src.id}-B`,
+        name: `${src.name} (copy)`,
+      });
+      f.capacity_options = list;
+    });
+  };
+
   return (
-    <div className="grid-2" style={{ alignItems: "start" }}>
-      <Panel title="Capacity options & discount rate">
-        <SchemaForm defName="FinanceSettings" hide={["inventory_count_limits"]} value={(ds.finance ?? {}) as unknown as Obj}
-          onChange={(next) => store.update((d) => { d.finance = next as unknown as Dataset["finance"]; })} />
-      </Panel>
-      <Reading formula="An option adds regular hours to one resource in every S&OP bucket (added hours per week × bucket days ÷ 7). Discount rate empty = the company WACC."
-        soWhat="Edits here are part of the dataset: save a scenario version to keep an appraisal next to the base plan." />
-    </div>
+    <Panel
+      title="Capacity investment options & hurdle rate"
+      actions={
+        <div className="row wrap" style={{ gap: 8 }}>
+          <button type="button" className="btn sm" onClick={addOption} data-testid="capex-add-option-btn">
+            + Add capacity option
+          </button>
+          {onReappraise && (
+            <button
+              type="button"
+              className={`btn sm ${stale ? "accent" : "primary"}`}
+              disabled={running}
+              onClick={onReappraise}
+              data-testid="capex-appraise-btn"
+            >
+              {running ? "Appraising…" : stale ? "Re-appraise investments" : "Appraise investments"}
+            </button>
+          )}
+        </div>
+      }
+    >
+      <div className="stack" style={{ gap: 14 }} data-testid="capacity-options-editor">
+        <div className="row wrap" style={{ gap: 14, alignItems: "flex-end", justifyContent: "space-between" }}>
+          <label className="stack-field" style={{ maxWidth: 260 }}>
+            <span className="small"><b>Discount / hurdle rate (%)</b> <span className="faint">(blank = WACC {(wacc * 100).toFixed(1)}%)</span></span>
+            <input
+              type="number"
+              className="input num"
+              min={0}
+              max={100}
+              step={0.5}
+              placeholder={`${(wacc * 100).toFixed(1)}`}
+              value={discountRate !== null && discountRate !== undefined ? Math.round(discountRate * 1000) / 10 : ""}
+              data-testid="capex-discount-rate"
+              onChange={(e) => {
+                const raw = e.target.value.trim();
+                updateFinance((f) => {
+                  f.discount_rate = raw === "" ? null : Math.max(0, Math.min(1, Number(raw) / 100));
+                });
+              }}
+            />
+          </label>
+          <span className="small muted" style={{ maxWidth: 560 }}>
+            Every option below is live in your dataset—edit any resource, weekly hours, Capex, annual staffing/lease cost, or useful life, or add new options for any machine/line in your company.
+          </span>
+        </div>
+
+        {options.length === 0 ? (
+          <div className="banner info">
+            <span>No capacity options defined for this company yet. Click <b>+ Add capacity option</b> to test adding a shift or new machine on any of your {resources.length} resource{resources.length === 1 ? "" : "s"}.</span>
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table className="t" data-testid="capacity-options-edit-table">
+              <thead>
+                <tr>
+                  <th style={{ minWidth: 180 }}>Option name</th>
+                  <th style={{ minWidth: 160 }}>Resource (machine / line)</th>
+                  <th className="num" style={{ width: 110 }}>+ Hours / wk</th>
+                  <th className="num" style={{ width: 135 }}>Capex ({cur})</th>
+                  <th className="num" style={{ width: 135 }}>Fixed / yr ({cur})</th>
+                  <th className="num" style={{ width: 90 }}>Life (yrs)</th>
+                  <th style={{ width: 120 }} aria-label="Actions" />
+                </tr>
+              </thead>
+              <tbody>
+                {options.map((opt, idx) => (
+                  <tr key={`${opt.id}-${idx}`} data-testid={`capex-row-${idx}`}>
+                    <td>
+                      <input
+                        className="input"
+                        value={opt.name ?? ""}
+                        aria-label={`Option name ${idx + 1}`}
+                        onChange={(e) => patchOption(idx, { name: e.target.value })}
+                      />
+                    </td>
+                    <td>
+                      <select
+                        className="select"
+                        value={opt.resource ?? ""}
+                        aria-label={`Resource for ${opt.name || idx + 1}`}
+                        onChange={(e) => patchOption(idx, { resource: e.target.value })}
+                      >
+                        {!resources.some((r) => r.id === opt.resource) && opt.resource && (
+                          <option value={opt.resource}>{opt.resource}</option>
+                        )}
+                        <option value="">Select resource…</option>
+                        {resources.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name ? `${r.name} (${r.id})` : r.id}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td>
+                      <input
+                        type="number"
+                        className="input num"
+                        min={1}
+                        max={168}
+                        value={opt.added_hours_per_week ?? 0}
+                        aria-label={`Added hours per week for ${opt.name || idx + 1}`}
+                        onChange={(e) => patchOption(idx, { added_hours_per_week: Math.max(0, Number(e.target.value) || 0) })}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        type="number"
+                        className="input num"
+                        min={0}
+                        step={10000}
+                        value={opt.capex ?? 0}
+                        aria-label={`Capex for ${opt.name || idx + 1}`}
+                        onChange={(e) => patchOption(idx, { capex: Math.max(0, Number(e.target.value) || 0) })}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        type="number"
+                        className="input num"
+                        min={0}
+                        step={5000}
+                        value={opt.fixed_cost_per_year ?? 0}
+                        aria-label={`Annual fixed cost for ${opt.name || idx + 1}`}
+                        onChange={(e) => patchOption(idx, { fixed_cost_per_year: Math.max(0, Number(e.target.value) || 0) })}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        type="number"
+                        className="input num"
+                        min={1}
+                        max={30}
+                        value={opt.life_years ?? 5}
+                        aria-label={`Asset life years for ${opt.name || idx + 1}`}
+                        onChange={(e) => patchOption(idx, { life_years: Math.max(1, Math.min(30, Math.round(Number(e.target.value) || 1))) })}
+                      />
+                    </td>
+                    <td>
+                      <div className="row" style={{ gap: 4, justifyContent: "flex-end" }}>
+                        <button type="button" className="btn sm ghost" title="Duplicate option" onClick={() => duplicateOption(idx)}>Copy</button>
+                        <button type="button" className="btn sm ghost" title="Remove option" onClick={() => removeOption(idx)} data-testid={`capex-delete-${idx}`}>×</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </Panel>
   );
 }

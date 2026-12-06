@@ -6,6 +6,7 @@ import {
   unitValueOf,
 } from "./core.ts";
 import { runPurchasing } from "./planning.ts";
+import { attachQmLotInPlace } from "./quality.ts";
 import type { Dataset, S } from "../types.ts";
 
 // ---------------------------------------------------------------------------
@@ -144,6 +145,23 @@ export function postActual(
     adjustStock(next, rec.location, rec.product, rQty);
     pushMov("receipt", rec.location, rec.product, rQty, rec.id);
 
+    // QM integration (S/4HANA Phase 7 §10.3): if product requires inspection on receipt, spawn an open QM lot
+    const prodRec = (next.products ?? []).find((p) => p.id === rec.product);
+    let spawnedLotId: string | null = null;
+    if (prodRec?.inspect_on_receipt) {
+      const lot = attachQmLotInPlace(next, {
+        location: rec.location,
+        product: rec.product,
+        qty: rQty,
+        origin: rec.kind === "production" ? "production_receipt" : "purchase_receipt",
+        order_ref: rec.id,
+        counterparty: rec.source ?? null,
+        date: postDate,
+        note: `Auto-created on receipt of ${rec.id}`,
+      });
+      spawnedLotId = lot.id;
+    }
+
     // If production receipt, backflush BOM components (either explicit req.usage or BOM calculation)
     if (rec.kind === "production") {
       const usageList =
@@ -183,7 +201,7 @@ export function postActual(
       patch: null,
       report: {
         ok: true,
-        message: `Received ${rQty} of ${rec.product} at ${rec.location} (${createdMovIds.length} movement(s)).`,
+        message: `Received ${rQty} of ${rec.product} at ${rec.location} (${createdMovIds.length} movement(s))${spawnedLotId ? ` · Held in QM Lot ${spawnedLotId}` : ""}.`,
         movements: createdMovIds,
         doc: null,
         id: rec.id,

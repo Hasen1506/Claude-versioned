@@ -137,8 +137,12 @@ ${taxRows(ps, p.currency, 1)}
   return page(`Order confirmation ${o.id}`, p.company, body);
 }
 
-/** An invoice or a credit note. */
-export function invoiceDocument(inv: Inv, ds: Dataset): string {
+/** An invoice or a credit note (optionally including Bank/UPI payment details for MSME billing). */
+export function invoiceDocument(
+  inv: Inv,
+  ds: Dataset,
+  bank?: { bankName?: string; accountNo?: string; ifsc?: string; upiId?: string; footerNote?: string },
+): string {
   const p = parts(ds, inv.customer);
   const credit = inv.kind === "credit_note";
   const amt = (x: { qty: number; price: number }) => Math.round(x.qty * x.price * 100) / 100;
@@ -152,12 +156,25 @@ export function invoiceDocument(inv: Inv, ds: Dataset): string {
     <td class="num">${esc(exactMoney(amt(l), p.currency))}${rated ? `<div class="muted">tax ${pct(l.tax_rate ?? inv.tax_rate ?? 0)}</div>` : ""}</td></tr>`).join("");
   const terms = credit ? "" : `<div>Due ${esc(long(inv.due_date))}</div>${inv.discount && inv.discount_date
     ? `<div>${Math.round(inv.discount * 1000) / 10} % off (${esc(exactMoney((net + tax) * inv.discount, p.currency))}) if paid by ${esc(long(inv.discount_date))}</div>` : ""}`;
-  const title = `${credit ? "Credit note" : "Invoice"} ${inv.id}`;
+  const hasBank = !credit && bank && (bank.bankName || bank.accountNo || bank.ifsc || bank.upiId);
+  const bankBlock = hasBank
+    ? `<div style="margin-top:18px;padding:12px 14px;border:1px solid #d9dde3;background:#f8f9fa">
+      <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#5b6470;font-weight:700;margin-bottom:4px">Bank &amp; UPI Payment Details</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:6px 16px;font-size:12px">
+        ${bank.bankName ? `<div><span class="muted">Bank:</span> <b>${esc(bank.bankName)}</b></div>` : ""}
+        ${bank.accountNo ? `<div><span class="muted">A/C No:</span> <span class="id" style="color:#1b1f24;font-size:12px">${esc(bank.accountNo)}</span></div>` : ""}
+        ${bank.ifsc ? `<div><span class="muted">IFSC:</span> <span class="id" style="color:#1b1f24;font-size:12px">${esc(bank.ifsc)}</span></div>` : ""}
+        ${bank.upiId ? `<div><span class="muted">UPI ID:</span> <b>${esc(bank.upiId)}</b></div>` : ""}
+      </div>
+    </div>`
+    : "";
+  const noteLine = !credit && bank?.footerNote?.trim() ? `<p class="muted" style="margin-top:10px">${esc(bank.footerNote.trim())}</p>` : "";
+  const title = `${credit ? "Credit note" : "Tax Invoice"} ${inv.id}`;
   const body = `<header><div><h1>${esc(title)}</h1>${inv.cancelled ? `<div class="flag">Cancelled</div>` : ""}</div>
-<div style="text-align:right"><b>${esc(p.company)}</b>${block(p.from.address)}${p.from.tax ? `<div class="muted">Tax no. ${esc(p.from.tax)}</div>` : ""}
+<div style="text-align:right"><b>${esc(p.company)}</b>${block(p.from.address)}${p.from.tax ? `<div class="muted">GSTIN / Tax no. ${esc(p.from.tax)}</div>` : ""}
 <div class="muted">Date ${esc(long(inv.date))}</div>${inv.reference ? `<div class="muted">For invoice ${esc(inv.reference)}</div>` : ""}</div></header>
 <div class="grid">
-  <div><h2>${credit ? "Credited to" : "Bill to"}</h2><b>${esc(p.to.name)}</b>${block(p.to.address)}${p.to.tax ? `<div class="muted">Tax no. ${esc(p.to.tax)}</div>` : ""}</div>
+  <div><h2>${credit ? "Credited to" : "Bill to"}</h2><b>${esc(p.to.name)}</b>${block(p.to.address)}${p.to.tax ? `<div class="muted">GSTIN / Tax no. ${esc(p.to.tax)}</div>` : ""}</div>
   <div><h2>${credit ? "Why" : "Payment"}</h2>${credit ? `<div>${esc(inv.note || "Goods returned")}</div>` : terms}</div>
 </div>
 <table><thead><tr><th>Line</th><th>Item</th><th class="num">Quantity</th><th class="num">Price</th><th class="num">Amount</th></tr></thead>
@@ -166,7 +183,9 @@ export function invoiceDocument(inv: Inv, ds: Dataset): string {
 ${taxRows(ps, p.currency, 0)}
 <tr class="total"><td></td><td>${credit ? "Credited" : "Total"}</td><td></td><td></td><td class="num">${esc(exactMoney(net + tax, p.currency))}</td></tr>
 ${paid > 0 ? `<tr><td></td><td>${credit ? "Paid out" : "Paid"}</td><td></td><td></td><td class="num">${esc(exactMoney(paid, p.currency))}</td></tr>` : ""}</tfoot></table>
-${credit ? "" : `<p>Please quote ${esc(inv.id)} with your payment.</p>`}
+${bankBlock}
+${credit ? "" : `<p>Please quote <b>${esc(inv.id)}</b> with your payment.</p>`}
+${noteLine}
 <footer>${esc(p.company)} · ${esc(inv.id)}</footer>`;
   return page(title, p.company, body);
 }

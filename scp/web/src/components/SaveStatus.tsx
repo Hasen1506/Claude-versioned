@@ -5,6 +5,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { Clash } from "../api/types";
+import { useFirebaseAuth } from "../lib/firebase";
 import { href, go } from "../lib/router";
 import { store, unsaved, useStore } from "../state/store";
 
@@ -24,11 +25,17 @@ export function SaveChip() {
   const save = useStore((s) => s.save);
   const dirty = useStore(unsaved);
   const version = useStore((s) => s.version);
+  const { user: gUser } = useFirebaseAuth();
   const label = (long: string, short: string) => <><span className="save-long">{long}</span><span className="save-short" aria-hidden>{short}</span></>;
   if (!company) {
+    if (gUser && !save.localError) {
+      return <a className="save-chip ok" href={href("account")}
+        title={`Signed in with Google (${gUser.email}). Open Sign in & Cloud Sync to save this company to Firestore.`}>
+        <span className="save-dot" aria-hidden />{label("Google Cloud · Save", "Cloud")}</a>;
+    }
     return <a className={`save-chip ${save.localError ? "bad" : ""}`} href={href("account")}
-      title="Saved locally in this browser's storage (clearing browser site data resets local drafts). Sign in or export JSON to keep it permanently on the server.">
-      {save.localError ? label("Not saved · browser storage full", "Not saved") : label("Browser draft · Sign in to sync", "Local draft")}</a>;
+      title="Saved locally in this browser's storage (clearing browser site data resets local drafts). Sign in with Google or team account to persist permanently in the cloud.">
+      {save.localError ? label("Not saved · storage full", "Not saved") : label("Local draft · Sign in", "Local draft")}</a>;
   }
   if (!company.live) {
     return <a className="save-chip warn" href={href("versions")} title="A plan version is open, not the company's live data">

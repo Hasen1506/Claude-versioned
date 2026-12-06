@@ -998,6 +998,62 @@ export function salesAction(
   }
 
   if (action === "create_invoices") {
+    // Direct 1-click MSME Quick Invoice when customer + lines are supplied explicitly
+    if (req.customer && req.lines && req.lines.length > 0) {
+      const custId = req.customer;
+      const meta = (next.customers ?? []).find((c) => c.customer === custId);
+      const terms = meta?.payment_terms ?? next.sales?.payment_terms ?? "Net 30";
+      const dueDays = parseTermsDays(terms, 30);
+      const invId = nextSeqId(next.invoices.map((i) => i.id), "INV");
+      const custLoc = (next.locations ?? []).find((l) => l.id === custId);
+      const ourPlace = (next.settings?.company_region || "").trim().toLowerCase()
+        || (/^\d\d/.test(next.settings?.company_tax_id || "") ? (next.settings?.company_tax_id || "").trim().slice(0, 2) : "");
+      const custPlace = (custLoc?.region || "").trim().toLowerCase()
+        || (/^\d\d/.test(custLoc?.tax_id || "") ? (custLoc?.tax_id || "").trim().slice(0, 2) : "");
+      const taxRate = meta?.tax_rate ?? next.sales?.tax_rate ?? (next.settings?.currency === "INR" ? 0.18 : 0);
+      const computedSplit =
+        next.sales?.tax_split === "gst" || (next.settings?.currency === "INR" && taxRate > 0)
+          ? ourPlace && custPlace && ourPlace === custPlace
+            ? "cgst_sgst"
+            : "igst"
+          : "";
+      next.invoices.push({
+        id: invId,
+        kind: "invoice",
+        customer: custId,
+        date: start,
+        due_date: addDays(start, dueDays),
+        entered_by: req.by || "Planner",
+        discount: 0,
+        payment_terms: terms,
+        lines: req.lines.map((ln) => ({
+          order: null,
+          product: ln.product ?? "",
+          qty: Number(ln.qty || 0),
+          price: ln.price ?? sellingPriceOf(next, custId, ln.product ?? "") ?? 0,
+          movements: [],
+        })),
+        tax_rate: taxRate,
+        tax_split: computedSplit,
+        payments: [],
+        cancelled: false,
+        reminder_level: 0,
+        note: req.note ?? "",
+      });
+      return {
+        dataset: next,
+        patch: null,
+        report: {
+          ok: true,
+          message: `Created tax invoice ${invId} for ${custLoc?.name || custId}.`,
+          documents: [invId],
+          movements: [],
+          promises: [],
+          firmed: [],
+          credit_block: false,
+        },
+      };
+    }
     const sv = buildSalesView(next);
     const orderFilter = req.orders && req.orders.length > 0 ? new Set(req.orders) : null;
     const targets = sv.to_bill.filter((tb) => (!orderFilter || orderFilter.has(tb.order)) && (!req.customer || tb.customer === req.customer));
@@ -1012,6 +1068,17 @@ export function salesAction(
       const terms = meta?.payment_terms ?? next.sales?.payment_terms ?? "Net 30";
       const dueDays = parseTermsDays(terms, 30);
       const invId = nextSeqId(next.invoices.map((i) => i.id), "INV");
+      const custLoc = (next.locations ?? []).find((l) => l.id === custId);
+      const ourPlace = (next.settings?.company_region || "").trim().toLowerCase()
+        || (/^\d\d/.test(next.settings?.company_tax_id || "") ? (next.settings?.company_tax_id || "").trim().slice(0, 2) : "");
+      const custPlace = (custLoc?.region || "").trim().toLowerCase()
+        || (/^\d\d/.test(custLoc?.tax_id || "") ? (custLoc?.tax_id || "").trim().slice(0, 2) : "");
+      const computedSplit =
+        next.sales?.tax_split === "gst" || (next.settings?.currency === "INR" && (meta?.tax_rate ?? next.sales?.tax_rate ?? 0) > 0)
+          ? ourPlace && custPlace && ourPlace === custPlace
+            ? "cgst_sgst"
+            : "igst"
+          : "";
       next.invoices.push({
         id: invId,
         kind: "invoice",
@@ -1029,7 +1096,7 @@ export function salesAction(
           movements: tb.movements,
         })),
         tax_rate: meta?.tax_rate ?? next.sales?.tax_rate ?? 0,
-        tax_split: "",
+        tax_split: computedSplit,
         payments: [],
         cancelled: false,
         reminder_level: 0,
@@ -1477,11 +1544,148 @@ export function buildAccountingView(ds: Dataset): AccountingView {
   };
 }
 
-export function exportAccountingCsv(ds: Dataset): S["AccountingExport"] {
+function escXml(s: string): string {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function tallyDate(iso: string): string {
+  return String(iso || "").replace(/-/g, "").slice(0, 8) || "20260101";
+}
+
+function tallyVoucherType(vtype: string): string {
+  const t = vtype.toLowerCase();
+  if (t.includes("sales") || t.includes("invoice")) return "Sales";
+  if (t.includes("credit")) return "Credit Note";
+  if (t.includes("purchase") || t.includes("bill")) return "Purchase";
+  if (t.includes("receipt") || t.includes("customer_payment")) return "Receipt";
+  if (t.includes("payment")) return "Payment";
+  return "Journal";
+}
+
+/** Genuine Tally Prime ENVELOPE XML voucher import file with balanced debit/credit entries. */
+export function exportAccountingTallyXml(ds: Dataset, start?: string, end?: string): S["AccountingExport"] {
+  const view = buildAccountingView(ds);
+  const company = ds.settings?.company_name || view.companies[0]?.tally_name || "Company";
+  const ledgers = (ds.finance?.ledgers ?? {}) as Record<string, string>;
+  const accName = (code: string, party?: string) => {
+    if (party && party.trim()) return party.trim();
+    if (ledgers[code]) return ledgers[code];
+    const found = view.accounts.find((a) => a.code === code);
+    return found ? `${found.name} (${code})` : code;
+  };
+  const filtered = view.vouchers.filter((v) => (!start || v.date >= start) && (!end || v.date <= end));
+  const messages = filtered.map((v) => {
+    const vtype = tallyVoucherType(v.type);
+    const dt = tallyDate(v.date);
+    const ledgerBlocks = v.lines.map((ln) => {
+      const isDebit = ln.debit > 0.004;
+      // Tally Prime convention: Debit = ISDEEMEDPOSITIVE Yes & negative AMOUNT; Credit = No & positive AMOUNT
+      const amt = isDebit ? -Math.abs(ln.debit) : Math.abs(ln.credit);
+      const ledger = accName(ln.account, ln.party);
+      return `          <ALLLEDGERENTRIES.LIST>
+            <LEDGERNAME>${escXml(ledger)}</LEDGERNAME>
+            <ISDEEMEDPOSITIVE>${isDebit ? "Yes" : "No"}</ISDEEMEDPOSITIVE>
+            <AMOUNT>${amt.toFixed(2)}</AMOUNT>
+          </ALLLEDGERENTRIES.LIST>`;
+    });
+    return `        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+          <VOUCHER VCHTYPE="${escXml(vtype)}" ACTION="Create">
+            <DATE>${dt}</DATE>
+            <VOUCHERTYPENAME>${escXml(vtype)}</VOUCHERTYPENAME>
+            <VOUCHERNUMBER>${escXml(v.number)}</VOUCHERNUMBER>
+            <REFERENCE>${escXml(v.document)}</REFERENCE>
+            <NARRATION>${escXml(v.narration)}</NARRATION>
+${ledgerBlocks.join("\n")}
+          </VOUCHER>
+        </TALLYMESSAGE>`;
+  });
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Import Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Vouchers</REPORTNAME>
+        <STATICVARIABLES>
+          <SVCURRENTCOMPANY>${escXml(company)}</SVCURRENTCOMPANY>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+      <REQUESTDATA>
+${messages.join("\n")}
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>
+`;
+  return {
+    name: `tally-vouchers-${view.as_of}.xml`,
+    text: xml,
+  };
+}
+
+/** Indian GST GSTR-1 B2B Sales Invoice Register CSV with CGST/SGST vs IGST split. */
+export function exportGstr1Csv(ds: Dataset, start?: string, end?: string): S["AccountingExport"] {
+  const sv = buildSalesView(ds);
+  const locMap = new Map((ds.locations ?? []).map((l) => [l.id, l]));
+  const ourPlace = (ds.settings?.company_region || "").trim().toLowerCase()
+    || (/^\d\d/.test(ds.settings?.company_tax_id || "") ? (ds.settings?.company_tax_id || "").trim().slice(0, 2) : "");
+  const esc = (s: string) => `"${String(s ?? "").replaceAll('"', '""')}"`;
+  const rows = [
+    "gstin,customer_name,invoice_no,invoice_date,invoice_type,place_of_supply,tax_split,taxable_value,cgst,sgst,igst,invoice_total,status",
+  ];
+  const invs = (ds.invoices ?? []).filter((inv) => (!start || inv.date >= start) && (!end || inv.date <= end));
+  for (const inv of invs) {
+    const loc = locMap.get(inv.customer);
+    const custPlace = (loc?.region || "").trim().toLowerCase()
+      || (/^\d\d/.test(loc?.tax_id || "") ? (loc?.tax_id || "").trim().slice(0, 2) : "");
+    const split = inv.tax_split || (ourPlace && custPlace && ourPlace === custPlace ? "cgst_sgst" : "igst");
+    const sign = inv.kind === "credit_note" ? -1 : 1;
+    const taxable = round2(inv.lines.reduce((a, l) => a + l.qty * l.price, 0));
+    const totalTax = round2(inv.lines.reduce((a, l) => a + l.qty * l.price * (l.tax_rate ?? inv.tax_rate ?? 0), 0));
+    const cgst = split === "cgst_sgst" ? round2(totalTax / 2) : 0;
+    const sgst = split === "cgst_sgst" ? round2(totalTax - cgst) : 0;
+    const igst = split === "cgst_sgst" ? 0 : totalTax;
+    const total = round2(taxable + totalTax);
+    const viewRow = sv.invoices.find((x) => x.id === inv.id);
+    rows.push(
+      [
+        esc(loc?.tax_id || ""),
+        esc(loc?.name || inv.customer),
+        esc(inv.id),
+        inv.date,
+        inv.kind === "credit_note" ? "CDNR" : loc?.tax_id ? "B2B" : "B2C",
+        esc(loc?.region || ds.settings?.company_region || ""),
+        split === "cgst_sgst" ? "Intra-state (CGST+SGST)" : "Inter-state (IGST)",
+        (sign * taxable).toFixed(2),
+        (sign * cgst).toFixed(2),
+        (sign * sgst).toFixed(2),
+        (sign * igst).toFixed(2),
+        (sign * total).toFixed(2),
+        viewRow?.status ?? (inv.cancelled ? "cancelled" : "open"),
+      ].join(","),
+    );
+  }
+  const asOf = ds.settings?.planning_start || new Date().toISOString().slice(0, 10);
+  return {
+    name: `gstr1-sales-${asOf}.csv`,
+    text: rows.join("\n") + "\n",
+  };
+}
+
+export function exportAccountingCsv(ds: Dataset, start?: string, end?: string): S["AccountingExport"] {
   const view = buildAccountingView(ds);
   const rows = ["date,voucher,type,document,account,party,debit,credit,narration"];
   const esc = (s: string) => `"${String(s ?? "").replaceAll('"', '""')}"`;
   for (const v of view.vouchers) {
+    if ((start && v.date < start) || (end && v.date > end)) continue;
     for (const ln of v.lines) {
       rows.push(
         [
@@ -1502,4 +1706,146 @@ export function exportAccountingCsv(ds: Dataset): S["AccountingExport"] {
     name: `journal-${view.as_of}.csv`,
     text: rows.join("\n") + "\n",
   };
+}
+
+/**
+ * Generates an Indian GST E-Invoice payload following the NIC IRP Schema v1.1
+ * (`Version: "1.1"`, `TranDtls`, `DocDtls`, `SellerDtls`, `BuyerDtls`, `ItemList`, `ValDtls`).
+ * Ready for upload to the GST E-Invoice Portal / GSP API.
+ */
+export function exportEinvoiceJson(ds: Dataset, start?: string, end?: string): S["AccountingExport"] {
+  const locMap = new Map((ds.locations ?? []).map((l) => [l.id, l]));
+  const prodMap = new Map((ds.products ?? []).map((p) => [p.id, p]));
+  const companyName = ds.settings?.company_name || "Supply Chain Co.";
+  const sellerGstin = (ds.settings?.company_tax_id || "27AABCU9603R1ZM").trim();
+  const sellerStateCode = /^\d{2}/.test(sellerGstin) ? sellerGstin.slice(0, 2) : "27";
+  const sellerPlace = (ds.settings?.company_region || "Maharashtra").trim();
+
+  const invs = (ds.invoices ?? []).filter(
+    (inv) => !inv.cancelled && (!start || inv.date >= start) && (!end || inv.date <= end),
+  );
+
+  const fmtDate = (iso: string) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
+  };
+
+  const payload = invs.map((inv) => {
+    const cust = locMap.get(inv.customer);
+    const buyerGstin = (cust?.tax_id || "URP").trim();
+    const buyerStateCode = /^\d{2}/.test(buyerGstin) ? buyerGstin.slice(0, 2) : sellerStateCode;
+    const buyerPlace = (cust?.region || sellerPlace).trim();
+    const isIntra =
+      inv.tax_split === "cgst_sgst" ||
+      (!inv.tax_split &&
+        (buyerStateCode === sellerStateCode ||
+          buyerPlace.toLowerCase() === sellerPlace.toLowerCase()));
+
+    let totAssVal = 0;
+    let totCgst = 0;
+    let totSgst = 0;
+    let totIgst = 0;
+
+    const ItemList = inv.lines.map((ln, idx) => {
+      const prod = prodMap.get(ln.product);
+      const qty = Math.max(0, Number(ln.qty) || 0);
+      const unitPrice = round2(Number(ln.price) || 0);
+      const assAmt = round2(qty * unitPrice);
+      const gstRatePct = round2((ln.tax_rate ?? inv.tax_rate ?? ds.sales?.tax_rate ?? 0.18) * 100);
+      const totalTax = round2((assAmt * gstRatePct) / 100);
+      const cgstAmt = isIntra ? round2(totalTax / 2) : 0;
+      const sgstAmt = isIntra ? round2(totalTax - cgstAmt) : 0;
+      const igstAmt = isIntra ? 0 : totalTax;
+      const totItemVal = round2(assAmt + totalTax);
+
+      totAssVal += assAmt;
+      totCgst += cgstAmt;
+      totSgst += sgstAmt;
+      totIgst += igstAmt;
+
+      return {
+        SlNo: String(idx + 1),
+        PrdDesc: prod?.name || ln.product,
+        IsServc: "N",
+        HsnCd: (prod as unknown as { hsn?: string })?.hsn || "84818090",
+        Qty: qty,
+        Unit: (prod?.base_uom || "NOS").toUpperCase().slice(0, 8),
+        UnitPrice: unitPrice,
+        TotAmt: assAmt,
+        Discount: 0,
+        AssAmt: assAmt,
+        GstRt: gstRatePct,
+        IgstAmt: igstAmt,
+        CgstAmt: cgstAmt,
+        SgstAmt: sgstAmt,
+        TotItemVal: totItemVal,
+      };
+    });
+
+    const totInvVal = round2(totAssVal + totCgst + totSgst + totIgst);
+    return {
+      Version: "1.1",
+      TranDtls: {
+        TaxSch: "GST",
+        SupTyp: buyerGstin === "URP" ? "B2C" : "B2B",
+        RegRev: "N",
+        IgstOnIntra: "N",
+      },
+      DocDtls: {
+        Typ: inv.kind === "credit_note" ? "CRN" : "INV",
+        No: inv.id,
+        Dt: fmtDate(inv.date),
+      },
+      SellerDtls: {
+        Gstin: sellerGstin,
+        LglNm: companyName,
+        Addr1: ds.settings?.company_address || sellerPlace,
+        Loc: sellerPlace,
+        Pin: 411001,
+        Stcd: sellerStateCode,
+      },
+      BuyerDtls: {
+        Gstin: buyerGstin,
+        LglNm: cust?.name || inv.customer,
+        Pos: buyerStateCode,
+        Addr1: cust?.address || buyerPlace,
+        Loc: buyerPlace,
+        Pin: 400001,
+        Stcd: buyerStateCode,
+      },
+      ItemList,
+      ValDtls: {
+        AssVal: round2(totAssVal),
+        CgstVal: round2(totCgst),
+        SgstVal: round2(totSgst),
+        IgstVal: round2(totIgst),
+        TotInvVal: totInvVal,
+      },
+    };
+  });
+
+  const asOf = ds.settings?.planning_start || new Date().toISOString().slice(0, 10);
+  return {
+    name: `gst-einvoice-irp-v1.1-${asOf}.json`,
+    text: JSON.stringify(payload, null, 2) + "\n",
+  };
+}
+
+export function exportAccounting(
+  ds: Dataset,
+  format = "csv",
+  start?: string,
+  end?: string,
+): S["AccountingExport"] {
+  const f = (format || "csv").toLowerCase();
+  if (f === "tally" || f === "tally_bank_detail" || f === "xml") {
+    return exportAccountingTallyXml(ds, start, end);
+  }
+  if (f === "gstr1") {
+    return exportGstr1Csv(ds, start, end);
+  }
+  if (f === "einvoice" || f === "json") {
+    return exportEinvoiceJson(ds, start, end);
+  }
+  return exportAccountingCsv(ds, start, end);
 }

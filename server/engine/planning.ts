@@ -1810,8 +1810,18 @@ export function runSales(ds: Dataset): SalesView {
 
 export function runActuals(ds: Dataset, asOf?: string): ActualsView {
   const start = asOf || ds.settings?.planning_start || new Date().toISOString().slice(0, 10);
+  const qmLots = ((ds as unknown as { quality_lots?: { location: string; product: string; remaining_qty: number; status: string }[] }).quality_lots ?? [])
+    .filter((l) => l.status !== "closed" && l.remaining_qty > 0);
+  const qaByKey = new Map<string, number>();
+  for (const l of qmLots) {
+    const k = `${l.location}|${l.product}`;
+    qaByKey.set(k, (qaByKey.get(k) ?? 0) + l.remaining_qty);
+  }
   const stock: ActualsView["stock"] = (ds.location_products ?? []).map((lp) => {
     const qty = lp.on_hand ?? 0;
+    const qualityQty = Math.min(qty, Math.round((qaByKey.get(`${lp.location}|${lp.product}`) ?? 0) * 1000) / 1000);
+    const blockedQty = Math.min(Math.max(0, qty - qualityQty), Math.max(0, Number((lp as unknown as { blocked_qty?: number }).blocked_qty) || 0));
+    const unrestrictedQty = Math.max(0, Math.round((qty - qualityQty - blockedQty) * 1000) / 1000);
     const movs = (ds.movements ?? []).filter((m) => m.location === lp.location && m.product === lp.product);
     const byType: Record<string, number> = {};
     for (const m of movs) byType[m.type] = (byType[m.type] ?? 0) + m.qty;
@@ -1826,15 +1836,15 @@ export function runActuals(ds: Dataset, asOf?: string): ActualsView {
       by_type: byType,
       negative_on: null,
       opening_from_setup: true,
-      unrestricted: qty,
-      quality: 0,
-      blocked: 0,
+      unrestricted: unrestrictedQty,
+      quality: qualityQty,
+      blocked: blockedQty,
       expired: 0,
       lots: [],
       serials: [],
       in_transit: 0,
       held: {},
-      planning_stock: qty,
+      planning_stock: unrestrictedQty,
       counting: null,
     };
   });

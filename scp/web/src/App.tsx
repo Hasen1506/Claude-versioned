@@ -1,19 +1,18 @@
-import { Component, lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type ErrorInfo, type ReactNode } from "react";
-import { api } from "./api/client";
-import type { Dataset, ExampleInfo } from "./api/types";
-import { Badge, Empty, ThemeSwitch } from "./components/ui";
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ErrorInfo, type ReactNode } from "react";
+import type { Dataset } from "./api/types";
+import { Badge, FontSwitch, ThemeSwitch } from "./components/ui";
 import { setPlanYear } from "./lib/format";
 import { href, go, useRoute } from "./lib/router";
 import { NAV, PAGES, navItemFor, type NavItem } from "./lib/nav";
 import { Home, markVisited } from "./pages/Home";
-import { blankCompany, CompanyForm, nextMonday, type CompanyValues } from "./pages/Company";
-import { Account, CompanyList, SignIn, useAuthConfig } from "./pages/Account";
+import { LandingPage } from "./pages/LandingPage";
+import { Account } from "./pages/Account";
 import { SaveBanner, SaveChip } from "./components/SaveStatus";
 import { ImpactStrip } from "./components/ImpactStrip";
 import { CommandPalette } from "./components/CommandPalette";
 import { FlowRibbon } from "./components/FlowRibbon";
 import { collab, useRealtimePresence } from "./lib/realtime";
-import { filterNavForMode, MODE_META, setWorkspaceMode, useWorkspaceMode, type WorkspaceMode } from "./lib/workspaceMode";
+import { filterNavForMode, MODE_META, useWorkspaceMode, type WorkspaceMode } from "./lib/workspaceMode";
 import { freshness, isModified, planFreshness, store, useStore, NO_ISSUES } from "./state/store";
 
 // Core high-frequency planning workspaces are bundled upfront so switching tabs is instant with zero chunk lag.
@@ -27,6 +26,12 @@ import { Finance } from "./pages/Finance";
 import { MasterData } from "./pages/MasterData";
 import { Buying } from "./pages/Buying";
 import { Schedule } from "./pages/Schedule";
+import { MsmeHome } from "./pages/MsmeHome";
+import { BillingStudio } from "./pages/BillingStudio";
+import { MsmeOnboarding } from "./pages/MsmeOnboarding";
+import { Quality } from "./pages/Quality";
+import { Variants } from "./pages/Variants";
+import { VerticalsHub } from "./pages/VerticalsHub";
 
 /** Retry a dynamic chunk once and perform a single guarded reload if a server rebuild rotated hashed asset filenames. */
 function lazyWithRetry<T extends ComponentType<any>>(factory: () => Promise<{ default: T }>) {
@@ -150,26 +155,59 @@ export function App() {
     setNavOpen(false);
     if (mainRef.current) mainRef.current.scrollTop = 0;
   }, [page, Boolean(ds)]);
+  // Sync browser tab title for SEO and multi-tab clarity
+  useEffect(() => {
+    if (!ds && (page === "home" || !page)) {
+      document.title = "SAPINAXIS 67 — Supply Chain Planning & Execution OS";
+      return;
+    }
+    const label = PAGES.find((p) => p.id === page)?.label
+      ?? (page === "account" ? "Sign in & Cloud Sync" : page === "proof" ? "Mathematical Proof" : page === "msme" ? "MSME Ops" : page);
+    const co = ds?.settings.company_name;
+    document.title = co ? `${label} · ${co} — SAPINAXIS 67` : `${label} — SAPINAXIS 67`;
+  }, [page, ds?.settings.company_name]);
+
   if (supplier) {
     return <Suspense fallback={<p className="faint">Opening your orders…</p>}><SupplierPortal token={route[1]} /></Suspense>;
   }
+  // Full-bleed editorial SEO Landing Page for first-time visitors with no company open
+  if (!ds && page !== "proof" && page !== "account" && !(page === "msme" && route[1] === "onboarding")) {
+    return <LandingPage />;
+  }
   return (
     <div className={`app ${navOpen ? "nav-open" : ""} ${railCollapsed ? "rail-collapsed" : ""}`}>
-      <TopBar navOpen={navOpen} onNav={() => setNavOpen((o) => !o)} railCollapsed={railCollapsed} onToggleRail={toggleRail} />
+      <TopBar
+        navOpen={navOpen}
+        onNav={() => setNavOpen((o) => !o)}
+        railCollapsed={railCollapsed}
+        onToggleRail={toggleRail}
+        onOpenCmd={() => setCmdOpen(true)}
+        page={page}
+        route={route}
+      />
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
       {navOpen && <div className="nav-scrim" onClick={() => setNavOpen(false)} aria-hidden />}
-      {ds ? <Rail page={page} onOpenCmd={() => setCmdOpen(true)} onCollapse={toggleRail} /> : (
+      {ds ? <Rail page={page} route={route} /> : (
         <nav className="rail" id="main-nav" aria-label="Main">
           <div className="rail-group">
-            <a className={`rail-item ${page !== "proof" && page !== "account" ? "active" : ""}`} href="#/">Start</a>
-            <a className={`rail-item ${page === "account" ? "active" : ""}`} href={href("account")}>Sign in and companies</a>
-            <a className={`rail-item ${page === "proof" ? "active" : ""}`} href={href("proof")}>Proof</a>
+            <a className={`rail-item ${page !== "proof" && page !== "account" && !(page === "msme" && route[1] === "onboarding") ? "active" : ""}`} href="#/">
+              <RailIcon id="home" /><span className="rail-text">Start</span>
+            </a>
+            <a className={`rail-item ${page === "msme" && route[1] === "onboarding" ? "active" : ""}`} href={href("msme", "onboarding")}>
+              <RailIcon id="msme/onboarding" /><span className="rail-text">10-Min MSME Setup</span>
+            </a>
+            <a className={`rail-item ${page === "account" ? "active" : ""}`} href={href("account")}>
+              <RailIcon id="setup" /><span className="rail-text">Sign in and companies</span>
+            </a>
+            <a className={`rail-item ${page === "proof" ? "active" : ""}`} href={href("proof")}>
+              <RailIcon id="tower" /><span className="rail-text">Proof</span>
+            </a>
           </div>
         </nav>
       )}
       <main className="main" ref={mainRef}>
-        {ds && <FlowRibbon page={page} />}
-        {item?.tabs && <SectionTabs item={item} page={page} />}
+        {ds && wsMode !== "msme" && <FlowRibbon page={page} />}
+        {item?.tabs && wsMode !== "msme" && <SectionTabs item={item} page={page} />}
         <SaveBanner />
         {collabState.notice && (
           <div className="banner info" role="status" data-testid="collab-notice">
@@ -183,7 +221,10 @@ export function App() {
         <Suspense fallback={<div className="content"><p className="muted" aria-live="polite">Opening the page…</p></div>}>
         {page === "proof" ? <Proof route={route} />
           : page === "account" ? <Account route={route} />
-          : !ds ? <div className="content"><Welcome /></div>
+          : page === "msme" && route[1] === "onboarding" ? <MsmeOnboarding ds={ds} />
+          : !ds ? <LandingPage />
+          : page === "msme" && route[1] === "billing" ? <BillingStudio ds={ds} />
+          : page === "msme" ? <MsmeHome ds={ds} />
           : page === "data" ? <MasterData route={route} />
           : page === "settings" ? <MasterData route={["data", "settings"]} />
           : page === "readiness" ? <Readiness />
@@ -200,6 +241,8 @@ export function App() {
           : page === "schedule" ? <Schedule route={route} />
           : page === "promise" ? <Promising route={route} />
           : page === "execution" ? <Execution route={route} />
+          : page === "quality" ? <Quality ds={ds} />
+          : page === "variants" ? <Variants ds={ds} />
           : page === "warehouse" ? <Warehouse route={route} />
           : page === "transport" ? <Transport route={route} />
           : page === "outside" ? <Outside route={route} />
@@ -211,11 +254,13 @@ export function App() {
           : page === "accounts" ? <Accounts route={route} />
           : page === "policy" ? <InventoryPolicy route={route} />
           : page === "tower" ? <Tower route={route} />
+          : page === "verticals" ? <VerticalsHub ds={ds} />
           : page === "versions" ? <Versions />
           : page === "whatif" ? <WhatIf />
           : page === "history" ? <History />
           : page === "connections" ? <Connections route={route} />
           : page === "executive" || (wsMode === "executive" && (page === "home" || !page)) ? <ExecutiveBrief ds={ds} />
+          : wsMode === "msme" && (page === "home" || !page) ? <MsmeHome ds={ds} />
           : <div className="content"><Home ds={ds} /></div>}
         </Suspense>
         </PageErrorBoundary>
@@ -279,10 +324,56 @@ function PlanButton() {
       <span className="spin" aria-hidden />Planning… {planning.done + 1}/{planning.of}</button>;
   }
   return (
-    <button className={`btn plan-btn ${f !== "fresh" && !blocked && !empty ? "accent" : ""}`} onClick={() => store.planAll()}
+    <button className={`btn plan-btn ${f !== "fresh" && !blocked && !empty ? "accent" : "primary"}`} onClick={() => store.planAll()}
       title={blocked ? "Fix the data problems first (Set up → Data check)" : empty ? "Your company isn't fully set up yet: see the Data check" : "Calculate every result from the current data. Your data is not changed."}>
       Plan<span className="plan-more">{f === "stale" ? " everything again" : " everything"}</span>
     </button>
+  );
+}
+
+function AppearanceMenu() {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const off = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", off);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
+  }, [open]);
+  return (
+    <div className="menu-wrap" ref={ref}>
+      <button
+        type="button"
+        className="btn ghost sm"
+        aria-label="Appearance: color theme and font"
+        aria-expanded={open}
+        title="Switch color theme (Light, Yellow & Black, Noir, Sepia) and font (Modern Jakarta vs Classic Inter)"
+        data-testid="appearance-btn"
+        onClick={() => setOpen((o) => !o)}
+        style={{ gap: 6, height: 32, padding: "0 10px" }}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor" opacity="0.22" />
+          <path d="M12 3v18" />
+        </svg>
+        <span>Style</span>
+      </button>
+      {open && (
+        <div className="menu appearance-pop" role="dialog" aria-label="Appearance settings" data-testid="appearance-popover">
+          <div className="app-pop-group">
+            <div className="app-pop-label">Color Theme</div>
+            <ThemeSwitch />
+          </div>
+          <div className="app-pop-group">
+            <div className="app-pop-label">Font &amp; Scale</div>
+            <FontSwitch />
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -305,7 +396,65 @@ function Menu({ children, label }: { children: React.ReactNode; label: string })
   );
 }
 
-function TopBar({ navOpen, onNav, railCollapsed, onToggleRail }: { navOpen: boolean; onNav: () => void; railCollapsed: boolean; onToggleRail: () => void }) {
+function RailIcon({ id }: { id: string }) {
+  const key = id.split("/")[0];
+  const props = { width: 15, height: 15, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.75, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, className: "rail-icon", "aria-hidden": true as const };
+  switch (id) {
+    case "msme/billing":
+      return <svg {...props}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /><path d="M8 13h8" /><path d="M8 17h5" /></svg>;
+    case "msme/onboarding":
+      return <svg {...props}><path d="M12 2v4" /><path d="M12 18v4" /><path d="m4.93 4.93 2.83 2.83" /><path d="m16.24 16.24 2.83 2.83" /><path d="M2 12h4" /><path d="M18 12h4" /><circle cx="12" cy="12" r="3" /></svg>;
+    default:
+      break;
+  }
+  switch (key) {
+    case "home":
+    case "msme":
+      return <svg {...props}><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /></svg>;
+    case "demand":
+      return <svg {...props}><path d="M3 17l6-6 4 4 7-7" /><path d="M15 8h5v5" /></svg>;
+    case "plan":
+      return <svg {...props}><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" /><path d="M3.27 6.96 12 12.01l8.73-5.05" /><path d="M12 22.08V12" /></svg>;
+    case "cycle":
+      return <svg {...props}><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg>;
+    case "promise":
+      return <svg {...props}><path d="M9 11l3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></svg>;
+    case "buying":
+      return <svg {...props}><circle cx="9" cy="20" r="1.5" /><circle cx="18" cy="20" r="1.5" /><path d="M2 3h3l2.4 12.2a2 2 0 0 0 2 1.6h9.4a2 2 0 0 0 2-1.6L22 7H6" /></svg>;
+    case "execution":
+      return <svg {...props}><path d="M2 20h20" /><path d="M4 20V8l6 4V8l6 4V4h4v16" /></svg>;
+    case "finance":
+      return <svg {...props}><rect x="2" y="5" width="20" height="14" rx="2" /><path d="M2 10h20" /><path d="M6 15h4" /></svg>;
+    case "tower":
+      return <svg {...props}><path d="M12 20V10" /><path d="M18 20V4" /><path d="M6 20v-4" /></svg>;
+    case "verticals":
+      return <svg {...props}><path d="M12 2 2 7l10 5 10-5-10-5Z" /><path d="m2 12 10 5 10-5" /><path d="m2 17 10 5 10-5" /></svg>;
+    case "network":
+      return <svg {...props}><circle cx="6" cy="18" r="3" /><circle cx="18" cy="6" r="3" /><circle cx="18" cy="18" r="3" /><path d="M8.6 16.6 15.4 7.4" /><path d="M9 18h6" /></svg>;
+    case "whatif":
+      return <svg {...props}><path d="M9 3h6" /><path d="M10 3v5.4a2 2 0 0 1-.4 1.2L5 16a3 3 0 0 0 2.4 4.8h9.2A3 3 0 0 0 19 16l-4.6-6.4a2 2 0 0 1-.4-1.2V3" /></svg>;
+    default:
+      return <svg {...props}><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" /></svg>;
+  }
+}
+
+function TopBar({
+  navOpen,
+  onNav,
+  railCollapsed,
+  onToggleRail,
+  onOpenCmd,
+  page,
+  route,
+}: {
+  navOpen: boolean;
+  onNav: () => void;
+  railCollapsed: boolean;
+  onToggleRail: () => void;
+  onOpenCmd: () => void;
+  page: string;
+  route: string[];
+}) {
   const ds = useStore((s) => s.dataset);
   const canUndo = useStore((s) => s.canUndo);
   const canRedo = useStore((s) => s.canRedo);
@@ -319,6 +468,18 @@ function TopBar({ navOpen, onNav, railCollapsed, onToggleRail }: { navOpen: bool
   const modified = useStore(isModified);
   const company = useStore((s) => s.company);
   const session = useStore((s) => s.session);
+
+  const activeParent = navItemFor(page);
+  const activePageLabel =
+    page === "msme" && route[1] === "billing"
+      ? "Quotes & Invoices"
+      : page === "msme" && route[1] === "onboarding"
+      ? "Quick Setup"
+      : page === "msme"
+      ? "Today's Actions"
+      : page === "verticals"
+      ? "Verticals Hub"
+      : PAGES.find((p) => p.id === page)?.label ?? (page === "home" ? "Home" : page);
 
   const exportJson = () => {
     if (!ds) return;
@@ -344,14 +505,42 @@ function TopBar({ navOpen, onNav, railCollapsed, onToggleRail }: { navOpen: bool
       >
         {railCollapsed ? "☰" : "«"}
       </button>
-      <a className="brand" href={ds ? href("home") : "#/"} aria-label="SCM Home"><span className="brand-mark">S</span><span className="brand-name">SCM</span></a>
-      {ds && <span className="company" title={ds.settings.company_name}>{ds.settings.company_name}</span>}
+      <a className="brand" href={ds ? href("home") : "#/"} aria-label="SAPINAXIS 67 Home"><span className="brand-mark">67</span><span className="brand-name">SAPINAXIS 67</span></a>
+      {ds && (
+        <nav className="crumb-trail" aria-label="Current location">
+          <span className="company" title={ds.settings.company_name}>{ds.settings.company_name}</span>
+          {activeParent && activeParent.label !== activePageLabel && (
+            <>
+              <span className="crumb-sep" aria-hidden>›</span>
+              <span className="crumb-parent">{activeParent.label}</span>
+            </>
+          )}
+          <span className="crumb-sep" aria-hidden>›</span>
+          <span className="crumb-now">{activePageLabel}</span>
+        </nav>
+      )}
       {ds && <SaveChip />}
       {ds && version && (!company || company.live) && <a className="version-chip" href={href("versions")} title="Versions and what-ifs: save, branch and compare">
-        {version.name} · {version.kind}{modified && <span className="mod"> · unsaved changes</span>}</a>}
+        {version.name} · {version.kind}{modified && <span className="mod"> · unsaved</span>}</a>}
       {ds && engineError && <Badge sev="error">Engine not answering</Badge>}
       {ds && !engineError && schemaBad && <a href={href("readiness")}><Badge sev="error">Invalid values</Badge></a>}
       <span className="spacer" />
+      {ds && (
+        <button
+          type="button"
+          className="topbar-search"
+          onClick={onOpenCmd}
+          aria-label="Search workspace and jump to any screen"
+          data-testid="topbar-search-btn"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <span>Search…</span>
+          <kbd>⌘K</kbd>
+        </button>
+      )}
       {ds && <PresenceAvatars />}
       {ds && <>
         <PlanButton />
@@ -361,6 +550,7 @@ function TopBar({ navOpen, onNav, railCollapsed, onToggleRail }: { navOpen: bool
           title={redoElsewhere ? `The change to redo was made on ${where(redoElsewhere)}: open it to redo it` : "Redo on this screen (Ctrl+Shift+Z)"}>↷</button>
       </>}
       {!ds && <button className="btn" onClick={() => file.current?.click()}>Import a file</button>}
+      <AppearanceMenu />
       <Menu label="More">
         {ds && <>
           <button role="menuitem" data-close onClick={() => file.current?.click()}>Import a dataset file…</button>
@@ -373,7 +563,14 @@ function TopBar({ navOpen, onNav, railCollapsed, onToggleRail }: { navOpen: bool
           <hr />
         </>}
         <a role="menuitem" data-close href={href("account")}>{session ? `${session.user.name}: companies and people` : "Sign in"}</a>
-        <div className="menu-row"><span>Theme</span><ThemeSwitch /></div>
+        <div className="menu-row-stack">
+          <span className="app-pop-label">Color Theme</span>
+          <ThemeSwitch />
+        </div>
+        <div className="menu-row-stack">
+          <span className="app-pop-label">Font Style</span>
+          <FontSwitch />
+        </div>
         {ds && <>
           <hr />
           <button role="menuitem" data-close onClick={() => {
@@ -388,8 +585,8 @@ function TopBar({ navOpen, onNav, railCollapsed, onToggleRail }: { navOpen: bool
         if (!f) return;
         try {
           openAndPlan(JSON.parse(await f.text()) as Dataset);
-        } catch {
-          window.alert("That file is not valid JSON.");
+        } catch (err) {
+          console.warn("Imported file is not valid JSON:", err);
         }
       }} />
     </header>
@@ -431,8 +628,8 @@ function PresenceAvatars() {
   );
 }
 
-/** The rail: one link per question, grouped. Adapts cleanly to Executive / Guided / Expert persona. */
-function Rail({ page, onOpenCmd, onCollapse }: { page: string; onOpenCmd: () => void; onCollapse: () => void }) {
+/** The rail: one link per question, grouped. Adapts cleanly to MSME / Executive / Guided / Expert persona. */
+function Rail({ page, route }: { page: string; route: string[] }) {
   const s = useStore((x) => x);
   const [mode, setMode] = useWorkspaceMode();
   const issues = s.validation?.issues ?? NO_ISSUES;
@@ -440,8 +637,15 @@ function Rail({ page, onOpenCmd, onCollapse }: { page: string; onOpenCmd: () => 
   const tower = s.runs.tower.data;
   const offTrack = tower?.ok ? tower.kpis.filter((k) => k.status === "critical").length : 0;
   const active = navItemFor(page);
+  const fullRoute = route.slice(0, 2).join("/") || "home";
   const live = !!s.company?.live;
   const navGroups = filterNavForMode(NAV, mode);
+  const isItemActive = (id: string) => {
+    if (id.includes("/")) return fullRoute === id;
+    if (id === "msme") return (page === "msme" && !route[1]) || (mode === "msme" && (page === "home" || !page));
+    if (id === "home") return active?.id === "home" || page === "executive";
+    return active?.id === id || page === id;
+  };
   const right = (it: NavItem) => {
     if (it.id === "setup" && errors) return <Badge sev="error">{errors}</Badge>;
     if (it.id === "tower" && offTrack && freshness(s, "tower") !== "none") return <span className="rail-count" title={`${offTrack} measures off target`}>{offTrack}</span>;
@@ -454,30 +658,8 @@ function Rail({ page, onOpenCmd, onCollapse }: { page: string; onOpenCmd: () => 
   return (
     <nav className="rail" id="main-nav" aria-label="Main">
       <div className="rail-tools">
-        <div className="row" style={{ gap: 6 }}>
-          <button
-            type="button"
-            className="rail-cmdk-btn"
-            onClick={onOpenCmd}
-            aria-label="Open quick jump command palette"
-            data-testid="rail-cmdk-trigger"
-          >
-            <span>Jump to…</span>
-            <kbd>⌘K</kbd>
-          </button>
-          <button
-            type="button"
-            className="btn sm ghost"
-            onClick={onCollapse}
-            title="Hide left navigation menu"
-            aria-label="Hide navigation menu"
-            style={{ padding: "0 7px", height: 30 }}
-          >
-            «
-          </button>
-        </div>
         <div className="rail-mode-bar" role="group" aria-label="Workspace mode">
-          {(["executive", "guided", "expert"] as WorkspaceMode[]).map((m) => (
+          {(["msme", "executive", "guided", "expert"] as WorkspaceMode[]).map((m) => (
             <button
               key={m}
               type="button"
@@ -485,7 +667,9 @@ function Rail({ page, onOpenCmd, onCollapse }: { page: string; onOpenCmd: () => 
               title={`${MODE_META[m].label}: ${MODE_META[m].summary}`}
               onClick={() => {
                 setMode(m);
-                if (m === "executive") go("home");
+                if (m === "msme") go("msme");
+                else if (m === "executive") go("home");
+                else if (page === "msme") go("home");
               }}
               data-testid={`mode-btn-${m}`}
             >
@@ -497,18 +681,20 @@ function Rail({ page, onOpenCmd, onCollapse }: { page: string; onOpenCmd: () => 
       {navGroups.map((g, i) => (
         <div className="rail-group" key={g.label ?? i}>
           {g.label && <div className="rail-label">{g.label}</div>}
-          {g.items.map((it) => (
-            <a key={it.id} className={`rail-item ${active?.id === it.id || (it.id === "home" && page === "executive") ? "active" : ""}`} href={href(it.id)} title={it.question}
-              aria-current={active?.id === it.id ? "page" : undefined} data-fresh={it.run ? freshness(s, it.run) : undefined}>
-              <span className="rail-text">{it.label}</span>{right(it)}
-            </a>
-          ))}
+          {g.items.map((it) => {
+            const on = isItemActive(it.id);
+            return (
+              <a key={it.id} className={`rail-item ${on ? "active" : ""}`} href={href(...it.id.split("/"))} title={it.question}
+                aria-current={on ? "page" : undefined} data-fresh={it.run ? freshness(s, it.run) : undefined}>
+                <RailIcon id={it.id} />
+                <span className="rail-text">{it.label}</span>{right(it)}
+              </a>
+            );
+          })}
         </div>
       ))}
       <div className="rail-foot">
-        <a className={page === "versions" ? "active" : ""} href={href("versions")}>Versions and what-ifs</a>
-        <a className={page === "whatif" ? "active" : ""} href={href("whatif")}>What if… side by side</a>
-        <a className={page === "account" || page === "history" ? "active" : ""} href={href("account")}>Sign in, companies, people</a>
+        <a className={page === "account" || page === "history" ? "active" : ""} href={href("account")}>Sign in &amp; Cloud Sync</a>
         {live && <a className={page === "connections" ? "active" : ""} href={href("connections")}>Connections</a>}
         <a className={page === "proof" ? "active" : ""} href={href("proof")}>Proof</a>
       </div>
@@ -537,177 +723,4 @@ function SectionTabs({ item, page }: { item: NavItem; page: string }) {
   );
 }
 
-function Welcome() {
-  const [examples, setExamples] = useState<ExampleInfo[] | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const session = useStore((s) => s.session);
-  const config = useAuthConfig();
-  const locked = !!config?.require_signin && !session;
-  useEffect(() => {
-    if (locked || !config) return;
-    api.examples().then(setExamples).catch((e) => setErr(String(e)));
-  }, [locked, config, session]);
-  const [starting, setStarting] = useState(false);
-  const [createErr, setCreateErr] = useState<string | null>(null);
-  const opening = useRef(0);
-  useEffect(() => () => { opening.current++; }, []);
-  const blank = async (v: CompanyValues) => {
-    const context = store.captureContext();
-    const request = ++opening.current;
-    const ds = blankCompany(v);
-    // signed in: the company is kept on the server from the start (R28), not first in this browser only
-    if (session) {
-      setCreateErr(null);
-      try {
-        const m = await api.createCompany(ds, "created");
-        if (request !== opening.current || !store.currentContext(context, true)) return;
-        const doc = await api.company(m.id);
-        if (request !== opening.current) return;
-        store.openCompany(doc, context);
-        go("setup");
-        return;
-      } catch (e) {
-        if (request !== opening.current || !store.currentContext(context, true)) return;
-        setCreateErr(`Not kept on the server (${e instanceof Error ? e.message : String(e)}): it is in this browser only for now.`);
-      }
-    }
-    if (request !== opening.current || !store.currentContext(context, true)) return;
-    store.load(ds);
-    go("setup");
-  };
-  const [indFilter, setIndFilter] = useState<string>("All");
-  const [launchMode, setLaunchMode] = useState<WorkspaceMode>("expert");
-  const industries = useMemo(() => {
-    const set = new Set<string>();
-    for (const x of examples ?? []) set.add(x.industry || "Manufacturing");
-    return ["All", ...set];
-  }, [examples]);
-  const filteredExamples = useMemo(
-    () => (examples ?? []).filter((x) => indFilter === "All" || (x.industry || "Manufacturing") === indFilter),
-    [examples, indFilter],
-  );
-  const openExample = async (x: ExampleInfo) => {
-    const context = store.captureContext();
-    const request = ++opening.current;
-    try {
-      const ds = await api.example(x.name);
-      if (request === opening.current && store.currentContext(context, true)) {
-        setWorkspaceMode(launchMode);
-        openAndPlan(ds);
-      }
-    } catch (e) {
-      if (request === opening.current && store.currentContext(context)) setErr(String(e));
-    }
-  };
-  return (
-    <div className="welcome animate-in" style={{ maxWidth: 1220 }}>
-      <h1>Plan your supply chain, from forecast to delivery</h1>
-      <p className="lede">One mathematical &amp; machine-learning twin across demand, MILP S&amp;OP, multi-echelon inventory, scheduling,
-        warehouse bins, and freight—adapted for executives, ops teams, and expert planners across every industry.</p>
-      <ul className="welcome-points">
-        <li><b>For executives:</b> plain-English Boardroom Brief with 1-click what-if shock simulations.</li>
-        <li><b>For planners:</b> 19 statistical + ML forecast models, MILP S&amp;OP, MEIO, PP/DS, WMS &amp; TMS.</li>
-        <li><b>For analysts:</b> every formula, shadow price, and proof check is transparent and auditable.</li>
-      </ul>
-      {(session || config?.require_signin) && <div className="welcome-grid" style={{ marginBottom: 16 }}>
-        <section className="hcard">
-          <h2 className="q">{session ? `Your companies, ${session.user.name}` : "Sign in to open your company"}</h2>
-          {session ? <CompanyList /> : <SignIn config={config} />}
-        </section>
-      </div>}
-      {!locked && (
-        <div className="stack" style={{ gap: 16 }}>
-          <section className="hcard" data-testid="industry-gallery">
-            <div className="row wrap" style={{ justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 10 }}>
-              <div>
-                <h2 className="q" style={{ margin: 0 }}>Cross-industry digital twin gallery</h2>
-                <p className="muted small" style={{ margin: "4px 0 0" }}>
-                  8 production-ready supply chain blueprints—each pre-built with 52-week history, BOMs, lanes, and capacity. Pick an industry and click to launch planned.
-                </p>
-              </div>
-              <div className="row" style={{ gap: 8 }}>
-                <span className="faint small">Open as:</span>
-                <div className="mode-seg" role="group" aria-label="Launch workspace mode">
-                  {(["executive", "guided", "expert"] as WorkspaceMode[]).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      className={`mode-seg-btn ${launchMode === m ? "on" : ""}`}
-                      onClick={() => setLaunchMode(m)}
-                      data-testid={`launch-mode-${m}`}
-                    >
-                      {MODE_META[m].short}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {industries.length > 2 && (
-              <div className="row wrap" style={{ gap: 6, marginBottom: 12 }} role="tablist" aria-label="Filter by industry">
-                {industries.map((ind) => {
-                  const count = ind === "All" ? (examples?.length ?? 0) : (examples ?? []).filter((e) => (e.industry || "Manufacturing") === ind).length;
-                  return (
-                    <button
-                      key={ind}
-                      type="button"
-                      role="tab"
-                      aria-selected={indFilter === ind}
-                      className={`btn sm ${indFilter === ind ? "primary" : ""}`}
-                      onClick={() => setIndFilter(ind)}
-                      data-testid={`ind-filter-${ind.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
-                    >
-                      {ind} ({count})
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {err && <div className="banner error">The planning engine isn't answering: {err}.</div>}
-            {!examples && !err && <div className="faint">Loading industry twins…</div>}
-            <div className="ind-grid">
-              {filteredExamples.map((x) => (
-                <button
-                  key={x.name}
-                  type="button"
-                  className="ind-card"
-                  data-testid={`example-card-${x.name}`}
-                  onClick={() => void openExample(x)}
-                >
-                  <div className="row" style={{ justifyContent: "space-between", alignItems: "center", width: "100%", gap: 8 }}>
-                    <span className="ind-tag">{x.industry || "Manufacturing"}</span>
-                    <span className="faint small mono">{x.locations} sites · {x.products} SKUs</span>
-                  </div>
-                  <div className="ind-title">{x.title}</div>
-                  <p className="ind-desc">{x.tagline || x.brief}</p>
-                  {x.highlights && x.highlights.length > 0 && (
-                    <div className="ind-chips">
-                      {x.highlights.map((h) => <span key={h} className="ind-chip">{h}</span>)}
-                    </div>
-                  )}
-                </button>
-              ))}
-            </div>
-            {examples && filteredExamples.length === 0 && <Empty title="No matching industry twins" />}
-          </section>
-
-          <section className="hcard">
-            <h2 className="q">Start your own company</h2>
-            <p className="muted">Name your company, its currency and working week, then import your ERP spreadsheets in one shot or build places, products and demand step by step.</p>
-            {starting ? <CompanyForm ds={null} submit={blank} submitLabel="Create the company" cancel={() => setStarting(false)}
-              initial={{ name: "", currency: "INR", start: nextMonday(), workdays: [0, 1, 2, 3, 4], cover: "week", fx: {} }} />
-              : <div><button className="btn" onClick={() => setStarting(true)}>Start with an empty company</button></div>}
-            <p className="muted small">Or open a file you exported earlier with <b>Import a file</b>, top right.</p>
-            {!session && <p className="muted small">To work on it with colleagues and keep it safe on the server, <a href={href("account")}>sign in</a>.</p>}
-            {session && <p className="muted small">Signed in as {session.user.name}: the company is kept on the server, and you are its owner.</p>}
-            {createErr && <div className="banner warning">{createErr}</div>}
-          </section>
-        </div>
-      )}
-      <p className="welcome-proof">Can you trust the numbers? Eight companies were worked out by hand and checked against the engine
-        step by step, and one more flow runs over many generated companies. <a href={href("proof")}>See the proof</a></p>
-    </div>
-  );
-}
 

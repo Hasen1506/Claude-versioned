@@ -76,14 +76,63 @@ export function Tabs<T extends string>({ tabs, value, onChange }: {
   );
 }
 
-export function StatTile({ label, value, sub, tone }: {
-  label: string; value: ReactNode; sub?: ReactNode; tone?: "hl" | "ink";
+export type MeterTone = "coral" | "blue" | "emerald" | "amber" | "violet" | "pink" | "slate";
+
+/** Tactile segmented micro-tick bar (36 vertical ticks) inspired by modern executive SaaS KPI cards. */
+export function TickMeter({ pct, tone = "blue", ticks = 36 }: { pct: number; tone?: MeterTone; ticks?: number }) {
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
+  const filled = Math.round((clamped / 100) * ticks);
+  return (
+    <div className={`tick-meter tone-${tone}`} aria-hidden="true">
+      {Array.from({ length: ticks }, (_, i) => (
+        <span key={i} className={`tick-seg ${i < filled ? "on" : ""}`} />
+      ))}
+    </div>
+  );
+}
+
+/** Spacious proportional split bar (used for channel mix, aging buckets, and vertical allocations). */
+export function PropBar({ label, meta, value, pct, tone = "coral" }: {
+  label: string; meta?: string; value: ReactNode; pct: number; tone?: MeterTone;
+}) {
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
+  return (
+    <div className="prop-row">
+      <div className="prop-head">
+        <span className="prop-label">
+          <strong>{label}</strong>
+          {meta && <span className="faint" style={{ marginLeft: 8, fontWeight: 400 }}>{meta}</span>}
+        </span>
+        <span className="prop-val mono">{value}</span>
+      </div>
+      <div className="prop-track">
+        <div className={`prop-fill tone-${tone}`} style={{ width: `${Math.max(clamped > 0 ? 4 : 0, clamped)}%` }} />
+      </div>
+    </div>
+  );
+}
+
+export function StatTile({ label, value, sub, tone, meter, delta, deltaTone }: {
+  label: string;
+  value: ReactNode;
+  sub?: ReactNode;
+  tone?: "hl" | "ink";
+  meter?: { pct: number; tone?: MeterTone };
+  delta?: string;
+  deltaTone?: "good" | "warn" | "bad" | "neutral";
 }) {
   return (
     <div className={`panel tile ${tone ?? ""}`}>
       <div className="label">{label}</div>
       <div className="value">{value}</div>
-      {sub && <div className="sub">{sub}</div>}
+      {meter && <TickMeter pct={meter.pct} tone={meter.tone ?? "blue"} />}
+      {(delta || sub) && (
+        <div className="sub">
+          {delta && <span className={`tile-delta ${deltaTone ?? "neutral"}`}>{delta}</span>}
+          {delta && sub && <span className="tile-sep"> </span>}
+          {sub}
+        </div>
+      )}
     </div>
   );
 }
@@ -211,17 +260,35 @@ export function Reading({ formula, soWhat }: { formula?: ReactNode; soWhat?: Rea
 }
 
 const PROV = {
-  input: { i: "⌨", label: "Your data", title: "Entered by you or imported" },
-  derived: { i: "ƒ", label: "Calculated", title: "Calculated from your data" },
-  solved: { i: "⚙", label: "Calculated", title: "Calculated from your data by the planning engine" },
+  input: { label: "Your data", title: "Entered by you or imported" },
+  derived: { label: "Calculated", title: "Calculated from your data" },
+  solved: { label: "Calculated", title: "Calculated from your data by the planning engine" },
 } as const;
 
-/** Where a figure comes from, when, and whether its inputs changed since (legacy Provenance). */
+function ProvIcon({ kind }: { kind: keyof typeof PROV }) {
+  if (kind === "input") {
+    return (
+      <svg className="i" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <path d="M12 20h9" />
+        <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg className="i" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="12" cy="12" r="9" />
+      <path d="m9 12 2 2 4-4" />
+    </svg>
+  );
+}
+
+/** Where a figure comes from, when, and whether its inputs changed since. */
 export function Provenance({ kind, at, stale }: { kind: keyof typeof PROV; at?: string | null; stale?: boolean }) {
   const p = PROV[kind];
   return (
     <span className={`prov ${kind} ${stale ? "stale" : ""}`} title={p.title}>
-      <span className="i" aria-hidden>{p.i}</span>{p.label}
+      <ProvIcon kind={kind} />
+      <span>{p.label}</span>
       {at && <span className="when">{at.slice(0, 5)}</span>}
       {stale && <span style={{ color: "var(--warning-text)" }}>· out of date</span>}
     </span>
@@ -250,17 +317,17 @@ export function SolverIO({ answers, from, feeds }: { answers: ReactNode; from: R
   );
 }
 
-export type Theme = "system" | "mono" | "noir" | "sepia";
+export type Theme = "system" | "mono" | "classic" | "noir" | "sepia";
 const THEME_KEY = "scp.theme";
 
 export function readTheme(): Theme {
   try {
     const t = localStorage.getItem(THEME_KEY);
-    if (t === "mono" || t === "noir" || t === "sepia") return t;
+    if (t === "mono" || t === "classic" || t === "noir" || t === "sepia" || t === "system") return t;
   } catch {
     /* storage unavailable */
   }
-  return "system";
+  return "mono";
 }
 
 export function applyTheme(t: Theme) {
@@ -273,15 +340,79 @@ export function applyTheme(t: Theme) {
   }
 }
 
-/** MONO / NOIR / SEPIA / system theme switch (legacy themes). */
+/** Light / Yellow & Black / Noir / Sepia / Auto theme switch. */
 export function ThemeSwitch() {
   const [t, setT] = useState<Theme>(readTheme);
-  const opts: [Theme, string][] = [["system", "Auto"], ["mono", "Mono"], ["noir", "Noir"], ["sepia", "Sepia"]];
+  const opts: [Theme, string, string][] = [
+    ["mono", "Light", "Airy modern light"],
+    ["classic", "Yellow & Black", "Original bold black & yellow editorial theme"],
+    ["noir", "Noir (Night)", "Yellow & Black — dark night edition"],
+    ["sepia", "Sepia", "Warm paper editorial theme"],
+    ["system", "Auto", "Follow system light/dark preference"],
+  ];
   return (
-    <div className="seg" role="group" aria-label="Theme">
-      {opts.map(([id, label]) => (
-        <button key={id} className={t === id ? "on" : ""} aria-pressed={t === id}
-          onClick={() => { applyTheme(id); setT(id); }}>{label}</button>
+    <div className="seg" role="group" aria-label="Color theme" data-testid="theme-switch">
+      {opts.map(([id, label, tip]) => (
+        <button
+          key={id}
+          type="button"
+          className={t === id ? "on" : ""}
+          aria-pressed={t === id}
+          title={tip}
+          data-testid={`theme-opt-${id}`}
+          onClick={() => { applyTheme(id); setT(id); }}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export type FontPreset = "jakarta" | "inter" | "technical";
+const FONT_KEY = "sapinaxis.font";
+
+export function readFont(): FontPreset {
+  try {
+    const f = localStorage.getItem(FONT_KEY);
+    if (f === "jakarta" || f === "inter" || f === "technical") return f;
+  } catch {
+    /* storage unavailable */
+  }
+  return "jakarta";
+}
+
+export function applyFont(f: FontPreset) {
+  document.documentElement.setAttribute("data-font", f);
+  try {
+    localStorage.setItem(FONT_KEY, f);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/** Switch between Plus Jakarta Sans (Modern), Inter (Classic original), and Compact technical scale. */
+export function FontSwitch() {
+  const [f, setF] = useState<FontPreset>(readFont);
+  const opts: [FontPreset, string, string][] = [
+    ["jakarta", "Modern (Jakarta)", "Plus Jakarta Sans + JetBrains Mono"],
+    ["inter", "Classic (Inter)", "Original Inter font + JetBrains Mono"],
+    ["technical", "Compact", "Inter high-density planner scale + IBM Plex Mono"],
+  ];
+  return (
+    <div className="seg" role="group" aria-label="Font style" data-testid="font-switch">
+      {opts.map(([id, label, tip]) => (
+        <button
+          key={id}
+          type="button"
+          className={f === id ? "on" : ""}
+          aria-pressed={f === id}
+          title={tip}
+          data-testid={`font-opt-${id}`}
+          onClick={() => { applyFont(id); setF(id); }}
+        >
+          {label}
+        </button>
       ))}
     </div>
   );

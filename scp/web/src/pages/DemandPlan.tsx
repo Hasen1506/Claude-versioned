@@ -18,11 +18,13 @@ const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
 
 /** Monday (or the company's week start) on or before the planning start, then one column per week to the horizon end. */
 export function weeks(ds: Dataset): string[] {
-  const start = toDate(ds.settings.planning_start);
+  const startIso = ds.settings.planning_start || new Date().toISOString().slice(0, 10);
+  const start = toDate(startIso);
   const ws = ds.settings.week_start ?? 0;
   const dow = (new Date(start).getUTCDay() + 6) % 7;         // 0 = Monday
   const first = start - (((dow - ws) + 7) % 7) * DAY;
-  const end = start + ds.settings.horizon_days * DAY;
+  const hDays = Number(ds.settings.horizon_days) > 0 ? Number(ds.settings.horizon_days) : 84;
+  const end = start + hDays * DAY;
   const out: string[] = [];
   for (let t = first; t < end; t += 7 * DAY) out.push(iso(t));
   return out;
@@ -181,11 +183,36 @@ export function DemandPlan({ ds }: { ds: Dataset }) {
     setAddLoc(""); setAddProd("");
   };
 
+  const exportCsv = () => {
+    const esc = (v: string | number) => {
+      const s = String(v);
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const header = ["product", "location", "kind", ...cols, "total"];
+    const lines = [header.map(esc).join(",")];
+    for (const s of shown) {
+      const fcTotal = s.fc.reduce((a, b) => a + b, 0);
+      lines.push([s.product, s.location, "forecast", ...s.fc.map((v) => Math.round(v)), Math.round(fcTotal)].map(esc).join(","));
+      const soTotal = s.so.reduce((a, b) => a + b, 0);
+      if (soTotal > 0) {
+        lines.push([s.product, s.location, "sales_order", ...s.so.map((v) => Math.round(v)), Math.round(soTotal)].map(esc).join(","));
+      }
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `sapinaxis67-demand-plan-${ds.settings.planning_start || "export"}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    setNote(`Exported ${shown.length} demand series (${cols.length} weeks) to CSV for Excel editing.`);
+  };
+
   return (
     <div className="stack">
       <Panel title={<h3>What the supply plan works to</h3>} actions={<>
-        <Edits><button className="btn" onClick={() => setUpload(!upload)} aria-expanded={upload}>Upload CSV / Excel</button></Edits>
-        <a className="btn ghost" href={href("data", "demand")}>Every demand record</a></>}>
+        <button type="button" className="btn sm" onClick={exportCsv} disabled={shown.length === 0} data-testid="demand-export-csv">Export CSV (Excel)</button>
+        <Edits><button className="btn sm" onClick={() => setUpload(!upload)} aria-expanded={upload}>Upload CSV / Excel</button></Edits>
+        <a className="btn sm ghost" href={href("data", "demand")}>Every demand record</a></>}>
         <p className="muted" style={{ marginTop: 0 }}>
           {total > 0 ? <>{qty(Math.round(total))} units over the next {cols.length} weeks, {qty(Math.round(orders))} of them on customer orders.{" "}
             </> : <>No demand yet. </>}

@@ -157,7 +157,6 @@ export function normalizeDataset(raw: Partial<Dataset>): Dataset {
     calendars: raw.calendars ?? [],
     locations: raw.locations ?? [],
     products: raw.products ?? [],
-    location_products: raw.location_products ?? [],
     resources: raw.resources ?? [],
     production_sources: raw.production_sources ?? [],
     purchasing_sources: raw.purchasing_sources ?? [],
@@ -199,6 +198,15 @@ export function normalizeDataset(raw: Partial<Dataset>): Dataset {
     intercompany_invoices: raw.intercompany_invoices ?? [],
     transfer_prices: raw.transfer_prices ?? [],
     ...raw,
+    location_products: (() => {
+      const fgIds = new Set((raw.products ?? []).filter((p) => p.type === "FG").map((p) => p.id));
+      const madeAt = new Set((raw.production_sources ?? []).map((ps) => `${ps.location}|${ps.product}`));
+      return (raw.location_products ?? []).map((lp) => {
+        if (lp.advanced_planning !== undefined) return lp;
+        const isMadeFg = fgIds.has(lp.product) && madeAt.has(`${lp.location}|${lp.product}`);
+        return isMadeFg ? { ...lp, advanced_planning: true } : lp;
+      });
+    })(),
   } as Dataset;
 }
 

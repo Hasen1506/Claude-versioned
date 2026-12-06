@@ -61,7 +61,7 @@ const TITLE: Record<string, string> = {
   capacity_constrained: "Plan within machine capacity", wait_for_parts: "Wait for parts", step_resources: "Steps on an alternative machine",
   scheduled: "Dated by the shop floor schedule",
   rescheduling_horizon_days: "Rescheduling horizon (working days)",
-  firming_type: "Firming type (1–4)",
+  firming_type: "Firming type (0–4)",
   sales_order: "Held for sales order", order_stock: "Stock held for sales orders", delivery_check: "Check stock when a delivery is made", carry_forward: "Unused carries forward", single_delivery: "Ship the whole order together", working_day_fences: "Time fence and goods receipt in working days",
   pick_pack_workdays: "Picking and packing (working days)", loading_workdays: "Loading (working days)",
   transport_planning_workdays: "Booking the transport (working days)",
@@ -140,7 +140,84 @@ const ENUM_LABEL: Record<string, string> = {
   regression: "Trend and season regression", combination: "Average of the best methods", timesfm: "TimesFM (foundation model)",
   mase: "Error against a naive forecast (MASE)", wape: "Error share of volume (WAPE)", rmse: "Root mean squared error (RMSE)",
   mad: "Clip beyond the robust z-score (median/MAD)",
+  // Products, locations, resources, demand, transport, execution
+  FG: "FG — Finished Good (sold to customers)",
+  SFG: "SFG — Semi-Finished / Sub-Assembly",
+  RM: "RM — Raw Material / Component",
+  PKG: "PKG — Packaging Material",
+  plant: "Plant / Factory",
+  dc: "Distribution Center (DC)",
+  warehouse: "Warehouse",
+  store: "Retail Store / Outlet",
+  supplier: "External Supplier",
+  customer: "Customer",
+  subcontractor: "Subcontractor / Job Worker",
+  machine: "Machine / Equipment",
+  line: "Production / Assembly Line",
+  labour: "Labor / Crew",
+  tool: "Tool / Mould / Die",
+  sales_order: "Customer Sales Order (firm)",
+  forecast: "Demand Forecast (planned)",
+  normal: "Normal (steady demand)",
+  gamma: "Gamma (skewed / spiky demand)",
+  poisson: "Poisson (slow-moving / intermittent)",
+  truck_ftl: "Full Truckload (FTL)",
+  truck_ltl: "Less-than-Truckload (LTL)",
+  rail: "Rail Freight",
+  sea: "Ocean / Sea Freight",
+  air: "Air Freight",
+  next_empty: "Next Empty Bin",
+  fixed_bin: "Fixed Dedicated Bin",
+  open_bulk: "Open Bulk Floor",
+  cold_fefo: "Cold-Chain FEFO (first expiring first out)",
+  atp: "ATP — Available-to-Promise (stock & firm receipts)",
+  ctp: "CTP — Capable-to-Promise (checks plant capacity)",
+  rlt: "RLT — Replenishment Lead Time",
+  cost_plus: "Cost Plus Markup",
+  resale_minus: "Resale Minus Margin",
+  weekly: "Weekly buckets",
+  monthly: "Monthly buckets",
+  daily: "Daily buckets",
 };
+
+/** Context-sensitive option labels for integer or overloaded enum fields so 0/1/2/3/4 never collide. */
+const FIELD_ENUM_LABEL: Record<string, Record<string, string>> = {
+  firming_type: {
+    "0": "0 — No automatic firming (MRP freely adjusts all orders)",
+    "1": "1 — Firm inside fence; new shortages roll after fence",
+    "2": "2 — Firm inside fence; no new orders auto-created inside fence",
+    "3": "3 — Manual firming inside fence; shortages roll after fence",
+    "4": "4 — Strict manual firming; no new orders inside fence",
+  },
+  priority: {
+    "1": "1 — Critical / Highest priority",
+    "2": "2 — Very high priority",
+    "3": "3 — High priority",
+    "4": "4 — Above standard",
+    "5": "5 — Standard (default)",
+    "6": "6 — Below standard",
+    "7": "7 — Low priority",
+    "8": "8 — Very low priority",
+    "9": "9 — Lowest / Fill-in",
+  },
+  tier: {
+    "0": "Tier 0 — Raw material supplier",
+    "1": "Tier 1 — Plant / Factory",
+    "2": "Tier 2 — Regional DC / Warehouse",
+    "3": "Tier 3 — Local Depot / Store",
+    "4": "Tier 4 — End Customer",
+  },
+  shifts_per_day: {
+    "1": "1 shift / day (single shift)",
+    "2": "2 shifts / day (double shift)",
+    "3": "3 shifts / day (24-hour continuous)",
+  },
+};
+
+export function enumOptionLabel(fieldName: string, value: unknown): string {
+  const key = String(value);
+  return FIELD_ENUM_LABEL[fieldName]?.[key] ?? ENUM_LABEL[key] ?? key;
+}
 
 /** Sentence-case label from a field name: `gr_processing_days` → "GR processing days". */
 export function humanize(name: string): string {
@@ -464,15 +541,95 @@ export function SchemaForm({ defName, value, onChange, errors = {}, path = "", h
   );
 }
 
+/** Clean (i) info icon with click/Esc popover showing plain-English definition, allowed range, and fixed options. */
+export function FieldInfoTip({ name, title, description, node, currency }: {
+  name: string; title: string; description?: string; node: JsonSchemaNode; currency?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const isPct = node["x-unit"] === "fraction";
+  const fmtBound = (n: number) => (isPct ? `${+(n * 100).toFixed(4)}%` : String(n));
+  const lo = node.minimum ?? node.exclusiveMinimum;
+  const hi = node.maximum ?? node.exclusiveMaximum;
+  const rangeText =
+    lo !== undefined || hi !== undefined
+      ? `Allowed range: ${lo !== undefined ? fmtBound(lo) : "−∞"} to ${hi !== undefined ? fmtBound(hi) : "∞"}${
+          !isPct && currency && unitLabel(node["x-unit"], currency) ? ` ${unitLabel(node["x-unit"], currency)}` : ""
+        }`
+      : null;
+
+  const hasEnums = Array.isArray(node.enum) && node.enum.length > 0;
+  if (!description && !rangeText && !hasEnums) return null;
+
+  return (
+    <span className="field-info-wrap" ref={wrapRef}>
+      <button
+        type="button"
+        className={`field-info-btn ${open ? "on" : ""}`}
+        aria-label={`Info about ${title}`}
+        aria-expanded={open}
+        title={description ?? `Info about ${title}`}
+        data-testid={`info-tip-${name}`}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setOpen((v) => !v);
+        }}
+      >
+        i
+      </button>
+      {open && (
+        <div className="field-info-pop" role="dialog" aria-label={`${title} help`} data-testid={`info-pop-${name}`}>
+          <div className="field-info-pop-head">
+            <b>{title}</b>
+            <button type="button" className="field-info-close" aria-label="Close info" onClick={() => setOpen(false)}>×</button>
+          </div>
+          {description && <p className="field-info-pop-body">{description}</p>}
+          {rangeText && <div className="field-info-meta">{rangeText}</div>}
+          {hasEnums && (
+            <div className="field-info-opts">
+              <div className="field-info-meta">Allowed choices (locked dropdown):</div>
+              <ul>
+                {node.enum!.map((opt) => (
+                  <li key={String(opt)}>
+                    <b>{String(opt)}</b>{enumOptionLabel(name, opt) !== String(opt) ? ` — ${enumOptionLabel(name, opt).replace(new RegExp(`^${String(opt)}\\s*[—–-]\\s*`), "")}` : ""}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </span>
+  );
+}
+
 function FieldFor({ schema, name, raw, required, value, onChange, errors, path }: {
   schema: JsonSchema; name: string; raw: JsonSchemaNode; required: boolean; value: unknown;
   onChange: (v: unknown) => void; errors: FieldErrors; path: string;
 }) {
   const currency = useStore((s) => s.dataset?.settings.currency ?? "INR");
   const { node, nullable } = unwrap(schema, raw);
-  const title = humanize(name);
+  const title = raw.title || humanize(name);
   const err = errors[path];
-  const help = raw.description;
+  const help = raw.description || node.description;
 
   // nested object → fieldset
   if (node.type === "object" && node.properties) {
@@ -480,7 +637,10 @@ function FieldFor({ schema, name, raw, required, value, onChange, errors, path }
     const obj = (value as Obj | null | undefined) ?? (nullable ? null : defaults(schema, defName));
     return (
       <div className="fieldset">
-        <div className="legend">{title}</div>
+        <div className="legend field-label-wrap">
+          <span>{title}</span>
+          <FieldInfoTip name={name} title={title} description={help} node={node} currency={currency} />
+        </div>
         {obj === null ? (
           <button className="btn sm" onClick={() => onChange(defaults(schema, defName))}>+ Add {title.toLowerCase()}</button>
         ) : (
@@ -495,18 +655,20 @@ function FieldFor({ schema, name, raw, required, value, onChange, errors, path }
     const list = (value as string[] | null | undefined) ?? [];
     return (
       <div className="field">
-        <label>{title}{required && <span className="req">*</span>}</label>
+        <label className="field-label-wrap">
+          <span>{title}{required && <span className="req">*</span>}</span>
+          <FieldInfoTip name={name} title={title} description={help} node={itemNode} currency={currency} />
+        </label>
         <div className="chips" role="group" aria-label={title}>
           {itemNode.enum.map((opt) => (
-            <label key={opt} className="chip" style={{ cursor: "pointer" }}>
-              <input type="checkbox" checked={list.includes(opt)}
-                onChange={(e) => onChange(e.target.checked ? [...list, opt] : list.filter((x) => x !== opt))} />
-              {ENUM_LABEL[opt] ?? opt}
+            <label key={String(opt)} className="chip" style={{ cursor: "pointer" }}>
+              <input type="checkbox" checked={list.includes(String(opt))}
+                onChange={(e) => onChange(e.target.checked ? [...list, String(opt)] : list.filter((x) => x !== String(opt)))} />
+              {enumOptionLabel(name, opt)}
             </label>
           ))}
         </div>
         {err && <div className="err">{err}</div>}
-        {help && !err && <div className="help">{help}</div>}
       </div>
     );
   }
@@ -517,7 +679,10 @@ function FieldFor({ schema, name, raw, required, value, onChange, errors, path }
     return (
       <div className="fieldset">
         <div className="row">
-          <div className="legend">{title} <span className="faint">({list.length})</span></div>
+          <div className="legend field-label-wrap">
+            <span>{title} <span className="faint">({list.length})</span></span>
+            <FieldInfoTip name={name} title={title} description={help} node={node} currency={currency} />
+          </div>
           <span className="spacer" />
           <button className="btn sm" onClick={() => onChange([...list, defaults(schema, itemDef)])}>+ Add</button>
         </div>
@@ -540,13 +705,15 @@ function FieldFor({ schema, name, raw, required, value, onChange, errors, path }
   }
   return (
     <div className="field">
-      <label htmlFor={path}>{title}{required && <span className="req">*</span>}</label>
+      <label htmlFor={path} className="field-label-wrap">
+        <span>{title}{required && <span className="req">*</span>}</span>
+        <FieldInfoTip name={name} title={title} description={help} node={node} currency={currency} />
+      </label>
       <div>
         <Widget id={path} name={name} node={node} nullable={nullable} value={value} required={required}
           onChange={onChange} currency={currency} invalid={!!err} />
       </div>
       {err && <div className="err">{err}</div>}
-      {help && !err && <div className="help">{help}</div>}
     </div>
   );
 }
@@ -559,11 +726,29 @@ function Widget({ id, name, node, nullable, value, onChange, currency, invalid, 
   const cls = `input ${invalid ? "invalid" : ""}`;
 
   if (node.enum) {
+    const isNumericEnum = node.type === "integer" || node.type === "number" || node.enum.every((v) => typeof v === "number");
+    const strVal = value === null || value === undefined ? "" : String(value);
     return (
-      <select id={id} className="select" value={(value as string) ?? ""}
-        onChange={(e) => onChange(e.target.value === "" ? (nullable ? null : undefined) : e.target.value)}>
-        {nullable && <option value="">—</option>}
-        {node.enum.map((v) => <option key={v} value={v}>{ENUM_LABEL[v] ?? v}</option>)}
+      <select
+        id={id}
+        className="select"
+        value={strVal}
+        data-testid={`select-${name}`}
+        onChange={(e) => {
+          const rawVal = e.target.value;
+          if (rawVal === "") {
+            onChange(nullable ? null : undefined);
+          } else {
+            onChange(isNumericEnum ? Number(rawVal) : rawVal);
+          }
+        }}
+      >
+        {nullable && <option value="">— (Not set / inherit)</option>}
+        {node.enum.map((v) => (
+          <option key={String(v)} value={String(v)}>
+            {enumOptionLabel(name, v)}
+          </option>
+        ))}
       </select>
     );
   }

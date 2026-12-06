@@ -1,12 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Dataset, Issue, ValidationResult } from "../api/types";
 import { Badge, Edits, Empty, Panel, StageHeader } from "../components/ui";
+import {
+  BusinessPartnerDirectoryView,
+  HierarchyExplorerView,
+  MasterDataCompletenessStrip,
+  SourceListMatrixView,
+} from "../components/MasterDataViews";
 import { byKey, COLLECTIONS, items, whereUsed, type CollectionKey } from "../model/collections";
 import { ImportPanel } from "../components/Import";
 import { checkTitle } from "../lib/checks";
 import { Msg, namesOf } from "../lib/names";
 import { go, href } from "../lib/router";
-import { defaults, EntityAutocomplete, SchemaForm, useSchema, type FieldErrors } from "../schema/SchemaForm";
+import { defaults, EntityAutocomplete, enumOptionLabel, humanize, SchemaForm, unwrap, useSchema, type FieldErrors } from "../schema/SchemaForm";
 import { store, useStore, NO_ISSUES } from "../state/store";
 
 type Obj = Record<string, unknown>;
@@ -31,6 +37,7 @@ const QUICK_FIELDS: Partial<Record<CollectionKey, EditableFieldDef[]>> = {
   products: [
     { field: "name", label: "Name", kind: "text" },
     { field: "type", label: "Type", kind: "select", options: ["FG", "SFG", "RM", "PKG"] },
+    { field: "family", label: "Family", kind: "text" },
     { field: "weight_kg", label: "Weight (kg)", kind: "number" },
   ],
   locations: [
@@ -42,15 +49,16 @@ const QUICK_FIELDS: Partial<Record<CollectionKey, EditableFieldDef[]>> = {
     { field: "lead_time_days", label: "Lead time (days)", kind: "number" },
     { field: "price", label: "Unit price", kind: "number" },
     { field: "min_order_qty", label: "MOQ", kind: "number" },
+    { field: "priority", label: "Priority", kind: "select", options: ["1", "2", "3", "4", "5", "6", "7", "8", "9"] },
   ],
   resources: [
     { field: "units", label: "Units", kind: "number" },
-    { field: "shifts_per_day", label: "Shifts/day", kind: "number" },
+    { field: "shifts_per_day", label: "Shifts/day", kind: "select", options: ["1", "2", "3"] },
     { field: "efficiency", label: "Efficiency", kind: "number" },
   ],
   demand: [
     { field: "qty", label: "Qty", kind: "number" },
-    { field: "priority", label: "Priority", kind: "number" },
+    { field: "priority", label: "Priority", kind: "select", options: ["1", "2", "3", "4", "5", "6", "7", "8", "9"] },
   ],
   receipts: [
     { field: "qty", label: "Qty", kind: "number" },
@@ -92,14 +100,22 @@ function downloadCsv(filename: string, headers: string[], rows: (string | number
 export function MasterData({ route }: { route: string[] }) {
   const ds = useStore((s) => s.dataset);
   const issues = useStore((s) => s.validation?.issues ?? NO_ISSUES);
-  const key = (route[1] as CollectionKey) || "locations";
+  const rawKey = route[1] || "locations";
+  const key = rawKey as CollectionKey;
   const [navCollapsed, setNavCollapsed] = useState(false);
 
   if (!ds) return null;
   const def = byKey[key];
+  const toggleNav = () => setNavCollapsed((v) => !v);
   const body =
-    key === ("settings" as CollectionKey) ? (
-      <SettingsEditor navCollapsed={navCollapsed} onToggleNav={() => setNavCollapsed((v) => !v)} />
+    rawKey === "hierarchies" ? (
+      <HierarchyExplorerView ds={ds} navCollapsed={navCollapsed} onToggleNav={toggleNav} />
+    ) : rawKey === "partners" ? (
+      <BusinessPartnerDirectoryView ds={ds} navCollapsed={navCollapsed} onToggleNav={toggleNav} />
+    ) : rawKey === "sourcelist" ? (
+      <SourceListMatrixView ds={ds} navCollapsed={navCollapsed} onToggleNav={toggleNav} />
+    ) : rawKey === "settings" ? (
+      <SettingsEditor navCollapsed={navCollapsed} onToggleNav={toggleNav} />
     ) : !def ? (
       <Empty title="Unknown data type" />
     ) : (
@@ -110,13 +126,13 @@ export function MasterData({ route }: { route: string[] }) {
         selected={route[2]}
         issues={issues}
         navCollapsed={navCollapsed}
-        onToggleNav={() => setNavCollapsed((v) => !v)}
+        onToggleNav={toggleNav}
       />
     );
 
   return (
     <div className={`md-studio ${navCollapsed ? "nav-collapsed" : ""}`} data-testid="master-data-studio">
-      {!navCollapsed && <DataIndex ds={ds} current={key} issues={issues} onCollapse={() => setNavCollapsed(true)} />}
+      {!navCollapsed && <DataIndex ds={ds} current={rawKey} issues={issues} onCollapse={() => setNavCollapsed(true)} />}
       <div className="md-studio-main">{body}</div>
     </div>
   );
@@ -172,6 +188,32 @@ function DataIndex({ ds, current, issues, onCollapse }: { ds: Dataset; current: 
       </div>
 
       <div className="md-dir-list">
+        {(!needle || "hierarchies product org business partners bp source list me01 meq1".includes(needle)) && (
+          <div className="md-dir-group">
+            <div className="md-group">
+              <span>Master Data Views</span>
+              <span className="md-group-hint">Hierarchies, BP &amp; Source List</span>
+            </div>
+            <a className={`md-dir-item ${current === "hierarchies" ? "on" : ""}`} href={href("data", "hierarchies")} data-testid="md-nav-hierarchies">
+              <span className="md-dir-label">
+                Hierarchies (Product &amp; Org)
+                <span className="md-dir-sap mono">MDG / IBP</span>
+              </span>
+            </a>
+            <a className={`md-dir-item ${current === "partners" ? "on" : ""}`} href={href("data", "partners")} data-testid="md-nav-partners">
+              <span className="md-dir-label">
+                Business Partners (All)
+                <span className="md-dir-sap mono">BP</span>
+              </span>
+            </a>
+            <a className={`md-dir-item ${current === "sourcelist" ? "on" : ""}`} href={href("data", "sourcelist")} data-testid="md-nav-sourcelist">
+              <span className="md-dir-label">
+                Source List &amp; Quotas
+                <span className="md-dir-sap mono">ME01 / MEQ1</span>
+              </span>
+            </a>
+          </div>
+        )}
         {(!needle || "company settings".includes(needle)) && (
           <a className={`md-dir-item ${current === "settings" ? "on" : ""}`} href={href("data", "settings")}>
             <span>Company settings</span>
@@ -179,7 +221,12 @@ function DataIndex({ ds, current, issues, onCollapse }: { ds: Dataset; current: 
         )}
         {DATA_GROUPS.map((g) => {
           const cols = COLLECTIONS.filter(
-            (c) => c.group === g && (!needle || c.label.toLowerCase().includes(needle) || c.key.includes(needle)),
+            (c) =>
+              c.group === g &&
+              (!needle ||
+                c.label.toLowerCase().includes(needle) ||
+                c.key.includes(needle) ||
+                (c.sapCode && c.sapCode.toLowerCase().includes(needle))),
           );
           if (!cols.length) return null;
           return (
@@ -197,7 +244,10 @@ function DataIndex({ ds, current, issues, onCollapse }: { ds: Dataset; current: 
                     className={`md-dir-item ${current === c.key ? "on" : ""}`}
                     href={href("data", c.key)}
                   >
-                    <span className="md-dir-label">{c.label}</span>
+                    <span className="md-dir-label">
+                      {c.label}
+                      {c.sapCode && <span className="md-dir-sap mono">{c.sapCode}</span>}
+                    </span>
                     <span className="md-dir-meta">
                       {n > 0 && (
                         <span className="md-dir-warn" title={`${n} data-check problem${n === 1 ? "" : "s"}`}>
@@ -254,6 +304,7 @@ function CollectionView({
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [upload, setUpload] = useState(selected === "upload");
   const [inlineMode, setInlineMode] = useState(false);
+  const [showGuide, setShowGuide] = useState(false);
   const [checkedIndices, setCheckedIndices] = useState<Set<number>>(new Set());
   const [bulkField, setBulkField] = useState<string>(() => QUICK_FIELDS[ckey]?.[0]?.field ?? "");
   const [bulkValue, setBulkValue] = useState("");
@@ -373,7 +424,7 @@ function CollectionView({
     store.update((d) => {
       const rec = items(d, ckey)[rowIndex];
       if (!rec) return;
-      if (fieldDef.kind === "number") {
+      if (fieldDef.kind === "number" || fieldDef.field === "shifts_per_day" || fieldDef.field === "priority") {
         const n = Number(rawVal);
         if (!Number.isFinite(n)) return;
         rec[fieldDef.field] = n;
@@ -573,6 +624,16 @@ function CollectionView({
             >
               {navCollapsed ? "☰ Show tables" : "« Hide tables"}
             </button>
+            <button
+              type="button"
+              className={`btn sm nowrap ${showGuide ? "primary" : ""}`}
+              onClick={() => setShowGuide((v) => !v)}
+              aria-expanded={showGuide}
+              data-testid="md-field-guide-btn"
+              title="Plain-English definitions & allowed choices for every field in this table"
+            >
+              {showGuide ? "Hide field guide" : "ⓘ Field guide"}
+            </button>
             <button type="button" className="btn sm nowrap" onClick={exportTableCsv} disabled={rows.length === 0}>
               Export CSV
             </button>
@@ -589,6 +650,49 @@ function CollectionView({
       />
 
       <div className="content md-content">
+        <MasterDataCompletenessStrip ds={ds} activeView={ckey} />
+        {showGuide && schema && (() => {
+          const defSchema = schema.$defs?.[def.defName];
+          const entries = Object.entries(defSchema?.properties ?? {});
+          return (
+            <div className="md-field-guide" data-testid="md-field-guide-panel" role="region" aria-label={`${def.label} field definitions`}>
+              <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+                <div>
+                  <b>{def.label} — Field definitions &amp; allowed values</b>
+                  <span className="muted small"> · {entries.length} fields defined (hover or click any ⓘ icon in the editor for live help)</span>
+                </div>
+                <button type="button" className="btn sm ghost" onClick={() => setShowGuide(false)}>Close</button>
+              </div>
+              <div className="md-field-guide-grid">
+                {entries.map(([fname, raw]) => {
+                  const { node } = unwrap(schema, raw);
+                  const title = raw.title || humanize(fname);
+                  const desc = raw.description || node.description;
+                  const req = defSchema?.required?.includes(fname);
+                  return (
+                    <div key={fname} className="md-field-guide-item">
+                      <b>
+                        {title} {req && <span className="req">*</span>}
+                      </b>
+                      <p>{desc || "Master data input field used by the planning engine."}</p>
+                      {Array.isArray(node.enum) && node.enum.length > 0 && (
+                        <div className="md-field-guide-opts">
+                          Allowed: {node.enum.map((v) => enumOptionLabel(fname, v)).join(" · ")}
+                        </div>
+                      )}
+                      {!node.enum && (node.minimum !== undefined || node.maximum !== undefined) && (
+                        <div className="md-field-guide-opts">
+                          Range: {node.minimum ?? "−∞"} to {node.maximum ?? "∞"}
+                          {node["x-unit"] === "fraction" ? " (stored as 0–1, entered as %)" : ""}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
         {statusMsg && (
           <div className="banner ok" role="status" style={{ marginBottom: 12 }}>
             <span>{statusMsg}</span>
@@ -994,7 +1098,7 @@ const QUICK_ADD_SPEC: Partial<Record<CollectionKey, QuickAddField[]>> = {
     { key: "id", label: "Resource ID *", kind: "text", placeholder: "e.g. LINE-2", width: 135 },
     { key: "name", label: "Machine / line name", kind: "text", placeholder: "e.g. Assembly Line 2", width: 190 },
     { key: "location", label: "Plant *", kind: "entity", entity: "location", width: 175 },
-    { key: "shifts_per_day", label: "Shifts / day", kind: "number", placeholder: "1", width: 95 },
+    { key: "shifts_per_day", label: "Shifts / day", kind: "select", options: ["1", "2", "3"], width: 105 },
   ],
   production_sources: [
     { key: "location", label: "Plant *", kind: "entity", entity: "location", width: 180 },
@@ -1072,7 +1176,7 @@ function QuickAddRowBar({
     for (const f of fields) {
       const raw = (vals[f.key] ?? "").trim();
       if (!raw) continue;
-      seed[f.key] = f.kind === "number" ? Number(raw) : raw;
+      seed[f.key] = f.kind === "number" || f.key === "shifts_per_day" || f.key === "priority" ? Number(raw) : raw;
     }
     const missing: string[] = [];
     for (const f of fields) {

@@ -64,7 +64,7 @@ export function columnsFor(schema: JsonSchema, ckey: CollectionKey, kind: Import
       const percent = node["x-unit"] === "fraction";
       const inferredRef = node["x-ref"] ?? item?.["x-ref"] ?? inferColRef(path, ckey);
       out.push({
-        path, kind: ck, required, enum: node.enum, ref: inferredRef, percent, help: raw.description,
+        path, kind: ck, required, enum: node.enum?.map(String), ref: inferredRef, percent, help: raw.description,
         header: path.replace(/^modes\.0\./, "") + (percent ? " %" : ""),
         label: humanize(path.split(".").pop()!) + (percent ? " (%)" : ""),
       });

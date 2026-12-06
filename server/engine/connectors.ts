@@ -427,12 +427,88 @@ export function removeImportJob(cid: string, jid: string) {
   return getImportJobsState(cid);
 }
 
+/** Parse Tally Prime XML export (<STOCKITEM> or <VOUCHER>) into normalized ERP rows. */
+export function parseTallyXmlImport(xmlText: string): { kind: "stock" | "orders"; rows: Record<string, unknown>[] } {
+  const rows: Record<string, unknown>[] = [];
+  const stockBlocks = xmlText.match(/<STOCKITEM\b[\s\S]*?<\/STOCKITEM>/gi) ?? [];
+  if (stockBlocks.length > 0) {
+    for (const blk of stockBlocks) {
+      const nameAttr = blk.match(/NAME="([^"]+)"/i)?.[1];
+      const nameTag = blk.match(/<NAME[^>]*>([^<]+)<\/NAME>/i)?.[1];
+      const closing = blk.match(/<CLOSINGBALANCE[^>]*>([^<]+)<\/CLOSINGBALANCE>/i)?.[1] ?? "0";
+      const qtyNum = Number(closing.replace(/[^0-9.-]+/g, "")) || 0;
+      const product = (nameAttr || nameTag || "").trim();
+      if (product) {
+        rows.push({ location: "PLT-MAIN", product, on_hand: Math.max(0, qtyNum) });
+      }
+    }
+    return { kind: "stock", rows };
+  }
+  const voucherBlocks = xmlText.match(/<VOUCHER\b[\s\S]*?<\/VOUCHER>/gi) ?? [];
+  for (let i = 0; i < voucherBlocks.length; i++) {
+    const blk = voucherBlocks[i];
+    const vnum = blk.match(/<VOUCHERNUMBER[^>]*>([^<]+)<\/VOUCHERNUMBER>/i)?.[1]?.trim() || `TALLY-${i + 1}`;
+    const rawDate = blk.match(/<DATE[^>]*>(\d{8})<\/DATE>/i)?.[1];
+    const date = rawDate ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}` : new Date().toISOString().slice(0, 10);
+    const party = blk.match(/<PARTYLEDGERNAME[^>]*>([^<]+)<\/PARTYLEDGERNAME>/i)?.[1]?.trim() || "CUST-MAIN";
+    const invEntries = blk.match(/<ALLINVENTORYENTRIES\.LIST[\s\S]*?<\/ALLINVENTORYENTRIES\.LIST>/gi) ?? [];
+    for (const inv of invEntries) {
+      const item = inv.match(/<STOCKITEMNAME[^>]*>([^<]+)<\/STOCKITEMNAME>/i)?.[1]?.trim();
+      const qtyRaw = inv.match(/<ACTUALQTY[^>]*>([^<]+)<\/ACTUALQTY>/i)?.[1] ?? inv.match(/<BILLEDQTY[^>]*>([^<]+)<\/BILLEDQTY>/i)?.[1] ?? "0";
+      const qty = Math.abs(Number(qtyRaw.replace(/[^0-9.-]+/g, "")) || 0);
+      if (item && qty > 0) {
+        rows.push({ id: `${vnum}-${item.slice(0, 8)}`, location: party, product: item, date, qty, customer: party });
+      }
+    }
+  }
+  return { kind: "orders", rows };
+}
+
+/** Normalize a Shopify Admin API /orders.json response into SCP sales order rows. */
+export function normalizeShopifyOrders(payload: unknown): Record<string, unknown>[] {
+  const root = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+  const orders = Array.isArray(root.orders) ? (root.orders as Record<string, unknown>[]) : [];
+  const rows: Record<string, unknown>[] = [];
+  for (const o of orders) {
+    const orderName = String(o.name || o.id || "SHP").replace(/^#/, "");
+    const createdAt = String(o.created_at || new Date().toISOString()).slice(0, 10);
+    const lineItems = Array.isArray(o.line_items) ? (o.line_items as Record<string, unknown>[]) : [];
+    for (let i = 0; i < lineItems.length; i++) {
+      const li = lineItems[i];
+      const sku = String(li.sku || li.product_id || li.title || "").trim();
+      const qty = Number(li.quantity ?? 0);
+      if (!sku || !(qty > 0)) continue;
+      rows.push({
+        id: `SHP-${orderName}-${i + 1}`,
+        location: "E-COMMERCE",
+        product: sku,
+        date: createdAt,
+        qty,
+        price: Number(li.price ?? 0) || undefined,
+        customer_ref: orderName,
+      });
+    }
+  }
+  return rows;
+}
+
 function parseSampleContent(content: string, format: string): { columns: string[]; rows: Record<string, unknown>[] } {
   const trimmed = content.trim();
   if (!trimmed) return { columns: [], rows: [] };
+  if (format === "xml" || trimmed.startsWith("<")) {
+    const tally = parseTallyXmlImport(trimmed);
+    const cols = tally.rows.length ? [...new Set(tally.rows.flatMap((r) => Object.keys(r)))] : [];
+    return { columns: cols, rows: tally.rows };
+  }
   if (format === "json" || trimmed.startsWith("[") || trimmed.startsWith("{")) {
     try {
       const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && Array.isArray((parsed as Record<string, unknown>).orders)) {
+        const shopifyRows = normalizeShopifyOrders(parsed);
+        if (shopifyRows.length > 0) {
+          return { columns: [...new Set(shopifyRows.flatMap((r) => Object.keys(r)))], rows: shopifyRows };
+        }
+      }
       const arr = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [parsed];
       const rows = arr.filter((x: unknown) => x && typeof x === "object") as Record<string, unknown>[];
       const cols = rows.length ? [...new Set(rows.flatMap((r) => Object.keys(r)))] : [];
@@ -472,7 +548,7 @@ export function tryImportJob(cid: string, body: { job?: Record<string, unknown>;
     summary: `Preview parsed ${parsed.rows.length} row(s) across ${parsed.columns.length} column(s)`,
     revision: c.revision,
     items: parsed.rows.slice(0, 20).map((r, i) => ({
-      key: String(r.id || `row-${i + 1}`),
+      key: String(r.id || r.product || `row-${i + 1}`),
       status: "applied",
       detail: JSON.stringify(r).slice(0, 80),
     })),
@@ -480,41 +556,126 @@ export function tryImportJob(cid: string, body: { job?: Record<string, unknown>;
   return { messages: [msg], columns: parsed.columns, rows: parsed.rows.slice(0, 50) };
 }
 
-export function runImportJob(cid: string, jid: string, by: string, dryRun = false) {
+/** Execute a scheduled import job against a real HTTP/HTTPS endpoint (CSV, JSON, Shopify, or Tally XML). Never fakes success. */
+export async function runImportJob(cid: string, jid: string, by: string, dryRun = false) {
   const c = getCompanyRecord(cid);
   if (!c) return null;
   const job = c.importJobs.find((j) => j.id === jid);
   if (!job) throw new Error(`Import job '${jid}' not found.`);
   const now = new Date().toISOString();
-  if (!dryRun) {
-    job.last_run = now;
-    job.last_status = "applied";
+  const sourceUrl = (job.source || "").trim();
+
+  // Honest validation: require a live http(s) endpoint to execute live pull
+  if (!/^https?:\/\//i.test(sourceUrl)) {
+    const detail = `No live http(s) URL configured for '${job.name}' (source: '${sourceUrl || "empty"}'). Use an http(s) endpoint, paste/upload via Try, or push via REST API key.`;
+    const refusedMsg: StoredMessageRow = dryRun
+      ? {
+          seq: c.messages.length + 1,
+          at: now,
+          by,
+          direction: "in",
+          kind: job.kind,
+          message_id: `dry-${jid}-${Date.now()}`,
+          status: "refused",
+          summary: detail,
+          revision: c.revision,
+          items: [],
+        }
+      : appendMessage(c, {
+          by,
+          direction: "in",
+          kind: job.kind,
+          message_id: `run-${jid}-${Date.now()}`,
+          status: "refused",
+          summary: detail,
+          revision: c.revision,
+          items: [],
+        });
+    if (!dryRun) {
+      job.last_run = now;
+      job.last_status = "refused";
+      persistStateNow();
+    }
+    return dryRun ? { messages: [refusedMsg], columns: IMPORT_FIELDS[job.kind] ?? [], rows: [] } : [refusedMsg];
   }
-  const msg = dryRun
-    ? {
-        seq: c.messages.length + 1,
-        at: now,
-        by,
-        direction: "in" as const,
-        kind: job.kind,
-        message_id: `dry-${jid}-${Date.now()}`,
-        status: "unchanged" as const,
-        summary: `Dry-run validated job '${job.name}' (${job.kind})`,
-        revision: c.revision,
-        items: [],
-      }
-    : appendMessage(c, {
-        by,
-        direction: "in",
-        kind: job.kind,
-        message_id: `run-${jid}-${Date.now()}`,
+
+  let bodyText = "";
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    const resp = await fetch(sourceUrl, { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!resp.ok) throw new Error(`Remote endpoint returned HTTP ${resp.status}`);
+    bodyText = await resp.text();
+  } catch (err) {
+    const errMsg = `Live fetch failed for '${job.name}': ${err instanceof Error ? err.message : String(err)}`;
+    const failRow: StoredMessageRow = dryRun
+      ? {
+          seq: c.messages.length + 1,
+          at: now,
+          by,
+          direction: "in",
+          kind: job.kind,
+          message_id: `dry-${jid}-${Date.now()}`,
+          status: "refused",
+          summary: errMsg,
+          revision: c.revision,
+          items: [],
+        }
+      : appendMessage(c, {
+          by,
+          direction: "in",
+          kind: job.kind,
+          message_id: `run-${jid}-${Date.now()}`,
+          status: "refused",
+          summary: errMsg,
+          revision: c.revision,
+          items: [],
+        });
+    if (!dryRun) {
+      job.last_run = now;
+      job.last_status = "refused";
+      persistStateNow();
+    }
+    return dryRun ? { messages: [failRow], columns: IMPORT_FIELDS[job.kind] ?? [], rows: [] } : [failRow];
+  }
+
+  const parsed = parseSampleContent(bodyText, job.format || "json");
+  if (dryRun) {
+    const msg: StoredMessageRow = {
+      seq: c.messages.length + 1,
+      at: now,
+      by,
+      direction: "in",
+      kind: job.kind,
+      message_id: `dry-${jid}-${Date.now()}`,
+      status: parsed.rows.length > 0 ? "applied" : "unchanged",
+      summary: `Dry-run fetched ${parsed.rows.length} row(s) from ${sourceUrl}`,
+      revision: c.revision,
+      items: parsed.rows.slice(0, 20).map((r, i) => ({
+        key: String(r.id || r.product || `row-${i + 1}`),
         status: "applied",
-        summary: `Executed scheduled job '${job.name}' (${job.kind})`,
-        revision: c.revision,
-        items: [],
-      });
-  if (dryRun) return { messages: [msg], columns: IMPORT_FIELDS[job.kind] ?? [], rows: [] };
-  return [msg];
+        detail: JSON.stringify(r).slice(0, 80),
+      })),
+    };
+    return { messages: [msg], columns: parsed.columns, rows: parsed.rows.slice(0, 50) };
+  }
+
+  // Apply fetched rows cleanly into the live company dataset
+  let appliedMsg: StoredMessageRow | null = null;
+  if (job.kind === "orders") {
+    appliedMsg = ingestErpOrders(cid, { orders: parsed.rows, message_id: `job-${jid}-${Date.now()}` }, by)?.message ?? null;
+  } else if (job.kind === "stock") {
+    appliedMsg = ingestErpStock(cid, { stock: parsed.rows, message_id: `job-${jid}-${Date.now()}` }, by)?.message ?? null;
+  } else if (job.kind === "postings") {
+    appliedMsg = ingestErpPostings(cid, { postings: parsed.rows, message_id: `job-${jid}-${Date.now()}` }, by)?.message ?? null;
+  } else {
+    appliedMsg = ingestErpRecords(cid, { [job.kind]: parsed.rows, message_id: `job-${jid}-${Date.now()}` }, by)?.message ?? null;
+  }
+  job.last_run = now;
+  job.last_status = appliedMsg?.status ?? "unchanged";
+  persistStateNow();
+  return appliedMsg ? [appliedMsg] : [];
 }
 
 export function listCompanyMessages(cid: string, o: { kind?: string; status?: string; before?: number } = {}) {
@@ -526,14 +687,20 @@ export function listCompanyMessages(cid: string, o: { kind?: string; status?: st
 }
 
 // ---------------------------------------------------------------------------
-// Outbound Mail & Automated Reminders
+// Outbound Mail & Automated Reminders (Honest SMTP vs Preview Mode)
 // ---------------------------------------------------------------------------
+export function isSmtpConfigured(): boolean {
+  return Boolean(process.env.SMTP_HOST && process.env.SMTP_HOST.trim().length > 0);
+}
+
 export function getMailSetup(cid: string) {
   const c = getCompanyRecord(cid);
   if (!c) return null;
+  const smtpLive = isSmtpConfigured();
   return {
-    mail: true,
-    sender: `planning@${(c.name || "company").toLowerCase().replace(/[^a-z0-9]+/g, "") || "scp"}.local`,
+    mail: smtpLive,
+    mode: smtpLive ? "smtp_configured" : "preview_only",
+    sender: process.env.SMTP_FROM || `planning@${(c.name || "company").toLowerCase().replace(/[^a-z0-9]+/g, "") || "scp"}.local`,
     timezone: "UTC",
     reminders: c.reminders,
     next_reminder: c.reminders.enabled ? new Date(Date.now() + 86_400_000).toISOString() : null,
@@ -544,6 +711,7 @@ export function getMailSetup(cid: string) {
 export function sendCompanyMail(cid: string, input: Record<string, unknown>, by: string): StoredMailRow | null {
   const c = getCompanyRecord(cid);
   if (!c) return null;
+  const smtpLive = isSmtpConfigured();
   const seq = c.mailSent.reduce((m, x) => Math.max(m, x.seq), 0) + 1;
   const row: StoredMailRow = {
     seq,
@@ -554,8 +722,8 @@ export function sendCompanyMail(cid: string, input: Record<string, unknown>, by:
     to: Array.isArray(input.to) ? input.to.map(String) : input.to ? [String(input.to)] : [],
     cc: Array.isArray(input.cc) ? input.cc.map(String) : [],
     subject: String(input.subject || "Supply Chain Plan Update"),
-    status: "sent",
-    error: "",
+    status: smtpLive ? "sent" : "preview",
+    error: smtpLive ? "" : "SMTP_HOST not configured — saved to outbox preview (copy or share via WhatsApp/Email client).",
     attachment: String(input.attachment || ""),
     body: String(input.body || ""),
   };
@@ -566,8 +734,10 @@ export function sendCompanyMail(cid: string, input: Record<string, unknown>, by:
     direction: "out",
     kind: `mail:${row.kind}`,
     message_id: `mail-${seq}`,
-    status: "sent",
-    summary: `Sent '${row.subject}' to ${row.to.join(", ") || "recipients"}`,
+    status: smtpLive ? "sent" : "preview",
+    summary: smtpLive
+      ? `Sent '${row.subject}' to ${row.to.join(", ") || "recipients"}`
+      : `Saved preview '${row.subject}' (configure SMTP_HOST to dispatch live email)`,
     revision: c.revision,
     items: [],
   });
@@ -586,8 +756,9 @@ export function retryCompanyMail(cid: string, seq: number) {
   if (!c) return null;
   const row = c.mailSent.find((m) => m.seq === seq);
   if (!row) throw new Error(`Mail #${seq} not found.`);
-  row.status = "sent";
-  row.error = "";
+  const smtpLive = isSmtpConfigured();
+  row.status = smtpLive ? "sent" : "preview";
+  row.error = smtpLive ? "" : "SMTP_HOST not configured — saved to outbox preview.";
   row.at = new Date().toISOString();
   persistStateNow();
   return row;

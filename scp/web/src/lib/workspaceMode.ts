@@ -11,11 +11,17 @@ import type { Dataset, FinanceResult, PlanResult, TowerResult } from "../api/typ
 import type { NavGroup } from "./nav";
 import { COLLECTIONS } from "../model/collections";
 
-export type WorkspaceMode = "executive" | "guided" | "expert";
+export type WorkspaceMode = "msme" | "executive" | "guided" | "expert";
 
 const STORAGE_KEY = "scp.workspace_mode.v1";
 
 export const MODE_META: Record<WorkspaceMode, { label: string; short: string; audience: string; summary: string }> = {
+  msme: {
+    label: "MSME Simple",
+    short: "MSME",
+    audience: "Factory Owners, Distributors & SMB Teams",
+    summary: "6 plain-English screens: Today's Actions, GST Billing & Tally XML, Buy, Make, Forecast, and 10-Min Setup.",
+  },
   executive: {
     label: "Executive Brief",
     short: "Exec",
@@ -41,7 +47,7 @@ const listeners = new Set<(m: WorkspaceMode) => void>();
 export function getWorkspaceMode(): WorkspaceMode {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw === "executive" || raw === "guided" || raw === "expert") return raw;
+    if (raw === "msme" || raw === "executive" || raw === "guided" || raw === "expert") return raw;
   } catch {
     /* ignore storage errors */
   }
@@ -72,6 +78,27 @@ export function useWorkspaceMode(): [WorkspaceMode, (m: WorkspaceMode) => void] 
 /** Streamlines the navigation rail cleanly based on the active persona without removing underlying routes. */
 export function filterNavForMode(nav: NavGroup[], mode: WorkspaceMode): NavGroup[] {
   if (mode === "expert") return nav;
+  if (mode === "msme") {
+    return [
+      {
+        label: "Daily Business",
+        items: [
+          { id: "msme", label: "Today's Actions", question: "What to buy, make, ship, and collect this week in plain English", run: "plan" },
+          { id: "msme/billing", label: "Quotes & Invoices", question: "Issue GST invoices, print PDFs, WhatsApp customers, export Tally XML & GSTR-1", run: "sales" },
+          { id: "buying", label: "Buy & Suppliers", question: "Create and send purchase orders to suppliers", run: "purchasing" },
+          { id: "execution", label: "Make & Stock", question: "Post production output, stock receipts, and warehouse counts", run: "actuals" },
+        ],
+      },
+      {
+        label: "Forecast & Verticals",
+        items: [
+          { id: "demand", label: "Sales Forecast", question: "Check upcoming weekly sales demand by product", run: "forecast" },
+          { id: "verticals", label: "Verticals Hub", question: "D2C channels, working capital CCC, FEFO expiry, spares & carbon traceability" },
+          { id: "msme/onboarding", label: "Quick Setup", question: "10-minute plain-English company, product, stock & supplier setup" },
+        ],
+      },
+    ];
+  }
   if (mode === "executive") {
     return [
       {
@@ -85,6 +112,7 @@ export function filterNavForMode(nav: NavGroup[], mode: WorkspaceMode): NavGroup
         items: [
           { id: "demand", label: "Demand Outlook", question: "Customer demand forecast and accuracy", run: "forecast" },
           { id: "tower", label: "Risk & Actions", question: "Alerts, root causes, and self-healing playbooks", run: "tower" },
+          { id: "verticals", label: "Verticals Hub", question: "Industry KPIs: omnichannel, cash-to-cash, spares, lot recall & Scope-3 carbon" },
           { id: "finance", label: "Financial Impact", question: "Revenue, margin, working capital, and cash flow", run: "finance" },
           { id: "network", label: "Supply Chain Map", question: "Interactive map of plants, warehouses, suppliers, and flows" },
           { id: "whatif", label: "Scenario Lab", question: "Test what-if shocks and stochastic disruption risk" },
@@ -99,7 +127,7 @@ export function filterNavForMode(nav: NavGroup[], mode: WorkspaceMode): NavGroup
     ];
   }
   // Guided Ops: keep core operational sections with clear plain-English labels
-  const keepIds = new Set(["home", "demand", "plan", "promise", "buying", "execution", "finance", "tower", "setup"]);
+  const keepIds = new Set(["home", "demand", "plan", "whatif", "promise", "buying", "execution", "finance", "tower", "verticals", "setup"]);
   return nav
     .map((g) => ({
       ...g,
@@ -259,11 +287,19 @@ export interface CommandItem {
   subtitle: string;
   keywords: string;
   route?: string;
-  action?: "plan_all" | "mode_executive" | "mode_guided" | "mode_expert";
+  action?: "plan_all" | "mode_msme" | "mode_executive" | "mode_guided" | "mode_expert";
 }
 
 export function buildCommandItems(ds: Dataset | null, mode: WorkspaceMode): CommandItem[] {
   const items: CommandItem[] = [
+    {
+      id: "act-msme",
+      group: "Quick Actions",
+      title: "Switch to MSME Simple mode",
+      subtitle: mode === "msme" ? "Currently active" : "6 plain-English screens: Today's Actions, GST Invoices, Tally XML & 10-Min Setup",
+      keywords: "msme smb simple owner factory plain english billing gst tally mode",
+      action: "mode_msme",
+    },
     {
       id: "act-exec",
       group: "Quick Actions",
@@ -287,6 +323,54 @@ export function buildCommandItems(ds: Dataset | null, mode: WorkspaceMode): Comm
       subtitle: mode === "expert" ? "Currently active" : "Full multi-echelon workbench with all engines",
       keywords: "expert planner full advanced ibp sap kinaxis mode",
       action: "mode_expert",
+    },
+    {
+      id: "nav-msme-home",
+      group: "Workbenches",
+      title: "MSME Today's Actions",
+      subtitle: "Plain-English daily dashboard: what to buy, make, ship, and collect",
+      keywords: "msme home actions buy make ship collect simple",
+      route: "msme",
+    },
+    {
+      id: "nav-msme-billing",
+      group: "Workbenches",
+      title: "Billing & Document Studio (GST, PDF, Tally XML, GSTR-1)",
+      subtitle: "1-click GST invoice creator, live print/PDF preview, UPI details, WhatsApp share, Tally & GSTR-1",
+      keywords: "billing invoice gst pdf print tally xml gstr1 whatsapp upi studio",
+      route: "msme/billing",
+    },
+    {
+      id: "nav-msme-onboarding",
+      group: "Workbenches",
+      title: "10-Minute MSME Quick Setup Wizard",
+      subtitle: "4-step guided factory setup with Excel/CSV paste and starter template",
+      keywords: "onboarding setup wizard msme quick start excel paste",
+      route: "msme/onboarding",
+    },
+    {
+      id: "nav-quality",
+      group: "Workbenches",
+      title: "Quality Management (QM) Inspection Lots",
+      subtitle: "Inspection lots, pass/rework/scrap/return usage decisions, and receipt QA gates",
+      keywords: "quality qm inspection lot usage decision rework scrap pass qa defect",
+      route: "quality",
+    },
+    {
+      id: "nav-variants",
+      group: "Workbenches",
+      title: "Configurable Product Variants (ATO/CTO Super-BOM)",
+      subtitle: "Option-driven Super-BOM explosion, component ATP check, margin pricing, and MTO booking",
+      keywords: "variants configurator super bom ato cto mto options build custom",
+      route: "variants",
+    },
+    {
+      id: "nav-verticals",
+      group: "Workbenches",
+      title: "Verticals Intelligence Hub (All 6 Industries)",
+      subtitle: "Omnichannel D2C, Wholesale Cash-to-Cash CCC, Cold-Chain FEFO, MRO Spares, Lot Recall & Scope-3 Carbon, Supplier ESG",
+      keywords: "verticals industry d2c omnichannel wholesale ccc working capital fefo expiry rma mro spares recall carbon esg",
+      route: "verticals",
     },
     {
       id: "act-plan",

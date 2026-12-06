@@ -1,0 +1,24 @@
+# SAPINAXIS 67 — Firestore Security Specification (Phase 0 TDD)
+
+## 1. Data Invariants
+1. **Default Deny:** Every path not explicitly matched is denied for all reads and writes.
+2. **PII Isolation:** `/users/{userId}` holds user email and displayName; `get` is strictly restricted to `request.auth.uid == userId`, and `list` is permanently denied (`if false`).
+3. **Verified Identity:** Every write operation requires `request.auth != null && request.auth.token.email_verified == true`.
+4. **Master Gate & Ownership:** Every `/users/{userId}/companies/{companyId}` document MUST have `ownerId == request.auth.uid && ownerId == userId` and its parent user profile document MUST exist on create.
+5. **Path Variable Hardening:** All single-document operations (`get`, `create`, `update`, `delete`) validate `isValidId(userId)` and `isValidId(companyId)` (`<= 128` chars, `^[a-zA-Z0-9_\-]+$`).
+6. **Anti-Update-Gap & Immutability:** `isValidUserProfile` and `isValidCloudCompany` run on both `create` and `update`; `uid`, `ownerId`, `id`, and `createdAt` are immutable after creation; `createdAt` and `updatedAt` MUST equal `request.time`.
+7. **Secure List Queries:** `allow list` on `/users/{userId}/companies/{companyId}` explicitly enforces `isOwner(userId) && resource.data.ownerId == request.auth.uid`.
+
+## 2. The "Dirty Dozen" Adversarial Payloads (All MUST fail with PERMISSION_DENIED)
+1. **Unauthenticated read of user profile:** `GET /users/uid_alice` with `auth = null`.
+2. **Cross-user PII read:** `GET /users/uid_alice` signed in as `uid_bob`.
+3. **Collection scraping on users:** `LIST /users` signed in as `uid_alice`.
+4. **Unverified email write:** `CREATE /users/uid_alice` with `auth.token.email_verified = false`.
+5. **Identity spoofing on create:** `CREATE /users/uid_alice` with `uid: "uid_bob"`.
+6. **Shadow field injection on user create:** `CREATE /users/uid_alice` with extra ghost field `isAdmin: true`.
+7. **Invalid theme enum / value poisoning:** `UPDATE /users/uid_alice` with `theme: "hacked_theme"`.
+8. **Client-forged timestamp:** `CREATE /users/uid_alice/companies/co_1` with client-supplied `createdAt != request.time`.
+9. **ID poisoning (path traversal / huge ID):** `CREATE /users/uid_alice/companies/bad$id!!` failing `isValidId`.
+10. **Cross-tenant company write:** `CREATE /users/uid_alice/companies/co_1` signed in as `uid_bob` with `ownerId: "uid_bob"`.
+11. **Immutable ownerId hijack on update:** `UPDATE /users/uid_alice/companies/co_1` changing `ownerId` or `createdAt`.
+12. **Shadow field on company update:** `UPDATE /users/uid_alice/companies/co_1` adding `role: "superadmin"` outside `affectedKeys().hasOnly(...)`.

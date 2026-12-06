@@ -25,6 +25,8 @@ export interface CollectionDef {
   defName: string;
   /** readiness-gate object_type */
   issueType: string;
+  /** Optional SAP S/4HANA / IBP T-code or object reference for practitioners */
+  sapCode?: string;
   keyOf: (o: Obj, index: number) => string;
   columns: Column[];
   group: "Network" | "Make & buy" | "Planning data" | "Demand inputs" | "Execution";
@@ -36,7 +38,7 @@ const lanesModes = (o: Obj) => ((o.modes as Obj[]) ?? []).map((m) => `${m.mode} 
 
 export const COLLECTIONS: CollectionDef[] = [
   {
-    key: "locations", label: "Locations", singular: "location", defName: "Location", issueType: "location",
+    key: "locations", label: "Locations", singular: "location", defName: "Location", issueType: "location", sapCode: "OX09 / Plant",
     group: "Network", keyOf: (o) => s(o.id),
     blurb: "Plants, distribution centres, warehouses, stores, suppliers and customers — the nodes of your network.",
     columns: [
@@ -46,7 +48,7 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "lanes", label: "Transport lanes", singular: "lane", defName: "TransportLane", issueType: "lane",
+    key: "lanes", label: "Transport lanes", singular: "lane", defName: "TransportLane", issueType: "lane", sapCode: "T-Lane",
     group: "Network", keyOf: (o) => s(o.id),
     blurb: "How goods move between two locations: modes, transit times, costs and capacities.",
     columns: [
@@ -57,7 +59,7 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "calendars", label: "Calendars", singular: "calendar", defName: "Calendar", issueType: "calendar",
+    key: "calendars", label: "Calendars", singular: "calendar", defName: "Calendar", issueType: "calendar", sapCode: "SCAL",
     group: "Network", keyOf: (o) => s(o.id),
     blurb: "Working weekdays and holidays. Production lead times and capacity count working days only.",
     columns: [
@@ -67,19 +69,20 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "products", label: "Products", singular: "product", defName: "Product", issueType: "product",
+    key: "products", label: "Products (Material Master)", singular: "product", defName: "Product", issueType: "product", sapCode: "MM01",
     group: "Make & buy", keyOf: (o) => s(o.id),
-    blurb: "Finished goods (FG), sub-assemblies (SFG), raw materials (RM) and packaging — used across BOMs, forecasts, stock, and pricing.",
+    blurb: "Material Master catalog (FG / SFG / RM / PKG) — hierarchy, UoM, valuation class, setup group, shelf life, and costing.",
     columns: [
       { label: "Id", get: (o) => s(o.id) }, { label: "Name", get: (o) => s(o.name) },
-      { label: "Type", get: (o) => s(o.type) }, { label: "Unit", get: (o) => s(o.base_uom ?? "EA") },
+      { label: "Type", get: (o) => s(o.type) }, { label: "Family", get: (o) => s(o.family || o.material_group) },
+      { label: "Unit", get: (o) => s(o.base_uom ?? "EA") },
       { label: "Weight (kg)", get: (o) => o.weight_kg as number, num: true },
     ],
   },
   {
-    key: "resources", label: "Resources", singular: "resource", defName: "Resource", issueType: "resource",
+    key: "resources", label: "Resources (Work Centers)", singular: "resource", defName: "Resource", issueType: "resource", sapCode: "CR01",
     group: "Make & buy", keyOf: (o) => s(o.id),
-    blurb: "Factory machines, assembly lines, labour pools and tools — defines daily available hours and overtime capacity.",
+    blurb: "Factory work centers, machines, assembly lines, labour pools and tools — defines daily available hours and finite capacity.",
     columns: [
       { label: "Id", get: (o) => s(o.id) }, { label: "Plant", get: (o) => s(o.location) },
       { label: "Kind", get: (o) => s(o.kind) }, { label: "Units", get: (o) => o.units as number, num: true },
@@ -89,20 +92,20 @@ export const COLLECTIONS: CollectionDef[] = [
         return +(u * sh * h * e).toFixed(1);
       } },
     ],
-  },  {
-    key: "changeovers", label: "Changeovers", singular: "changeover", defName: "Changeover", issueType: "changeover",
+  },
+  {
+    key: "changeovers", label: "Setup matrix (Changeovers)", singular: "changeover", defName: "Changeover", issueType: "changeover", sapCode: "PP/DS",
     group: "Make & buy", keyOf: (_o, i) => `#${i}`,
-    blurb: "Setup transition matrix — hours required to switch a machine from one product setup group to another.",
+    blurb: "Sequence-dependent setup transition matrix — hours required to switch a machine from one product setup group to another.",
     columns: [
       { label: "Resource", get: (o) => s(o.resource) || "all" }, { label: "From group", get: (o) => s(o.from_group) },
       { label: "To group", get: (o) => s(o.to_group) }, { label: "Setup hours", get: (o) => o.hours as number, num: true },
     ],
   },
-
   {
-    key: "production_sources", label: "Production sources", singular: "production source",
-    defName: "ProductionSource", issueType: "production_source", group: "Make & buy", keyOf: (o) => s(o.id),
-    blurb: "Recipes & routings — which plant makes each product, its BOM components, and machine steps.",
+    key: "production_sources", label: "BOMs & PDS (Production Versions)", singular: "production source",
+    defName: "ProductionSource", issueType: "production_source", sapCode: "CS01 / C223", group: "Make & buy", keyOf: (o) => s(o.id),
+    blurb: "Production Versions & PDS — links each plant-material to its Bill of Materials (BOM) and work-center routing steps.",
     columns: [
       { label: "Id", get: (o) => s(o.id) }, { label: "Plant", get: (o) => s(o.location) },
       { label: "Output product", get: (o) => s(o.product) },
@@ -111,31 +114,40 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "purchasing_sources", label: "Purchasing sources", singular: "purchasing source",
-    defName: "PurchasingSource", issueType: "purchasing_source", group: "Make & buy", keyOf: (o) => s(o.id),
-    blurb: "Approved suppliers per SKU — purchase price, currency, minimum order qty (MOQ), and supplier lead time.",
+    key: "purchasing_sources", label: "Info Records & Source List", singular: "purchasing info record",
+    defName: "PurchasingSource", issueType: "purchasing_source", sapCode: "ME11 / ME01", group: "Make & buy", keyOf: (o) => s(o.id),
+    blurb: "Purchasing Info Records (ME11), Source Lists (ME01), and Quota Arrangements (MEQ1) — approved vendors, net price, MOQ, validity, fixed vendor, and quota splits.",
     columns: [
       { label: "Id", get: (o) => s(o.id) }, { label: "Supplier", get: (o) => s(o.supplier) },
       { label: "Product", get: (o) => s(o.product) }, { label: "Receiving site", get: (o) => s(o.location) },
       { label: "Unit price", get: (o) => `${o.price ?? ""} ${s(o.currency) || ""}`.trim() },
       { label: "Lead time (days)", get: (o) => o.lead_time_days as number, num: true },
+      { label: "Priority · Quota", get: (o) => {
+        const pr = o.priority != null ? `P${o.priority}` : "P1";
+        const q = o.quota ?? o.share;
+        const fx = o.fixed_vendor ? " · Fixed" : "";
+        const bl = o.blocked ? " · Blocked" : "";
+        return `${pr}${q != null ? ` · ${Math.round(Number(q) * 100)}%` : ""}${fx}${bl}`;
+      } },
     ],
   },
   {
-    key: "vendors", label: "Supplier purchasing data", singular: "supplier record", defName: "Vendor", issueType: "vendor",
+    key: "vendors", label: "Supplier BPs (Vendor Master)", singular: "supplier partner", defName: "Vendor", issueType: "vendor", sapCode: "BP / FLVN01",
     group: "Make & buy", keyOf: (o) => s(o.supplier),
-    blurb: "Supplier commercial terms — contact info, payment days, order confirmation requirements, and blocks.",
+    blurb: "Supplier Business Partner commercial master — BP number, purchasing org, Tax ID/GSTIN, Incoterms, payment days, confirmations, and purchasing blocks.",
     columns: [
-      { label: "Supplier", get: (o) => s(o.supplier) }, { label: "Contact", get: (o) => s(o.contact) },
+      { label: "Supplier", get: (o) => s(o.supplier) },
+      { label: "Account group", get: (o) => s(o.account_group || "LIEF-DOM") },
+      { label: "Contact", get: (o) => s(o.contact) },
       { label: "Payment (days)", get: (o) => o.payment_terms_days as number, num: true },
       { label: "Confirms orders", get: (o) => (o.confirmation_required ? "yes" : "") },
       { label: "Blocked", get: (o) => (o.blocked ? `yes${o.block_reason ? `: ${s(o.block_reason)}` : ""}` : "") },
     ],
   },
   {
-    key: "location_products", label: "Planning policies", singular: "planning policy", defName: "LocationProduct",
+    key: "location_products", label: "Plant Planning (MRP 1–4)", singular: "planning policy", defName: "LocationProduct", sapCode: "MM02 / MRP",
     issueType: "location_product", group: "Planning data", keyOf: (o) => `${s(o.location)}|${s(o.product)}`,
-    blurb: "Per-site inventory rules — starting on-hand stock, safety stock target, lot-sizing rule, and MTS/MTO strategy.",
+    blurb: "Per-site Material Master MRP 1–4 rules — on-hand stock, MRP type, Advanced Planning (PP/DS), safety stock, lot sizing, and MTS/MTO strategy.",
     columns: [
       { label: "Location", get: (o) => s(o.location) }, { label: "Product", get: (o) => s(o.product) },
       { label: "Strategy", get: (o) => s(o.strategy ?? "MTS_CONSUME") },
@@ -145,7 +157,7 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "mrp_groups", label: "MRP groups", singular: "MRP group", defName: "MrpGroup", issueType: "mrp_group",
+    key: "mrp_groups", label: "MRP groups", singular: "MRP group", defName: "MrpGroup", issueType: "mrp_group", sapCode: "OPPR",
     group: "Planning data", keyOf: (o) => s(o.id),
     blurb: "Shared planning templates — assign products to a group to inherit strategy, lot size, safety time, and firm fences.",
     columns: [
@@ -236,7 +248,7 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "contracts", label: "Contracts", singular: "contract", defName: "PurchaseContract", issueType: "contract",
+    key: "contracts", label: "Outline Agreements (Contracts)", singular: "contract", defName: "PurchaseContract", issueType: "contract", sapCode: "ME31K",
     group: "Make & buy", keyOf: (o) => s(o.id),
     blurb: "Prices agreed with a supplier for a period, per product, with the quantity or value agreed. Purchase orders made while a contract is valid take its price and count against it.",
     columns: [
@@ -246,7 +258,7 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "supplier_invoices", label: "Supplier invoices", singular: "supplier invoice", defName: "SupplierInvoice",
+    key: "supplier_invoices", label: "Supplier invoices", singular: "supplier invoice", defName: "SupplierInvoice", sapCode: "MIRO",
     issueType: "supplier_invoice", group: "Execution", keyOf: (o) => s(o.id),
     blurb: "Suppliers' invoices and credit memos, checked against the order and the goods received, with the payments made (Buying manages them).",
     columns: [
@@ -266,11 +278,13 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "customers", label: "Customer sales data", singular: "customer record", defName: "Customer", issueType: "customer",
+    key: "customers", label: "Customer BPs (Sales Master)", singular: "customer partner", defName: "Customer", issueType: "customer", sapCode: "BP / FLCU01",
     group: "Demand inputs", keyOf: (o) => s(o.customer),
-    blurb: "How you sell to each customer: contact, payment terms, a credit limit, a discount on everything they buy, the tax on their invoices and a sales block. A customer without a record buys on the defaults.",
+    blurb: "Customer Business Partner commercial master — BP number, sales org, channel, Tax ID/GSTIN, payment terms, credit limit, discount, and sales blocks.",
     columns: [
-      { label: "Customer", get: (o) => s(o.customer) }, { label: "Terms", get: (o) => s(o.payment_terms) },
+      { label: "Customer", get: (o) => s(o.customer) },
+      { label: "Sales org", get: (o) => s(o.sales_org || "SORG-01") },
+      { label: "Terms", get: (o) => s(o.payment_terms) },
       { label: "Credit limit", get: (o) => (o.credit_limit as number | null) ?? "", num: true },
       { label: "Discount", get: (o) => (o.discount ? `${Math.round((o.discount as number) * 1000) / 10} %` : "") },
       { label: "Blocked", get: (o) => (o.blocked ? `yes${o.block_reason ? `: ${s(o.block_reason)}` : ""}` : "") },

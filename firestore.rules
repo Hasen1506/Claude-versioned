@@ -1,0 +1,143 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Validation Blueprint: UserProfile (matches firebase-blueprint.json verbatim)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'theme', 'font', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'theme', 'font', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && data.theme is string
+        && data.theme in ['light', 'classic', 'noir', 'sepia']
+        && data.font is string
+        && data.font in ['jakarta', 'inter']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: CloudCompany (matches firebase-blueprint.json verbatim)
+    function isValidCloudCompany(data, userId, companyId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'currency', 'locationsCount', 'productsCount', 'dataset', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'currency', 'locationsCount', 'productsCount', 'dataset', 'createdAt', 'updatedAt'])
+        && data.id is string
+        && data.id == companyId
+        && isValidId(data.id)
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && data.currency is string
+        && data.currency.size() >= 1
+        && data.currency.size() <= 8
+        && data.locationsCount is int
+        && data.locationsCount >= 0
+        && data.locationsCount <= 50000
+        && data.productsCount is int
+        && data.productsCount >= 0
+        && data.productsCount <= 50000
+        && data.dataset is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Private User Profile (PII isolated strictly to owning UID; list disabled)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update display name, email, or appearance preferences
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'theme', 'font', 'updatedAt'])
+        );
+      allow delete: if isVerified() && isValidId(userId) && isOwner(userId);
+
+      // Cloud-persisted Supply Chain Companies subcollection (Master Gate checks parent profile)
+      match /companies/{companyId} {
+        allow get: if isValidId(userId) && isValidId(companyId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(companyId)
+          && isOwner(userId)
+          && isValidCloudCompany(incoming(), userId, companyId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(companyId)
+          && isOwner(userId)
+          && isValidCloudCompany(incoming(), userId, companyId)
+          && existing().ownerId == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && (
+            // Action: Save updated company dataset and metadata
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'currency', 'locationsCount', 'productsCount', 'dataset', 'updatedAt'])
+          );
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(companyId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

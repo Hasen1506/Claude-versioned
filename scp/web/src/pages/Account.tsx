@@ -1,13 +1,285 @@
 // Sign-in and the companies kept on the server (Phase I, Q14): sign in or make an account, open a company, keep the
 // company in this browser on the server, and (for an owner) say who may see and change it.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type InputHTMLAttributes } from "react";
 import { api, ApiError, SSO_START } from "../api/client";
 import type { AuthConfig, CompanyMeta, DeletionPlan, Member, TwoStepKey, TwoStepState } from "../api/types";
 import { Badge, Empty, Panel, StageHeader } from "../components/ui";
 import { when } from "../components/SaveStatus";
+import {
+  deleteCloudCompany,
+  listCloudCompanies,
+  loadCloudCompany,
+  saveCloudCompany,
+  signInWithGoogle,
+  signOutGoogle,
+  useFirebaseAuth,
+  type CloudCompanyMeta,
+} from "../lib/firebase";
 import { useLatest } from "../lib/latest";
 import { go, href } from "../lib/router";
 import { store, unsaved, useStore } from "../state/store";
+
+/** Reusable password field with a crisp Show / Hide eye toggle button. */
+export function PasswordInput(props: Omit<InputHTMLAttributes<HTMLInputElement>, "type">) {
+  const [shown, setShown] = useState(false);
+  const { className = "input", style, ...rest } = props;
+  return (
+    <span className="pw-wrap" style={style}>
+      <input {...rest} className={className} type={shown ? "text" : "password"} />
+      <button
+        type="button"
+        className="pw-toggle"
+        data-testid="toggle-password-visibility"
+        aria-label={shown ? "Hide password" : "Show password"}
+        aria-pressed={shown}
+        title={shown ? "Hide password" : "Show password"}
+        onClick={() => setShown((v) => !v)}
+      >
+        {shown ? (
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+            <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+            <path d="m1 1 22 22" />
+            <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+          </svg>
+        ) : (
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+        )}
+      </button>
+    </span>
+  );
+}
+
+/** Standard "Continue with Google" popup button backed by Firebase Auth. */
+export function GoogleSignInButton({ onSignedIn, label = "Continue with Google", className = "" }: { onSignedIn?: () => void; label?: string; className?: string }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const click = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await signInWithGoogle();
+      onSignedIn?.();
+    } catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      if (!/popup-closed-by-user|cancelled-popup-request/i.test(m)) {
+        setErr(m);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="stack" style={{ gap: 6 }}>
+      <button
+        type="button"
+        className={`btn google-btn ${className}`.trim()}
+        data-testid="google-signin-btn"
+        disabled={busy}
+        onClick={() => void click()}
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden>
+          <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64Z" />
+          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.9l-3.87-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.1A12 12 0 0 0 12 24Z" />
+          <path fill="#FBBC05" d="M5.28 14.3a7.21 7.21 0 0 1 0-4.6V6.6H1.28a12 12 0 0 0 0 10.8l4-3.1Z" />
+          <path fill="#EA4335" d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.43-3.43C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.6l4 3.1c.95-2.84 3.6-4.95 6.72-4.95Z" />
+        </svg>
+        <span>{busy ? "Signing in with Google…" : label}</span>
+      </button>
+      {err && <div className="banner error" role="alert" style={{ margin: 0 }}>{err}</div>}
+    </div>
+  );
+}
+
+/** Persistent Google Account & Firestore Cloud Workspace panel. */
+export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
+  const { authReady, user } = useFirebaseAuth();
+  const ds = useStore((s) => s.dataset);
+  const [list, setList] = useState<CloudCompanyMeta[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const refresh = async (uid: string) => {
+    setErr(null);
+    try {
+      setList(await listCloudCompanies(uid));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+      setList([]);
+    }
+  };
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      setList(null);
+      return;
+    }
+    void refresh(user.uid);
+  }, [authReady, user?.uid]);
+
+  const saveCurrent = async (existingId?: string) => {
+    if (!user || !ds) return;
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const saved = await saveCloudCompany(user, ds, existingId);
+      setMsg(`Saved "${saved.name}" to your Google Cloud workspace (${saved.locationsCount} sites · ${saved.productsCount} SKUs). Clearing browser cache will not erase it.`);
+      await refresh(user.uid);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openCloud = async (meta: CloudCompanyMeta) => {
+    if (!user) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const loaded = await loadCloudCompany(user.uid, meta.id);
+      store.load(loaded);
+      onOpened?.();
+      go("home");
+      void store.planAll();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeCloud = async (meta: CloudCompanyMeta) => {
+    if (!user) return;
+    if (!window.confirm(`Delete "${meta.name}" from your Google Cloud workspace?`)) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await deleteCloudCompany(user.uid, meta.id);
+      setMsg(`Removed "${meta.name}" from Cloud.`);
+      await refresh(user.uid);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!authReady) {
+    return <Panel title="Google Cloud Workspace"><span className="faint small">Checking Google sign-in status…</span></Panel>;
+  }
+
+  if (!user) {
+    return (
+      <Panel
+        title="Continue with Google (Cloud Persistence)"
+        actions={<Badge sev="ok">Firestore Cloud</Badge>}
+      >
+        <p className="small muted" style={{ marginTop: 0 }}>
+          Sign in with your Google account to save companies to your private encrypted cloud workspace. Your supply chain models, master data, MRP 1–4 settings, and forecasts stay safe even if you clear browser storage or switch computers.
+        </p>
+        <GoogleSignInButton />
+      </Panel>
+    );
+  }
+
+  const matchingCloud = ds
+    ? (list ?? []).find((c) => c.name.trim().toLowerCase() === (ds.settings.company_name || "").trim().toLowerCase())
+    : undefined;
+
+  return (
+    <Panel
+      title={`Google Cloud Workspace · ${user.displayName || user.email}`}
+      actions={
+        <div className="row" style={{ gap: 8 }}>
+          <Badge sev="ok">Synced</Badge>
+          <button type="button" className="btn sm ghost" onClick={() => void signOutGoogle()}>Sign out of Google</button>
+        </div>
+      }
+    >
+      <div className="stack" style={{ gap: 12 }}>
+        <div className="row wrap" style={{ justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+          <span className="small muted">
+            Signed in as <b>{user.email}</b> · Private Firestore database (strictly isolated to your account).
+          </span>
+          {ds && (
+            <div className="row wrap" style={{ gap: 8 }}>
+              <button
+                type="button"
+                className="btn accent sm"
+                disabled={busy}
+                data-testid="save-to-cloud-btn"
+                onClick={() => void saveCurrent(matchingCloud?.id)}
+              >
+                {busy
+                  ? "Saving to Cloud…"
+                  : matchingCloud
+                    ? `Update "${ds.settings.company_name}" in Cloud`
+                    : `Save "${ds.settings.company_name}" to Cloud`}
+              </button>
+              {matchingCloud && (
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={busy}
+                  onClick={() => void saveCurrent(undefined)}
+                >
+                  Save as new copy
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {msg && <div className="banner ok" role="status" style={{ margin: 0 }}>{msg}</div>}
+        {err && <div className="banner error" role="alert" style={{ margin: 0 }}>{err}</div>}
+
+        {list === null ? (
+          <div className="faint small">Loading your cloud companies…</div>
+        ) : list.length === 0 ? (
+          <p className="small muted" style={{ margin: 0 }}>
+            No companies saved to your Google Cloud workspace yet. Open any industry twin or create your company, then click <b>Save to Cloud</b> above.
+          </p>
+        ) : (
+          <ul className="company-list" data-testid="cloud-company-list">
+            {list.map((c) => (
+              <li key={c.id} className="row" style={{ gap: 8, alignItems: "center" }}>
+                <button
+                  type="button"
+                  className="example"
+                  style={{ flex: 1 }}
+                  disabled={busy}
+                  onClick={() => void openCloud(c)}
+                  aria-label={`Open cloud company ${c.name}`}
+                >
+                  <b>{c.name}</b>
+                  <span className="faint small">
+                    {c.currency} · {c.locationsCount} sites · {c.productsCount} SKUs · saved {when(c.updatedAt)}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="btn sm ghost"
+                  disabled={busy}
+                  aria-label={`Delete cloud company ${c.name}`}
+                  onClick={() => void removeCloud(c)}
+                >
+                  Delete
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Panel>
+  );
+}
 
 const ROLE_TEXT: Record<string, string> = {
   owner: "changes the data and who may see it",
@@ -30,7 +302,7 @@ export const policyHint = (config: AuthConfig | null) =>
   `at least ${config?.password_min ?? 12} characters, not a common or breached one, not your address`;
 
 /** Sign in, or make an account. */
-export function SignIn({ config, onDone }: { config: AuthConfig | null; onDone?: () => void }) {
+export function SignIn({ config, onDone, hideGoogle = false }: { config: AuthConfig | null; onDone?: () => void; hideGoogle?: boolean }) {
   const canSignUp = !config || config.signup === "open" || config.first_account || config.signup === "invite";
   const [mode, setMode] = useState<"in" | "up" | "forgot">(config?.first_account ? "up" : "in");
   const [sent, setSent] = useState<string | null>(null);
@@ -95,10 +367,13 @@ export function SignIn({ config, onDone }: { config: AuthConfig | null; onDone?:
   );
   return (
     <form className="signin stack" onSubmit={submit} aria-label={mode === "in" ? "Sign in" : mode === "up" ? "Make an account" : "Forgot your password"}>
-      {config?.sso && mode !== "forgot" && <>
-        <a className="btn accent" href={SSO_START}>Sign in with {config.sso}</a>
-        <p className="faint small" style={{ margin: 0 }}>or with an e-mail and a password:</p>
-      </>}
+      {mode !== "forgot" && (!hideGoogle || config?.sso) && (
+        <div className="stack" style={{ gap: 8 }}>
+          {!hideGoogle && <GoogleSignInButton onSignedIn={onDone} />}
+          {config?.sso && <a className="btn accent" href={SSO_START}>Sign in with {config.sso}</a>}
+          <div className="auth-divider" aria-hidden><span>or with workspace e-mail &amp; password</span></div>
+        </div>
+      )}
       <div className="row wrap" style={{ gap: 6 }} role="tablist">
         <button type="button" role="tab" aria-selected={mode === "in"} className={`btn sm ${mode === "in" ? "primary" : "ghost"}`} onClick={() => setMode("in")}>Sign in</button>
         {canSignUp && <button type="button" role="tab" aria-selected={mode === "up"} className={`btn sm ${mode === "up" ? "primary" : "ghost"}`} onClick={() => setMode("up")}>Make an account</button>}
@@ -111,7 +386,7 @@ export function SignIn({ config, onDone }: { config: AuthConfig | null; onDone?:
       {mode === "up" && <label className="stack-field"><span>Your name</span>
         <input className="input" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="as colleagues see it in the history" /></label>}
       {mode !== "forgot" && <label className="stack-field"><span>Password{mode === "up" && <span className="faint"> ({policyHint(config)})</span>}</span>
-        <input className="input" type="password" autoComplete={mode === "in" ? "current-password" : "new-password"} required minLength={mode === "up" ? (config?.password_min ?? 12) : undefined}
+        <PasswordInput autoComplete={mode === "in" ? "current-password" : "new-password"} required minLength={mode === "up" ? (config?.password_min ?? 12) : undefined}
           value={password} onChange={(e) => setPassword(e.target.value)} /></label>}
       {err && <div className="banner error" role="alert" style={{ margin: 0 }}>{err}</div>}
       {sent && mode === "forgot" && <div className="banner ok" role="status" style={{ margin: 0 }}>{sent}</div>}
@@ -464,7 +739,7 @@ function TwoStep({ state, reload }: { state: TwoStepState; reload: () => void })
             setAct(null); setPw(""); setCode("");
           });
         }}>
-          <input className="input" type="password" autoComplete="current-password" placeholder="Your password" aria-label="Your password" required value={pw} onChange={(e) => setPw(e.target.value)} />
+          <PasswordInput autoComplete="current-password" placeholder="Your password" aria-label="Your password" required value={pw} onChange={(e) => setPw(e.target.value)} />
           <CodeField value={code} set={setCode} />
           <button className="btn sm">{act === "codes" ? "Make new codes" : "Turn two-step sign-in off"}</button>
           <button type="button" className="btn sm ghost" onClick={() => setAct(null)}>Cancel</button>
@@ -477,7 +752,7 @@ function TwoStep({ state, reload }: { state: TwoStepState; reload: () => void })
         e.preventDefault();
         void run(async () => { setKey(await api.twoStepBegin(pw)); setPw(""); });
       }}>
-        <input className="input" type="password" autoComplete="current-password" placeholder="Your password" aria-label="Your password" required value={pw} onChange={(e) => setPw(e.target.value)} />
+        <PasswordInput autoComplete="current-password" placeholder="Your password" aria-label="Your password" required value={pw} onChange={(e) => setPw(e.target.value)} />
         <button className="btn sm accent">Turn on two-step sign-in</button>
       </form>
     </> : <form className="stack" style={{ gap: 8 }} onSubmit={(e) => {
@@ -512,8 +787,8 @@ function Password({ twoStep }: { twoStep: boolean }) {
       try { await api.changePassword(old, next, code); setMsg(["Password changed; other sessions are signed out.", true]); setOld(""); setNext(""); setCode(""); }
       catch (x) { setMsg([msgOf(x), false]); }
     }}>
-      <input className="input" type="password" autoComplete="current-password" placeholder="Current password" aria-label="Current password" required value={old} onChange={(e) => setOld(e.target.value)} />
-      <input className="input" type="password" autoComplete="new-password" placeholder={`New password (${min}+ characters)`} aria-label="New password" required minLength={min} value={next} onChange={(e) => setNext(e.target.value)} />
+      <PasswordInput autoComplete="current-password" placeholder="Current password" aria-label="Current password" required value={old} onChange={(e) => setOld(e.target.value)} />
+      <PasswordInput autoComplete="new-password" placeholder={`New password (${min}+ characters)`} aria-label="New password" required minLength={min} value={next} onChange={(e) => setNext(e.target.value)} />
       {twoStep && <CodeField value={code} set={setCode} />}
       <button className="btn">Change password</button>
       {msg && <span className={`small ${msg[1] ? "" : "banner error"}`}>{msg[0]}</span>}
@@ -540,7 +815,7 @@ function EmailChange({ twoStep, onChanged }: { twoStep: boolean; onChanged: (ema
     } catch (x) { setMsg([msgOf(x), false]); }
   }}>
     <input className="input" type="email" autoComplete="email" placeholder="New address" aria-label="New address" required value={email} onChange={(e) => setEmail(e.target.value)} />
-    <input className="input" type="password" autoComplete="current-password" placeholder="Your password" aria-label="Your password" required value={pw} onChange={(e) => setPw(e.target.value)} />
+    <PasswordInput autoComplete="current-password" placeholder="Your password" aria-label="Your password" required value={pw} onChange={(e) => setPw(e.target.value)} />
     {twoStep && <CodeField value={code} set={setCode} />}
     <button className="btn sm">Change it</button>
     <button type="button" className="btn sm ghost" onClick={() => setOpen(false)}>Cancel</button>
@@ -552,7 +827,7 @@ function EmailChange({ twoStep, onChanged }: { twoStep: boolean; onChanged: (ema
 function Again({ state, pw, setPw, code, setCode, email }: { state: TwoStepState; pw: string; setPw: (v: string) => void;
   code: string; setCode: (v: string) => void; email: string }) {
   return state.password ? <>
-    <input className="input" type="password" autoComplete="current-password" placeholder="Your password" aria-label="Your password" required value={pw} onChange={(e) => setPw(e.target.value)} />
+    <PasswordInput autoComplete="current-password" placeholder="Your password" aria-label="Your password" required value={pw} onChange={(e) => setPw(e.target.value)} />
     {state.on && <CodeField value={code} set={setCode} />}
   </> : <input className="input" placeholder={email} aria-label="Type your address to confirm" required value={pw} onChange={(e) => setPw(e.target.value)} />;
 }
@@ -593,8 +868,8 @@ function YourData({ state }: { state: TwoStepState }) {
   const remove = async () => {
     const out = await api.deleteAccount({ ...again(), choices });
     reset();
+    setMsg([`Your account has been deleted. ${out.done.length ? out.done.join("; ") + "." : ""}`, true]);
     await store.signOut();
-    window.alert(`Your account is deleted. ${out.done.length ? out.done.join("; ") + "." : ""}`);
   };
   return <div className="stack" style={{ gap: 8 }}>
     {!mode && <div className="row wrap" style={{ gap: 8 }}>
@@ -673,7 +948,7 @@ function ResetPassword({ token }: { token: string }) {
       }
     }}>
       <label className="stack-field"><span>New password <span className="faint">({policyHint(config)})</span></span>
-        <input className="input" type="password" autoComplete="new-password" required minLength={config?.password_min ?? 12} value={pw} onChange={(e) => setPw(e.target.value)} /></label>
+        <PasswordInput autoComplete="new-password" required minLength={config?.password_min ?? 12} value={pw} onChange={(e) => setPw(e.target.value)} /></label>
       {askCode && <label className="stack-field"><span>This account signs in with two steps: the code your app shows now (or a recovery code)</span>
         <CodeField value={code} set={setCode} /></label>}
       {err && <div className="banner error" role="alert" style={{ margin: 0 }}>{err}</div>}
@@ -741,21 +1016,22 @@ export function Account({ route = [] }: { route?: string[] }) {
           : route[1] === "invite" && route[2] ? <AcceptInvite token={route[2]} />
           : route[1] === "verify" && route[2] ? <VerifyEmail token={route[2]} />
           : null}
+        {route[1] !== "reset" && route[1] !== "sso" && <GoogleCloudPanel />}
         {route[1] === "reset" || route[1] === "sso" ? null : !session ? (
           <div className="welcome-grid">
             <section className="hcard">
-              <h2 className="q">Sign in</h2>
+              <h2 className="q">Team server sign in</h2>
               {config?.require_signin && <p className="muted small">This server keeps companies only for signed-in people.</p>}
-              <SignIn config={config} />
+              <SignIn config={config} hideGoogle />
             </section>
             <section className="hcard">
               <h2 className="q">Why sign in</h2>
               <ul className="small" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.6 }}>
-                <li>The company is not lost when this browser's data is cleared, and it is not limited to what a browser can hold.</li>
-                <li>Colleagues work on the same company: owners, planners who change it, viewers who only look.</li>
-                <li>Every save is recorded with who made it and what changed; an earlier state can be put back.</li>
+                <li><b>Google Cloud Sync:</b> Persist your companies in Firestore so clearing browser data never erases your work.</li>
+                <li><b>Team Server Access:</b> Colleagues work on the same company with owners, planners, and read-only viewers.</li>
+                <li><b>Full Audit Trail:</b> Every save is recorded with who made it and what changed; earlier revisions can be restored.</li>
               </ul>
-              {ds && !company && <p className="small muted">After signing in you can keep <b>{ds.settings.company_name}</b>, open in this browser now, on the server.</p>}
+              {ds && !company && <p className="small muted">After signing in you can save <b>{ds.settings.company_name}</b> to your Google Cloud workspace or team server.</p>}
             </section>
           </div>
         ) : (

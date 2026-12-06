@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import type { Dataset, Peg, PlanResult, PlannedOrder, Requirement } from "../api/types";
 import { BucketChart } from "../components/charts";
 import {
-  Badge, cols, Empty, Panel, Provenance, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, type Severity,
+  Badge, cols, Empty, Panel, Provenance, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, type Severity,
 } from "../components/ui";
 import { Situations } from "../components/Situations";
 import { situations, codeLabel } from "../lib/situations";
@@ -32,40 +32,40 @@ export function Plan({ route }: { route: string[] }) {
   const ds = useStore((s) => s.dataset);
 
   const head = (
-    <StageHeader title="Supply plan" kicker="What to make, buy and move, and when, so every customer's demand is covered."
-      how={<><Term t="MRP" /> and <Term t="DRP" /> across the network: each location's needs are netted against its stock and incoming
-        supply, level by level through the bills of material and transport lanes (low-level-code order), then lot-sized, sourced
-        and scheduled on working days. Every order is linked to the demand it serves (<Term t="Pegging">pegging</Term>).</>}
+    <StageHeader title="Supply plan (MRP Live · MD01N)" kicker="Infinite-capacity MRP & DRP netting across the network: auto-runs on dataset load and recalculates net-change Planning File entries on demand."
+      how={<><Term t="MRP" /> and <Term t="DRP" /> across the network: each location&apos;s PIRs and Customer Requirements (from ATP/BOP) are netted against unrestricted stock, receipts, and safety stock in low-level-code order on <b>infinite capacity</b>. Use <a href={href("sop")}>pMRP / S&amp;OP</a> for rough-cut capacity feasibility and <a href={href("schedule")}>PP/DS Detailed Scheduling</a> for finite-capacity sequencing.</>}
       answer={plan && <>{pct(plan.kpis.on_time_fill_rate)} of demand is covered on time, with {qty((plan.kpis.orders_make ?? 0) + (plan.kpis.orders_buy ?? 0) + (plan.kpis.orders_transfer ?? 0))} orders
         to make, buy and move costing {money(plan.kpis.total_cost, plan.currency)} over {plural(plan.buckets.length, "week")}.
         {plan.planned_again != null && <span className="again"> {againWords(plan.planned_again, plan.nodes.length)}</span>}</>}
       right={<>
       {plan && <Provenance kind="solved" at={run.at} stale={stale} />}
-      <RunButton running={run.running} has={!!plan} onClick={() => store.run("plan")} disabled={blocking} /></>} />
+      <button type="button" className="btn primary" onClick={() => store.run("plan")} disabled={blocking || run.running} data-testid="run-mrp-live-btn">
+        {run.running ? "Running MRP Live…" : plan ? "Run MRP Live (MD01N)" : "Run MRP Live"}
+      </button></>} />
   );
   const body = (children: React.ReactNode) => <div>{head}<div className="content">{children}</div></div>;
   if (run.error) return body(<div className="banner error"><Badge sev="error">Plan failed</Badge>{run.error}</div>);
   if (!plan) {
     return body(<>
       <SolverIO answers="What to make, buy and move, when, where, and how much: with stock, capacity load and exceptions."
-        from="Released forecast and sales orders, stock, receipts, sources, BOMs, routings, lanes, calendars, policies."
-        feeds="Capacity, orders to execute, promising, finance and the control tower." />
+        from="Released PIRs and sales orders (via Planning File), stock, receipts, sources, BOMs, routings, lanes, calendars, policies."
+        feeds="pMRP capacity load, PP/DS detailed scheduling, order promising (ATP/BOP), finance and the control tower." />
       <div style={{ height: 14 }} />
-      <Panel><Empty title={blocking ? "Fix blocking readiness issues first" : "No plan yet"}>
-        {blocking ? <a className="btn" href={href("readiness")}>Open readiness</a> : <p>Run the plan to see orders, projected stock, capacity load and exceptions.</p>}
+      <Panel><Empty title={blocking ? "Fix blocking readiness issues first" : "No MRP run yet"}>
+        {blocking ? <a className="btn" href={href("readiness")}>Open readiness</a> : <p>Click <b>Run MRP Live</b> above to execute low-level-code netting and generate planned orders.</p>}
       </Empty></Panel></>);
   }
   if (!plan.ok) {
     return body(<div className="banner error"><Badge sev="error">Not planned</Badge>The dataset has blocking readiness issues. <a href={href("readiness")}>Review them</a>.</div>);
   }
   return body(<>
-    {stale && <StaleMark what="plan" onRerun={() => store.run("plan")} busy={run.running} />}
+    {stale && <StaleMark what="MRP plan" onRerun={() => store.run("plan")} busy={run.running} />}
     <Tabs<View> value={view} onChange={(v) => go("plan", v)} tabs={[
       { id: "overview", label: "Overview" },
-      { id: "node", label: "Stock & requirements", count: plan.nodes.length },
-      { id: "capacity", label: "Capacity", count: plan.resources.length },
+      { id: "node", label: "Stock & requirements (MD04)", count: plan.nodes.length },
+      { id: "capacity", label: "Capacity load", count: plan.resources.length },
       { id: "firm", label: "Firm orders", count: ds ? firmCandidates(ds, plan.orders).length || undefined : undefined },
-      { id: "orders", label: "Orders", count: plan.orders.length },
+      { id: "orders", label: "Planned orders", count: plan.orders.length },
     ]} />
     {view === "overview" && <Overview plan={plan} ds={ds!} />}
     {view === "node" && <NodeView plan={plan} loc={route[2]} prod={route[3]} />}
@@ -80,6 +80,7 @@ function Overview({ plan, ds }: { plan: PlanResult; ds: Dataset }) {
   const k = plan.kpis;
   const c = plan.currency;
   const [sev, setSev] = useState<"" | "error" | "warning" | "info">("");
+  const [msgQ, setMsgQ] = useState("");
   const costs: [string, number][] = [
     ["Purchases", k.purchase_cost ?? 0], ["Production (run)", k.production_cost ?? 0], ["Setups", k.setup_cost ?? 0],
     ["Ordering", k.ordering_cost ?? 0], ["Transport", k.transport_cost ?? 0], ["Handling", k.handling_cost ?? 0],
@@ -87,16 +88,37 @@ function Overview({ plan, ds }: { plan: PlanResult; ds: Dataset }) {
   ];
   const maxCost = Math.max(...costs.map(([, v]) => v), 1);
   const nm = useNames();
-  // the busiest machine in its busiest planning bucket: the measure is named, as the capacity plan and the shop floor
-  // measure over other periods (a month of the capacity plan, the scheduling window)
   const peak = plan.resources.flatMap((r) => r.buckets.map((b) => ({ r, b }))).sort((x, y) => y.b.utilization - x.b.utilization)[0];
   const peakBucket = peak ? plan.buckets[peak.b.bucket] : undefined;
-  const ex = plan.exceptions.filter((e) => !sev || e.severity === sev);
+  const qLow = msgQ.trim().toLowerCase();
+  const ex = plan.exceptions.filter((e) => {
+    if (sev && e.severity !== sev) return false;
+    if (!qLow) return true;
+    const target = e.resource ? nm.res(e.resource) : `${nm.prod(e.product ?? "")} ${nm.loc(e.location ?? "")}`;
+    return `${codeLabel(e.code)} ${e.code} ${target} ${e.message}`.toLowerCase().includes(qLow);
+  });
   const counts = { error: 0, warning: 0, info: 0 } as Record<string, number>;
   plan.exceptions.forEach((e) => counts[e.severity]++);
   const sits = useMemo(() => situations(plan, ds), [plan, ds]);
+  const hasUrgent = counts.error > 0 || counts.warning > 0;
+  const ppdsMarkedCount = (ds.location_products ?? []).filter((x) => Boolean(x.advanced_planning)).length;
+  const planningFileChanged = plan.planned_again ?? plan.nodes.length;
   return (
     <div className="stack">
+      <div className="sap-flow-strip" data-testid="mrp-planning-file-strip">
+        <div className="row wrap" style={{ gap: 10 }}>
+          <Badge sev="info">Net-Change Planning File</Badge>
+          <span>
+            <b>{qty(planningFileChanged)}</b> of {qty(plan.nodes.length)} SKU-sites planned this run (infinite-capacity low-level-code netting).
+            {" "}<b>{ppdsMarkedCount}</b> material{ppdsMarkedCount === 1 ? "" : "s"} flagged for <b>PP/DS</b> finite scheduling.
+          </span>
+        </div>
+        <div className="row wrap" style={{ gap: 8 }}>
+          <a className="btn sm" href={href("sop")}>pMRP / S&amp;OP Pre-Check →</a>
+          <a className="btn sm" href={href("schedule")}>PP/DS Finite Gantt →</a>
+          <a className="btn sm ghost" href={href("material")}>MRP 1–4 Master</a>
+        </div>
+      </div>
       <div className="grid-auto">
         <StatTile label="Demand on time" value={pct(k.on_time_fill_rate)} sub={`${qty(k.on_time_qty)} of ${qty(k.independent_demand)} units`} />
         <StatTile label="Planned orders" value={qty((k.orders_make ?? 0) + (k.orders_buy ?? 0) + (k.orders_transfer ?? 0))}
@@ -106,55 +128,107 @@ function Overview({ plan, ds }: { plan: PlanResult; ds: Dataset }) {
         <StatTile label="Busiest machine's load" value={pct(k.max_utilization, 0)} sub={peak && peakBucket ? `${nm.res(peak.r.resource)}, ${bucketWords(peakBucket)}: load ÷ regular hours` : "of its regular capacity"} />
       </div>
       <Situations list={sits} />
-      <div className="grid-2">
-        <Panel title="Where the cost comes from">
-          <div className="bar-list">
-            {costs.map(([label, v]) => (
-              <div key={label} className="bar-row">
-                <span className="muted">{label}</span>
-                <div className="bar-track"><div className="bar-fill" style={{ width: `${(v / maxCost) * 100}%` }} /></div>
-                <span className="num">{money(v, c)}</span>
-              </div>
-            ))}
+      <Panel title="Where the cost comes from">
+        <div className="bar-list">
+          {costs.map(([label, v]) => (
+            <div key={label} className="bar-row">
+              <span className="muted">{label}</span>
+              <div className="bar-track"><div className="bar-fill" style={{ width: `${(v / maxCost) * 100}%` }} /></div>
+              <span className="num">{money(v, c)}</span>
+            </div>
+          ))}
+        </div>
+        <p className="faint small" style={{ marginBottom: 0 }}>Holding cost is {pct(plan.carrying_rate)} a year (the cost of money, <Term t="WACC" />, plus
+          storage) on the value of the stock the plan projects.</p>
+      </Panel>
+      <details className="panel fold" open={hasUrgent || plan.exceptions.length <= 20} data-testid="engine-messages-panel">
+        <summary className="panel-head">
+          <div className="row wrap" style={{ gap: 10, alignItems: "center" }}>
+            <h3>The engine's messages ({plan.exceptions.length})</h3>
+            {counts.error > 0 && <Badge sev="error">{counts.error} error{counts.error === 1 ? "" : "s"}</Badge>}
+            {counts.warning > 0 && <Badge sev="warning">{counts.warning} warning{counts.warning === 1 ? "" : "s"}</Badge>}
+            {counts.info > 0 && <Badge>{counts.info} info</Badge>}
           </div>
-          <p className="faint small" style={{ marginBottom: 0 }}>Holding cost is {pct(plan.carrying_rate)} a year (the cost of money, <Term t="WACC" />, plus
-            storage) on the value of the stock the plan projects.</p>
-        </Panel>
-        <details className="panel fold" style={{ alignSelf: "start" }}>
-          <summary className="panel-head"><h3>The engine's messages ({plan.exceptions.length})</h3></summary>
-          <div className="panel-body">
-            <div className="row" style={{ marginBottom: 8 }}>
+        </summary>
+        <div className="panel-body stack" style={{ gap: 12 }}>
+          <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
+            <div className="row wrap" style={{ gap: 6 }}>
               {(["", "error", "warning", "info"] as const).map((s) => (
-                <button key={s || "all"} className={`btn sm ${sev === s ? "primary" : ""}`} onClick={() => setSev(s)}>
-                  {s ? `${s} (${counts[s]})` : `all (${plan.exceptions.length})`}
+                <button key={s || "all"} type="button" className={`btn sm ${sev === s ? "primary" : ""}`} onClick={() => setSev(s)}>
+                  {s === "" ? `All (${plan.exceptions.length})` : s === "error" ? `Errors (${counts.error})` : s === "warning" ? `Warnings (${counts.warning})` : `Info (${counts.info})`}
                 </button>
               ))}
             </div>
-            <div className="table-wrap" style={{ maxHeight: 360 }}>
-              <ExceptionTable rows={ex} />
-            </div>
+            <span className="spacer" />
+            <input
+              className="input"
+              style={{ maxWidth: 280 }}
+              placeholder="Filter messages by SKU, site, or text…"
+              value={msgQ}
+              onChange={(e) => setMsgQ(e.target.value)}
+              aria-label="Filter engine messages"
+              data-testid="engine-messages-search"
+            />
           </div>
-        </details>
-      </div>
+          <div className="table-wrap" style={{ maxHeight: 480 }}>
+            <ExceptionTable rows={ex} />
+          </div>
+        </div>
+      </details>
     </div>
   );
 }
 
 function ExceptionTable({ rows }: { rows: PlanResult["exceptions"] }) {
   const nm = useNames();
-  if (!rows.length) return <div className="faint">No exceptions.</div>;
+  if (!rows.length) return <div className="faint" style={{ padding: "12px 4px" }}>No matching engine messages.</div>;
   return (
-    <table className="t">
+    <table className="t engine-msg-table" data-testid="engine-messages-table">
+      <thead>
+        <tr>
+          <th style={{ width: 170 }}>Issue type</th>
+          <th style={{ width: 240 }}>Affected item / site</th>
+          <th>What happened &amp; why</th>
+          <th style={{ width: 110, textAlign: "right" }}>Action</th>
+        </tr>
+      </thead>
       <tbody>
         {rows.map((e, i) => {
           const where = e.order_id ? href("plan", "orders", e.order_id)
             : e.resource ? href("plan", "capacity", e.resource)
             : e.location && e.product ? href("plan", "node", e.location, e.product) : null;
+          const settingsLink = e.location && e.product ? href("material", e.product, e.location, "mrp1") : null;
+          const targetLabel = e.resource
+            ? nm.res(e.resource)
+            : e.product && e.location
+              ? `${nm.prod(e.product)} at ${nm.loc(e.location)}`
+              : e.product
+                ? nm.prod(e.product)
+                : e.location
+                  ? nm.loc(e.location)
+                  : "Network-wide";
           return (
             <tr key={i}>
-              <td><Badge sev={e.severity as Severity}>{codeLabel(e.code)}</Badge></td>
-              <td className="small">{where ? <a href={where}>{e.resource ? nm.res(e.resource) : `${nm.prod(e.product ?? "")} at ${nm.loc(e.location ?? "")}`}</a> : "—"}</td>
-              <td className="small"><Msg text={e.message} /></td>
+              <td style={{ verticalAlign: "top" }}>
+                <Badge sev={e.severity as Severity}>{codeLabel(e.code)}</Badge>
+                {e.date && <div className="faint small" style={{ marginTop: 4 }}>{day(e.date)}</div>}
+              </td>
+              <td style={{ verticalAlign: "top", fontWeight: 500 }}>
+                {where ? <a href={where}>{targetLabel}</a> : targetLabel}
+                {e.qty != null && e.qty > 0 && <div className="faint small" style={{ marginTop: 3 }}>Qty: {qty(e.qty)}</div>}
+              </td>
+              <td style={{ verticalAlign: "top", lineHeight: 1.55, whiteSpace: "normal", minWidth: 320 }}>
+                <Msg text={e.message} />
+              </td>
+              <td style={{ verticalAlign: "top", textAlign: "right", whiteSpace: "nowrap" }}>
+                {settingsLink ? (
+                  <a className="btn sm" href={settingsLink}>Edit MRP</a>
+                ) : where ? (
+                  <a className="btn sm" href={where}>Inspect</a>
+                ) : (
+                  <span className="faint small">—</span>
+                )}
+              </td>
             </tr>
           );
         })}

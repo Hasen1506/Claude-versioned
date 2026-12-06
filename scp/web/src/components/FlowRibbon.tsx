@@ -1,91 +1,119 @@
 /**
- * Compact 1-row Supply Chain Flow Ribbon.
+ * End-to-End SAP S/4HANA + IBP + PP/DS 7-Stage Process Flow Ribbon.
  *
- * Orients planners on where the active screen sits in the 5-stage planning loop
- * without consuming multi-line vertical space.
+ * Shows the exact upstream-to-downstream planning sequence across every workspace screen
+ * and includes an expandable Inputs -> Processing -> Outputs Blueprint Inspector so
+ * planners can verify exact handoffs, equations, and SAP equivalents at any stage.
  */
+import { useState } from "react";
 import { href } from "../lib/router";
-
-interface FlowStage {
-  id: string;
-  step: number;
-  label: string;
-  target: string;
-  pages: string[];
-  summary: string;
-}
-
-const FLOW_STAGES: FlowStage[] = [
-  {
-    id: "setup",
-    step: 1,
-    label: "Master Data",
-    target: "data",
-    pages: ["data", "settings", "setup", "readiness", "network", "material", "machines", "connections"],
-    summary: "Single source of truth for locations, products, BOMs, lanes & suppliers.",
-  },
-  {
-    id: "demand",
-    step: 2,
-    label: "Demand",
-    target: "demand",
-    pages: ["demand", "selling"],
-    summary: "Forecast sales, model promos & release consensus demand.",
-  },
-  {
-    id: "supply",
-    step: 3,
-    label: "Supply & Plan",
-    target: "plan",
-    pages: ["plan", "inventory", "policy", "sop", "cycle", "capacity", "schedule", "whatif", "versions"],
-    summary: "Net MRP orders, safety stock, capacity & what-if scenarios.",
-  },
-  {
-    id: "execute",
-    step: 4,
-    label: "Execute",
-    target: "buying",
-    pages: ["buying", "promise", "execution", "warehouse", "transport", "outside", "scan"],
-    summary: "Issue POs, promise orders, manage FEFO bins & dispatch loads.",
-  },
-  {
-    id: "control",
-    step: 5,
-    label: "Control Tower",
-    target: "tower",
-    pages: ["tower", "finance", "accounts", "group", "executive", "home", "history", "proof"],
-    summary: "Live KPIs, cash-to-cash finance & exception playbooks.",
-  },
-];
+import { SAP_PROCESS_STAGES } from "../lib/processBlueprint";
 
 export function FlowRibbon({ page }: { page: string }) {
-  const activeIdx = FLOW_STAGES.findIndex((s) => s.pages.includes(page));
+  const activeIdx = SAP_PROCESS_STAGES.findIndex((s) => s.pages.includes(page));
+  const [inspectOpen, setInspectOpen] = useState(false);
+  const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+
   if (activeIdx < 0) return null;
-  const active = FLOW_STAGES[activeIdx];
+  const active = SAP_PROCESS_STAGES[activeIdx];
+  const inspected = selectedIdx != null ? SAP_PROCESS_STAGES[selectedIdx] : active;
+  const nextStage = inspected.nextStageId
+    ? SAP_PROCESS_STAGES.find((s) => s.id === inspected.nextStageId) ?? null
+    : null;
 
   return (
-    <div className="flow-ribbon" data-testid="supply-flow-ribbon" aria-label="Supply chain planning flow">
-      <div className="flow-steps">
-        {FLOW_STAGES.map((s, idx) => {
-          const isCurrent = idx === activeIdx;
-          const isPast = idx < activeIdx;
-          return (
-            <span key={s.id} className="flow-step-wrap">
-              <a
-                href={href(s.target)}
-                className={`flow-step ${isCurrent ? "current" : isPast ? "past" : ""}`}
-                aria-current={isCurrent ? "step" : undefined}
-                title={s.summary}
-              >
-                <span className="flow-num">{s.step}</span>
-                <span>{s.label}</span>
-              </a>
-              {idx < FLOW_STAGES.length - 1 && <span className="flow-arrow" aria-hidden>›</span>}
-            </span>
-          );
-        })}
+    <div className="flow-ribbon-shell" data-testid="supply-flow-ribbon">
+      <div className="flow-ribbon" aria-label="SAP S/4HANA, IBP & PP/DS end-to-end planning flow">
+        <div className="flow-steps">
+          {SAP_PROCESS_STAGES.map((s, idx) => {
+            const isCurrent = idx === activeIdx;
+            const isPast = idx < activeIdx;
+            return (
+              <span key={s.id} className="flow-step-wrap">
+                <a
+                  href={href(s.target)}
+                  className={`flow-step ${isCurrent ? "current" : isPast ? "past" : ""}`}
+                  aria-current={isCurrent ? "step" : undefined}
+                  title={`Stage ${s.step} (${s.sapEquivalent}): ${s.summary}`}
+                  onClick={() => setSelectedIdx(null)}
+                >
+                  <span className="flow-num">{s.step}</span>
+                  <span>{s.shortLabel}</span>
+                </a>
+                {idx < SAP_PROCESS_STAGES.length - 1 && <span className="flow-arrow" aria-hidden>›</span>}
+              </span>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          className={`btn sm ghost flow-io-toggle ${inspectOpen ? "active" : ""}`}
+          aria-expanded={inspectOpen}
+          onClick={() => setInspectOpen((v) => !v)}
+          data-testid="flow-io-toggle"
+          title="Inspect exact Inputs, Engine Processing & Outputs for each of the 7 SAP planning stages"
+        >
+          {inspectOpen ? "Hide stage I/O ▴" : "Stage I/O blueprint ▾"}
+        </button>
       </div>
-      <div className="flow-hint" title={active.summary}>{active.summary}</div>
+
+      {inspectOpen && (
+        <div className="flow-io-drawer" data-testid="flow-io-drawer">
+          <div className="flow-io-head">
+            <div className="flow-io-title-group">
+              <span className="flow-io-kicker">
+                Stage {inspected.step} of {SAP_PROCESS_STAGES.length} · {inspected.sapEquivalent}
+              </span>
+              <strong>{inspected.title}</strong>
+            </div>
+            <div className="flow-io-stage-picker" role="tablist" aria-label="Select stage to inspect">
+              {SAP_PROCESS_STAGES.map((s, idx) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={inspected.id === s.id}
+                  className={`btn sm ${inspected.id === s.id ? "primary" : "ghost"}`}
+                  onClick={() => setSelectedIdx(idx)}
+                >
+                  {s.step}. {s.shortLabel}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flow-io-grid">
+            <div className="flow-io-col">
+              <div className="flow-io-col-label">Inputs</div>
+              <ul>
+                {inspected.inputs.map((item) => <li key={item}>{item}</li>)}
+              </ul>
+            </div>
+            <div className="flow-io-col">
+              <div className="flow-io-col-label">Engine Processing</div>
+              <ul>
+                {inspected.processing.map((item) => <li key={item}>{item}</li>)}
+              </ul>
+            </div>
+            <div className="flow-io-col">
+              <div className="flow-io-col-label">Outputs &amp; Handoff</div>
+              <ul>
+                {inspected.outputs.map((item) => <li key={item}>{item}</li>)}
+              </ul>
+              <div className="flow-io-actions">
+                <a className="btn sm" href={href(inspected.target)} onClick={() => setInspectOpen(false)}>
+                  Open Stage {inspected.step} →
+                </a>
+                {nextStage && (
+                  <a className="btn sm ghost" href={href(nextStage.target)} onClick={() => setInspectOpen(false)}>
+                    Next: {nextStage.step}. {nextStage.shortLabel} →
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
