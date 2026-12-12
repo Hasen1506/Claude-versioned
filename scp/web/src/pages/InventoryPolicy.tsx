@@ -37,6 +37,7 @@ export function InventoryPolicy({ route }: { route: string[] }) {
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [done, setDone] = useState<string | null>(null);
   const [find, setFind] = useState("");
+  const [showEmptyClasses, setShowEmptyClasses] = useState(false);
   const cur = ds.settings.currency;
   const shown = useMemo(() => (v?.rows ?? []).filter((r) => !cell || r.abc + (r.xyz ?? "–") === cell), [v, cell]);
   const listed = useMemo(() => {
@@ -73,6 +74,8 @@ export function InventoryPolicy({ route }: { route: string[] }) {
     The data has problems that stop planning. <a href={href("readiness")}>Open the data check</a>.</div></div></div>;
   const toggle = (k: string) => setSel((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   const allShown = page.length > 0 && page.every((r) => sel.has(key(r)));
+  const emptyClassCount = v.cells.filter((c) => c.rows === 0).length;
+  const visibleCells = showEmptyClasses ? v.cells : v.cells.filter((c) => c.rows > 0 || cell === c.cell);
   return (
     <div>{head}<div className="content stack">
       <div className="grid-auto">
@@ -82,11 +85,19 @@ export function InventoryPolicy({ route }: { route: string[] }) {
         <StatTile label="Short of their target" value={v.short_of_target} sub={`measured as each target is set, last ${v.window_days} days${v.not_measured ? `; ${v.not_measured} not measured (no receipt in the window)` : ""}`} />
       </div>
       {done && <div className="banner ok" role="status"><Badge sev="ok">Done</Badge>{done}</div>}
-      <Panel title="By class" flush>
+      <Panel
+        title="By class"
+        flush
+        actions={emptyClassCount > 0 ? (
+          <button type="button" className="btn sm ghost" onClick={() => setShowEmptyClasses((x) => !x)}>
+            {showEmptyClasses ? "Hide empty classes" : `Show empty classes (${emptyClassCount})`}
+          </button>
+        ) : undefined}
+      >
         <div className="table-wrap"><table className="t" aria-label="Classes">
           <thead><tr><th>Class</th><th className="num">Products</th><th className="num">Safety stock</th>
             <th className="num">Suggested target</th><th>Targets set</th><th className="num">Orders on time</th></tr></thead>
-          <tbody>{v.cells.map((c) => (
+          <tbody>{visibleCells.map((c) => (
             <tr key={c.cell} className={`clickable${cell === c.cell ? " selected" : ""}`} onClick={() => go("policy", cell === c.cell ? "" : c.cell)}>
               <td><b>{c.cell}</b></td><td className="num">{c.rows}</td><td className="num">{money(c.safety_stock_value, cur)}</td>
               <td className="num">{c.suggested != null ? pct(c.suggested, 0) : "—"}</td>

@@ -32,16 +32,25 @@ const STEPS: { id: Step; label: string }[] = [
 export function MsmeOnboarding({ ds }: { ds?: Dataset | null }) {
   const [step, setStep] = useState<Step>(1);
 
-  // Step 1: Company profile
-  const [companyName, setCompanyName] = useState(ds?.settings.company_name || "Deccan Home Appliances Pvt Ltd");
+  const existingPlant = ds?.locations?.find((l) => l.type === "plant");
+  const existingCustomer = ds?.locations?.find((l) => l.type === "customer");
+  const inferredRegion =
+    ds?.settings.company_region ||
+    (ds?.settings.company_address?.match(/Tamil Nadu|Maharashtra|Karnataka|Gujarat|Delhi|Telangana|Europe|US-East/i)?.[0] ?? "");
+  const cleanName = ds?.settings.company_name
+    ? ds.settings.company_name.replace(/^Example case:\s*/i, "").replace(/\s*\(fictional\)\s*/gi, "").trim()
+    : "";
+
+  // Step 1: Company profile (derived from active company when open, or clean starter defaults when starting fresh)
+  const [companyName, setCompanyName] = useState(cleanName || "");
   const [currency, setCurrency] = useState(ds?.settings.currency || "INR");
-  const [region, setRegion] = useState(ds?.settings.company_region || "Maharashtra");
-  const [taxId, setTaxId] = useState(ds?.settings.company_tax_id || "27AABCD4321K1Z5");
+  const [region, setRegion] = useState(inferredRegion || "");
+  const [taxId, setTaxId] = useState(ds?.settings.company_tax_id || "");
   const [gstRatePct, setGstRatePct] = useState<number>(Math.round((ds?.sales?.tax_rate ?? 0.18) * 100));
-  const [plantName, setPlantName] = useState("Pune Main Factory");
-  const [customerName, setCustomerName] = useState("Western Trade Distributors");
-  const [customerRegion, setCustomerRegion] = useState("Maharashtra");
-  const [customerTaxId, setCustomerTaxId] = useState("27AAECW8891M1Z2");
+  const [plantName, setPlantName] = useState(existingPlant?.name || "");
+  const [customerName, setCustomerName] = useState(existingCustomer?.name || "");
+  const [customerRegion, setCustomerRegion] = useState(existingCustomer?.region || inferredRegion || "");
+  const [customerTaxId, setCustomerTaxId] = useState("");
   const [planningStart, setPlanningStart] = useState(ds?.settings.planning_start || nextMonday());
 
   // Step 2 & 3: Products, stock, weekly sales

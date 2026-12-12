@@ -215,7 +215,7 @@ export function Schedule({ route }: { route: string[] }) {
       answer={res && (res.kpis.orders ? <>{res.kpis.late_orders ? <>{res.kpis.late_orders} of {plural(res.kpis.orders, "production order")} finish late,
         the worst by {hours(res.kpis.max_lateness_hours)}.</> : <>All {plural(res.kpis.orders, "production order")} finish on time.</>}{" "}
         {plural(res.kpis.changeovers, "changeover")} take {hours(res.kpis.setup_hours)}.
-        {partsCheck ? (res.kpis.waiting_for_parts > 0 && <> {plural(res.kpis.waiting_for_parts, "order")} wait for parts before a step can start.</>)
+        {partsCheck ? (res.kpis.waiting_for_parts > 0 && <> {plural(res.kpis.waiting_for_parts, "order")} {res.kpis.waiting_for_parts === 1 ? "waits" : "wait"} for parts before a step can start.</>)
           : <> Parts are assumed to be there (the parts check is off in Settings).</>}</> : <>No production orders fall in the window.</>)}
       right={<>
       {res && <Provenance kind="solved" at={run.at} stale={stale} />}

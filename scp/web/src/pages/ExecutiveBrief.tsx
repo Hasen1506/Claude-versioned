@@ -14,13 +14,9 @@ interface QuickRiskResult {
 }
 import { Panel, StageHeader } from "../components/ui";
 import { money, pct, qty } from "../lib/format";
-import { go, href } from "../lib/router";
-import {
-  buildExecutiveDigest,
-  MODE_META,
-  useWorkspaceMode,
-  type WorkspaceMode,
-} from "../lib/workspaceMode";
+import { cleanCompanyDisplayName } from "../lib/safeMath";
+import { href } from "../lib/router";
+import { buildExecutiveDigest } from "../lib/workspaceMode";
 import { planFreshness, store, useStore } from "../state/store";
 
 interface QuickShock {
@@ -63,12 +59,12 @@ function buildQuickShocks(ds: Dataset): QuickShock[] {
 
 export function ExecutiveBrief({ ds }: { ds: Dataset }) {
   const s = useStore((x) => x);
-  const [mode, setMode] = useWorkspaceMode();
   const cur = ds.settings.currency;
 
   const plan = s.runs.plan.data?.ok ? s.runs.plan.data : null;
   const finance = s.runs.finance.data?.ok ? s.runs.finance.data : null;
   const tower = s.runs.tower.data?.ok ? s.runs.tower.data : null;
+  const promise = s.runs.promise.data?.ok ? s.runs.promise.data : null;
 
   useEffect(() => {
     const st = store.get();
@@ -77,7 +73,7 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
     }
   }, [ds]);
 
-  const digest = useMemo(() => buildExecutiveDigest(ds, plan, finance, tower), [ds, plan, finance, tower]);
+  const digest = useMemo(() => buildExecutiveDigest(ds, plan, finance, tower, promise), [ds, plan, finance, tower, promise]);
   const shocks = useMemo(() => buildQuickShocks(ds), [ds]);
 
   // Interactive 1-Click Shock Simulator state
@@ -130,24 +126,7 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
     <div data-testid="executive-brief-page">
       <StageHeader
         title="Executive Brief"
-        kicker={`Plain-English operational health, cash exposure, and decision priorities for ${ds.settings.company_name}.`}
-        right={
-          <div className="mode-seg" role="group" aria-label="Workspace view mode">
-            {(["executive", "guided", "expert"] as WorkspaceMode[]).map((m) => (
-              <button
-                key={m}
-                type="button"
-                className={`mode-seg-btn ${mode === m ? "on" : ""}`}
-                onClick={() => {
-                  setMode(m);
-                  if (m !== "executive") go("home");
-                }}
-              >
-                {MODE_META[m].label}
-              </button>
-            ))}
-          </div>
-        }
+        kicker={`Plain-English operational health, cash exposure, and decision priorities for ${cleanCompanyDisplayName(ds.settings.company_name)}.`}
       />
 
       <div className="content stack" style={{ gap: 18 }}>

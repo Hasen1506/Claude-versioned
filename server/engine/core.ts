@@ -499,10 +499,18 @@ export function applyForecastConsumption(
   priority: number;
   consumed_forecast: number;
 }[] {
+  const usedIds = new Set<string>();
+  const uniqId = (base: string) => {
+    let cand = base;
+    let n = 2;
+    while (usedIds.has(cand)) cand = `${base}#${n++}`;
+    usedIds.add(cand);
+    return cand;
+  };
   const fcs = records
     .filter((r) => r.kind === "forecast" && (r.qty ?? 0) > EPS)
     .map((r, i) => ({
-      id: r.id || `FC-${i + 1}`,
+      id: uniqId(r.id || `FC:${r.location}:${r.product}:${r.date}:${i + 1}`),
       location: r.location,
       product: r.product,
       date: r.date,
@@ -517,7 +525,7 @@ export function applyForecastConsumption(
   const sos = records
     .filter((r) => r.kind === "sales_order" && (r.qty ?? 0) > EPS)
     .map((r, i) => ({
-      id: r.id || `SO-${i + 1}`,
+      id: uniqId(r.id || `SO:${r.location}:${r.product}:${r.date}:${i + 1}`),
       location: r.location,
       product: r.product,
       date: r.date,
@@ -1140,9 +1148,14 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
       ssQty = Math.max(0, Math.round(z * sigmaLT));
     }
 
-    // Build supply pool for FIFO pegging at this node
+    const isMto = lp?.strategy === "MTO";
+    const isAto = lp?.strategy === "ATO";
+    // SAP Strategy 20 (Pure MTO / Special Stock E): MTO segment never holds MTS safety stock
+    if (isMto) ssQty = 0;
+
+    // Build supply pool for FIFO pegging at this node (Pure MTO never consumes unrestricted warehouse on_hand)
     const supplies: InternalSupply[] = [];
-    if (startOnHand > EPS) {
+    if (!isMto && startOnHand > EPS) {
       supplies.push({ kind: "on_hand", id: `OH:${nk}`, date: start, avail_date: start, qty: startOnHand, rem: startOnHand });
     }
     for (const sr of schedRecByNode.get(nk) ?? []) {
@@ -1151,22 +1164,32 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
 
     const nodeBuckets: NodeBucket[] = [];
     const orderIds: string[] = [];
+    const nodeReqsList = reqsByNode.get(nk) ?? [];
 
     for (let bi = 0; bi < buckets.length; bi++) {
       const grossInd = ind[bi];
       const grossDep = dep[bi];
       const sched = rec[bi];
       const needBeforeOrder = grossInd + grossDep;
-      const projectedBefore = onHand + sched - needBeforeOrder;
+      // Pure MTO ignores unrestricted on-hand stock (Special Stock E segment per customer order)
+      const effectiveOnHand = isMto ? 0 : onHand;
+      const projectedBefore = effectiveOnHand + sched - needBeforeOrder;
       let plannedQty = 0;
       let shortage = 0;
+
+      const bucketSos = nodeReqsList.filter(
+        (r) => r.kind === "sales_order" && bucketIndexFor(r.date, start, buckets) === bi && r.qty > EPS,
+      );
+      const primarySoId = bucketSos.length > 0 ? bucketSos[0].id : null;
+      const hasFirmSoInBucket = bucketSos.length > 0;
 
       const skipMrp = lp?.mrp_type === "none";
       if (!skipMrp && projectedBefore < ssQty - EPS && (needBeforeOrder > EPS || (loc?.type !== "customer" && ssQty > EPS))) {
         const netReq = Math.max(0, ssQty - projectedBefore);
         if (primaryKind && netReq > EPS) {
           let qty = netReq;
-          if (lotPolicy === "FIXED" && fixedLot > 0) {
+          // Pure MTO (Strategy 20) always uses exact lot-for-lot (EX) per customer order unless min/rounding specified
+          if (!isMto && lotPolicy === "FIXED" && fixedLot > 0) {
             qty = Math.ceil(netReq / fixedLot) * fixedLot;
           } else if (lotPolicy === "MIN_MAX" && lp?.max_stock && lp.max_stock > projectedBefore) {
             qty = Math.max(netReq, lp.max_stock - projectedBefore);
@@ -1313,8 +1336,8 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
             start_in_past: startInPast,
             wanted_start: startInPast ? wantedStart : null,
             fence_shifted: false,
-            convertible: lp?.strategy !== "ATO",
-            sales_order: null,
+            convertible: isAto ? hasFirmSoInBucket : true,
+            sales_order: (isMto || (isAto && hasFirmSoInBucket)) ? primarySoId : null,
             unit_cost: Math.round(orderUnitCost * 100) / 100,
             total_cost: Math.round(orderTotalCost * 100) / 100,
             costs,

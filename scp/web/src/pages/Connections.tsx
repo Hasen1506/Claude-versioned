@@ -8,6 +8,7 @@ import { Badge, Empty, Panel, StageHeader, Tabs, type Severity } from "../compon
 import { when } from "../components/SaveStatus";
 import { useLatest } from "../lib/latest";
 import { go, href } from "../lib/router";
+import { confirmAction } from "../components/ConfirmDialog";
 import { store, useStore } from "../state/store";
 import { APP_NAMES, APP_SECRETS, AppFields, fromMapping, MappingEditor, PagingFields, startRows, toMapping, TryResult, type MapRow } from "./ImportMapping";
 
@@ -109,7 +110,12 @@ function Keys({ id, owner }: { id: string; owner: boolean }) {
         <td className="small">{when(k.created_at)}<div className="faint">{k.created_by}</div></td>
         <td className="small">{k.last_used ? when(k.last_used) : <span className="faint">never</span>}</td>
         <td><button className="btn sm ghost" aria-label={`Withdraw ${k.name}`} onClick={async () => {
-          if (!window.confirm(`Withdraw ${k.name}? The system using it can no longer send or take data.`)) return;
+          if (!(await confirmAction({
+            title: `Withdraw API key?`,
+            message: `Withdraw ${k.name}? The system using it can no longer send or take data.`,
+            confirmLabel: "Withdraw key",
+            tone: "danger",
+          }))) return;
           try { setList(await api.revokeKey(id, k.id)); setMade(null); } catch (x) { setE(err(x)); }
         }}>Withdraw</button></td>
       </tr>)}</tbody>
@@ -348,7 +354,12 @@ function Imports({ id, owner }: { id: string; owner: boolean }) {
             <button className="btn sm ghost" disabled={busy === `dry:${j.id}`} onClick={() => tryRun(j)}>{busy === `dry:${j.id}` ? "Trying…" : "Dry run"}</button>{" "}
             <button className="btn sm ghost" onClick={() => setEditing(j)}>Change</button>{" "}
             <button className="btn sm ghost" aria-label={`Remove ${j.name}`} onClick={async () => {
-              if (!window.confirm(`Remove the import ${j.name}?`)) return;
+              if (!(await confirmAction({
+                title: "Remove scheduled import?",
+                message: `Remove the import ${j.name}?`,
+                confirmLabel: "Remove import",
+                tone: "danger",
+              }))) return;
               try { setData(await api.removeImport(id, j.id)); } catch (x) { setE(err(x)); }
             }}>Remove</button></>}</td>
         </tr>)}</tbody>

@@ -7,8 +7,9 @@
  *   - "expert":    Full SAP IBP / Kinaxis power-user workbench (all 30+ modules).
  */
 import { useEffect, useState } from "react";
-import type { Dataset, FinanceResult, PlanResult, TowerResult } from "../api/types";
+import type { Dataset, FinanceResult, PlanResult, PromiseResult, TowerResult } from "../api/types";
 import type { NavGroup } from "./nav";
+import { safeDiv, safePct } from "./safeMath";
 import { COLLECTIONS } from "../model/collections";
 
 export type WorkspaceMode = "msme" | "executive" | "guided" | "expert";
@@ -165,36 +166,60 @@ export function buildExecutiveDigest(
   plan: PlanResult | null,
   finance: FinanceResult | null,
   tower: TowerResult | null,
+  promise?: PromiseResult | null,
 ): ExecutiveDigest {
   const locMap = new Map((ds.locations ?? []).map((l) => [l.id, l.name || l.id]));
   const prodMap = new Map((ds.products ?? []).map((p) => [p.id, p.name || p.id]));
 
-  const otif = plan?.ok ? plan.kpis.on_time_fill_rate : null;
-  const lateOrders = plan?.ok
-    ? plan.exceptions.filter((e) => e.severity === "error" || /LATE|SHORT|DELAY/i.test(e.code)).length
-    : 0;
-  const totalOrders = (ds.demand ?? []).filter((d) => d.kind === "sales_order").length || (ds.demand ?? []).length;
+  const otif = plan?.ok ? safePct(plan.kpis.on_time_fill_rate, 1, 0, true) : null;
+
+  // Reconcile lateOrders vs totalOrders strictly from customer demand/promise lines so lateOrders <= totalOrders ALWAYS holds.
+  let totalOrders = 0;
+  let lateOrders = 0;
+  if (promise?.ok && (promise.orders?.length ?? 0) > 0) {
+    totalOrders = promise.orders.length;
+    lateOrders = promise.orders.filter((o) => {
+      const status = String((o as { status?: string }).status ?? "").toLowerCase();
+      const lateDays = Number((o as { late_days?: number; delay_days?: number }).late_days ?? (o as { delay_days?: number }).delay_days ?? 0);
+      const shortQty = Number((o as { short_qty?: number; unconfirmed_qty?: number }).short_qty ?? (o as { unconfirmed_qty?: number }).unconfirmed_qty ?? 0);
+      return lateDays > 0 || shortQty > 0 || status === "late" || status === "short" || status === "unconfirmed";
+    }).length;
+  } else {
+    const salesOrders = (ds.demand ?? []).filter((d) => d.kind === "sales_order");
+    const demandPool = salesOrders.length > 0 ? salesOrders : (ds.demand ?? []);
+    totalOrders = demandPool.length;
+    if (plan?.ok && totalOrders > 0) {
+      const lateKeys = new Set(
+        plan.exceptions
+          .filter((e) => e.severity === "error" || /LATE|SHORT|DELAY/i.test(e.code))
+          .map((e) => `${e.location ?? ""}|${e.product ?? ""}`),
+      );
+      const affected = demandPool.filter((d) => lateKeys.has(`${d.location}|${d.product}`)).length;
+      lateOrders = Math.min(totalOrders, affected);
+    }
+  }
+  lateOrders = Math.max(0, Math.min(lateOrders, totalOrders));
 
   const invBuckets = finance?.ok ? (finance.inventory?.buckets ?? []) : [];
   const inventoryValue =
     invBuckets.length > 0
-      ? invBuckets.reduce((acc, b) => acc + (b.value ?? 0), 0) / invBuckets.length
+      ? safeDiv(invBuckets.reduce((acc, b) => acc + (b.value ?? 0), 0), invBuckets.length, 0)
       : plan?.ok
         ? plan.kpis.inventory_value_avg
         : null;
 
   const revenue =
-    finance?.ok && finance.serve.length > 0
+    finance?.ok && (finance.serve?.length ?? 0) > 0
       ? finance.serve.reduce((acc, r) => acc + (r.revenue ?? 0), 0)
       : null;
-  const totalCost = plan?.ok
-    ? plan.kpis.total_cost
-    : finance?.ok && finance.serve.length > 0
-      ? finance.serve.reduce((acc, r) => acc + (r.total_cost ?? 0), 0)
+  const servedCost =
+    finance?.ok && (finance.serve?.length ?? 0) > 0
+      ? finance.serve.reduce((acc, r) => acc + (r.plan_cost ?? r.total_cost ?? 0), 0)
       : null;
+  const totalCost = servedCost ?? (plan?.ok ? plan.kpis.total_cost : null);
   const marginPct =
     revenue !== null && revenue > 0 && totalCost !== null
-      ? (revenue - totalCost) / revenue
+      ? safeDiv(revenue - totalCost, revenue, 0)
       : null;
 
   const dioKpi = tower?.ok ? tower.kpis.find((k) => k.id === "dio" || k.name.toLowerCase().includes("days of inventory")) : null;

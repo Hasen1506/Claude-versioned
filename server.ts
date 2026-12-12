@@ -1,5 +1,6 @@
-import express, { type Request, type Response } from "express";
+import express, { type NextFunction, type Request, type Response } from "express";
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -212,10 +213,55 @@ function extractDataset(body: unknown): Dataset {
   return normalizeDataset(raw);
 }
 
+const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+/** Cryptographically random RFC 4648 Base32 TOTP secret (160 bits = 32 chars). */
+export function generateTotpSecret(length = 32): string {
+  const bytes = crypto.randomBytes(length);
+  let out = "";
+  for (let i = 0; i < length; i++) {
+    out += BASE32_ALPHABET[bytes[i] & 31];
+  }
+  return out;
+}
+
+/** Cryptographically random one-time recovery codes (never hardcoded). */
+export function generateRecoveryCodes(count = 6): string[] {
+  const codes: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const a = crypto.randomInt(1000, 10000);
+    const b = crypto.randomInt(1000, 10000);
+    codes.push(`SAP67-${a}-${b}`);
+  }
+  return codes;
+}
+
 export function createApp() {
   const app = express();
+  app.disable("x-powered-by");
+
+  // Baseline security headers (intentionally omits X-Frame-Options so preview iframes remain functional)
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    next();
+  });
+
   app.use(express.json({ limit: "50mb" }));
   app.use(express.text({ type: ["application/xml", "text/xml", "text/plain"], limit: "10mb" }));
+
+  // Enforce authentication + company membership on all /api/companies/:id/* endpoints (except /erp/* which uses scoped X-API-Key or member session)
+  app.use("/api/companies/:id", (req, res, next) => {
+    if (req.path.startsWith("/erp/")) return next();
+    const user = getUserFromToken(sessionTokenOf(req));
+    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const rec = getCompanyRecord(String(req.params.id));
+    if (!rec || !rec.members.has(user.email)) {
+      return res.status(404).json({ detail: "Company not found" });
+    }
+    return next();
+  });
 
   // ---- Health & metadata ----
   app.get("/api/health", (_req, res) => {
@@ -1418,14 +1464,14 @@ export function createApp() {
   app.post("/api/auth/two-step/begin", (req, res) => {
     const user = getUserFromToken(sessionTokenOf(req));
     if (!user) return res.status(401).json({ detail: "Sign in first" });
-    const secret = "JBSWY3DPEHPK3PXP";
-    return res.json({ secret, uri: `otpauth://totp/SCP:${encodeURIComponent(user.email)}?secret=${secret}&issuer=SCP` });
+    const secret = generateTotpSecret(32);
+    return res.json({ secret, uri: `otpauth://totp/SAPINAXIS67:${encodeURIComponent(user.email)}?secret=${secret}&issuer=SAPINAXIS67` });
   });
   app.post("/api/auth/two-step/enable", (req, res) => {
     const user = getUserFromToken(sessionTokenOf(req));
     if (!user) return res.status(401).json({ detail: "Sign in first" });
     setUserTwoStep(user.email, true);
-    return res.json({ codes: ["SCP-1042-8819", "SCP-2910-4421", "SCP-7712-9034", "SCP-5519-3302"] });
+    return res.json({ codes: generateRecoveryCodes(6) });
   });
   app.post("/api/auth/two-step/disable", (req, res) => {
     const user = getUserFromToken(sessionTokenOf(req));
@@ -1436,7 +1482,7 @@ export function createApp() {
   app.post("/api/auth/two-step/recovery", (req, res) => {
     const user = getUserFromToken(sessionTokenOf(req));
     if (!user) return res.status(401).json({ detail: "Sign in first" });
-    return res.json({ codes: ["SCP-8421-1904", "SCP-6120-5582", "SCP-3908-7711", "SCP-4490-2109"] });
+    return res.json({ codes: generateRecoveryCodes(6) });
   });
   app.post("/api/auth/account/export", (req, res) => {
     const user = getUserFromToken(sessionTokenOf(req));
@@ -1486,6 +1532,16 @@ export function createApp() {
   // Fallback for any unknown /api route
   app.all("/api/{*splat}", (req, res) => {
     res.status(404).json({ detail: `Unknown API route (${req.method} ${req.path}).` });
+  });
+
+  // Safe error handler: catches malformed JSON / unexpected runtime errors without exposing internal stack traces
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    const status = typeof (err as { status?: unknown })?.status === "number" ? (err as { status: number }).status : 500;
+    if (status >= 400 && status < 500) {
+      return res.status(status).json({ detail: "Invalid request payload." });
+    }
+    console.error(`Server error on ${req.method} ${req.path}:`, err instanceof Error ? err.message : String(err));
+    return res.status(500).json({ detail: "Unexpected server error." });
   });
 
   // Serve built React SPA from scp/web/dist

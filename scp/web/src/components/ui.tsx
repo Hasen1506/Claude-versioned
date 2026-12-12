@@ -1,5 +1,5 @@
 import { GLOSSARY } from "../lib/glossary";
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { useReadOnly } from "../state/store";
 
 export type Severity = "error" | "warning" | "info" | "ok";
@@ -319,9 +319,14 @@ export function SolverIO({ answers, from, feeds }: { answers: ReactNode; from: R
 
 export type Theme = "system" | "mono" | "classic" | "noir" | "sepia";
 const THEME_KEY = "scp.theme";
+const themeListeners = new Set<(t: Theme) => void>();
 
 export function readTheme(): Theme {
   try {
+    if (typeof document !== "undefined") {
+      const attr = document.documentElement.getAttribute("data-theme");
+      if (attr === "mono" || attr === "classic" || attr === "noir" || attr === "sepia") return attr;
+    }
     const t = localStorage.getItem(THEME_KEY);
     if (t === "mono" || t === "classic" || t === "noir" || t === "sepia" || t === "system") return t;
   } catch {
@@ -338,11 +343,18 @@ export function applyTheme(t: Theme) {
   } catch {
     /* storage unavailable */
   }
+  themeListeners.forEach((fn) => fn(t));
 }
 
 /** Light / Yellow & Black / Noir / Sepia / Auto theme switch. */
 export function ThemeSwitch() {
   const [t, setT] = useState<Theme>(readTheme);
+  useEffect(() => {
+    const onChange = (next: Theme) => setT(next);
+    themeListeners.add(onChange);
+    setT(readTheme());
+    return () => { themeListeners.delete(onChange); };
+  }, []);
   const opts: [Theme, string, string][] = [
     ["mono", "Light", "Airy modern light"],
     ["classic", "Yellow & Black", "Original bold black & yellow editorial theme"],
@@ -360,7 +372,7 @@ export function ThemeSwitch() {
           aria-pressed={t === id}
           title={tip}
           data-testid={`theme-opt-${id}`}
-          onClick={() => { applyTheme(id); setT(id); }}
+          onClick={() => { applyTheme(id); }}
         >
           {label}
         </button>
@@ -371,6 +383,7 @@ export function ThemeSwitch() {
 
 export type FontPreset = "jakarta" | "inter" | "technical";
 const FONT_KEY = "sapinaxis.font";
+const fontListeners = new Set<(f: FontPreset) => void>();
 
 export function readFont(): FontPreset {
   try {
@@ -389,11 +402,18 @@ export function applyFont(f: FontPreset) {
   } catch {
     /* storage unavailable */
   }
+  fontListeners.forEach((fn) => fn(f));
 }
 
 /** Switch between Plus Jakarta Sans (Modern), Inter (Classic original), and Compact technical scale. */
 export function FontSwitch() {
   const [f, setF] = useState<FontPreset>(readFont);
+  useEffect(() => {
+    const onChange = (next: FontPreset) => setF(next);
+    fontListeners.add(onChange);
+    setF(readFont());
+    return () => { fontListeners.delete(onChange); };
+  }, []);
   const opts: [FontPreset, string, string][] = [
     ["jakarta", "Modern (Jakarta)", "Plus Jakarta Sans + JetBrains Mono"],
     ["inter", "Classic (Inter)", "Original Inter font + JetBrains Mono"],
@@ -409,7 +429,7 @@ export function FontSwitch() {
           aria-pressed={f === id}
           title={tip}
           data-testid={`font-opt-${id}`}
-          onClick={() => { applyFont(id); setF(id); }}
+          onClick={() => { applyFont(id); }}
         >
           {label}
         </button>

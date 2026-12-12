@@ -1,4 +1,4 @@
-import { addDays, runPlan, validateDataset } from "./core.ts";
+import { addDays, applyForecastConsumption, runPlan, validateDataset } from "./core.ts";
 import { runSop } from "./planning.ts";
 import { runFinance } from "./analytics.ts";
 import type { CycleFigures, Dataset } from "../types.ts";
@@ -115,30 +115,49 @@ export function computeCycleFigures(ds: Dataset, stepRaw: string): CycleFigures 
     fam.budget_revenue += br;
   }
 
-  // Independent demand inside horizon
+  // Independent demand inside horizon (applying SAP forecast consumption per node so SOs never double-count PIRs)
   const unpricedSet = new Set<string>();
-  const demandInHorizon = (ds.demand ?? []).filter((d) => {
+  const lpByKey = new Map((ds.location_products ?? []).map((lp) => [`${lp.location}|${lp.product}`, lp]));
+  const rawByNode = new Map<string, NonNullable<Dataset["demand"]>>();
+  for (const d of ds.demand ?? []) {
     const dt = d.date ?? "";
-    return dt >= planningStart && dt <= horizonEnd && (d.qty ?? 0) > 0;
-  });
+    if (dt < planningStart || dt > horizonEnd || (d.qty ?? 0) <= 0) continue;
+    const nk = `${d.location}|${d.product}`;
+    if (!rawByNode.has(nk)) rawByNode.set(nk, []);
+    rawByNode.get(nk)!.push(d);
+  }
+  const priceByRecId = new Map<string, number>();
+  for (const d of ds.demand ?? []) {
+    if (d.id && typeof d.price === "number" && d.price > 0) priceByRecId.set(d.id, d.price);
+  }
 
   let totalDemandQty = 0;
-  for (const d of demandInHorizon) {
-    const ym = d.date.slice(0, 7);
-    const idx = monthIdx.get(ym);
-    if (idx === undefined) continue;
-    const q = Number(d.qty ?? 0);
-    totalDemandQty += q;
-    const price = (typeof d.price === "number" && d.price > 0) ? d.price : sellingPriceOf(ds, d.product, d.location);
-    const rev = price !== null ? q * price : 0;
-    if (price === null) {
-      unpricedSet.add(prodById.get(d.product)?.name || d.product);
+  for (const [nk, list] of rawByNode) {
+    const lp = lpByKey.get(nk);
+    const hasSo = list.some((x) => x.kind === "sales_order");
+    const hasFc = list.some((x) => x.kind === "forecast");
+    const strat = lp?.strategy ?? (hasSo && hasFc ? "MTS_CONSUME" : "MTS");
+    const backDays = lp?.consumption_backward_days ?? 14;
+    const fwdDays = lp?.consumption_forward_days ?? 14;
+    const eff = applyForecastConsumption(list, strat, backDays, fwdDays);
+    for (const d of eff) {
+      const ym = d.date.slice(0, 7);
+      const idx = monthIdx.get(ym);
+      if (idx === undefined) continue;
+      const q = Number(d.qty ?? 0);
+      totalDemandQty += q;
+      const orderPrice = priceByRecId.get(d.id);
+      const price = orderPrice !== undefined ? orderPrice : sellingPriceOf(ds, d.product, d.location);
+      const rev = price !== null ? q * price : 0;
+      if (price === null) {
+        unpricedSet.add(prodById.get(d.product)?.name || d.product);
+      }
+      monthRows[idx].demand_qty += q;
+      monthRows[idx].demand_revenue += rev;
+      const fam = ensureFamily(prodById.get(d.product)?.family || "");
+      fam.demand_qty += q;
+      fam.demand_revenue += rev;
     }
-    monthRows[idx].demand_qty += q;
-    monthRows[idx].demand_revenue += rev;
-    const fam = ensureFamily(prodById.get(d.product)?.family || "");
-    fam.demand_qty += q;
-    fam.demand_revenue += rev;
   }
 
   let fillRate: number | null = null;

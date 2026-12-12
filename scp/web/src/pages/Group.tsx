@@ -9,9 +9,9 @@ import type { Dataset, IcInvoiceRow, IntercompanyAction, IntercompanyActionInput
 import { Badge, Edits, Empty, Panel, StageHeader, StatTile, Tabs } from "../components/ui";
 import { day, exactMoney, money, plural, qty } from "../lib/format";
 import { icInvoiceDocument } from "../lib/icinvoicedoc";
+import { openPrintPreview } from "../components/PrintPreviewModal";
 import { Msg, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
-import { download } from "../lib/tabular";
 import { store, useStore } from "../state/store";
 
 type View = "companies" | "billing" | "invoices" | "orders";
@@ -177,13 +177,11 @@ function Billing({ ds, v, step }: { ds: Dataset; v: IntercompanyView; step: Step
 }
 
 function printInvoice(inv: IcInvoiceRow, ds: Dataset) {
-  const html = icInvoiceDocument(inv, ds);
-  const w = window.open("", "_blank");
-  if (!w) return download(`${inv.id.replace(/[/\\]/g, "-")}.html`, html, "text/html");
-  w.document.write(html);
-  w.document.close();
-  w.focus();
-  setTimeout(() => w.print(), 250);
+  openPrintPreview({
+    title: `${inv.kind === "credit_note" ? "Inter-company credit note" : "Inter-company invoice"} ${inv.id}`,
+    filename: `${inv.id.replace(/[/\\]/g, "-")}.html`,
+    html: icInvoiceDocument(inv, ds),
+  });
 }
 
 function Invoices({ ds, v, step }: { ds: Dataset; v: IntercompanyView; step: Step }) {

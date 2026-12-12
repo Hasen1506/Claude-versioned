@@ -217,7 +217,7 @@ export function buildSopCycleAlerts(input: {
           title: `Plan revenue trails budget by ${pct(Math.abs(variance), 1)}`,
           detail: `${hasSupply ? "Supply" : "Demand"} plan projects ${money(planRev, cur)} vs ${money(budgetRev, cur)} budget (${money(planRev - budgetRev, cur)} gap).`,
           metric: `−${pct(Math.abs(variance), 1)}`,
-          actionLabel: "Test What-If",
+          actionLabel: "Test what-if",
           actionHref: href("whatif"),
         });
       } else if (variance >= 0.15) {

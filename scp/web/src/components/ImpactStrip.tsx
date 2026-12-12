@@ -47,7 +47,7 @@ export function ImpactStrip() {
         ))}
       </div>
       <div className="impact-actions">
-        <a className="btn sm ghost" href="#/whatif">What-If →</a>
+        <a className="btn sm ghost" href="#/whatif">What-if →</a>
         <button className="btn sm ghost" aria-label="Dismiss impact summary" onClick={() => store.dismissImpact()}>✕</button>
       </div>
     </aside>

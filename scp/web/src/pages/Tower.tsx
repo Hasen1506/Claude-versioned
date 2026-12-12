@@ -109,19 +109,19 @@ export function Tower({ route }: { route: string[] }) {
   );
   if (view === "settings") return body(<>{nav}<Settings ds={ds} /></>);
   if (view === "ask") return body(<>{nav}<Ask ds={ds} /></>);
-  if (run.error) return body(<div className="banner error"><Badge sev="error">Could not refresh the tower</Badge>{run.error}</div>);
+  if (run.error) return body(<div className="banner error"><Badge sev="error">Could not refresh the performance dashboard</Badge>{run.error}</div>);
   if (!res) {
     return body(<>
       <SolverIO answers="Are we forecasting, serving, buying, making and stocking well — against target — and which exceptions are open, whose they are and for how long."
         from="The accuracy and closed-order logs (Execution), promises, the supply plan and its exceptions, the finance overlay, earlier base versions and the worklist history."
         feeds="The weekly performance review and each planner's day: every exception links back to the stage that resolves it." />
       <div style={{ height: 14 }} />
-      <Panel><Empty title="Tower not refreshed yet">
+      <Panel><Empty title="Performance dashboard not refreshed yet">
         <p>Refreshing plans supply, checks promises and records today's exceptions against {day(ds.settings.planning_start)} (the planning clock).</p>
       </Empty></Panel></>);
   }
   return body(<>
-    {stale && <StaleMark what="tower" onRerun={() => store.run("tower")} busy={run.running} />}
+    {stale && <StaleMark what="performance dashboard" onRerun={() => store.run("tower")} busy={run.running} />}
     {nav}
     {view === "kpis" && <Kpis res={res} cur={cur} sel={route[2]} />}
     {(view === "inbox" || view === "worklist") && lens}
@@ -467,7 +467,7 @@ function Kpis({ res, cur, sel }: { res: TowerResult; cur: string; sel?: string }
                     <span className="faint">{targetText(k, cur)}</span>
                   </span>
                   <span className="kpi-n faint">{(k.value === null || k.value === undefined) && k.note.startsWith("Not enough data")
-                    ? "not enough data" : k.n ? `${qty(k.n)} observations` : k.note ? "—" : ""}</span>
+                    ? "not enough data" : k.n ? `${qty(k.n)} ${k.n === 1 ? "observation" : "observations"}` : k.note ? "—" : ""}</span>
                 </button>
               );
             })}

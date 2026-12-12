@@ -1250,6 +1250,7 @@ const CHART_OF_ACCOUNTS: S["AccountRow"][] = [
   { code: "5100", name: "Cost of Goods Sold", group: "Expenses", nature: "expense", ledger: "general" },
   { code: "5200", name: "Scrap Expense", group: "Expenses", nature: "expense", ledger: "general" },
   { code: "5210", name: "Inventory Count Variance", group: "Expenses", nature: "expense", ledger: "general" },
+  { code: "5220", name: "Purchase Price Variance (PRD)", group: "Expenses", nature: "expense", ledger: "general" },
 ];
 
 export function buildAccountingView(ds: Dataset): AccountingView {
@@ -1330,15 +1331,35 @@ export function buildAccountingView(ds: Dataset): AccountingView {
     if (m.type === "receipt") {
       const isProd = Boolean(ref && prodOrderIds.has(ref));
       const creditAcct = isProd ? "1450" : "2110";
+      const recObj = m as unknown as Record<string, unknown>;
+      const prodObj = (ds.products ?? []).find((p) => p.id === m.product) as unknown as Record<string, unknown> | undefined;
+      const execCtrl = (ds.execution as unknown as Record<string, unknown> | undefined)?.price_control;
+      const ctrl = prodObj?.price_control ?? execCtrl ?? "moving_average";
+      const stdVal = unitValueOf(ds, m.location, m.product).value;
+      const docPrice = typeof recObj.unit_cost === "number" && recObj.unit_cost > 0 ? recObj.unit_cost : unitVal;
+      const stdAmt = round2(Math.abs(m.qty) * stdVal);
+      const docAmt = round2(Math.abs(m.qty) * docPrice);
+      const ppv = ctrl === "standard" && !isProd ? round2(docAmt - stdAmt) : 0;
       if (isProd) {
         const w = wipByOrder.get(ref) ?? { order: ref, product: m.product, location: m.location, issued: 0, received: 0 };
         w.received += amt;
         wipByOrder.set(ref, w);
       }
-      addVoucher(m.date, isProd ? "production_receipt" : "goods_receipt", m.id, `${m.type} ${m.qty} ${m.product} at ${m.location}`, [
-        makeLine("1400", amt, 0, { location: m.location, product: m.product, production_order: isProd ? ref : "" }),
-        makeLine(creditAcct, 0, amt, { location: m.location, product: m.product, production_order: isProd ? ref : "" }),
-      ]);
+      if (Math.abs(ppv) > 0.005) {
+        addVoucher(m.date, "goods_receipt", m.id, `${m.type} ${m.qty} ${m.product} at ${m.location} (Standard S + PPV)`, [
+          makeLine("1400", stdAmt, 0, { location: m.location, product: m.product }),
+          ppv > 0
+            ? makeLine("5220", ppv, 0, { location: m.location, product: m.product })
+            : makeLine("5220", 0, -ppv, { location: m.location, product: m.product }),
+          makeLine(creditAcct, 0, docAmt, { location: m.location, product: m.product }),
+        ]);
+      } else {
+        const postAmt = ctrl === "moving_average" && !isProd ? docAmt : amt;
+        addVoucher(m.date, isProd ? "production_receipt" : "goods_receipt", m.id, `${m.type} ${m.qty} ${m.product} at ${m.location}`, [
+          makeLine("1400", postAmt, 0, { location: m.location, product: m.product, production_order: isProd ? ref : "" }),
+          makeLine(creditAcct, 0, postAmt, { location: m.location, product: m.product, production_order: isProd ? ref : "" }),
+        ]);
+      }
     } else if (m.type === "issue") {
       if (ref) {
         const w = wipByOrder.get(ref) ?? { order: ref, product: m.product, location: m.location, issued: 0, received: 0 };

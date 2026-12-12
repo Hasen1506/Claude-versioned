@@ -4,6 +4,7 @@ import type { ScenarioCheck, ScenarioInfo, ScenarioReport, ScenarioStep } from "
 import { Badge, Empty, Panel, SectionBand, SevIcon, StageHeader, StatTile } from "../components/ui";
 import { go, href, type Route } from "../lib/router";
 import { STAGES, stageById } from "../lib/stages";
+import { confirmAction } from "../components/ConfirmDialog";
 import { store, useStore } from "../state/store";
 
 // The stages a scenario can touch: the planning spine plus versions, which sits outside it.
@@ -178,7 +179,11 @@ function Scenario({ info, n, report, running, busy, onRun }: {
   const open = useStore((s) => s.dataset);
   const [only, setOnly] = useState(false);
   const openData = async () => {
-    if (open && !window.confirm(`Replace the open dataset with ${info.company}'s starting data? Export it first if you want to keep it.`)) return;
+    if (open && !(await confirmAction({
+      title: "Load scenario dataset?",
+      message: `Replace the open dataset with ${info.company}'s starting data? Export it first if you want to keep it.`,
+      confirmLabel: "Open starting data",
+    }))) return;
     store.load(await api.scenarioDataset(info.id));
     go(info.stages.find((s) => stageById[s]) ?? "network");
     void store.planAll();

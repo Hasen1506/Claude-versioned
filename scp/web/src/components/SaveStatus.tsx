@@ -7,6 +7,7 @@ import { api } from "../api/client";
 import type { Clash } from "../api/types";
 import { useFirebaseAuth } from "../lib/firebase";
 import { href, go } from "../lib/router";
+import { confirmAction } from "./ConfirmDialog";
 import { store, unsaved, useStore } from "../state/store";
 
 /** "Mon 28 Sep, 10:42" in the viewer's time from the server's UTC time. */
@@ -78,7 +79,12 @@ export function SaveBanner() {
     if (!company) return;
     const current = store.get();
     const dirty = unsaved(current) || !!current.version && current.version.savedRevision !== current.revision;
-    if (!acknowledged && dirty && !window.confirm(`Open ${company.name}'s saved live data and replace your unsaved changes? Save a version or download them first if you want to keep them.`)) return;
+    if (!acknowledged && dirty && !(await confirmAction({
+      title: "Replace unsaved changes?",
+      message: `Open ${company.name}'s saved live data and replace your unsaved changes? Save a version or download them first if you want to keep them.`,
+      confirmLabel: "Open live data",
+      tone: "danger",
+    }))) return;
     const before = store.captureContext();
     setBusy(true);
     setActionError(null);
@@ -140,12 +146,22 @@ export function SaveBanner() {
         } catch (e) { setMerged(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
       }}>Merge both</button>
       <button className="btn sm" disabled={busy} onClick={async () => {
-        if (!window.confirm(`Drop your unsaved changes and open ${c.by}'s save?`)) return;
+        if (!(await confirmAction({
+          title: `Open ${c.by}'s save?`,
+          message: `Drop your unsaved changes and open ${c.by}'s save?`,
+          confirmLabel: "Drop mine",
+          tone: "danger",
+        }))) return;
         await reopen(true);
       }}>Open {c.by}'s (drop mine)</button>
       <button className="btn sm" disabled={busy} title={`Your copy becomes the latest and what ${c.by} changed is undone; their save stays in the history and can be put back`}
         onClick={async () => {
-          if (!window.confirm(`Replace ${c.by}'s save with yours? What ${c.by} changed is undone (it stays in the history).`)) return;
+          if (!(await confirmAction({
+            title: `Replace ${c.by}'s save?`,
+            message: `Replace ${c.by}'s save with yours? What ${c.by} changed is undone (it stays in the history).`,
+            confirmLabel: "Replace theirs",
+            tone: "danger",
+          }))) return;
           setBusy(true); try { await store.keepMine(); } finally { setBusy(false); }
         }}>Replace theirs with mine</button>
       <button className="btn sm ghost" onClick={download}>Download mine</button>
@@ -166,7 +182,12 @@ export function SaveBanner() {
       <span className="spacer" />
       {canUndo && <button className="btn sm" onClick={() => store.undo()}>Undo the last change</button>}
       <button className="btn sm" disabled={busy} onClick={async () => {
-        if (!window.confirm(`Drop every change not yet saved and open ${company.name} as it was last saved?`)) return;
+        if (!(await confirmAction({
+          title: "Drop unsaved changes?",
+          message: `Drop every change not yet saved and open ${company.name} as it was last saved?`,
+          confirmLabel: "Drop changes",
+          tone: "danger",
+        }))) return;
         await reopen(true);
       }}>Drop my unsaved changes</button>
       <button className="btn sm ghost" onClick={download}>Download them</button>

@@ -467,7 +467,7 @@ export function rollForward(ds: Dataset, asOf: string): S["RollResponse"] {
 
 export function createPurchaseOrders(
   ds: Dataset,
-  lines: { requisition_id: string; source_id?: string | null; qty?: number | null }[],
+  lines: { requisition_id?: string; id?: string; source_id?: string | null; qty?: number | null }[],
   orderDate?: string | null,
 ): S["CreatePoResponse"] {
   const next = JSON.parse(JSON.stringify(ds)) as Dataset;
@@ -486,9 +486,10 @@ export function createPurchaseOrders(
   const skipped: Record<string, string> = {};
 
   for (const ln of lines ?? []) {
-    const req = reqById.get(ln.requisition_id);
+    const reqId = (ln.requisition_id || ln.id || "").trim();
+    const req = reqId ? reqById.get(reqId) : undefined;
     if (!req) {
-      skipped[ln.requisition_id] = "Requisition not found in current plan.";
+      skipped[reqId || "(missing id)"] = "Requisition not found in current plan.";
       continue;
     }
     const src = srcById.get(ln.source_id || req.source_id);

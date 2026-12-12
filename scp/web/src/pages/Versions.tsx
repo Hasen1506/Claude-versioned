@@ -4,6 +4,7 @@ import type { Comparison, Dataset, PlanSummary, PublicationPreview, VersionMeta 
 import { Badge, Edits, Empty, Panel, Reading, SectionBand, StageHeader, StatTile } from "../components/ui";
 import { day, money, pct, qty } from "../lib/format";
 import { go, href } from "../lib/router";
+import { confirmAction } from "../components/ConfirmDialog";
 import { isModified, store, useStore, type WorkingSnapshot } from "../state/store";
 
 const STATUS_SEV: Record<string, "ok" | "info" | "warning" | undefined> = {
@@ -84,13 +85,23 @@ export function Versions() {
     setName("");
   });
   const open = (v: VersionMeta) => act(async (before) => {
-    if (modified && !window.confirm(`The working copy has unsaved changes to ${current?.id}. Open ${v.id} anyway?`)) return;
+    if (modified && !(await confirmAction({
+      title: `Open ${v.id}?`,
+      message: `The working copy has unsaved changes to ${current?.id}. Open ${v.id} anyway?`,
+      confirmLabel: "Open version",
+      tone: "danger",
+    }))) return;
     const doc = await api.version(v.id);
     store.loadVersion(doc.dataset, doc.meta, before);
     go("versions");
   });
   const branch = (v: VersionMeta) => act(async (before) => {
-    if (modified && !window.confirm(`Branch the saved version ${v.id}? Opening its branch will replace the unsaved changes in your working copy.`)) return;
+    if (modified && !(await confirmAction({
+      title: `Branch ${v.id}?`,
+      message: `Branch the saved version ${v.id}? Opening its branch will replace the unsaved changes in your working copy.`,
+      confirmLabel: "Create branch",
+      tone: "danger",
+    }))) return;
     const b = await api.branch(v.id, name.trim() || `Scenario of ${v.id}`);
     store.assertWorking(before, true);
     const doc = await api.version(b.id);
@@ -98,13 +109,23 @@ export function Versions() {
     setName("");
   });
   const discard = (v: VersionMeta) => act(async (before) => {
-    if (!window.confirm(`Discard scenario ${v.id} “${v.name}”? Its base is not affected.`)) return;
+    if (!(await confirmAction({
+      title: `Discard ${v.id}?`,
+      message: `Discard scenario ${v.id} “${v.name}”? Its base is not affected.`,
+      confirmLabel: "Discard scenario",
+      tone: "danger",
+    }))) return;
     const m = await api.discard(v.id, v.sha256);
     if (before.version?.id === v.id) store.noteVersion(m, before);
   });
   const promote = (v: VersionMeta) => act(async (before) => {
     if (before.version?.id === v.id && modified
-      && !window.confirm(`Promote the saved scenario ${v.id}? Opening the new base will replace the unsaved changes in your working copy.`)) return;
+      && !(await confirmAction({
+        title: `Promote ${v.id}?`,
+        message: `Promote the saved scenario ${v.id}? Opening the new base will replace the unsaved changes in your working copy.`,
+        confirmLabel: "Promote scenario",
+        tone: "danger",
+      }))) return;
     const sha256 = before.version?.id === v.id ? before.version.sha256 : v.sha256;
     if (!sha256) throw new Error("Reopen the saved scenario before promoting it.");
     const m = await api.promote(v.id, sha256);

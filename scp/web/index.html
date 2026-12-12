@@ -1,93 +1,50 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SAPINAXIS 67 — Supply Chain Planning &amp; Execution OS (MRP, MILP S&amp;OP, PP/DS)</title>
-    <meta
-      name="description"
-      content="Plan demand with 19 statistical models, optimize S&amp;OP with HiGHS MILP, configure SAP-aligned MRP 1–4 rules, schedule PP/DS factories, run side-by-side what-if twins, and issue GST invoices in SAPINAXIS 67."
-    />
-    <meta name="robots" content="index, follow" />
-    <meta name="theme-color" content="#111111" />
-    <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="SAPINAXIS 67" />
-    <meta property="og:title" content="SAPINAXIS 67 — Supply Chain Planning &amp; Execution OS" />
-    <meta
-      property="og:description"
-      content="One supply chain brain from demand forecast to factory floor: 19 forecast models, HiGHS MILP S&amp;OP, MRP 1–4, PP/DS Gantt, ATP/BOP promising, WMS, TMS, GST billing, and 12 live industry digital twins."
-    />
-    <meta property="og:image" content="/images/hero-supply-control.jpg" />
-    <meta property="og:image:alt" content="SAPINAXIS 67 automated supply chain planning and distribution hub" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="SAPINAXIS 67 — Supply Chain Planning &amp; Execution OS" />
-    <meta
-      name="twitter:description"
-      content="19 forecast models, HiGHS MILP S&amp;OP, MRP 1–4, PP/DS scheduling, Monte Carlo risk twins, and 12 live industry digital twins."
-    />
-    <meta name="twitter:image" content="/images/hero-supply-control.jpg" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <script type="application/ld+json">
-      {
-        "@context": "https://schema.org",
-        "@graph": [
-          {
-            "@type": ["WebApplication", "SoftwareApplication"],
-            "name": "SAPINAXIS 67",
-            "applicationCategory": "BusinessApplication",
-            "operatingSystem": "Web",
-            "image": "/images/hero-supply-control.jpg",
-            "description": "End-to-end supply chain planning and execution platform combining 19-model demand forecasting, HiGHS MILP S&OP, multi-echelon inventory optimization, SAP-aligned MRP 1-4 netting, finite-capacity PP/DS scheduling, ATP/CTP order promising, WMS, TMS, quality management, variant configurator, GST billing, and 12 live industry digital twins.",
-            "featureList": [
-              "19-Model Statistical & ML Demand Forecasting with Consensus Grid and Excel CSV Roundtrip",
-              "HiGHS MILP Sales & Operations Planning (S&OP) and Multi-Echelon Inventory Optimization (MEIO)",
-              "MRP 1-4 Material Master, MD04 Netting, Finite-Capacity PP/DS Gantt & Real-Time ATP/BOP Promising",
-              "Side-by-Side What-If Scenario Lab, Monte Carlo Risk Twin & Editable Capacity Capex NPV Appraisal",
-              "MSME Daily Operations, GST E-Invoice (NIC IRP), Tally Prime XML, Google Cloud Sync & 12 Industry Digital Twins"
-            ],
-            "offers": {
-              "@type": "Offer",
-              "price": "0",
-              "priceCurrency": "USD"
-            }
-          },
-          {
-            "@type": "FAQPage",
-            "mainEntity": [
-              {
-                "@type": "Question",
-                "name": "What does SAPINAXIS 67 replace or complement?",
-                "acceptedAnswer": {
-                  "@type": "Answer",
-                  "text": "SAPINAXIS 67 brings together demand forecasting, MILP S&OP, multi-echelon safety stock, MRP 1-4 supply netting, PP/DS shop-floor scheduling, order promising (ATP/BOP), warehouse bins, transport planning, and MSME GST billing in a single browser workspace."
-                }
-              },
-              {
-                "@type": "Question",
-                "name": "Can non-technical MSME teams use SAPINAXIS 67 without SAP training?",
-                "acceptedAnswer": {
-                  "@type": "Answer",
-                  "text": "Yes. Switch to MSME Simple or Executive Brief mode for plain-English daily buy/make/ship actions, GST invoicing, and a 10-minute setup wizard, while power planners can switch to Expert mode for full MRP 1-4, HiGHS MILP, and PP/DS controls."
-                }
-              },
-              {
-                "@type": "Question",
-                "name": "Is my supply chain company data saved if I clear my browser cache?",
-                "acceptedAnswer": {
-                  "@type": "Answer",
-                  "text": "Yes. Sign in with Google to persist your supply chain companies directly to your private Cloud Firestore workspace, or use a team server account and JSON exports."
-                }
-              }
-            ]
-          }
-        ]
-      }
-    </script>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SAPINAXIS 67 — Supply Chain Planning &amp; Execution OS</title>
+  <meta name="description" content="Supply chain planning &amp; execution OS: 19-model forecasting, MRP 1–4, MD04, HiGHS LP/MILP S&amp;OP, PP/DS scheduling, and 12 live industry digital twins." />
+  <meta name="keywords" content="SAPINAXIS 67, supply chain planning, MRP 1-4, MD04, SAP IBP alternative, Kinaxis alternative, PP/DS scheduling, MEIO safety stock, HiGHS LP MILP, S&amp;OP, digital twin" />
+  <meta name="robots" content="index, follow" />
+  <meta name="theme-color" content="#0B1120" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="SAPINAXIS 67" />
+  <meta property="og:title" content="SAPINAXIS 67 — Supply Chain Planning &amp; Execution OS" />
+  <meta property="og:description" content="Forecast demand, run multi-echelon MRP 1–4, optimize S&amp;OP with HiGHS LP/MILP in under 400 ms, and execute procurement across 12 industry digital twins." />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="SAPINAXIS 67 — Supply Chain Planning &amp; Execution OS" />
+  <meta name="twitter:description" content="Enterprise-grade supply chain planning, MRP 1–4, PP/DS scheduling, and what-if simulation without ERP bloat." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48' fill='none'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='4' y1='4' x2='44' y2='44' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%2306B6D4'/%3E%3Cstop offset='50%25' stop-color='%236366F1'/%3E%3Cstop offset='100%25' stop-color='%2310B981'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M24 3L42 13.5V34.5L24 45L6 34.5V13.5L24 3Z' stroke='url(%23g)' stroke-width='3' stroke-linejoin='round'/%3E%3Cpath d='M15 29L24 14L33 29' stroke='url(%23g)' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='24' cy='14' r='3.5' fill='%2306B6D4'/%3E%3Ccircle cx='15' cy='29' r='3' fill='%236366F1'/%3E%3Ccircle cx='33' cy='29' r='3' fill='%2310B981'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "SAPINAXIS 67",
+    "applicationCategory": "BusinessApplication",
+    "operatingSystem": "Web",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "featureList": [
+      "19-Model Statistical & ML Demand Forecasting",
+      "Multi-Echelon MRP 1-4 & MD04 Netting",
+      "HiGHS LP/MILP S&OP Optimization",
+      "Finite-Capacity PP/DS Shop-Floor Scheduling",
+      "MEIO Multi-Echelon Safety Stock",
+      "12 Pre-Loaded Industry Digital Twins"
+    ],
+    "description": "Supply chain planning and execution OS uniting demand forecasting, MRP 1-4, MD04, PP/DS scheduling, MEIO safety stock, and HiGHS S&OP optimization across 12 industry digital twins."
+  }
+  </script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
 </html>

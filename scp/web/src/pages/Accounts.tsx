@@ -191,8 +191,10 @@ function ProductionWip({ ds, v, co }: { ds: Dataset; v: AccountingView; co: stri
 function Balances({ v, co, cur }: { v: AccountingView; co: string; cur: string }) {
   const rows = v.balances.filter((b) => b.company === co);
   const sum = (codes: string[]) => -rows.filter((b) => codes.includes(b.account)).reduce((a, b) => a + b.balance, 0);
-  const sales = sum(["SALES", "IC_SALES"]);
-  const cogs = -sum(["COGS", "IC_COGS"]);
+  const sales = sum(["4100", "SALES", "IC_SALES"]);
+  const cogs = -sum(["5100", "COGS", "IC_COGS"]);
+  const stockInBooks = -sum(["1400", "1420", "STOCK", "TRANSIT"]);
+  const transitStock = -sum(["1420", "TRANSIT"]);
   const c = v.companies.find((x) => x.id === co)!;
   const natures = ["asset", "liability", "equity", "income", "expense"];
   if (!rows.length) return <Empty title="Nothing posted">Stock movements, invoices and payments of {c.name} fill the journal.</Empty>;
@@ -201,7 +203,7 @@ function Balances({ v, co, cur }: { v: AccountingView; co: string; cur: string }
       <StatTile label="Sales to date" value={money(sales, cur)} sub={`${money(sum(["IC_SALES"]), cur)} of it to group companies`} />
       <StatTile label="Cost of goods sold" value={money(cogs, cur)} sub={sales ? `gross margin ${money(sales - cogs, cur)}` : "no sales invoiced yet"} />
       <StatTile label="Profit to date" value={money(c.profit, cur)} tone={c.profit < 0 ? "hl" : undefined} sub="income less expenses in the books" />
-      <StatTile label="Stock in the books" value={money(-sum(["STOCK", "TRANSIT"]), cur)} sub={`${money(-sum(["TRANSIT"]), cur)} on the way`} />
+      <StatTile label="Stock in the books" value={money(stockInBooks, cur)} sub={`${money(transitStock, cur)} on the way`} />
     </div>
     <Panel flush title={`Trial balance of ${c.name} on ${day(v.period_end)}`}>
       <div className="table-wrap"><table className="t" aria-label="Trial balance">

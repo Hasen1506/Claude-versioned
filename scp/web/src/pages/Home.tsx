@@ -322,7 +322,7 @@ export function Home({ ds }: { ds: Dataset }) {
     <div className="home animate-in">
       <header className="home-head">
         <div>
-          <h1>Plan for {dayName(start, year)} to {dayName(end, year)}</h1>
+          <h1>Plan for {dayName(start, start.slice(0, 4) !== end.slice(0, 4) ? 0 : year)} to {dayName(end, year)}</h1>
           <p className="muted">{weeks} weeks · {shape || "No locations yet"}</p>
         </div>
         {locations.length > 0 && !settingUp && guideHidden && (

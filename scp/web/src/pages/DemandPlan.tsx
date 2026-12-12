@@ -8,6 +8,8 @@ import { Badge, Edits, Empty, MoreRows, Panel } from "../components/ui";
 import { addDays, day, qty } from "../lib/format";
 import { cell, fillKey, parseGrid, pasteNote, placeBlock } from "../lib/gridpaste";
 import { href } from "../lib/router";
+import { validateDemandInput } from "../lib/safeMath";
+import { download, toCsv } from "../lib/tabular";
 import { store } from "../state/store";
 
 const DAY = 86400000;
@@ -73,6 +75,7 @@ export function DemandPlan({ ds }: { ds: Dataset }) {
   const [addLoc, setAddLoc] = useState("");
   const [addProd, setAddProd] = useState("");
   const [extra, setExtra] = useState<string[]>([]);    // series added but still empty
+  const [validationMsg, setValidationMsg] = useState<{ severity: "error" | "warning"; message: string } | null>(null);
   const names = useMemo(() => ({
     loc: Object.fromEntries((ds.locations ?? []).map((l) => [l.id, l.name || l.id])) as Record<string, string>,
     prod: Object.fromEntries((ds.products ?? []).map((p) => [p.id, p.name || p.id])) as Record<string, string>,
@@ -184,26 +187,16 @@ export function DemandPlan({ ds }: { ds: Dataset }) {
   };
 
   const exportCsv = () => {
-    const esc = (v: string | number) => {
-      const s = String(v);
-      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
-    const header = ["product", "location", "kind", ...cols, "total"];
-    const lines = [header.map(esc).join(",")];
+    const rows: (string | number)[][] = [["product", "location", "kind", ...cols, "total"]];
     for (const s of shown) {
       const fcTotal = s.fc.reduce((a, b) => a + b, 0);
-      lines.push([s.product, s.location, "forecast", ...s.fc.map((v) => Math.round(v)), Math.round(fcTotal)].map(esc).join(","));
+      rows.push([s.product, s.location, "forecast", ...s.fc.map((v) => Math.round(v)), Math.round(fcTotal)]);
       const soTotal = s.so.reduce((a, b) => a + b, 0);
       if (soTotal > 0) {
-        lines.push([s.product, s.location, "sales_order", ...s.so.map((v) => Math.round(v)), Math.round(soTotal)].map(esc).join(","));
+        rows.push([s.product, s.location, "sales_order", ...s.so.map((v) => Math.round(v)), Math.round(soTotal)]);
       }
     }
-    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `sapinaxis67-demand-plan-${ds.settings.planning_start || "export"}.csv`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    download(`sapinaxis67-demand-plan-${ds.settings.planning_start || "export"}.csv`, toCsv(rows), "text/csv");
     setNote(`Exported ${shown.length} demand series (${cols.length} weeks) to CSV for Excel editing.`);
   };
 
@@ -222,6 +215,17 @@ export function DemandPlan({ ds }: { ds: Dataset }) {
           rightwards and downwards; <kbd>Ctrl</kbd>+<kbd>R</kbd> fills a week's value to the right, <kbd>Ctrl</kbd>+<kbd>D</kbd> copies it down.</p>
         {note && <p className="small" role="status" style={{ marginBottom: 0 }}>{note}</p>}
       </Panel>
+      {validationMsg && (
+        <div
+          className={`banner ${validationMsg.severity === "error" ? "error" : "warning"}`}
+          role={validationMsg.severity === "error" ? "alert" : "status"}
+          data-testid="demand-validation-banner"
+        >
+          <span>{validationMsg.message}</span>
+          <span className="spacer" />
+          <button type="button" className="btn sm ghost" onClick={() => setValidationMsg(null)} aria-label="Dismiss validation notice">✕</button>
+        </div>
+      )}
       {upload && <ImportPanel ds={ds} ckey="demand" onClose={() => setUpload(false)} />}
       {series.length === 0 && !upload ? (
         <Panel><Empty title="No demand to plan for yet">
@@ -249,9 +253,24 @@ export function DemandPlan({ ds }: { ds: Dataset }) {
                       <input className="dp-in" inputMode="decimal" defaultValue={v ? +v.toFixed(2) : ""} key={`${v}`}
                         aria-label={`Forecast of ${names.prod[s.product] ?? s.product} at ${names.loc[s.location] ?? s.location}, week of ${day(cols[i])}`}
                         onBlur={(e) => {
-                          const t = e.target.value.trim(), n = t === "" ? 0 : Number(t.replace(/,/g, ""));
-                          if (!(n >= 0)) { e.target.value = v ? String(+v.toFixed(2)) : ""; return; }
-                          if (Math.abs(n - v) > 1e-9) setWeek(s, i, n);
+                          const raw = e.target.value.trim().replace(/,/g, "");
+                          if (raw === "") {
+                            setValidationMsg(null);
+                            if (Math.abs(0 - v) > 1e-9) setWeek(s, i, 0);
+                            return;
+                          }
+                          const check = validateDemandInput(raw);
+                          if (!check.valid || check.value === null) {
+                            e.target.value = v ? String(+v.toFixed(2)) : "";
+                            setValidationMsg({ severity: "error", message: check.message ?? "Invalid demand quantity." });
+                            return;
+                          }
+                          if (check.severity === "warning" && check.message) {
+                            setValidationMsg({ severity: "warning", message: check.message });
+                          } else {
+                            setValidationMsg(null);
+                          }
+                          if (Math.abs(check.value - v) > 1e-9) setWeek(s, i, check.value);
                         }}
                         onPaste={(e) => paste(e, row, i)}
                         onKeyDown={(e) => { if (fill(e, row, i)) return; if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} /></td>)}

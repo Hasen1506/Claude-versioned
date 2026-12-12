@@ -45,9 +45,26 @@ function trim(rows: Grid): Grid {
   return out;
 }
 
+/** Neutralize spreadsheet formula injection (CSV/Excel DDE) while keeping genuine negative numbers untouched. */
+export function sanitizeCsvCell(v: string | number | null | undefined): string {
+  if (v === null || v === undefined) return "";
+  if (typeof v === "number") return Number.isFinite(v) ? String(v) : "";
+  const s = String(v);
+  if (!s) return "";
+  const first = s[0];
+  if (first === "=" || first === "+" || first === "@" || first === "\t" || first === "\r") {
+    return `'${s}`;
+  }
+  // Allow numeric negative values like "-12.5" or "-100", prefix non-numeric formula attempts like "-1+1" or "-cmd|..."
+  if (first === "-" && !/^-\d+(\.\d+)?$/.test(s.trim())) {
+    return `'${s}`;
+  }
+  return s;
+}
+
 export function toCsv(rows: (string | number | null | undefined)[][]): string {
   const esc = (v: string | number | null | undefined) => {
-    const s = v === null || v === undefined ? "" : String(v);
+    const s = sanitizeCsvCell(v);
     return /[",;\t\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   return rows.map((r) => r.map(esc).join(",")).join("\r\n") + "\r\n";

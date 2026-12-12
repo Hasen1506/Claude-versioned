@@ -18,7 +18,7 @@
  "calendars": [
   {
    "id": "CAL-TN-6D",
-   "name": "Mon\u2013Sat",
+   "name": "Mon–Sat",
    "workdays": [
     0,
     1,
@@ -1137,5 +1137,958 @@
   }
  ],
  "receipts": [],
- "history": []
+ "history": [
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2025-09-29",
+   "qty": 176
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2025-10-06",
+   "qty": 182
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2025-10-13",
+   "qty": 180
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2025-10-20",
+   "qty": 184
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2025-10-27",
+   "qty": 187
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2025-11-03",
+   "qty": 185
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2025-11-10",
+   "qty": 181
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2025-11-17",
+   "qty": 178
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2025-11-24",
+   "qty": 185
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2025-12-01",
+   "qty": 185
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2025-12-08",
+   "qty": 185
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2025-12-15",
+   "qty": 177
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2025-12-22",
+   "qty": 174
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2025-12-29",
+   "qty": 174
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-01-05",
+   "qty": 171
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-01-12",
+   "qty": 165
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-01-19",
+   "qty": 157
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-01-26",
+   "qty": 157
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-02-02",
+   "qty": 148
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-02-09",
+   "qty": 146
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-02-16",
+   "qty": 148
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-02-23",
+   "qty": 138
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-03-02",
+   "qty": 133
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-03-09",
+   "qty": 127
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-03-16",
+   "qty": 125
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-03-23",
+   "qty": 128
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-03-30",
+   "qty": 123
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-04-06",
+   "qty": 119
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-04-13",
+   "qty": 118
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-04-20",
+   "qty": 124
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-04-27",
+   "qty": 128
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-05-04",
+   "qty": 116
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-05-11",
+   "qty": 124
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-05-18",
+   "qty": 123
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-05-25",
+   "qty": 121
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-06-01",
+   "qty": 129
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-06-08",
+   "qty": 122
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-06-15",
+   "qty": 137
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-06-22",
+   "qty": 132
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-06-29",
+   "qty": 137
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-07-06",
+   "qty": 151
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-07-13",
+   "qty": 154
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-07-20",
+   "qty": 161
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-07-27",
+   "qty": 166
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-08-03",
+   "qty": 159
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-08-10",
+   "qty": 174
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-08-17",
+   "qty": 170
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-08-24",
+   "qty": 186
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-08-31",
+   "qty": 187
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-09-07",
+   "qty": 188
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-09-14",
+   "qty": 188
+  },
+  {
+   "location": "CUS-TN-FARM",
+   "product": "PUMP-5HP",
+   "date": "2026-09-21",
+   "qty": 203
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-09-29",
+   "qty": 18
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-10-06",
+   "qty": 19
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-10-13",
+   "qty": 18
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-10-20",
+   "qty": 19
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-10-27",
+   "qty": 19
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-11-03",
+   "qty": 19
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-11-10",
+   "qty": 20
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-11-17",
+   "qty": 21
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-11-24",
+   "qty": 19
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-12-01",
+   "qty": 20
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-12-08",
+   "qty": 20
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-12-15",
+   "qty": 19
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-12-22",
+   "qty": 20
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-12-29",
+   "qty": 20
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-01-05",
+   "qty": 20
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-01-12",
+   "qty": 20
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-01-19",
+   "qty": 19
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-01-26",
+   "qty": 19
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-02-02",
+   "qty": 19
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-02-09",
+   "qty": 18
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-02-16",
+   "qty": 19
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-02-23",
+   "qty": 19
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-03-02",
+   "qty": 19
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-03-09",
+   "qty": 17
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-03-16",
+   "qty": 17
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-03-23",
+   "qty": 18
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-03-30",
+   "qty": 18
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-04-06",
+   "qty": 18
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-04-13",
+   "qty": 16
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-04-20",
+   "qty": 16
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-04-27",
+   "qty": 17
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-05-04",
+   "qty": 16
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-05-11",
+   "qty": 17
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-05-18",
+   "qty": 16
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-05-25",
+   "qty": 17
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-06-01",
+   "qty": 17
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-06-08",
+   "qty": 17
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-06-15",
+   "qty": 17
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-06-22",
+   "qty": 16
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-06-29",
+   "qty": 17
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-07-06",
+   "qty": 18
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-07-13",
+   "qty": 18
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-07-20",
+   "qty": 18
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-07-27",
+   "qty": 18
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-08-03",
+   "qty": 19
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-08-10",
+   "qty": 19
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-08-17",
+   "qty": 19
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-08-24",
+   "qty": 20
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-08-31",
+   "qty": 19
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-09-07",
+   "qty": 21
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-09-14",
+   "qty": 21
+  },
+  {
+   "location": "CUS-JEBEL-ALI",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-09-21",
+   "qty": 22
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-09-29",
+   "qty": 10
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-10-06",
+   "qty": 11
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-10-13",
+   "qty": 11
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-10-20",
+   "qty": 11
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-10-27",
+   "qty": 11
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-11-03",
+   "qty": 11
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-11-10",
+   "qty": 10
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-11-17",
+   "qty": 10
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-11-24",
+   "qty": 10
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-12-01",
+   "qty": 10
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-12-08",
+   "qty": 10
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-12-15",
+   "qty": 10
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-12-22",
+   "qty": 9
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2025-12-29",
+   "qty": 9
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-01-05",
+   "qty": 9
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-01-12",
+   "qty": 9
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-01-19",
+   "qty": 9
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-01-26",
+   "qty": 9
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-02-02",
+   "qty": 9
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-02-09",
+   "qty": 9
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-02-16",
+   "qty": 8
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-02-23",
+   "qty": 9
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-03-02",
+   "qty": 9
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-03-09",
+   "qty": 9
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-03-16",
+   "qty": 9
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-03-23",
+   "qty": 9
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-03-30",
+   "qty": 9
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-04-06",
+   "qty": 9
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-04-13",
+   "qty": 10
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-04-20",
+   "qty": 10
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-04-27",
+   "qty": 9
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-05-04",
+   "qty": 10
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-05-11",
+   "qty": 10
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-05-18",
+   "qty": 10
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-05-25",
+   "qty": 10
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-06-01",
+   "qty": 10
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-06-08",
+   "qty": 11
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-06-15",
+   "qty": 11
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-06-22",
+   "qty": 10
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-06-29",
+   "qty": 11
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-07-06",
+   "qty": 11
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-07-13",
+   "qty": 12
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-07-20",
+   "qty": 11
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-07-27",
+   "qty": 11
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-08-03",
+   "qty": 12
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-08-10",
+   "qty": 12
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-08-17",
+   "qty": 12
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-08-24",
+   "qty": 12
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-08-31",
+   "qty": 12
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-09-07",
+   "qty": 12
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-09-14",
+   "qty": 12
+  },
+  {
+   "location": "CUS-SINGAPORE",
+   "product": "PUMP-10HP-EXP",
+   "date": "2026-09-21",
+   "qty": 13
+  }
+ ],
+ "budgets": [
+  { "month": "2026-09", "family": "Farm pumps", "qty": 480, "revenue": 8880000 },
+  { "month": "2026-09", "family": "Export pumps", "qty": 140, "revenue": 7280000 },
+  { "month": "2026-10", "family": "Farm pumps", "qty": 520, "revenue": 9620000 },
+  { "month": "2026-10", "family": "Export pumps", "qty": 150, "revenue": 7800000 },
+  { "month": "2026-11", "family": "Farm pumps", "qty": 540, "revenue": 9990000 },
+  { "month": "2026-11", "family": "Export pumps", "qty": 155, "revenue": 8060000 },
+  { "month": "2026-12", "family": "Farm pumps", "qty": 500, "revenue": 9250000 },
+  { "month": "2026-12", "family": "Export pumps", "qty": 145, "revenue": 7540000 },
+  { "month": "2027-01", "family": "Farm pumps", "qty": 460, "revenue": 8510000 },
+  { "month": "2027-01", "family": "Export pumps", "qty": 140, "revenue": 7280000 },
+  { "month": "2027-02", "family": "Farm pumps", "qty": 440, "revenue": 8140000 },
+  { "month": "2027-02", "family": "Export pumps", "qty": 135, "revenue": 7020000 },
+  { "month": "2027-03", "family": "Farm pumps", "qty": 450, "revenue": 8325000 },
+  { "month": "2027-03", "family": "Export pumps", "qty": 140, "revenue": 7280000 }
+ ]
 }

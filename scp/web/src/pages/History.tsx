@@ -7,6 +7,7 @@ import { Badge, Empty, Panel, StageHeader } from "../components/ui";
 import { when } from "../components/SaveStatus";
 import { useLatest } from "../lib/latest";
 import { href } from "../lib/router";
+import { confirmAction } from "../components/ConfirmDialog";
 import { store, unsaved, useStore } from "../state/store";
 import { CompareView } from "./Versions";
 
@@ -158,8 +159,12 @@ export function History() {
   };
   const putBack = async (r: LogRow) => {
     if (r.revision == null) return;
-    if (!window.confirm(`Put ${company.name} back to how it was after revision ${r.revision} (${when(r.at)}, ${r.user})? `
-      + "Everyone then works on that. Nothing is lost: the current state stays in this history and can be put back too.")) return;
+    if (!(await confirmAction({
+      title: `Restore revision ${r.revision}?`,
+      message: `Put ${company.name} back to how it was after revision ${r.revision} (${when(r.at)}, ${r.user})? Everyone then works on that. Nothing is lost: the current state stays in this history and can be put back too.`,
+      confirmLabel: "Restore revision",
+      tone: "danger",
+    }))) return;
     const context = store.captureContext();
     setBusy(true);
     setErr(null);

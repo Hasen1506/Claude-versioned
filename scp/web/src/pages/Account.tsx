@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type InputHTMLAttributes } from "react";
 import { api, ApiError, SSO_START } from "../api/client";
 import type { AuthConfig, CompanyMeta, DeletionPlan, Member, TwoStepKey, TwoStepState } from "../api/types";
 import { Badge, Empty, Panel, StageHeader } from "../components/ui";
+import { confirmAction } from "../components/ConfirmDialog";
 import { when } from "../components/SaveStatus";
 import {
   deleteCloudCompany,
@@ -157,7 +158,12 @@ export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
 
   const removeCloud = async (meta: CloudCompanyMeta) => {
     if (!user) return;
-    if (!window.confirm(`Delete "${meta.name}" from your Google Cloud workspace?`)) return;
+    if (!(await confirmAction({
+      title: "Delete cloud company?",
+      message: `Delete "${meta.name}" from your Google Cloud workspace?`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    }))) return;
     setBusy(true);
     setErr(null);
     try {
@@ -419,7 +425,12 @@ export function CompanyList({ onOpened }: { onOpened?: () => void }) {
   }, [session, openId]);
   if (!session) return null;
   const openIt = async (c: CompanyMeta) => {
-    if (dirty && !window.confirm(`${open?.name} has changes that are not saved yet. Open ${c.name} anyway?`)) return;
+    if (dirty && !(await confirmAction({
+      title: "Open another company?",
+      message: `${open?.name} has changes that are not saved yet. Open ${c.name} anyway?`,
+      confirmLabel: "Open anyway",
+      tone: "danger",
+    }))) return;
     const before = store.captureContext();
     const request = ++openRequest.current;
     setErr(null);
@@ -599,7 +610,11 @@ function Members({ id, role }: { id: string; role: string }) {
                     {owner && m.email !== me?.email && <ResetLinkButton id={id} m={m} />}</td>
                   <td className="small">{when(m.since)}</td>
                   {owner && <td>{m.email !== me?.email && <button className="btn sm ghost" aria-label={`Remove ${m.email}`}
-                    onClick={() => { if (window.confirm(`Remove ${m.name || m.email} from this company?`)) void act(() => api.removeMember(id, m.email), `${m.name || m.email} removed.`); }}>Remove</button>}</td>}
+                    onClick={async () => {
+                      if (await confirmAction({ title: "Remove member?", message: `Remove ${m.name || m.email} from this company?`, confirmLabel: "Remove", tone: "danger" })) {
+                        void act(() => api.removeMember(id, m.email), `${m.name || m.email} removed.`);
+                      }
+                    }}>Remove</button>}</td>}
                 </tr>
               ))}
             </tbody>
@@ -997,7 +1012,12 @@ export function Account({ route = [] }: { route?: string[] }) {
   const signOut = async () => {
     if (company && dirty) {
       await store.saveNow();
-      if (unsaved(store.get()) && !window.confirm(`${company.name} has changes that could not be saved. Sign out and lose them?`)) return;
+      if (unsaved(store.get()) && !(await confirmAction({
+        title: "Sign out with unsaved changes?",
+        message: `${company.name} has changes that could not be saved. Sign out and lose them?`,
+        confirmLabel: "Sign out",
+        tone: "danger",
+      }))) return;
     }
     await store.signOut();
   };

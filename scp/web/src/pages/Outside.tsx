@@ -8,6 +8,7 @@ import { api } from "../api/client";
 import type { ChallanRow, Dataset, OutsideAction, OutsideActionInput, OutsideView, ThirdPartyRow } from "../api/types";
 import { Badge, Edits, Empty, Panel, StageHeader, StatTile, Tabs } from "../components/ui";
 import { challanDocument } from "../lib/challandoc";
+import { openPrintPreview } from "../components/PrintPreviewModal";
 import { day, exactMoney, money, plural, qty } from "../lib/format";
 import { Msg, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
@@ -161,13 +162,11 @@ function SendParts({ ds, v, step }: { ds: Dataset; v: OutsideView; step: Step })
 }
 
 function printChallan(c: ChallanRow, ds: Dataset) {
-  const html = challanDocument(c, ds);
-  const w = window.open("", "_blank");
-  if (!w) return download(`${c.id}.html`, html, "text/html");
-  w.document.write(html);
-  w.document.close();
-  w.focus();
-  setTimeout(() => w.print(), 250);
+  openPrintPreview({
+    title: `Delivery challan ${c.id}`,
+    filename: `${c.id}.html`,
+    html: challanDocument(c, ds),
+  });
 }
 
 function ChallanActions({ c, step }: { c: ChallanRow; step: Step }) {

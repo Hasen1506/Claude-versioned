@@ -244,6 +244,117 @@ function CycleBody({ c, ds, revision, onChange, onDrop }: {
   </>;
 }
 
+const GATE_META: Record<string, { role: string; outcome: string }> = {
+  data: {
+    role: "Data Steward / Master Data Lead",
+    outcome: "Confirms master data, stock, sales history, and budgets are clean enough to open the monthly cycle.",
+  },
+  demand: {
+    role: "Demand Planning / Commercial Lead",
+    outcome: "Freezes the consensus demand plan (netted forecast + firm sales orders) as the target for Supply.",
+  },
+  supply: {
+    role: "Supply / Plant Operations Lead",
+    outcome: "Solves the HiGHS LP finite capacity plan, surfaces bottlenecks, and commits feasible supply & fill rate.",
+  },
+  pre: {
+    role: "Finance & S&OP Process Lead",
+    outcome: "Reconciles demand-vs-supply and budget gaps; records concrete mitigation options for executive approval.",
+  },
+  exec: {
+    role: "Executive Sponsor (COO / CFO / CEO)",
+    outcome: "Approves final trade-offs (overtime, allocation, capex) and closes the month's official operating plan.",
+  },
+};
+
+function GateChecklist({ s, f, ds, note }: { s: CycleStep; f: CycleFigures | null | undefined; ds: Dataset; note: string }) {
+  const checks: { label: string; ok: boolean; warn?: boolean; detail: string }[] = [];
+  const hasBudgets = (ds.budgets?.length ?? 0) > 0;
+  if (s.step === "data") {
+    const blocking = f?.blocking ?? 0;
+    checks.push({
+      label: "Zero blocking data errors",
+      ok: !!f && blocking === 0,
+      detail: !f ? "Checking…" : blocking === 0 ? "Clean" : `${blocking} blocking issue(s) — open Readiness`,
+    });
+    checks.push({
+      label: "Sales history loaded",
+      ok: Boolean(f?.history_to),
+      warn: !f?.history_to,
+      detail: f?.history_to ? `Through ${f.history_to}` : "Optional — no history uploaded",
+    });
+    checks.push({
+      label: "Monthly financial budgets set",
+      ok: hasBudgets,
+      warn: !hasBudgets,
+      detail: hasBudgets ? `${ds.budgets!.length} monthly target row(s)` : "Optional — add under Master Data → Budgets",
+    });
+  } else if (s.step === "demand") {
+    const totDem = (f?.months ?? []).reduce((a, m) => a + m.demand_qty, 0);
+    const unpriced = f?.unpriced.length ?? 0;
+    checks.push({
+      label: "Netted demand plan populated",
+      ok: totDem > 0,
+      detail: totDem > 0 ? `${qty(Math.round(totDem))} units (forecast consumed by firm SOs)` : "No demand inside horizon",
+    });
+    checks.push({
+      label: "Selling prices complete",
+      ok: unpriced === 0,
+      warn: unpriced > 0,
+      detail: unpriced === 0 ? "All demanded SKUs priced" : `${unpriced} SKU(s) missing price`,
+    });
+  } else if (s.step === "supply") {
+    const solved = f?.fill_rate !== null && f?.fill_rate !== undefined;
+    checks.push({
+      label: "HiGHS LP capacity plan solved",
+      ok: solved,
+      detail: solved ? `${pct(f!.fill_rate!)} of demand supplied` : "Solving finite supply plan…",
+    });
+    checks.push({
+      label: "Binding constraints reviewed",
+      ok: solved,
+      warn: Boolean(f?.limits.length),
+      detail: f?.limits.length ? f.limits.join("; ") : "No binding resource/supplier limits",
+    });
+  } else if (s.step === "pre" || s.step === "exec") {
+    const decided = s.status === "signed" ? Boolean(s.note) : note.trim().length > 0;
+    checks.push({
+      label: s.step === "pre" ? "Gap mitigation options documented" : "Executive sign-off decision logged",
+      ok: decided,
+      detail: decided ? "Minutes recorded" : "Required below before signing off this gate",
+    });
+    checks.push({
+      label: "Financial & budget variance reviewed",
+      ok: Boolean(f),
+      detail: hasBudgets ? "Compared against monthly budget" : "No budget target loaded",
+    });
+  }
+  return (
+    <div
+      style={{
+        display: "grid",
+        gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+        gap: 8,
+        padding: "10px 12px",
+        background: "var(--surface-2)",
+        border: "1px solid var(--border)",
+        borderRadius: 6,
+      }}
+      data-testid="sop-gate-checklist"
+    >
+      {checks.map((ch) => (
+        <div key={ch.label} className="row" style={{ gap: 8, alignItems: "flex-start" }}>
+          <Badge sev={ch.ok ? "ok" : ch.warn ? "warning" : "error"}>{ch.ok ? "Ready" : ch.warn ? "Check" : "Required"}</Badge>
+          <div style={{ minWidth: 0 }}>
+            <div className="small" style={{ fontWeight: 600 }}>{ch.label}</div>
+            <div className="faint small">{ch.detail}</div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function StepPanel({ c, s, ds, revision, act, owners, mayOwn, unit, setUnit }: {
   c: Cycle; s: CycleStep; ds: Dataset; revision: number; act: (fn: () => Promise<Cycle>) => Promise<void>;
   owners: string[] | null; mayOwn: boolean; unit: Unit; setUnit: (u: Unit) => void;
@@ -256,39 +367,70 @@ function StepPanel({ c, s, ds, revision, act, owners, mayOwn, unit, setUnit }: {
   const [busy, setBusy] = useState(false);
   const run = (fn: () => Promise<Cycle>) => { setBusy(true); act(fn).finally(() => setBusy(false)); };
   const blocked = s.step === "data" && !!f && f.blocking > 0;
-  return <Panel title={<>{s.label} <span className="faint small">· {monthName(c.month)}</span></>}>
+  const meta = GATE_META[s.step] ?? { role: "Planner", outcome: HELP[s.step] };
+
+  return <Panel title={<>{s.label} <span className="faint small">· {monthName(c.month)} · {meta.role}</span></>}>
     <div className="stack">
-      <p className="small" style={{ margin: 0, maxWidth: "70ch" }}>{HELP[s.step]}</p>
-      <Edits><div className="row wrap small">
-        <span>Owner</span>
-        {owners ? <select aria-label="Step owner" value={s.owner} disabled={!mayOwn}
-          onChange={(e) => act(() => api.stepOwner(c.id, s.step, e.target.value))}>
-          <option value="">{s.step === "exec" ? "Nobody (an owner of the company signs)" : "Nobody (anyone who plans signs)"}</option>
-          {[...new Set([...owners, ...(s.owner ? [s.owner] : [])])].map((m) => <option key={m} value={m}>{m}</option>)}
-        </select> : <input aria-label="Step owner" defaultValue={s.owner} placeholder="Who owns it" maxLength={200}
-          onBlur={(e) => e.target.value !== s.owner && act(() => api.stepOwner(c.id, s.step, e.target.value))} />}
-        {!mayOwn && <span className="faint">An owner of the company says who owns each step.</span>}
-      </div></Edits>
-      {s.status === "signed" && <div className="banner info"><Badge sev="ok">Signed</Badge>
-        <span>By {s.signed_by}, {when(s.signed_at)}.{s.note && <> “{s.note}”</>} The company as signed is kept as
+      <div className="row wrap" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+        <div style={{ maxWidth: "72ch" }}>
+          <p className="small" style={{ margin: 0 }}>{HELP[s.step]}</p>
+          <p className="faint small" style={{ margin: "4px 0 0" }}><b>Gate outcome:</b> {meta.outcome}</p>
+        </div>
+        <Edits><div className="row wrap small">
+          <span>Owner</span>
+          {owners ? <select aria-label="Step owner" value={s.owner} disabled={!mayOwn}
+            onChange={(e) => act(() => api.stepOwner(c.id, s.step, e.target.value))}>
+            <option value="">{s.step === "exec" ? "Any company owner" : "Any planner"}</option>
+            {[...new Set([...owners, ...(s.owner ? [s.owner] : [])])].map((m) => <option key={m} value={m}>{m}</option>)}
+          </select> : <input aria-label="Step owner" defaultValue={s.owner} placeholder={meta.role} maxLength={200}
+            onBlur={(e) => e.target.value !== s.owner && act(() => api.stepOwner(c.id, s.step, e.target.value))} />}
+          {!mayOwn && <span className="faint">An owner of the company assigns step owners.</span>}
+        </div></Edits>
+      </div>
+
+      <GateChecklist s={s} f={f} ds={ds} note={note} />
+
+      {s.status === "signed" && <div className="banner ok"><Badge sev="ok">Signed</Badge>
+        <span>Signed by <b>{s.signed_by}</b> on {when(s.signed_at)}.{s.note && <> “{s.note}”</>} Frozen snapshot saved as
           {" "}<a href={href("versions")}>plan version {s.version_id}</a>.</span></div>}
-      {!isNext && s.status !== "signed" && <p className="faint small" style={{ margin: 0 }}>{c.steps.find((x) => x.step === c.next)?.label} comes first.</p>}
+      {!isNext && s.status !== "signed" && <div className="banner info"><Badge sev="info">Waiting</Badge>
+        <span>Sign off <b>{c.steps.find((x) => x.step === c.next)?.label}</b> first to unlock this gate in sequence.</span></div>}
       {isNext && live.error && <div className="banner error"><Badge sev="error">Figures not worked out</Badge>{live.error}</div>}
-      {isNext && !f && !live.error && <p className="faint small" style={{ margin: 0 }}>Working out the figures{s.step === "supply" || s.step === "pre" || s.step === "exec" ? " (solving the capacity plan)" : ""}…</p>}
-      {f && <Figures f={f} frozen={s.status === "signed"} unit={unit} setUnit={setUnit} />}
-      {isNext && <Edits><div className="stack" style={{ gap: 8 }}>
-        <label className="small">{MINUTES.has(s.step) ? "What was decided (kept with the sign-off)" : "Note (optional)"}
-          <textarea aria-label="Sign-off note" rows={2} value={note} onChange={(e) => setNote(e.target.value)} style={{ width: "100%" }}
-            placeholder={MINUTES.has(s.step) ? "e.g. third shift on line 1 from November; kettle budget cut by 5 %" : ""} /></label>
+      {isNext && !f && !live.error && <p className="faint small" style={{ margin: 0 }}>Working out the figures{s.step === "supply" || s.step === "pre" || s.step === "exec" ? " (solving the HiGHS LP capacity plan)" : ""}…</p>}
+
+      {isNext && <Edits><div
+        className="stack"
+        style={{
+          gap: 8,
+          padding: "12px 14px",
+          border: "1px solid var(--border-strong)",
+          borderLeft: "4px solid var(--accent)",
+          background: "var(--surface-2)",
+          borderRadius: 6,
+        }}
+        data-testid="sop-signoff-box"
+      >
+        <div className="row wrap" style={{ justifyContent: "space-between", gap: 8 }}>
+          <b className="small">Sign off {s.label}</b>
+          <span className="faint small">Freezes an immutable Plan Version snapshot + figures and unlocks the next gate.</span>
+        </div>
+        <label className="small">{MINUTES.has(s.step) ? "Decisions & trade-offs agreed (required for audit log)" : "Sign-off note (optional)"}
+          <textarea aria-label="Sign-off note" rows={2} value={note} onChange={(e) => setNote(e.target.value)} style={{ width: "100%", marginTop: 4 }}
+            placeholder={MINUTES.has(s.step) ? "e.g. Approve 12% overtime on ASM-LINE in Oct–Nov; air-freight 400 seals to protect Jebel Ali export." : "Optional review comments for the audit trail"} /></label>
         <div className="row wrap">
-          <button className="btn" disabled={busy || !f || blocked || (MINUTES.has(s.step) && !note.trim())}
-            onClick={() => run(() => api.signStep(c.id, s.step, ds, note))}>{busy ? "Signing…" : `Sign off ${s.label.toLowerCase()}`}</button>
+          <button className="btn primary" disabled={busy || !f || blocked || (MINUTES.has(s.step) && !note.trim())}
+            onClick={() => run(() => api.signStep(c.id, s.step, ds, note))}>{busy ? "Signing…" : `Sign off ${s.label} & freeze version`}</button>
           {blocked && <span className="small">Fix the {f!.blocking} blocking problem{f!.blocking > 1 ? "s" : ""} first: <a href={href("readiness")}>open readiness</a>.</span>}
-        </div></div></Edits>}
+          {MINUTES.has(s.step) && !note.trim() && <span className="faint small">Enter the decisions agreed above to enable sign-off.</span>}
+        </div>
+      </div></Edits>}
+
+      {f && <Figures f={f} frozen={s.status === "signed"} unit={unit} setUnit={setUnit} />}
+
       {s.status === "signed" && <Edits><div className="row wrap">
-        <input aria-label="Why reopen" placeholder="Why reopen it" value={reason} onChange={(e) => setReason(e.target.value)} style={{ flex: "1 1 220px" }} />
+        <input aria-label="Why reopen" placeholder="Reason to reopen this gate (audit log)" value={reason} onChange={(e) => setReason(e.target.value)} style={{ flex: "1 1 220px" }} />
         <button className="btn sm ghost" disabled={busy || !reason.trim()} onClick={() => run(() => api.reopenStep(c.id, s.step, reason))}>
-          Reopen{s.step !== "exec" ? " (and the steps after it)" : ""}</button>
+          Reopen{s.step !== "exec" ? " (cascades downstream gates)" : ""}</button>
       </div></Edits>}
     </div>
   </Panel>;

@@ -6,6 +6,7 @@ import type { CaseInfo, VersionMeta, WhatIfChip, WhatIfResult, WhatIfScenarioOut
 import { Badge, Empty, Panel, Reading, StageHeader, Tabs } from "../components/ui";
 import { money, pct, qty } from "../lib/format";
 import { href } from "../lib/router";
+import { cleanCompanyDisplayName } from "../lib/safeMath";
 import { store, useReadOnly, useStore } from "../state/store";
 import { RiskOverTime, Sweep } from "./WhatIfSweep";
 import { RiskTwin } from "./RiskTwin";
@@ -247,7 +248,7 @@ export function WhatIf() {
           <button className="btn" onClick={() => loadCase(kase)}>Load the case's scenarios</button>
         </Panel>}
 
-        <Panel title="1-Click Executive Shock Presets" actions={<span className="faint small">Auto-built from {ds.settings.company_name}'s live machines, suppliers &amp; routes</span>}>
+        <Panel title="1-Click Executive Shock Presets" actions={<span className="faint small">Auto-built from live machines, suppliers &amp; routes for {cleanCompanyDisplayName(ds.settings.company_name)}</span>}>
           <div className="whatif-presets" data-testid="whatif-presets">
             {presets.map((p) => (
               <div key={p.id} className="whatif-preset-card">

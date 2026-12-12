@@ -14,6 +14,7 @@ import { Loc, Msg, Prod, namesOf, useNames } from "../lib/names";
 import { highEnd, safeWords } from "../lib/safe";
 import { confirmationDocument, customerAddresses, customerEmail, invoiceDocument, openItems, statementDocument } from "../lib/sodoc";
 import { ServerSend } from "../components/ServerSend";
+import { openPrintPreview } from "../components/PrintPreviewModal";
 import { SchemaForm, type Obj } from "../schema/SchemaForm";
 import { download } from "../lib/tabular";
 import { checkBlocked, orderWarnings } from "../lib/orderchecks";
@@ -271,12 +272,11 @@ function DocButtons(p: ({ kind: "confirmation"; o: OrderView } | { kind: "invoic
       inv!.kind === "credit_note" ? [] : [`Due ${day(inv!.due_date)}. Please quote ${id} with your payment.`]);
   const mailto = `mailto:${encodeURIComponent(mail.to)}?subject=${encodeURIComponent(mail.subject)}&body=${encodeURIComponent(mail.body)}`;
   const print = () => {
-    const w = window.open("", "_blank");
-    if (!w) return download(`${id}.html`, html(), "text/html");
-    w.document.write(html());
-    w.document.close();
-    w.focus();
-    setTimeout(() => w.print(), 250);
+    openPrintPreview({
+      title: p.kind === "confirmation" ? `Order confirmation ${id}` : `${inv!.kind === "credit_note" ? "Credit note" : "Invoice"} ${id}`,
+      filename: `${id}.html`,
+      html: html(),
+    });
   };
   const missing = customerAddresses(ds, customer);
   return <span className="row wrap" style={{ gap: 6 }}>
@@ -708,12 +708,11 @@ function CustomerDocButtons({ customer, res, ds, reminder = 0, action }: { custo
       : [`In all ${exactMoney(o.owed, cur)}${o.overdueAmount > 0 ? `, of which ${exactMoney(o.overdueAmount, cur)} overdue` : ""}. If your records differ, please tell us.`]);
   const mailto = `mailto:${encodeURIComponent(mail.to)}?subject=${encodeURIComponent(mail.subject)}&body=${encodeURIComponent(mail.body)}`;
   const print = () => {
-    const w = window.open("", "_blank");
-    if (!w) return download(`${file}.html`, html(), "text/html");
-    w.document.write(html());
-    w.document.close();
-    w.focus();
-    setTimeout(() => w.print(), 250);
+    openPrintPreview({
+      title: `${name} · ${customer}`,
+      filename: `${file}.html`,
+      html: html(),
+    });
   };
   const record = () => action.run("remind", { customer, date: res.as_of });
   return <span className="row wrap" style={{ gap: 6 }}>

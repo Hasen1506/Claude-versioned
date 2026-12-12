@@ -10,8 +10,10 @@ import {
 import { byKey, COLLECTIONS, items, whereUsed, type CollectionKey } from "../model/collections";
 import { ImportPanel } from "../components/Import";
 import { checkTitle } from "../lib/checks";
+import { closestFromTarget } from "../lib/domGuards";
 import { Msg, namesOf } from "../lib/names";
 import { go, href } from "../lib/router";
+import { download, toCsv } from "../lib/tabular";
 import { defaults, EntityAutocomplete, enumOptionLabel, humanize, SchemaForm, unwrap, useSchema, type FieldErrors } from "../schema/SchemaForm";
 import { store, useStore, NO_ISSUES } from "../state/store";
 
@@ -84,17 +86,7 @@ function findInlineField(ckey: CollectionKey, colLabel: string): EditableFieldDe
 }
 
 function downloadCsv(filename: string, headers: string[], rows: (string | number | null | undefined)[][]) {
-  const esc = (v: string | number | null | undefined) => {
-    const s = v === null || v === undefined ? "" : String(v);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
-  const csv = [headers.map(esc).join(","), ...rows.map((r) => r.map(esc).join(","))].join("\n");
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(a.href);
+  download(filename, toCsv([headers, ...rows]), "text/csv");
 }
 
 export function MasterData({ route }: { route: string[] }) {
@@ -886,7 +878,7 @@ function CollectionView({
                       key={`${k}-${i}`}
                       className={`clickable ${isSelected ? "selected" : ""} ${isChecked ? "md-row-checked" : ""}`}
                       onClick={(e) => {
-                        if ((e.target as HTMLElement).closest("input, select, button")) return;
+                        if (closestFromTarget(e.target, "input, select, button")) return;
                         go("data", ckey, k);
                       }}
                     >

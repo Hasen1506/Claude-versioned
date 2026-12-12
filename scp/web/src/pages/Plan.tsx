@@ -306,7 +306,7 @@ function NodeDetail({ plan, node }: { plan: PlanResult; node: PlanResult["nodes"
           <div><div className="faint">Lot sizing</div>{node.lot_policy}</div>
           <div><div className="faint">Safety stock</div>{node.safety_stock_method}<div className="faint">{node.safety_stock_note}</div></div>
           <div><div className="faint">Replenishment lead time</div>{node.lead_time_days != null ? `${qty(node.lead_time_days)} days` : "—"}</div>
-          <div><div className="faint">Unit value</div>{money(node.unit_value, plan.currency)}<div className="faint">{node.value_basis}</div></div>
+          <div><div className="faint">Unit value</div>{money(node.unit_value, plan.currency)}<div className="faint">{node.value_basis === "bom_rollup" ? "BOM Cost Rollup" : node.value_basis.replace(/_/g, " ")}</div></div>
           <div><div className="faint">Sources</div>{node.sources?.length ? node.sources.join(", ") : "none"}</div>
         </div>
         <BucketChart labels={labels} series={[

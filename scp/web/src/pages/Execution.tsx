@@ -112,7 +112,6 @@ function Nav({ view, res, ds }: { view: View; res: ActualsView | null; ds: Datas
       { id: "stock", label: "Stock from movements", count: res?.stock.length },
       { id: "count", label: "Count stock" },
       { id: "orders", label: "Goods in & out", count: res?.open_orders.length },
-      { id: "quality", label: "Quality & QM" },
       { id: "journal", label: "Movement journal", count: ds.movements?.length ?? 0 },
       { id: "roll", label: "Start a new week" },
       { id: "accuracy", label: "Forecast accuracy", count: res?.accuracy.series.length },

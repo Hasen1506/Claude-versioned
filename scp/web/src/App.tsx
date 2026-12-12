@@ -1,37 +1,26 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ErrorInfo, type ReactNode } from "react";
+import { api } from "./api/client";
 import type { Dataset } from "./api/types";
-import { Badge, FontSwitch, ThemeSwitch } from "./components/ui";
+import { SapinaxisLogo } from "./components/SapinaxisLogo";
+import { Badge, FontSwitch, ThemeSwitch, readTheme } from "./components/ui";
 import { setPlanYear } from "./lib/format";
 import { href, go, useRoute } from "./lib/router";
 import { NAV, PAGES, navItemFor, type NavItem } from "./lib/nav";
+import { TWIN_CATALOG, TWIN_CATEGORIES } from "./lib/twins";
+import { cleanCompanyDisplayName } from "./lib/safeMath";
 import { Home, markVisited } from "./pages/Home";
 import { LandingPage } from "./pages/LandingPage";
 import { Account } from "./pages/Account";
 import { SaveBanner, SaveChip } from "./components/SaveStatus";
 import { ImpactStrip } from "./components/ImpactStrip";
 import { CommandPalette } from "./components/CommandPalette";
+import { ConfirmDialogHost } from "./components/ConfirmDialog";
+import { PrintPreviewHost } from "./components/PrintPreviewModal";
 import { FlowRibbon } from "./components/FlowRibbon";
 import { collab, useRealtimePresence } from "./lib/realtime";
 import { filterNavForMode, MODE_META, useWorkspaceMode, type WorkspaceMode } from "./lib/workspaceMode";
+import { closestFromTarget, isEditableTarget, pageDocumentTitle, pageLabelFor } from "./lib/domGuards";
 import { freshness, isModified, planFreshness, store, useStore, NO_ISSUES } from "./state/store";
-
-// Core high-frequency planning workspaces are bundled upfront so switching tabs is instant with zero chunk lag.
-import { Demand } from "./pages/Demand";
-import { Plan } from "./pages/Plan";
-import { Inventory } from "./pages/Inventory";
-import { Promising } from "./pages/Promising";
-import { Capacity } from "./pages/Capacity";
-import { Tower } from "./pages/Tower";
-import { Finance } from "./pages/Finance";
-import { MasterData } from "./pages/MasterData";
-import { Buying } from "./pages/Buying";
-import { Schedule } from "./pages/Schedule";
-import { MsmeHome } from "./pages/MsmeHome";
-import { BillingStudio } from "./pages/BillingStudio";
-import { MsmeOnboarding } from "./pages/MsmeOnboarding";
-import { Quality } from "./pages/Quality";
-import { Variants } from "./pages/Variants";
-import { VerticalsHub } from "./pages/VerticalsHub";
 
 /** Retry a dynamic chunk once and perform a single guarded reload if a server rebuild rotated hashed asset filenames. */
 function lazyWithRetry<T extends ComponentType<any>>(factory: () => Promise<{ default: T }>) {
@@ -59,7 +48,23 @@ function lazyWithRetry<T extends ComponentType<any>>(factory: () => Promise<{ de
   });
 }
 
-// Secondary workspaces load on demand with stale-chunk auto-recovery.
+// Workspaces load on demand with stale-chunk auto-recovery so Landing Page first-load JS stays lean.
+const Demand = lazyWithRetry(() => import("./pages/Demand").then((m) => ({ default: m.Demand })));
+const Plan = lazyWithRetry(() => import("./pages/Plan").then((m) => ({ default: m.Plan })));
+const Inventory = lazyWithRetry(() => import("./pages/Inventory").then((m) => ({ default: m.Inventory })));
+const Promising = lazyWithRetry(() => import("./pages/Promising").then((m) => ({ default: m.Promising })));
+const Capacity = lazyWithRetry(() => import("./pages/Capacity").then((m) => ({ default: m.Capacity })));
+const Tower = lazyWithRetry(() => import("./pages/Tower").then((m) => ({ default: m.Tower })));
+const Finance = lazyWithRetry(() => import("./pages/Finance").then((m) => ({ default: m.Finance })));
+const MasterData = lazyWithRetry(() => import("./pages/MasterData").then((m) => ({ default: m.MasterData })));
+const Buying = lazyWithRetry(() => import("./pages/Buying").then((m) => ({ default: m.Buying })));
+const Schedule = lazyWithRetry(() => import("./pages/Schedule").then((m) => ({ default: m.Schedule })));
+const MsmeHome = lazyWithRetry(() => import("./pages/MsmeHome").then((m) => ({ default: m.MsmeHome })));
+const BillingStudio = lazyWithRetry(() => import("./pages/BillingStudio").then((m) => ({ default: m.BillingStudio })));
+const MsmeOnboarding = lazyWithRetry(() => import("./pages/MsmeOnboarding").then((m) => ({ default: m.MsmeOnboarding })));
+const Quality = lazyWithRetry(() => import("./pages/Quality").then((m) => ({ default: m.Quality })));
+const Variants = lazyWithRetry(() => import("./pages/Variants").then((m) => ({ default: m.Variants })));
+const VerticalsHub = lazyWithRetry(() => import("./pages/VerticalsHub").then((m) => ({ default: m.VerticalsHub })));
 const Selling = lazyWithRetry(() => import("./pages/Selling").then((m) => ({ default: m.Selling })));
 const Execution = lazyWithRetry(() => import("./pages/Execution").then((m) => ({ default: m.Execution })));
 const Warehouse = lazyWithRetry(() => import("./pages/Warehouse").then((m) => ({ default: m.Warehouse })));
@@ -95,11 +100,22 @@ export function App() {
   const route = useRoute();
   const ds = useStore((s) => s.dataset);
   const supplier = route[0] === "portal" && !!route[1];   // a supplier on their link: no company of ours is opened
+  const isAutostart = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("autostart") === "1";
   useEffect(() => {
     if (supplier) return;
     store.restore();
-    if (store.get().dataset) void store.planAll();
-  }, [supplier]);
+    if (store.get().dataset) {
+      void store.planAll();
+    } else if (isAutostart) {
+      void api.example("chennai_port_pumps").then((ex) => {
+        if (!store.get().dataset) {
+          store.load(ex);
+          go("home");
+          void store.planAll();
+        }
+      }).catch(() => { /* ignore */ });
+    }
+  }, [supplier, isAutostart]);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [wsMode] = useWorkspaceMode();
   useEffect(() => {
@@ -107,11 +123,11 @@ export function App() {
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        setNavOpen(false);
         setCmdOpen((v) => !v);
         return;
       }
-      const typing = (e.target as HTMLElement)?.closest("input, textarea, select");
-      if (!mod || typing) return;
+      if (isEditableTarget(e.target) || !mod) return;
       if (e.key === "z" && !e.shiftKey) { e.preventDefault(); store.undo(); }
       if ((e.key === "z" && e.shiftKey) || e.key === "y") { e.preventDefault(); store.redo(); }
     };
@@ -153,35 +169,73 @@ export function App() {
   // Only reset scroll when switching top-level pages (NOT when clicking a row or sub-item on the same screen!)
   useEffect(() => {
     setNavOpen(false);
+    setCmdOpen(false);
     if (mainRef.current) mainRef.current.scrollTop = 0;
   }, [page, Boolean(ds)]);
-  // Sync browser tab title for SEO and multi-tab clarity
+  // Sync browser tab title, canonical URL, and og:url for SEO and multi-tab clarity
   useEffect(() => {
+    const syncCanonical = () => {
+      try {
+        const canonicalHref = `${window.location.origin}${window.location.pathname}`;
+        let link = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+        if (!link) {
+          link = document.createElement("link");
+          link.rel = "canonical";
+          document.head.appendChild(link);
+        }
+        link.href = canonicalHref;
+        let ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
+        if (!ogUrl) {
+          ogUrl = document.createElement("meta");
+          ogUrl.setAttribute("property", "og:url");
+          document.head.appendChild(ogUrl);
+        }
+        ogUrl.content = canonicalHref;
+      } catch { /* ignore */ }
+    };
+    syncCanonical();
     if (!ds && (page === "home" || !page)) {
       document.title = "SAPINAXIS 67 — Supply Chain Planning & Execution OS";
       return;
     }
-    const label = PAGES.find((p) => p.id === page)?.label
-      ?? (page === "account" ? "Sign in & Cloud Sync" : page === "proof" ? "Mathematical Proof" : page === "msme" ? "MSME Ops" : page);
-    const co = ds?.settings.company_name;
-    document.title = co ? `${label} · ${co} — SAPINAXIS 67` : `${label} — SAPINAXIS 67`;
+    document.title = pageDocumentTitle(page, PAGES, ds?.settings.company_name);
   }, [page, ds?.settings.company_name]);
 
   if (supplier) {
-    return <Suspense fallback={<p className="faint">Opening your orders…</p>}><SupplierPortal token={route[1]} /></Suspense>;
+    return (
+      <>
+        <Suspense fallback={<p className="faint">Opening your orders…</p>}><SupplierPortal token={route[1]} /></Suspense>
+        <ConfirmDialogHost />
+        <PrintPreviewHost />
+      </>
+    );
   }
-  // Full-bleed editorial SEO Landing Page for first-time visitors with no company open
-  if (!ds && page !== "proof" && page !== "account" && !(page === "msme" && route[1] === "onboarding")) {
-    return <LandingPage />;
+  // Root route ("/" or "#/") always renders the conversion-ready Landing Page unless ?autostart=1 is explicitly passed.
+  const isRootRoute = route.length === 0 && !isAutostart;
+  if (isRootRoute || (!ds && page !== "proof" && page !== "account" && !(page === "msme" && route[1] === "onboarding"))) {
+    return (
+      <>
+        <LandingPage />
+        <ConfirmDialogHost />
+        <PrintPreviewHost />
+      </>
+    );
   }
   return (
     <div className={`app ${navOpen ? "nav-open" : ""} ${railCollapsed ? "rail-collapsed" : ""}`}>
+      <a className="skip-link" href="#main-content">Skip to main content</a>
       <TopBar
         navOpen={navOpen}
-        onNav={() => setNavOpen((o) => !o)}
+        onNav={() => {
+          setCmdOpen(false);
+          setNavOpen((o) => !o);
+        }}
         railCollapsed={railCollapsed}
         onToggleRail={toggleRail}
-        onOpenCmd={() => setCmdOpen(true)}
+        onOpenCmd={() => {
+          setNavOpen(false);
+          setCmdOpen(true);
+        }}
         page={page}
         route={route}
       />
@@ -205,7 +259,7 @@ export function App() {
           </div>
         </nav>
       )}
-      <main className="main" ref={mainRef}>
+      <main className="main" id="main-content" tabIndex={-1} ref={mainRef}>
         {ds && wsMode !== "msme" && <FlowRibbon page={page} />}
         {item?.tabs && wsMode !== "msme" && <SectionTabs item={item} page={page} />}
         <SaveBanner />
@@ -265,6 +319,8 @@ export function App() {
         </Suspense>
         </PageErrorBoundary>
       </main>
+      <ConfirmDialogHost />
+      <PrintPreviewHost />
     </div>
   );
 }
@@ -326,7 +382,7 @@ function PlanButton() {
   return (
     <button className={`btn plan-btn ${f !== "fresh" && !blocked && !empty ? "accent" : "primary"}`} onClick={() => store.planAll()}
       title={blocked ? "Fix the data problems first (Set up → Data check)" : empty ? "Your company isn't fully set up yet: see the Data check" : "Calculate every result from the current data. Your data is not changed."}>
-      Plan<span className="plan-more">{f === "stale" ? " everything again" : " everything"}</span>
+      <span>Plan<span className="plan-more">{f === "stale" ? " everything again" : " everything"}</span></span>
     </button>
   );
 }
@@ -377,6 +433,88 @@ function AppearanceMenu() {
   );
 }
 
+/** Quick Twin Switcher dropdown in the workspace header for all 12 Industry Digital Twins. */
+function TwinSwitcher({ activeCompany }: { activeCompany: string }) {
+  const [open, setOpen] = useState(false);
+  const [loadingId, setLoadingId] = useState<string | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const off = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", off);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
+  }, [open]);
+
+  const display = cleanCompanyDisplayName(activeCompany);
+
+  const pickTwin = async (id: string) => {
+    setLoadingId(id);
+    try {
+      const ds = await api.example(id);
+      store.load(ds);
+      void store.planAll();
+      setOpen(false);
+    } catch (err) {
+      console.error("Failed to switch twin:", err);
+    } finally {
+      setLoadingId(null);
+    }
+  };
+
+  return (
+    <div className="menu-wrap twin-switcher-wrap" ref={ref}>
+      <button
+        type="button"
+        className="twin-switcher-btn"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        title={`Active digital twin: ${activeCompany}. Click to switch across all 12 Industry Digital Twins.`}
+        onClick={() => setOpen((o) => !o)}
+        data-testid="twin-switcher-btn"
+      >
+        <span className="twin-switcher-name">{loadingId ? "Switching…" : display}</span>
+        <span className="twin-switcher-caret" aria-hidden>▾</span>
+      </button>
+      {open && (
+        <div className="menu twin-switcher-menu" role="menu" aria-label="Switch Industry Digital Twin" data-testid="twin-switcher-menu">
+          <div className="twin-menu-head">
+            <span>Switch Industry Digital Twin (12)</span>
+            <a href="#/" onClick={() => setOpen(false)}>All twins →</a>
+          </div>
+          {TWIN_CATEGORIES.filter((c) => c !== "All 12").map((cat) => (
+            <div key={cat} className="twin-menu-group">
+              <div className="twin-menu-cat">{cat}</div>
+              {TWIN_CATALOG.filter((t) => t.category === cat).map((t) => {
+                const isCurrent = display.toLowerCase().includes(t.shortName.toLowerCase());
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="menuitem"
+                    disabled={!!loadingId}
+                    className={`twin-menu-item ${isCurrent ? "active" : ""}`}
+                    onClick={() => void pickTwin(t.id)}
+                    data-testid={`switch-twin-${t.id}`}
+                  >
+                    <span className="twin-menu-item-name">
+                      <b>{t.shortName}</b>
+                      <span className="faint small">{t.industry}</span>
+                    </span>
+                    <span className="twin-menu-item-badge">{isCurrent ? "Active" : t.badge}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Menu({ children, label }: { children: React.ReactNode; label: string }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -391,7 +529,7 @@ function Menu({ children, label }: { children: React.ReactNode; label: string })
   return (
     <div className="menu-wrap" ref={ref}>
       <button className="btn ghost icon-btn" aria-label={label} aria-expanded={open} title={label} onClick={() => setOpen(!open)}>⋯</button>
-      {open && <div className="menu" role="menu" onClick={(e) => { if ((e.target as HTMLElement).closest("[data-close]")) setOpen(false); }}>{children}</div>}
+      {open && <div className="menu" role="menu" onClick={(e) => { if (closestFromTarget(e.target, "[data-close]")) setOpen(false); }}>{children}</div>}
     </div>
   );
 }
@@ -477,9 +615,16 @@ function TopBar({
       ? "Quick Setup"
       : page === "msme"
       ? "Today's Actions"
-      : page === "verticals"
-      ? "Verticals Hub"
-      : PAGES.find((p) => p.id === page)?.label ?? (page === "home" ? "Home" : page);
+      : pageLabelFor(page, PAGES);
+
+  const [themeNow, setThemeNow] = useState(() => readTheme());
+  useEffect(() => {
+    const syncTheme = () => setThemeNow(readTheme());
+    const obs = new MutationObserver(syncTheme);
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => obs.disconnect();
+  }, []);
+  const logoTheme: "dark" | "light" = themeNow === "noir" ? "dark" : "light";
 
   const exportJson = () => {
     if (!ds) return;
@@ -505,10 +650,12 @@ function TopBar({
       >
         {railCollapsed ? "☰" : "«"}
       </button>
-      <a className="brand" href={ds ? href("home") : "#/"} aria-label="SAPINAXIS 67 Home"><span className="brand-mark">67</span><span className="brand-name">SAPINAXIS 67</span></a>
+      <a className="brand" href="#/" aria-label="SAPINAXIS 67 Landing Page" data-testid="topbar-brand-logo">
+        <SapinaxisLogo variant="lockup" theme={logoTheme} size={26} />
+      </a>
       {ds && (
         <nav className="crumb-trail" aria-label="Current location">
-          <span className="company" title={ds.settings.company_name}>{ds.settings.company_name}</span>
+          <TwinSwitcher activeCompany={ds.settings.company_name} />
           {activeParent && activeParent.label !== activePageLabel && (
             <>
               <span className="crumb-sep" aria-hidden>›</span>
@@ -573,10 +720,17 @@ function TopBar({
         </div>
         {ds && <>
           <hr />
-          <button role="menuitem" data-close onClick={() => {
-            const ask = company ? `Close ${company.name} on this browser? It stays on the server.` : "Close this dataset? Export it first if you want to keep it.";
-            if (window.confirm(ask)) { store.clear(); go(); }
-          }}>{company ? "Close the company" : "Close dataset"}</button>
+          <button
+            role="menuitem"
+            data-close
+            data-testid="close-dataset-btn"
+            onClick={() => {
+              store.clear();
+              go();
+            }}
+          >
+            {company ? "Close company & return to start" : "Close dataset"}
+          </button>
         </>}
       </Menu>
       <input ref={file} type="file" accept="application/json,.json" hidden onChange={async (e) => {

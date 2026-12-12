@@ -9,6 +9,7 @@ import { day, hasMoney, money, pct, plural, qty, unitMoney } from "../lib/format
 import { Loc, Prod, namesOf } from "../lib/names";
 import { poAddresses, poDocument, poEmail } from "../lib/podoc";
 import { ServerSend } from "../components/ServerSend";
+import { openPrintPreview } from "../components/PrintPreviewModal";
 import { download } from "../lib/tabular";
 import { go, href } from "../lib/router";
 import { SchemaForm, type Obj } from "../schema/SchemaForm";
@@ -118,7 +119,7 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
   };
   const [orderDate, setOrderDate] = useState(ds.settings.planning_start);
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<React.ReactNode>(null);
+  const [msg, setMsg] = useState<{ tone: "ok" | "warning" | "error"; body: React.ReactNode } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const choiceOf = (r: Requisition) => r.choices.find((c) => c.source_id === (source[r.id] ?? r.source_id)) ?? r.choices[0];
   const picked = rows.filter((r) => chosen.has(r.id));
@@ -133,16 +134,22 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
     if (!basis) return;
     setBusy(true); setErr(null); setMsg(null);
     try {
-      const lines = picked.map((r) => ({ id: r.id, source_id: source[r.id] ?? null, qty: null }));
-      const out = await applyPurchasing((dataset) => api.createPurchaseOrders(dataset, lines, basis, orderDate));
+      const lines = picked.map((r) => ({ id: r.id, requisition_id: r.id, source_id: source[r.id] ?? null, qty: null }));
+      const out = await applyPurchasing((dataset) => api.createPurchaseOrders(dataset, lines as never, basis, orderDate));
       const rep = out.report;
       setSelection(null);
-      setMsg(<>
-        {rep.created.length ? <>{plural(rep.created.length, "purchase order")} created: {rep.created.map((p, i) => (
-          <span key={p.id}>{i > 0 && ", "}<a href={href("buying", "orders", p.id)}><b>{p.id}</b></a> to {namesOf(ds).loc(p.supplier)} ({plural(p.lines.length, "line")}, {money(p.value, p.currency)}{!p.approved && ", needs approval"})</span>))}.</> : "No purchase order created."}
-        {rep.created.flatMap((p) => p.notes).map((n, i) => <div key={i} className="small">• {namesOf(ds).text(n)}</div>)}
-        {Object.entries(rep.skipped).map(([id, why]) => <div key={id} className="small">• {id} not ordered: {namesOf(ds).text(why)}</div>)}
-      </>);
+      const skippedEntries = Object.entries(rep.skipped);
+      const tone: "ok" | "warning" | "error" =
+        rep.created.length === 0 ? "error" : skippedEntries.length > 0 ? "warning" : "ok";
+      setMsg({
+        tone,
+        body: <>
+          {rep.created.length ? <>{plural(rep.created.length, "purchase order")} created: {rep.created.map((p, i) => (
+            <span key={p.id}>{i > 0 && ", "}<a href={href("buying", "orders", p.id)}><b>{p.id}</b></a> to {namesOf(ds).loc(p.supplier)} ({plural(p.lines.length, "line")}, {money(p.value, p.currency)}{!p.approved && ", needs approval"})</span>))}.</> : <b>No purchase orders were created.</b>}
+          {rep.created.flatMap((p) => p.notes).map((n, i) => <div key={i} className="small">• {namesOf(ds).text(n)}</div>)}
+          {skippedEntries.map(([id, why]) => <div key={id} className="small">• {id} not ordered: {namesOf(ds).text(why)}</div>)}
+        </>,
+      });
     } catch (e) {
       setErr(String(e instanceof Error ? e.message : e));
     } finally {
@@ -158,7 +165,7 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
         <StatTile label="Already late" value={qty(res.totals.late_to_order)} sub="order date before today" />
         <StatTile label="All requisitions" value={qty(res.totals.requisitions)} sub="in the plan's horizon" />
       </div>
-      {msg && <div className="banner ok" role="status"><div>{msg}</div></div>}
+      {msg && <div className={`banner ${msg.tone}`} role={msg.tone === "error" ? "alert" : "status"} data-testid="po-result-banner"><div>{msg.body}</div></div>}
       {err && <div className="banner error" role="alert"><Badge sev="error">Not ordered</Badge>{err}</div>}
       <Panel flush title="Requisitions: the plan's purchases" actions={<>
         <input className="input" placeholder="Product, place, supplier…" value={q} onChange={(e) => { setQ(e.target.value); setPick(null); }}
@@ -496,13 +503,11 @@ const MODE_HINT: Record<Exclude<Mode, null>, string> = {
 function PoDocButtons({ po, ds, onSent }: { po: PoView; ds: Dataset; onSent?: () => unknown }) {
   const file = `${po.id}.html`;
   const print = () => {
-    const html = poDocument(po, ds);
-    const w = window.open("", "_blank");
-    if (!w) return download(file, html, "text/html");      // pop-ups blocked: the file instead
-    w.document.write(html);
-    w.document.close();
-    w.focus();
-    setTimeout(() => w.print(), 250);
+    openPrintPreview({
+      title: `Purchase order ${po.id}`,
+      filename: file,
+      html: poDocument(po, ds),
+    });
   };
   const mail = poEmail(po, ds);
   const mailto = `mailto:${encodeURIComponent(mail.to)}?subject=${encodeURIComponent(mail.subject)}&body=${encodeURIComponent(mail.body)}`;

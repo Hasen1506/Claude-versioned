@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import type { Dataset, LocationProduct, PlanResult, Product, ProductionSource, PurchasingSource } from "../api/types";
 import { StockGrid } from "../components/StockGrid";
 import { Badge, Edits, Empty, Panel, StageHeader, Tabs, useTooltip } from "../components/ui";
+import { closestFromTarget } from "../lib/domGuards";
 import { day, qty, TYPE_LABEL } from "../lib/format";
 import { useNames } from "../lib/names";
 import { buildMd04Timeline, type Md04ChartPoint } from "../lib/planningViews";
@@ -345,18 +346,20 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
                       ? Math.round((r.lp?.safety_stock?.service_level ?? (ssMethod === "fill_rate" ? 0.98 : 0.95)) * 1000) / 10
                       : 0;
                   const ssUnit = ssMethod === "fixed" ? "u" : ssMethod === "days_of_supply" ? "d" : "%";
-                  const strat = r.lp?.strategy ?? "MTS_CONSUME";
+                  const prodType = ptype(r.prod);
+                  const isComponent = prodType === "RM" || prodType === "SFG";
+                  const strat = r.lp?.strategy ?? (isComponent ? "" : "MTS_CONSUME");
                   const isPpds = Boolean(r.lp?.advanced_planning);
                   return (
                     <tr
                       key={`${r.loc}|${r.prod}`}
                       className="clickable"
                       onClick={(e) => {
-                        if ((e.target as HTMLElement).closest("input, select, button, a")) return;
+                        if (closestFromTarget(e.target, "input, select, button, a")) return;
                         go("material", r.prod, r.loc);
                       }}
                     >
-                      <td><a href={href("material", r.prod, r.loc)} onClick={(e) => e.stopPropagation()}><b>{nm.prod(r.prod)}</b></a> <span className="faint small">{TYPE_LABEL[ptype(r.prod)] ?? ptype(r.prod)}</span>
+                      <td><a href={href("material", r.prod, r.loc)} onClick={(e) => e.stopPropagation()}><b>{nm.prod(r.prod)}</b></a> <span className="faint small">{TYPE_LABEL[prodType] ?? prodType}</span>
                         {r.lp?.phantom && <Badge sev="info">phantom</Badge>}</td>
                       <td>{nm.loc(r.loc)}{r.lp?.mrp_controller && <div className="faint small">{r.lp.mrp_controller}</div>}</td>
                       <td className="small">
@@ -364,7 +367,7 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
                           <select
                             className="md-inline-input"
                             aria-label={`Planning strategy for ${nm.prod(r.prod)} at ${nm.loc(r.loc)}`}
-                            value={strat}
+                            value={strat || "MTS_CONSUME"}
                             onChange={(e) => {
                               const nextStrat = e.target.value;
                               upsertLocationProduct(r.loc, r.prod, (obj) => { obj.strategy = nextStrat; });
@@ -376,8 +379,12 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
                             <option value="ATO">50 · Plan w/o Final Asm</option>
                             <option value="ASSEMBLY">70 · Assembly Plan</option>
                           </select>
-                        ) : (
+                        ) : strat ? (
                           <span>{STRATEGY_SHORT[strat] ?? strat}</span>
+                        ) : (
+                          <span className="faint" title="Planned from parent BOM dependent requirements (MRP 4 Individual/Collective indicator)">
+                            Dep. Req · Coll (2)
+                          </span>
                         )}
                       </td>
                       <td className="small">

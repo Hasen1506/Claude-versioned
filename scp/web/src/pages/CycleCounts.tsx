@@ -46,7 +46,7 @@ export function CycleCounts({ ds }: { ds: Dataset }) {
   };
   if (all.error) return <div className="banner error"><Badge sev="error">No cycle count plan</Badge>{all.error}</div>;
   if (!loc) return null;
-  if (!plan) return <Panel title="Cycle counts by ABC class"><p className="faint">Classing the products by what they use up…</p></Panel>;
+  if (!plan) return <Panel title="Cycle counts by ABC class"><p className="faint row" style={{ gap: 8 }}><span className="spin" aria-hidden />Classing the products by what they use up…</p></Panel>;
   const byCls = (c: Cls) => due.filter((r) => r.cls === c).length;
   return (
     <Panel title="Cycle counts by ABC class" actions={<span className="faint small">Count often what moves the most value, the rest less</span>}>

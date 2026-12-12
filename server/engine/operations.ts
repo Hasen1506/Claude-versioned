@@ -128,7 +128,10 @@ function resolveTransferPrice(
 export function runValuationEngine(ds: Dataset, books: "entity" | "group" = "entity"): ValuationView {
   const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
   const currency = ds.settings?.currency ?? "INR";
-  const defaultControl = ((ds.settings as unknown as Record<string, unknown>)?.valuation_control === "standard" ? "standard" : "moving_average") as "moving_average" | "standard";
+  const execControl = (ds.execution as unknown as Record<string, unknown> | undefined)?.price_control;
+  const settingsControl = (ds.settings as unknown as Record<string, unknown> | undefined)?.valuation_control;
+  const rawControl = execControl ?? settingsControl;
+  const defaultControl = (rawControl === "standard" ? "standard" : "moving_average") as "moving_average" | "standard";
 
   const state = new Map<string, ValBucket>();
   const keyOf = (loc: string, prod: string) => `${loc}|${prod}`;
@@ -171,6 +174,7 @@ export function runValuationEngine(ds: Dataset, books: "entity" | "group" = "ent
     return 0;
   };
 
+  const netDeltaByNode = new Map<string, number>();
   for (const m of sortedMovs) {
     if (!m.location || !m.product) continue;
     const rec = m as unknown as Record<string, unknown>;
@@ -178,9 +182,13 @@ export function runValuationEngine(ds: Dataset, books: "entity" | "group" = "ent
       // Pure intra-warehouse bin moves never change location valuation
       if (String(m.type) === "status" || String(m.type) === "bin_move") continue;
     }
-    const b = getBucket(m.location, m.product);
-    const d = signedDelta(m);
-    b.qty = Math.max(0, round4(b.qty - d));
+    const k = keyOf(m.location, m.product);
+    getBucket(m.location, m.product);
+    netDeltaByNode.set(k, round4((netDeltaByNode.get(k) ?? 0) + signedDelta(m)));
+  }
+  for (const [k, totalDelta] of netDeltaByNode) {
+    const b = state.get(k)!;
+    b.qty = Math.max(0, round4(b.qty - totalDelta));
     b.value = round2(b.qty * b.price);
   }
 
