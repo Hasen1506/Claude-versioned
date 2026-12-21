@@ -12,6 +12,7 @@ import { earnings } from "../lib/earnings";
 import { guideDone } from "../lib/guide";
 import { Checklist, setupTodo } from "../components/Checklist";
 import { WorkList } from "../components/WorkWaiting";
+import { resolveIndustryProfile } from "../lib/industryProfile";
 import { freshness, PLAN_STEPS, planFreshness, store, useStore, type RunKey } from "../state/store";
 
 // ---- first-run guide: remembers which pages this browser has visited --------------------------------
@@ -165,6 +166,7 @@ export function Home({ ds }: { ds: Dataset }) {
   const locations = ds.locations ?? [];
   const locName = Object.fromEntries(locations.map((l) => [l.id, l.name])) as Record<string, string>;
   const prodName = Object.fromEntries((ds.products ?? []).map((p) => [p.id, p.name])) as Record<string, string>;
+  const profile = resolveIndustryProfile(ds);
   const byType = new Map<string, number>();
   locations.forEach((l) => byType.set(l.type, (byType.get(l.type) ?? 0) + 1));
   const shape = [...byType].map(([t, n]) => `${n} ${(TYPE_WORDS[t] ?? [t, t])[n === 1 ? 0 : 1]}`).join(", ");
@@ -242,7 +244,8 @@ export function Home({ ds }: { ds: Dataset }) {
       <ul className="plain">
         {kinds.map(([kind, l]) => {
           const at = [...new Set(l.map((o) => locName[o.location] ?? o.location))];
-          return <li key={kind}>{qty(l.length)} {KIND_WORDS[kind][l.length === 1 ? 0 : 1]}
+          const words = kind === "make" ? profile.terms.orderNoun : KIND_WORDS[kind];
+          return <li key={kind}>{qty(l.length)} {words[l.length === 1 ? 0 : 1]}
             {kind !== "transfer" && at.length <= 2 && <span className="faint"> at {at.join(" and ")}</span>}</li>;
         })}
       </ul>
@@ -338,6 +341,25 @@ export function Home({ ds }: { ds: Dataset }) {
       </header>
 
       <Status />
+      {locations.length > 0 && !settingUp && (
+        <section className="industry-focus-bar" aria-label="Active industry workflow" data-testid="home-industry-focus">
+          <div className="industry-focus-head">
+            <div>
+              <div className="industry-focus-kicker">{profile.sapSolution}</div>
+              <p className="small muted" style={{ margin: "2px 0 0" }}>{profile.summary}</p>
+            </div>
+            <a className="btn sm ghost" href={href("setup", "company")}>Change industry</a>
+          </div>
+          <div className="industry-focus-flows">
+            {profile.quickFlows.map((f) => (
+              <a key={f.label} className="industry-flow-link" href={href(f.route)}>
+                <strong>{f.label} →</strong>
+                <span className="faint small">{f.detail}</span>
+              </a>
+            ))}
+          </div>
+        </section>
+      )}
       {!!s.company?.pending && <div className="banner info" role="status">
         <span><b>{plural(s.company.pending, "master data change")} {s.company.pending === 1 ? "waits" : "wait"} for approval.</b>{" "}
           {s.company.role === "viewer" ? "A planner or owner approves them." : "Someone other than who made each one approves it."}</span>

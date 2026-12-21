@@ -1024,11 +1024,8 @@ export function Account({ route = [] }: { route?: string[] }) {
 
   return (
     <div>
-      <StageHeader title="Your company on the server" kicker={<>Keep the company on the server instead of only in this browser:
-        colleagues can open it, every change is saved as you go, and the history shows who changed what.</>}
-        howLabel="How saving works" how={<>Each save is a revision. A save made on top of an older revision than the latest is refused, so nobody overwrites
-          a colleague's work unseen, and when two people changed the same record you choose whose to keep. Every save is kept,
-          so the company can be put back to the state just before any of them.</>} />
+      <StageHeader title="Sign in & Cloud Sync" kicker={<>Save companies permanently to your private Google Cloud (Firestore) workspace across devices, or sign in to a Team Server workspace for multi-user roles, 4-eyes approval, ERP API keys, and revision history.</>}
+        howLabel="Cloud vs Team Server" how={<>Google Cloud (Firestore) keeps your personal companies safely persisted in the cloud across browsers and restarts. Team Server workspaces add multi-user collaboration (owner/planner/viewer roles, 4-eyes master-data approval, conflict merge, ERP connectors, and supplier portal links) with optimistic revision control.</>} />
       <div className="content">
         {route[1] === "reset" && route[2] ? <ResetPassword token={route[2]} />
           : route[1] === "sso" ? <SsoDone />

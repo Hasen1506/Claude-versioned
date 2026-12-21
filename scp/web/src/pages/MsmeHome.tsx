@@ -74,7 +74,7 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
               onClick={() => go("msme", "billing")}
               data-testid="msme-new-invoice-btn"
             >
-              + New GST Invoice
+              {cur === "INR" ? "+ New GST Invoice" : "+ New Tax Invoice"}
             </button>
             <button
               type="button"
@@ -83,7 +83,7 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
               onClick={() => void quickExport("tally")}
               data-testid="msme-tally-btn"
             >
-              {exporting === "tally" ? "Preparing…" : "Tally XML"}
+              {exporting === "tally" ? "Preparing…" : cur === "INR" ? "Tally XML" : "Accounting XML"}
             </button>
             <button
               type="button"
@@ -92,7 +92,7 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
               onClick={() => void quickExport("gstr1")}
               data-testid="msme-gstr1-btn"
             >
-              {exporting === "gstr1" ? "Preparing…" : "GSTR-1 CSV"}
+              {exporting === "gstr1" ? "Preparing…" : cur === "INR" ? "GSTR-1 CSV" : "Tax Return CSV"}
             </button>
             <button
               type="button"

@@ -35,12 +35,12 @@ export const NAV: NavGroup[] = [
   { label: "Plan", items: [
     { id: "demand", label: "Demand management", question: "Forecast demand, model promotions/NPI, override consensus, and release PIRs.", run: "forecast" },
     { ...supply, label: "Supply & MRP", tabs: [
-      { id: "policy", label: "1. Inventory policy", question: "Size safety stock (Static, Dynamic z-score, Critical Ratio) & reorder points from Consensus Demand + forecast error." },
-      { id: "inventory", label: "2. Buffer placement (MEIO)", question: "Multi-echelon inventory optimization: position safety stock across plants, DCs & components before supply planning.", run: "inventory", optional: true },
-      { id: "sop", label: "3. Capacity plan (pMRP / S&OP)", question: "Rough-cut pMRP & HiGHS MILP Supply Optimizer: resolve capacity bottlenecks and release Feasible PIRs to MRP.", run: "sop", optional: true },
-      { ...supply, label: "4. Supply plan (MRP Live)" },
-      { id: "capacity", label: "5. Capacity levelling", question: "Rough-cut daily capacity overload checks and levelling after infinite-capacity MRP.", run: "plan", optional: true },
-      { id: "schedule", label: "6. Detailed scheduling (PP/DS)", question: "Finite-capacity shop-floor PP/DS Gantt, Resource Load Histogram, DS Heuristics & DS Optimizer.", run: "schedule", optional: true },
+      { id: "policy", label: "Inventory policy", question: "Size safety stock (Static, Dynamic z-score, Critical Ratio) & reorder points from Consensus Demand + forecast error." },
+      { id: "inventory", label: "Buffer placement (MEIO)", question: "Multi-echelon inventory optimization: position safety stock across plants, DCs & components before supply planning.", run: "inventory", optional: true },
+      { id: "sop", label: "Capacity plan (pMRP / S&OP)", question: "Rough-cut pMRP & HiGHS MILP Supply Optimizer: resolve capacity bottlenecks and release Feasible PIRs to MRP.", run: "sop", optional: true },
+      { ...supply, label: "Supply plan (MRP Live)" },
+      { id: "capacity", label: "Capacity levelling", question: "Rough-cut daily capacity overload checks and levelling after infinite-capacity MRP.", run: "plan", optional: true },
+      { id: "schedule", label: "Detailed scheduling (PP/DS)", question: "Finite-capacity shop-floor PP/DS Gantt, Resource Load Histogram, DS Heuristics & DS Optimizer.", run: "schedule", optional: true },
     ] },
     { id: "cycle", label: "S&OP cycle", question: "Is this month's plan agreed: the data, the demand review, the supply review, pre-S&OP and the executive meeting, each signed off by its owner?" },
     {
@@ -55,9 +55,9 @@ export const NAV: NavGroup[] = [
   ] },
   { label: "Run the business", items: [
     { ...promise, label: "Order capture & ATP", tabs: [
-      { id: "selling", label: "1. Order capture & billing", question: "Capture customer sales orders, ship deliveries, generate GST/VAT invoices, and track receivables.", run: "sales" },
-      { ...promise, label: "2. Promise dates (ATP/BOP)" },
-      { id: "variants", label: "3. Variants (ATO/CTO)", question: "Configure custom product builds with live Super-BOM explosion, component ATP, and MTO booking.", optional: true },
+      { id: "selling", label: "Order capture & billing", question: "Capture customer sales orders, ship deliveries, generate GST/VAT invoices, and track receivables.", run: "sales" },
+      { ...promise, label: "Promise dates (ATP/BOP)" },
+      { id: "variants", label: "Variants (ATO/CTO)", question: "Configure custom product builds with live Super-BOM explosion, component ATP, and MTO booking.", optional: true },
     ] },
     { ...buying, tabs: [
       buying,

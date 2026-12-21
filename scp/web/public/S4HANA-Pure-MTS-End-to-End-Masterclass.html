@@ -1,0 +1,2896 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SAP S/4HANA &amp; IBP Pure MTS End-to-End Masterclass — AeroBlend Pro Worked Case</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #f8f9fb;
+      --surface: #ffffff;
+      --surface-alt: #f3f5f8;
+      --ink: #0f172a;
+      --ink-secondary: #334155;
+      --ink-muted: #64748b;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --accent: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --accent-border: #bfdbfe;
+      --emerald: #047857;
+      --emerald-soft: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #b45309;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --rose: #be123c;
+      --rose-soft: #fff1f2;
+      --rose-border: #fecdd3;
+      --violet: #6d28d9;
+      --violet-soft: #f5f3ff;
+      --violet-border: #ddd6fe;
+      --radius: 10px;
+      --radius-sm: 6px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+      --mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      --sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; font-size: 15px; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Layout Shell */
+    .shell {
+      display: grid;
+      grid-template-columns: 272px minmax(0, 1fr);
+      min-height: 100vh;
+    }
+
+    /* Sidebar TOC */
+    .sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 24px 18px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .brand {
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand-eyebrow {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 4px;
+    }
+    .brand-title {
+      font-size: 16px;
+      font-weight: 800;
+      line-height: 1.25;
+      color: var(--ink);
+      margin: 0;
+    }
+    .brand-sub {
+      font-size: 12px;
+      color: var(--ink-muted);
+      margin-top: 4px;
+    }
+    .toc-group-label {
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.09em;
+      color: var(--ink-muted);
+      padding: 8px 8px 4px;
+    }
+    .toc {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .toc a {
+      display: grid;
+      grid-template-columns: 28px 1fr;
+      align-items: baseline;
+      gap: 6px;
+      padding: 7px 9px;
+      border-radius: var(--radius-sm);
+      color: var(--ink-secondary);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1.35;
+      transition: background 0.14s ease, color 0.14s ease;
+    }
+    .toc a:hover {
+      background: var(--surface-alt);
+      color: var(--ink);
+    }
+    .toc a.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 700;
+    }
+    .toc-num {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+    .toc a.active .toc-num { color: var(--accent); }
+
+    .spine-card {
+      margin-top: auto;
+      padding: 12px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-size: 12px;
+    }
+    .spine-card strong {
+      display: block;
+      font-size: 11px;
+      font-family: var(--mono);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink);
+      margin-bottom: 6px;
+    }
+    .spine-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 2px 0;
+      color: var(--ink-secondary);
+    }
+    .spine-row span:last-child {
+      font-family: var(--mono);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    /* Main Content */
+    .main {
+      max-width: 1060px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 36px 44px 96px;
+    }
+
+    /* Hero */
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 32px 34px;
+      box-shadow: var(--shadow);
+      margin-bottom: 36px;
+    }
+    .hero-kicker {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+    .hero h1 {
+      font-size: 32px;
+      line-height: 1.18;
+      letter-spacing: -0.025em;
+      font-weight: 800;
+      margin: 0 0 12px;
+      color: var(--ink);
+    }
+    .hero-lead {
+      font-size: 15.5px;
+      color: var(--ink-secondary);
+      max-width: 78ch;
+      margin: 0 0 24px;
+    }
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+    }
+    .kpi-cell {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+    }
+    .kpi-label {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-muted);
+      margin-bottom: 4px;
+    }
+    .kpi-val {
+      font-size: 17px;
+      font-weight: 800;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+    .kpi-sub {
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      margin-top: 2px;
+    }
+
+    /* Section Chapters */
+    .chapter {
+      margin-bottom: 44px;
+      scroll-margin-top: 24px;
+    }
+    .chapter-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 16px;
+      border-bottom: 2px solid var(--ink);
+      padding-bottom: 10px;
+      margin-bottom: 18px;
+    }
+    .chapter-step {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      margin-bottom: 4px;
+    }
+    .chapter h2 {
+      font-size: 23px;
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+      font-weight: 800;
+      margin: 0;
+    }
+    .chapter-tcode {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--ink-secondary);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      padding: 4px 10px;
+      border-radius: var(--radius-sm);
+      white-space: nowrap;
+    }
+
+    h3 {
+      font-size: 16.5px;
+      font-weight: 700;
+      color: var(--ink);
+      margin: 24px 0 10px;
+      letter-spacing: -0.01em;
+    }
+    p { margin: 0 0 12px; color: var(--ink-secondary); }
+    ul, ol { margin: 0 0 14px; padding-left: 20px; color: var(--ink-secondary); }
+    li { margin-bottom: 6px; }
+    strong { color: var(--ink); }
+
+    code {
+      font-family: var(--mono);
+      font-size: 0.88em;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: var(--ink);
+    }
+
+    /* Cards & Grids */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      box-shadow: var(--shadow);
+      margin: 16px 0;
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .card-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--ink);
+      margin: 0;
+    }
+    .card-meta {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin: 16px 0;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin: 16px 0;
+    }
+
+    /* Socratic Q&A Box (Clean full border + header strip, NO thick left border) */
+    .socratic {
+      background: var(--surface);
+      border: 1px solid var(--accent-border);
+      border-radius: var(--radius);
+      margin: 18px 0;
+      overflow: hidden;
+    }
+    .socratic-head {
+      background: var(--accent-soft);
+      border-bottom: 1px solid var(--accent-border);
+      padding: 9px 16px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .socratic-body {
+      padding: 14px 18px;
+      font-size: 14px;
+    }
+    .socratic-q {
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 6px;
+    }
+    .socratic-a {
+      color: var(--ink-secondary);
+      margin: 0;
+    }
+
+    .callout-warn {
+      background: var(--amber-soft);
+      border: 1px solid var(--amber-border);
+      border-radius: var(--radius);
+      padding: 14px 18px;
+      margin: 16px 0;
+      font-size: 14px;
+      color: #78350f;
+    }
+    .callout-warn strong { color: #78350f; }
+
+    .callout-ok {
+      background: var(--emerald-soft);
+      border: 1px solid var(--emerald-border);
+      border-radius: var(--radius);
+      padding: 14px 18px;
+      margin: 16px 0;
+      font-size: 14px;
+      color: #065f46;
+    }
+    .callout-ok strong { color: #065f46; }
+
+    /* Formula Block */
+    .formula {
+      font-family: var(--mono);
+      font-size: 13px;
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 14px 18px;
+      border-radius: var(--radius-sm);
+      overflow-x: auto;
+      margin: 14px 0;
+      line-height: 1.7;
+    }
+    .formula .hl-blue { color: #93c5fd; }
+    .formula .hl-green { color: #6ee7b7; }
+    .formula .hl-amber { color: #fcd34d; }
+    .formula .hl-rose { color: #fda4af; }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+      margin: 14px 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+    th {
+      background: var(--surface-alt);
+      color: var(--ink);
+      font-weight: 700;
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border-strong);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    td {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border);
+      color: var(--ink-secondary);
+      vertical-align: top;
+    }
+    tr:last-child td { border-bottom: none; }
+    .num { text-align: right; font-family: var(--mono); }
+    .mono { font-family: var(--mono); }
+    .row-hi { background: var(--accent-soft); }
+    .row-warn { background: var(--amber-soft); }
+    .row-danger { background: var(--rose-soft); }
+    .row-ok { background: var(--emerald-soft); }
+
+    .tag-text {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .t-blue { color: var(--accent); }
+    .t-green { color: var(--emerald); }
+    .t-amber { color: var(--amber); }
+    .t-rose { color: var(--rose); }
+    .t-violet { color: var(--violet); }
+
+    /* Interactive Lab Controls */
+    .lab {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      overflow: hidden;
+      margin: 18px 0;
+      box-shadow: var(--shadow);
+    }
+    .lab-bar {
+      background: var(--surface-alt);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .lab-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .lab-body {
+      padding: 18px 20px;
+    }
+    .btn-group {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .btn {
+      font-family: var(--sans);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink-secondary);
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    .btn-primary {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: #ffffff;
+    }
+    .btn-primary:hover {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .sim-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+    .sim-stat {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+    }
+    .sim-stat-k {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      text-transform: uppercase;
+      color: var(--ink-muted);
+      margin-bottom: 4px;
+    }
+    .sim-stat-v {
+      font-family: var(--mono);
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .sim-stat-d {
+      font-size: 12px;
+      color: var(--ink-secondary);
+      margin-top: 4px;
+      line-height: 1.45;
+    }
+
+    .week-strip {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 4px;
+      margin: 12px 0;
+    }
+    .week-btn {
+      padding: 10px 4px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      cursor: pointer;
+      text-align: center;
+      font-family: var(--mono);
+      transition: all 0.14s ease;
+    }
+    .week-btn .wk-id { font-size: 12px; font-weight: 700; display: block; }
+    .week-btn .wk-dt { font-size: 10px; color: var(--ink-muted); display: block; margin-top: 2px; }
+    .week-btn.z-frozen { background: var(--rose-soft); border-color: var(--rose-border); color: var(--rose); }
+    .week-btn.z-slushy { background: var(--amber-soft); border-color: var(--amber-border); color: var(--amber); }
+    .week-btn.z-liquid { background: var(--emerald-soft); border-color: var(--emerald-border); color: var(--emerald); }
+    .week-btn.selected {
+      outline: 2px solid var(--ink);
+      outline-offset: 1px;
+      transform: translateY(-1px);
+    }
+
+    /* SVG Figures */
+    .figure {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      margin: 16px 0;
+      overflow-x: auto;
+    }
+    .figure svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      min-width: 680px;
+    }
+    .figure-cap {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--ink-muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .input-mini {
+      width: 68px;
+      font-family: var(--mono);
+      font-size: 13px;
+      padding: 4px 6px;
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      text-align: right;
+      color: var(--ink);
+      background: var(--surface);
+    }
+
+    .sap-screen {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      margin: 18px 0;
+      overflow: hidden;
+    }
+    .sap-screen-head {
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 9px 16px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .sap-screen-head span:last-child { color: #93c5fd; font-size: 11px; }
+    .sap-screen-body {
+      padding: 14px 18px;
+      font-size: 13.5px;
+    }
+    .step-list {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .step-list li {
+      display: grid;
+      grid-template-columns: 26px 1fr;
+      gap: 10px;
+      align-items: baseline;
+      margin: 0;
+      padding-bottom: 8px;
+      border-bottom: 1px dashed var(--border);
+    }
+    .step-list li:last-child { border-bottom: none; padding-bottom: 0; }
+    .step-idx {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      border-radius: 4px;
+      text-align: center;
+      padding: 1px 0;
+    }
+
+    .exc-list {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin: 12px 0 16px;
+    }
+    .exc-btn {
+      text-align: left;
+      padding: 10px 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .exc-btn:hover { border-color: var(--accent); background: var(--accent-soft); }
+    .exc-btn.active { border-color: var(--ink); background: var(--ink); color: #fff; }
+    .exc-btn .exc-cat {
+      display: block;
+      font-family: var(--mono);
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-muted);
+      margin-bottom: 3px;
+    }
+    .exc-btn.active .exc-cat { color: #93c5fd; }
+    .exc-btn .exc-name {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: var(--ink);
+    }
+    .exc-btn.active .exc-name { color: #ffffff; }
+
+    @media (max-width: 1040px) {
+      .shell { grid-template-columns: 1fr; }
+      .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+      .main { padding: 24px 20px 64px; }
+      .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-2, .grid-3, .sim-grid, .exc-list { grid-template-columns: 1fr; }
+      .week-strip { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <!-- SIDEBAR -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-eyebrow">SAP S/4HANA + IBP + PP/DS</div>
+        <h2 class="brand-title">End-to-End SAP Supply Chain Masterclass</h2>
+        <div class="brand-sub">Pure MTS worked spine + Excel-to-SAP screens + 5 archetypes + 12 exception playbooks.</div>
+      </div>
+
+      <div>
+        <div class="toc-group-label">Orientation</div>
+        <nav class="toc" id="tocNav">
+          <a href="#s0"><span class="toc-num">00</span>Company, Product &amp; Network</a>
+          <a href="#s0b"><span class="toc-num">00B</span>Master Data Fields &amp; MRP Areas</a>
+          <div class="toc-group-label">Plan &amp; Optimize</div>
+          <a href="#s1"><span class="toc-num">01</span>Time Fences (DTF, PTF, Zones)</a>
+          <a href="#s2"><span class="toc-num">02</span>Forecast Hierarchy, Excel IBP &amp; Buckets</a>
+          <a href="#s3"><span class="toc-num">03</span>MEIO, Safety Stock &amp; ML Quantiles</a>
+          <a href="#s4"><span class="toc-num">04</span>Supply Plan: Heuristic vs MILP vs pMRP</a>
+          <a href="#s5"><span class="toc-num">05</span>Demand Mgmt: MD61 PIRs &amp; Strategies</a>
+          <div class="toc-group-label">Promise &amp; Schedule</div>
+          <a href="#s6"><span class="toc-num">06</span>Order Capture &amp; Determination Chain</a>
+          <a href="#s7"><span class="toc-num">07</span>SD Delivery Scheduling &rarr; MAD</a>
+          <a href="#s8"><span class="toc-num">08</span>ATP, aATP &amp; CTP via PP/DS</a>
+          <a href="#s9"><span class="toc-num">09</span>Firming Cadence &amp; MRP Nervousness</a>
+          <a href="#s10"><span class="toc-num">10</span>PAL Quotas &amp; BOP 5-Segment Logic</a>
+          <a href="#s11"><span class="toc-num">11</span>ToR, Planning File &amp; MRP Live</a>
+          <a href="#s11b"><span class="toc-num">11B</span>Scheduling Lies, Lot Modifiers &amp; DDMRP</a>
+          <a href="#s12"><span class="toc-num">12</span>Embedded PP/DS Finite Scheduling</a>
+          <div class="toc-group-label">Execute &amp; Settle</div>
+          <a href="#s13"><span class="toc-num">13</span>Make, Buy, EWM, Deliver, TM &amp; GL</a>
+          <a href="#s13b"><span class="toc-num">13B</span>EWM LOSC/POSC, 3-Way Match &amp; Returns</a>
+          <div class="toc-group-label">Multi-Case &amp; Exceptions</div>
+          <a href="#s14"><span class="toc-num">14</span>5-Case Playbook (MTO, ATO, Perishable)</a>
+          <a href="#s15"><span class="toc-num">15</span>12-Scenario Exception Playbook</a>
+          <a href="#s16"><span class="toc-num">16</span>Excel-to-SAP Click Path &amp; Tables</a>
+        </nav>
+      </div>
+
+      <div class="spine-card">
+        <strong>Master Case Spine</strong>
+        <div class="spine-row"><span>Company</span><span>Apex Appliances</span></div>
+        <div class="spine-row"><span>Hero SKU</span><span>BLD-PRO-BLK</span></div>
+        <div class="spine-row"><span>Variant Mix</span><span>70% BLK / 30% SLV</span></div>
+        <div class="spine-row"><span>Today (W1)</span><span>Mon 02 Oct</span></div>
+        <div class="spine-row"><span>Plant &rarr; DC</span><span>PLT-01 &rarr; DC-WEST</span></div>
+        <div class="spine-row"><span>Hero Order</span><span>SO-5001 (400 EA)</span></div>
+      </div>
+    </aside>
+
+    <!-- MAIN -->
+    <main class="main">
+      <!-- HERO -->
+      <header class="hero">
+        <div class="hero-kicker">Pure Make-To-Stock (Non-Perishable) &middot; Complete Step-by-Step Reference</div>
+        <h1>From Raw POS Demand to General Ledger Cash: One Cohesive SAP S/4HANA &amp; IBP Walkthrough</h1>
+        <p class="hero-lead">
+          Every conceptual trap in supply chain planning happens in the seams between steps—where Time Fences meet MRP nervousness, where mixed-forecastability stores meet DC hierarchies, where ML models meet safety stock quantiles, and where CTP/PP/DS meets MRP Live. This walkthrough tracks <strong>one single non-perishable product</strong> (<code>BLD-PRO-BLK</code>, AeroBlend Pro 1200W Blender) with <strong>one continuous set of numbers</strong> from Step 1 to Step 13.
+        </p>
+        <div class="kpi-strip">
+          <div class="kpi-cell">
+            <div class="kpi-label">Planning Mode</div>
+            <div class="kpi-val">Pure MTS</div>
+            <div class="kpi-sub">Non-perishable, Strategy 10 vs 40</div>
+          </div>
+          <div class="kpi-cell">
+            <div class="kpi-label">Base Weekly Demand</div>
+            <div class="kpi-val">800 EA/wk</div>
+            <div class="kpi-sub">560 BLK + 240 SLV (1,000 in W3)</div>
+          </div>
+          <div class="kpi-cell">
+            <div class="kpi-label">Plant Capacity</div>
+            <div class="kpi-val">700 + 350</div>
+            <div class="kpi-sub">PDS-A Primary + PDS-B Alternate</div>
+          </div>
+          <div class="kpi-cell">
+            <div class="kpi-label">Cumulative Lead Time</div>
+            <div class="kpi-val">15 Workdays</div>
+            <div class="kpi-sub">8d Copper + 3d Motor + 2d FG + 2d DC</div>
+          </div>
+        </div>
+      </header>
+
+      <!-- SECTION 00 -->
+      <section class="chapter" id="s0">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 00 &middot; The Master Data Spine</div>
+            <h2>The Company, Product Variants, 2-Level BOM &amp; Network Topology</h2>
+          </div>
+          <span class="chapter-tcode">MM03 &middot; CS03 &middot; CA03 &middot; /SAPAPO/LOC3</span>
+        </div>
+
+        <p>
+          <strong>Apex Home Appliances</strong> builds non-perishable kitchen hardware in a Pure Make-To-Stock (MTS) model. Our hero family is <strong><code>BLD-PRO</code> (AeroBlend Pro 1200W Blender)</strong>, sold in two finish variants: <strong><code>BLD-PRO-BLK</code> (Matte Black, 70% mix)</strong> and <strong><code>BLD-PRO-SLV</code> (Brushed Silver, 30% mix)</strong>. Both variants share the exact same internal 1200W motor sub-assembly (<code>SFG-MOT-1200</code>), which is the key reason component commonality matters inside the Slushy Zone.
+        </p>
+
+        <div class="figure">
+          <svg viewBox="0 0 920 295" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="End to end network topology and 2-level BOM">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M0 1L10 5L0 9z" fill="#64748b"/>
+              </marker>
+              <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M0 1L10 5L0 9z" fill="#1d4ed8"/>
+              </marker>
+            </defs>
+            <!-- Background tier bands -->
+            <rect x="8" y="10" width="205" height="270" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+            <text x="20" y="30" font-family="IBM Plex Mono, monospace" font-size="10.5" font-weight="600" fill="#64748b">TIER 2 / TIER 1 VENDORS</text>
+
+            <rect x="232" y="10" width="230" height="270" rx="8" fill="#eff6ff" stroke="#bfdbfe"/>
+            <text x="244" y="30" font-family="IBM Plex Mono, monospace" font-size="10.5" font-weight="600" fill="#1d4ed8">FACTORY: PLT-01 (PUNE)</text>
+
+            <rect x="482" y="10" width="180" height="270" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+            <text x="494" y="30" font-family="IBM Plex Mono, monospace" font-size="10.5" font-weight="600" fill="#64748b">REGIONAL DC</text>
+
+            <rect x="682" y="10" width="230" height="270" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+            <text x="694" y="30" font-family="IBM Plex Mono, monospace" font-size="10.5" font-weight="600" fill="#64748b">DEMAND CHANNELS</text>
+
+            <!-- Vendor Nodes -->
+            <rect x="20" y="48" width="180" height="58" rx="6" fill="#fff" stroke="#cbd5e1"/>
+            <text x="30" y="68" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#0f172a">RAW-COP-01 (LLC 2)</text>
+            <text x="30" y="84" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#475569">Copper Rotor &middot; PDT 8d</text>
+            <text x="30" y="98" font-family="IBM Plex Mono, monospace" font-size="10" fill="#64748b">$14/EA &middot; Lot EX</text>
+
+            <rect x="20" y="122" width="180" height="58" rx="6" fill="#fff" stroke="#cbd5e1"/>
+            <text x="30" y="142" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#0f172a">RAW-JAR-15L (LLC 1)</text>
+            <text x="30" y="158" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#475569">1.5L Polycarb Jar &middot; PDT 5d</text>
+            <text x="30" y="172" font-family="IBM Plex Mono, monospace" font-size="10" fill="#64748b">$9/EA &middot; MOQ 400</text>
+
+            <rect x="20" y="196" width="180" height="58" rx="6" fill="#fff" stroke="#cbd5e1"/>
+            <text x="30" y="216" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#0f172a">RAW-BLD-04 (LLC 1)</text>
+            <text x="30" y="232" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#475569">6-Fin Steel Blade &middot; PDT 4d</text>
+            <text x="30" y="246" font-family="IBM Plex Mono, monospace" font-size="10" fill="#64748b">$7/EA &middot; Lot EX</text>
+
+            <!-- Plant Nodes -->
+            <rect x="246" y="48" width="202" height="62" rx="6" fill="#fff" stroke="#93c5fd"/>
+            <text x="256" y="68" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#1d4ed8">SFG-MOT-1200 (LLC 1)</text>
+            <text x="256" y="84" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#334155">1200W Motor Sub-Assy (Shared)</text>
+            <text x="256" y="99" font-family="IBM Plex Mono, monospace" font-size="10" fill="#475569">IHP 3d &middot; Fixed Lot FX=500</text>
+
+            <rect x="246" y="132" width="202" height="128" rx="6" fill="#fff" stroke="#1d4ed8" stroke-width="1.5"/>
+            <text x="256" y="152" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#0f172a">FINAL ASSEMBLY (LLC 0)</text>
+            <text x="256" y="170" font-family="IBM Plex Mono, monospace" font-size="11" fill="#0f172a">&bull; BLD-PRO-BLK (70%)</text>
+            <text x="256" y="186" font-family="IBM Plex Mono, monospace" font-size="11" fill="#475569">&bull; BLD-PRO-SLV (30%)</text>
+            <line x1="256" y1="196" x2="438" y2="196" stroke="#e2e8f0"/>
+            <text x="256" y="212" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#1d4ed8">PDS-A: 700 EA/wk ($12/u)</text>
+            <text x="256" y="228" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#b45309">PDS-B: 350 EA/wk ($16/u)</text>
+            <text x="256" y="246" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#64748b">IHP 2d &middot; Std Cost $68/EA</text>
+
+            <!-- DC Node -->
+            <rect x="496" y="94" width="152" height="120" rx="6" fill="#fff" stroke="#0f172a" stroke-width="1.5"/>
+            <text x="506" y="116" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="700" fill="#0f172a">DC-WEST</text>
+            <text x="506" y="132" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#475569">Mumbai Regional DC</text>
+            <text x="506" y="152" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#047857">Pooled SS: 150 EA</text>
+            <text x="506" y="168" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#334155">On-Hand W1: 350 EA</text>
+            <text x="506" y="186" font-family="IBM Plex Mono, monospace" font-size="10" fill="#64748b">Review R=5d (Weekly)</text>
+            <text x="506" y="201" font-family="IBM Plex Mono, monospace" font-size="10" fill="#64748b">EWM Managed</text>
+
+            <!-- Demand Nodes -->
+            <rect x="696" y="46" width="204" height="62" rx="6" fill="#ecfdf5" stroke="#a7f3d0"/>
+            <text x="706" y="65" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#047857">STR-MUM (Flagship Store)</text>
+            <text x="706" y="81" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#065f46">Smooth + Causal ML &middot; 280/wk</text>
+            <text x="706" y="97" font-family="IBM Plex Mono, monospace" font-size="10" fill="#047857">CV=0.14 &middot; Transit 1d from DC</text>
+
+            <rect x="696" y="122" width="204" height="62" rx="6" fill="#fffbeb" stroke="#fde68a"/>
+            <text x="706" y="141" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#b45309">STR-GOA (Boutique Store)</text>
+            <text x="706" y="157" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#78350f">Lumpy / Intermittent &middot; 20/wk</text>
+            <text x="706" y="173" font-family="IBM Plex Mono, monospace" font-size="10" fill="#b45309">ADI=2.4 &middot; Transit 2d from DC</text>
+
+            <rect x="696" y="198" width="204" height="62" rx="6" fill="#eff6ff" stroke="#bfdbfe"/>
+            <text x="706" y="217" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#1d4ed8">B2B Accounts (Wholesale)</text>
+            <text x="706" y="233" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#1e3a8a">CUST-VIP &amp; CUST-RELI &middot; 500/wk</text>
+            <text x="706" y="249" font-family="IBM Plex Mono, monospace" font-size="10" fill="#1d4ed8">SO-5001 (400 EA) &middot; Transit 2d</text>
+
+            <!-- Connecting Arrows -->
+            <path d="M200 77 L244 77" stroke="#64748b" stroke-width="1.5" fill="none" marker-end="url(#arr)"/>
+            <path d="M347 110 L347 130" stroke="#1d4ed8" stroke-width="1.5" fill="none" marker-end="url(#arrBlue)"/>
+            <path d="M200 151 L244 166" stroke="#64748b" stroke-width="1.5" fill="none" marker-end="url(#arr)"/>
+            <path d="M200 225 L244 216" stroke="#64748b" stroke-width="1.5" fill="none" marker-end="url(#arr)"/>
+
+            <path d="M448 164 L494 154" stroke="#1d4ed8" stroke-width="2" fill="none" marker-end="url(#arrBlue)"/>
+            <text x="454" y="144" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="600" fill="#1d4ed8">STO 2d</text>
+
+            <path d="M648 124 L694 77" stroke="#64748b" stroke-width="1.5" fill="none" marker-end="url(#arr)"/>
+            <path d="M648 154 L694 153" stroke="#64748b" stroke-width="1.5" fill="none" marker-end="url(#arr)"/>
+            <path d="M648 184 L694 228" stroke="#1d4ed8" stroke-width="1.8" fill="none" marker-end="url(#arrBlue)"/>
+          </svg>
+          <div class="figure-cap">
+            <span><strong>Figure 0.1</strong> — Apex Home Appliances physical network &amp; Low-Level Code (LLC) BOM hierarchy.</span>
+            <span>CMLT = 8d + 3d + 2d + 2d = 15 Workdays (3 Weeks)</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 00B: MASTER DATA FIELD SHEET & MRP AREAS -->
+      <section class="chapter" id="s0b">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 00B &middot; Exact SAP Master Data Fields &amp; MRP Areas</div>
+            <h2>What You Literally Type in <code>MM01/MM02</code>, Org Hierarchy &amp; MRP Areas (<code>MDLV</code>)</h2>
+          </div>
+          <span class="chapter-tcode">MM01 &middot; MDLV &middot; CS01 &middot; CA01 &middot; C223 &middot; BP</span>
+        </div>
+
+        <p>
+          Before planning can run, SAP reads an exact hierarchy of Enterprise Structure + Master Data objects: <strong>Company Code (<code>1000</code>) &rarr; Plant (<code>PLT-01</code> / <code>DC-WEST</code>) &rarr; Storage Location (<code>SL01</code>) &rarr; Sales Org / Dist Channel / Division (<code>1010 / 10 / 00</code>) &rarr; Purchasing Org (<code>1010</code>) &rarr; EWM Warehouse (<code>W001</code>)</strong>. Below is the exact screen-by-screen Material Master sheet for <code>BLD-PRO-BLK</code>:
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>MM02 View (Tab)</th>
+                <th>Exact SAP Field (Table-Field)</th>
+                <th>Value Entered for <code>BLD-PRO-BLK</code></th>
+                <th>What Breaks If You Leave It Blank / Wrong</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Sales: Org 2</strong></td>
+                <td class="mono">Item Cat. Group (MVKE-MTPOS)</td>
+                <td class="mono"><strong>NORM</strong> (Std MTS)</td>
+                <td><code>VA01</code> fails to determine Item Category <code>TAN</code>!</td>
+              </tr>
+              <tr>
+                <td><strong>Sales: Gen/Plant</strong></td>
+                <td class="mono">Availability Check (MARC-MTVFP)<br/>Loading Group (MARC-LADGR)</td>
+                <td class="mono"><strong>02</strong> (Indiv Req)<br/><strong>0001</strong> (Pallet)</td>
+                <td>No ATP check; Shipping Point determination fails in <code>VA01</code>!</td>
+              </tr>
+              <tr class="row-hi">
+                <td><strong>MRP 1</strong></td>
+                <td class="mono">MRP Type (DISMM) / PTF (FXHOR)<br/>Lot Sizing (DISLS) / Rounding (BSTRF)<br/>MRP Area Assignment</td>
+                <td class="mono"><strong>PD</strong> / <strong>10d</strong><br/><strong>EX</strong> / <strong>20 EA</strong><br/><strong>DCW-SL01</strong></td>
+                <td>Wrong MRP Type turns off ToR or deterministic netting; wrong PTF causes MRP nervousness!</td>
+              </tr>
+              <tr>
+                <td><strong>MRP 2</strong></td>
+                <td class="mono">Procurement Type (BESKZ) / Spec Proc<br/>In-House Prod (DZEIT) / GR Proc (WEBAZ)<br/>Safety Stock (EISBE) / Coverage (RWPRO)</td>
+                <td class="mono"><strong>E</strong> (at PLT-01) / <strong>40</strong> (STO at DC)<br/><strong>2d</strong> / <strong>1d</strong><br/><strong>150 EA</strong> / <strong>5d</strong></td>
+                <td><code>DC-WEST</code> won't generate STOs from <code>PLT-01</code> if Special Procurement <code>40</code> is missing!</td>
+              </tr>
+              <tr class="row-hi">
+                <td><strong>MRP 3</strong></td>
+                <td class="mono">Strategy Group (STRGR)<br/>Consumption Mode (VRMOD) / Bwd / Fwd<br/>Replenishment Lead Time (WZEIT)</td>
+                <td class="mono"><strong>40</strong> (or <strong>10</strong> Pure MTS)<br/><strong>2</strong> / <strong>10d</strong> / <strong>5d</strong><br/><strong>15d</strong></td>
+                <td>Sales Orders double-count on top of PIRs if Consumption Mode &amp; windows are empty!</td>
+              </tr>
+              <tr>
+                <td><strong>MRP 4</strong></td>
+                <td class="mono">Prod. Version (MKAL via C223)<br/>Individual/Coll (SBDKZ) / Discont.</td>
+                <td class="mono"><strong>0001 (PDS-A) &amp; 0002 (PDS-B)</strong><br/><strong>2</strong> (Collective MTS)</td>
+                <td><strong>Mandatory in S/4HANA!</strong> Without a valid Production Version, MRP Live raises Exception <code>52</code>!</td>
+              </tr>
+              <tr>
+                <td><strong>Advanced Planning</strong></td>
+                <td class="mono">Advanced Planning Flag (PSTAT)<br/>PP/DS Planning Procedure</td>
+                <td class="mono"><strong>Checked [X]</strong><br/><strong>4</strong> (Plan in Planning Run)</td>
+                <td>Material stays on infinite MRP Live only; invisible in <code>/SAPAPO/CDPS0</code> DS Board!</td>
+              </tr>
+              <tr>
+                <td><strong>Accounting 1</strong></td>
+                <td class="mono">Valuation Class / Price Control / Std Price</td>
+                <td class="mono"><strong>7920 (FG)</strong> / <strong>S</strong> / <strong>$68.00</strong></td>
+                <td>Goods Movement <code>101</code> / <code>601</code> fails with automatic account determination error (<code>OBYC</code>)!</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>00B.1 MRP Areas (<code>MDLV</code> &amp; <code>OM01</code>) &mdash; Separate Netting Pools Inside ONE Plant</h3>
+        <p>
+          In classic ERP, MRP netted all stock across an entire plant together—which created a huge operational bug: spare parts locked in a service van or raw copper sitting at an external subcontractor looked "available" for factory production! <strong>MRP Areas</strong> (active by default in S/4HANA) split a single Plant into independent planning pools, each with its own MRP Type, Safety Stock, and Lot Size in <code>MM02 &rarr; MRP 1 &rarr; MRP Areas</code>:
+        </p>
+
+        <div class="figure">
+          <svg viewBox="0 0 920 185" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Three types of SAP MRP Areas inside a plant">
+            <rect x="14" y="14" width="286" height="156" rx="8" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.4"/>
+            <text x="28" y="36" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#1d4ed8">1. PLANT MRP AREA (PLT-01)</text>
+            <text x="28" y="56" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#1e3a8a">Default pool covering main assembly</text>
+            <text x="28" y="72" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#1e3a8a">storage locations (<tspan font-family="IBM Plex Mono, monospace" font-weight="600">SL01</tspan> Main Line).</text>
+            <line x1="28" y1="86" x2="286" y2="86" stroke="#bfdbfe"/>
+            <text x="28" y="106" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#0f172a">MRP Type: PD &middot; Lot: EX</text>
+            <text x="28" y="124" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#0f172a">Replenishment: In-House (PDS-A/B)</text>
+            <text x="28" y="148" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#475569">Automatically created when MRP Areas active.</text>
+
+            <rect x="317" y="14" width="286" height="156" rx="8" fill="#ecfdf5" stroke="#047857" stroke-width="1.4"/>
+            <text x="331" y="36" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#047857">2. STORAGE LOC MRP AREA (SL99)</text>
+            <text x="331" y="56" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#065f46">Isolates Service Spare Parts or E-Comm</text>
+            <text x="331" y="72" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#065f46">cage inside <tspan font-family="IBM Plex Mono, monospace" font-weight="600">DC-WEST</tspan> from B2B stock!</text>
+            <line x1="331" y1="86" x2="589" y2="86" stroke="#a7f3d0"/>
+            <text x="331" y="106" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#0f172a">MRP Type: VB (Reorder Pt = 40 EA)</text>
+            <text x="331" y="124" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#0f172a">Spec Proc: Stock Transfer from SL01</text>
+            <text x="331" y="148" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#475569">B2B orders CANNOT steal spare-part buffer!</text>
+
+            <rect x="620" y="14" width="286" height="156" rx="8" fill="#fffbeb" stroke="#b45309" stroke-width="1.4"/>
+            <text x="634" y="36" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#b45309">3. SUBCONTRACTOR MRP AREA</text>
+            <text x="634" y="56" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#78350f">Tracks our Copper Rotors sitting at</text>
+            <text x="634" y="72" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#78350f">outside vendor <tspan font-family="IBM Plex Mono, monospace" font-weight="600">SUB-COIL-01</tspan> (Stock O).</text>
+            <line x1="634" y1="86" x2="892" y2="86" stroke="#fde68a"/>
+            <text x="634" y="106" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#0f172a">MRP Type: PD &middot; Special Stock: O</text>
+            <text x="634" y="124" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#0f172a">Auto-creates Transfer Req (Mvt 541)</text>
+            <text x="634" y="148" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#475569">Mandatory in S/4HANA for Subcon MRP!</text>
+          </svg>
+          <div class="figure-cap">
+            <span><strong>Figure 0.2</strong> — Configure MRP Areas in <code>MDLV</code>, assign per SKU in <code>MM02 &rarr; MRP 1</code>, then scope <code>MD01N</code> by MRP Area.</span>
+            <span>S/4HANA Default Architecture</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 01: TIME FENCES -->
+      <section class="chapter" id="s1">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 01 &middot; Governance of the Planning Horizon</div>
+            <h2>Time Fences: DTF, PTF, Frozen, Slushy &amp; Liquid Zones</h2>
+          </div>
+          <span class="chapter-tcode">MRP 1 (PTF) &middot; IBP Frozen Horizon &middot; /SAPAPO/CDPS0</span>
+        </div>
+
+        <p>
+          Before a single forecast or order hits MRP, you must establish <strong>who is allowed to change the plan at each distance into the future</strong>. Without time fences, every minor customer tweak at 9:05 AM causes MRP to rip up today's factory schedule ("MRP Nervousness"). SAP divides the 12-week horizon (starting <code>Today = Mon 02 Oct / W1</code>) into three operational zones governed by two exact SAP parameters:
+        </p>
+
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-header">
+              <h4 class="card-title"><span class="tag-text t-rose">Frozen Zone (W1&ndash;W2)</span></h4>
+              <span class="card-meta">Days 1&ndash;10</span>
+            </div>
+            <p><strong>Boundary:</strong> Planning Time Fence (<code>PTF = 10 workdays</code>) &amp; Demand Time Fence (<code>DTF = 10 workdays</code>).</p>
+            <p><strong>Rule:</strong> Automated MRP cannot create, delete, or reschedule orders here. Inside DTF, <strong>forecast (PIRs) is ignored</strong>—only actual Sales Orders &amp; Released Production Orders govern execution. Changes require Plant Manager / Emergency Override.</p>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h4 class="card-title"><span class="tag-text t-amber">Slushy Zone (W3&ndash;W5)</span></h4>
+              <span class="card-meta">Days 11&ndash;25</span>
+            </div>
+            <p><strong>Boundary:</strong> Between PTF (Day 10) and Cumulative Material Lead Time (<code>CMLT = 15&ndash;25d</code>).</p>
+            <p><strong>Rule:</strong> Long-lead raw materials (<code>RAW-COP-01</code> 8d) are already ordered! MRP can flex <strong>mix</strong> (swap <code>BLD-PRO-BLK</code> &harr; <code>BLD-PRO-SLV</code> because both share <code>SFG-MOT-1200</code>) and adjust planned orders within existing component &amp; capacity limits.</p>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h4 class="card-title"><span class="tag-text t-green">Liquid Zone (W6&ndash;W12)</span></h4>
+              <span class="card-meta">Days 26&ndash;60</span>
+            </div>
+            <p><strong>Boundary:</strong> Beyond CMLT.</p>
+            <p><strong>Rule:</strong> Fully open and forecast-driven. No raw materials bought yet, no machines locked. S&amp;OP / MILP optimizer and MRP Live freely adjust volume, overtime, sourcing, and pre-builds.</p>
+          </div>
+        </div>
+
+        <!-- INTERACTIVE LAB 1: TIME FENCES -->
+        <div class="lab" id="lab-fences">
+          <div class="lab-bar">
+            <span class="lab-title">Interactive Simulator 1.1 &mdash; Drop a +150 EA Surprise Order Into Any Week</span>
+            <div class="btn-group">
+              <button class="btn active" data-firm="P1" onclick="setFirmType('P1')">Firming Type P1 (Auto-Push)</button>
+              <button class="btn" data-firm="P2" onclick="setFirmType('P2')">Firming Type P2 (Manual Only)</button>
+            </div>
+          </div>
+          <div class="lab-body">
+            <p style="font-size:13px; margin-bottom:8px;">Click any week (<code>W1</code>&ndash;<code>W12</code>) to simulate a sudden <strong>+150 EA B2B customer order</strong> arriving today (<code>Mon 02 Oct</code>) and inspect exact SAP behavior:</p>
+            <div class="week-strip" id="weekStrip"></div>
+            <div class="sim-grid" id="fenceOutput"></div>
+          </div>
+        </div>
+
+        <div class="socratic">
+          <div class="socratic-head">
+            <span>Socratic Check &middot; Wait, what is the exact difference between DTF and PTF?</span>
+            <span>Demand vs Supply Governance</span>
+          </div>
+          <div class="socratic-body">
+            <div class="socratic-q">"People keep using DTF, PTF, and Frozen Zone interchangeably—are they the same thing?"</div>
+            <p class="socratic-a">
+              <strong>No—one governs Demand, the other governs Supply!</strong><br/>
+              &bull; <strong>DTF (Demand Time Fence)</strong> tells the Master Schedule <em>what counts as demand</em>: inside DTF, ignore unconsumed forecast (PIRs) and look ONLY at real customer orders (preventing phantom forecast from triggering last-minute panic). Outside DTF, use <code>max(PIR, Sales Orders)</code>.<br/>
+              &bull; <strong>PTF (Planning Time Fence, SAP <code>MARC-FXHOR</code>)</strong> tells MRP <em>where automation stops</em>: inside PTF, MRP Live will not automatically create, reschedule, or delete planned orders. Under <code>Firming Type P1</code>, MRP creates the new planned order on the <strong>first working day AFTER the PTF</strong> (<code>Mon 16 Oct / W3</code>) and raises Exception Message <code>10</code> (Reschedule In) so a human planner decides whether to break the frozen schedule or quote W3. Typically <code>DTF &le; PTF</code>.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 02: FORECAST HIERARCHY & PROMOS -->
+      <section class="chapter" id="s2">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 02 &middot; Demand Planning &amp; Consensus Forecast</div>
+            <h2>Mixed-Forecastability Hierarchy, Promos, FVA &amp; Weekly Bucket Alignment</h2>
+          </div>
+          <span class="chapter-tcode">SAP IBP Demand &middot; Forecasting &amp; Reconciliation</span>
+        </div>
+
+        <h3>2.1 The Complex Node Dilemma: Smooth Store + Lumpy Store Under One DC</h3>
+        <p>
+          Look at our exact network under <code>DC-WEST</code>: <strong><code>STR-MUM</code></strong> sells ~280 blenders/week with clean trend, holiday seasonality, and causal drivers (promo %, store footfall, weather). Right next to it under the same DC, <strong><code>STR-GOA</code></strong> sells 0, 0, 45, 0, 30, 0 (lumpy, intermittent, ADI = 2.4). And both sell two color variants (<code>BLK</code> / <code>SLV</code>).
+        </p>
+        <p>
+          <strong>Your exact question:</strong> <em>"If Store 2 is unforecastable, should I move up and forecast at DC level? Wait—if I do that, won't I destroy Store 1's causal variables?"</em>
+        </p>
+        <div class="callout-ok">
+          <strong>Answer: Do NOT throw away Store 1's causal model!</strong> Best-in-class teams (and SAP IBP / hierarchical forecasting engines) solve this in two surgical moves: (1) <strong>Segment by Forecastability (SBC / ABC-XYZ)</strong> so each node uses the algorithm that matches its physics, and (2) apply <strong>Middle-Out / Optimal Reconciliation (MinT — Minimum Trace)</strong> across the hierarchy, plus <strong>Proportional Factors</strong> for cosmetic variants!
+        </div>
+
+        <div class="figure">
+          <svg viewBox="0 0 920 315" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Hierarchical Forecasting and MinT Reconciliation Diagram">
+            <defs>
+              <marker id="ar2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M0 1L10 5L0 9z" fill="#475569"/>
+              </marker>
+            </defs>
+            <!-- Top Level: DC Aggregate -->
+            <rect x="200" y="12" width="520" height="66" rx="8" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.5"/>
+            <text x="460" y="32" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#1d4ed8">LEVEL 1: DC-WEST &times; BLD-PRO FAMILY</text>
+            <text x="460" y="50" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#1e3a8a">Direct Top Model (ETS): 812 EA/wk &nbsp;|&nbsp; Bottom Sum: 800 EA/wk</text>
+            <text x="460" y="66" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" font-weight="600" fill="#047857">MinT Reconciled Consensus = 800 EA (W1) / 1,000 EA (W3 Promo)</text>
+
+            <!-- Connectors Level 1 to Level 2 -->
+            <path d="M360 78 L160 118" stroke="#475569" stroke-width="1.5" fill="none" marker-end="url(#ar2)"/>
+            <path d="M460 78 L460 118" stroke="#475569" stroke-width="1.5" fill="none" marker-end="url(#ar2)"/>
+            <path d="M560 78 L760 118" stroke="#475569" stroke-width="1.5" fill="none" marker-end="url(#ar2)"/>
+
+            <!-- Level 2: 3 Channels -->
+            <rect x="20" y="120" width="275" height="90" rx="8" fill="#ecfdf5" stroke="#a7f3d0"/>
+            <text x="32" y="140" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#047857">STR-MUM (Smooth / AX)</text>
+            <text x="32" y="157" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#065f46">Model: Causal ML (LightGBM + Promo)</text>
+            <text x="32" y="173" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#065f46">Drivers: Price %, Footfall, Diwali</text>
+            <text x="32" y="194" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#047857">Base 280 &rarr; W3 Promo 390 (High Weight!)</text>
+
+            <rect x="315" y="120" width="290" height="90" rx="8" fill="#fffbeb" stroke="#fde68a"/>
+            <text x="327" y="140" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#b45309">STR-GOA (Lumpy / CZ)</text>
+            <text x="327" y="157" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#78350f">Model: Croston-SBA / Empirical Rate</text>
+            <text x="327" y="173" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#78350f">Too noisy for causal ML; buffered via SS!</text>
+            <text x="327" y="194" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#b45309">Rate 20/wk (Absorbs MinT residual)</text>
+
+            <rect x="625" y="120" width="275" height="90" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+            <text x="637" y="140" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#0f172a">B2B Wholesale (AX/AY)</text>
+            <text x="637" y="157" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#334155">Model: Stat ETS + Key Account Input</text>
+            <text x="637" y="173" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#334155">CUST-RELI &amp; CUST-VIP commitments</text>
+            <text x="637" y="194" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#1d4ed8">Base 500 &rarr; W3 Promo 590</text>
+
+            <!-- Level 3: Variant Disaggregation -->
+            <path d="M460 210 L460 238" stroke="#1d4ed8" stroke-width="1.5" fill="none" marker-end="url(#ar2)"/>
+            <rect x="135" y="240" width="650" height="62" rx="8" fill="#ffffff" stroke="#0f172a" stroke-width="1.4"/>
+            <text x="460" y="260" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#0f172a">LEVEL 3: VARIANT DISAGGREGATION VIA PROPORTIONAL FACTORS (NOISE FILTER)</text>
+            <text x="460" y="279" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#334155">Forecast Family BLD-PRO (higher SNR), then split: <tspan font-weight="700" fill="#0f172a">BLD-PRO-BLK = 70%</tspan> (560 W1 / 700 W3) &amp; <tspan font-weight="700" fill="#475569">BLD-PRO-SLV = 30%</tspan> (240 W1 / 300 W3)</text>
+            <text x="460" y="294" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10" fill="#64748b">Exception: If only Matte Black goes on 20% discount, apply promo lift directly to BLK before rolling up!</text>
+          </svg>
+          <div class="figure-cap">
+            <span><strong>Figure 2.1</strong> — Why MinT Reconciliation preserves Store 1 causal precision while stabilizing Store 2 noise.</span>
+            <span>Variant split: 70% BLK / 30% SLV</span>
+          </div>
+        </div>
+
+        <h3>2.2 Promos, Stockout Cleansing, FVA &amp; Accuracy Metrics</h3>
+        <ul>
+          <li><strong>Step A &mdash; Stockout Censorship Cleansing:</strong> In August W2, <code>STR-MUM</code> recorded only 210 units sold—not because demand dropped, but because the shelf went empty on Friday! Before training any model, SAP IBP cleanses censored stockout weeks back to unconstrained demand (<code>275 EA</code>) so the model never learns a fake downward trend.</li>
+          <li><strong>Step B &mdash; Separate Baseline vs. Promotional Lift:</strong> You never forecast raw promo spikes inside a basic time-series baseline. Baseline is modeled cleanly (<code>280 EA</code>), then the Diwali Trade Promo adds <strong><code>+110 EA</code></strong> lift at <code>STR-MUM</code> (and <code>+90 EA</code> in B2B = <code>+200 EA</code> total in W3), subtracts cannibalization from sister blenders, and explicitly models a <strong><code>&minus;80 EA</code> post-promo pantry-loading dip in W4</strong> (<code>800 &minus; 80 = 720 EA</code>)!</li>
+          <li><strong>Step C &mdash; Forecast Value Added (FVA), WAPE &amp; Bias:</strong> Never use standard <code>MAPE</code> when lumpy nodes like <code>STR-GOA</code> have <code>0</code>-sales weeks (division by zero!). Use volume-weighted <strong><code>WAPE = &Sigma;|Actual &minus; Forecast| / &Sigma;Actual</code></strong> and track <strong>Tracking Bias</strong> (<code>&Sigma;(Forecast &minus; Actual) / &Sigma;Actual</code>) so chronic over-forecasting doesn't quietly bloat warehouse cash!</li>
+        </ul>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Forecast Stage (FVA Waterfall)</th>
+                <th class="num">WAPE (%)</th>
+                <th class="num">FVA vs Prior</th>
+                <th class="num">Bias (%)</th>
+                <th>Verdict</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>1. Naive Seasonal (Same Week Last Year)</td>
+                <td class="num">24.0%</td>
+                <td class="num">&mdash;</td>
+                <td class="num">&minus;3.1%</td>
+                <td>Benchmark floor</td>
+              </tr>
+              <tr>
+                <td>2. Statistical ETS (Baseline Only)</td>
+                <td class="num">15.2%</td>
+                <td class="num"><span class="tag-text t-green">+8.8%</span></td>
+                <td class="num">&minus;0.9%</td>
+                <td>Strong value added</td>
+              </tr>
+              <tr>
+                <td>3. Causal ML (LightGBM + Promo + Weather)</td>
+                <td class="num">11.0%</td>
+                <td class="num"><span class="tag-text t-green">+4.2%</span></td>
+                <td class="num">+0.4%</td>
+                <td>Captures W3 Diwali spike &amp; W4 dip</td>
+              </tr>
+              <tr class="row-hi">
+                <td><strong>4. Consensus Demand Plan (Sales + Marketing)</strong></td>
+                <td class="num"><strong>9.5%</strong></td>
+                <td class="num"><span class="tag-text t-green">+1.5%</span></td>
+                <td class="num"><span class="tag-text t-amber">+1.8%</span></td>
+                <td><strong>Published to Supply Plan</strong> (watch slight upward sales bias)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>2.3 Weekly Bucket Alignment (<code>02/10</code>, <code>09/10</code>, <code>16/10</code>) &amp; The SD Delivery Scheduling Myth</h3>
+        <div class="socratic">
+          <div class="socratic-head">
+            <span>Socratic Check &middot; Weekly Dates &amp; Transit Time Confusion</span>
+            <span>Demand Buckets vs SD Delivery Scheduling</span>
+          </div>
+          <div class="socratic-body">
+            <div class="socratic-q">"Do all stores align to the exact same weekly dates (02/10, 09/10, 16/10)? And since shipping from Plant to DC to Store takes days, is the Unconstrained Consensus Forecast already SD-delivery-scheduled?"</div>
+            <p class="socratic-a">
+              <strong>1. Yes—all nodes MUST share the same ISO weekly bucket grid (Mon 02/10, Mon 09/10, Mon 16/10)!</strong> If Store 1 used Tuesdays and Store 2 used Fridays, you could never aggregate demand to DC-WEST or Plant PLT-01. Inside each week, store-specific day-of-week shopping peaks (e.g., 45% of <code>STR-MUM</code> sales happen Fri&ndash;Sun) are handled via <strong>daily disaggregation profiles</strong>, not staggered calendars.<br/><br/>
+              <strong>2. NO—the Consensus Forecast is NEVER SD-delivery-scheduled!</strong> The date <code>W3 (Mon 16 Oct) = 1,000 EA</code> means <em>"customers will buy 1,000 units at the stores/channels during the week of 16 Oct."</em><br/>
+              &bull; <strong>How does transit time get respected in Planning?</strong> During <strong>Supply Planning (DRP / MRP Backward Lead-Time Offsetting)</strong>: to satisfy <code>W3 (16 Oct)</code> store demand with <code>1d</code> DC&rarr;Store transit + <code>2d</code> Plant&rarr;DC transit, Supply Planning automatically offsets the Plant shipment to <strong><code>Wed 11 Oct (W2)</code></strong> and assembly start to <strong><code>Mon 09 Oct (W2)</code></strong>!<br/>
+              &bull; <strong>When does SD Delivery Scheduling run?</strong> Much later—in <strong>Step 7</strong>—only on <em>individual real Sales Orders</em> (<code>VA01</code>) to compute exact Pick/Pack/Load/Transit timestamps down to the hour (yielding <code>MAD</code>).
+            </p>
+          </div>
+        </div>
+
+        <div class="sap-screen">
+          <div class="sap-screen-head">
+            <span>HANDS-ON WORKFLOW &mdash; STEP 02 IN EXCEL (SAP IBP EXCEL ADD-IN) &rarr; DEMAND SENSING &rarr; S/4HANA</span>
+            <span>Excel Add-In &middot; Planning Area SC1 &middot; CI-DS / RTI</span>
+          </div>
+          <div class="sap-screen-body">
+            <ul class="step-list">
+              <li><span class="step-idx">1</span><div><strong>Open Microsoft Excel &rarr; SAP IBP Ribbon &rarr; Log On</strong> to Planning Area <code>SC1</code> (Unified Planning Area). Open Planning View Template <em>"Demand Consensus Weekly"</em>.</div></li>
+              <li><span class="step-idx">2</span><div><strong>Set Hierarchy / Planning Level in the Excel Sidebar:</strong> Time = <code>Technical Week / Calendar Week (02/10, 09/10...)</code>, Attributes = <code>Region &rarr; Location (DC-WEST / STR-MUM / STR-GOA) &rarr; Product Family (BLD-PRO) &rarr; Product ID (BLD-PRO-BLK)</code>.</div></li>
+              <li><span class="step-idx">3</span><div><strong>Inspect Stored vs Calculated Key Figures:</strong> Edit <em>Stored</em> Key Figures (<code>SALESFORECASTQTY</code>, <code>MARKETINGPROMOQTY</code>); watch <em>Calculated</em> Key Figures (<code>CONSENSUSDEMANDQTY</code>, <code>WAPE</code>) roll up automatically—and remember the rule: editing at <code>DC-WEST</code> level disaggregates down to <code>BLK 70% / SLV 30%</code> using Proportional Factors!</div></li>
+              <li><span class="step-idx">4</span><div><strong>Short-Term Demand Sensing (W1&ndash;W4 Only):</strong> Run IBP <code>Demand Sensing (Gradient Boosting)</code> which blends daily open Sales Orders + recent shipments + POS with the Consensus Forecast to sharpen the next 4 weeks' daily delivery signal (distinct from 12-month statistical forecasting!).</div></li>
+              <li><span class="step-idx">5</span><div><strong>Click Save Data &rarr; Run CI-DS / RTI Integration Job:</strong> Exports approved <code>CONSENSUSDEMAND</code> (after Step 4 Supply Constraint!) straight into S/4HANA PIR tables <code>PBIM</code> + <code>PBED</code>—zero manual CSV copy-paste!</div></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 03: MEIO & SAFETY STOCK -->
+      <section class="chapter" id="s3">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 03 &middot; Inventory Policy &amp; Multi-Echelon Optimization (MEIO)</div>
+            <h2>Safety Stock Timing, ML Quantiles, Review Policies &amp; Risk Pooling</h2>
+          </div>
+          <span class="chapter-tcode">SAP IBP IO &middot; MM02 (MRP 2) &middot; MD04</span>
+        </div>
+
+        <div class="socratic">
+          <div class="socratic-head">
+            <span>Socratic Check &middot; The "Chicken-and-Egg" Timing Question</span>
+            <span>When is Safety Stock Calculated vs Applied?</span>
+          </div>
+          <div class="socratic-body">
+            <div class="socratic-q">"I know Safety Stock is applied inside MRP Live—so if I don't add it first, how can Supply Planning run?"</div>
+            <p class="socratic-a">
+              Separate <strong>Computing the Target</strong> from <strong>Protecting the Target</strong>:<br/>
+              &bull; <strong>Step 3 (Inventory Optimization — BEFORE Supply Plan):</strong> Calculates the optimal <code>Safety Stock</code> number (e.g., <code>150 EA</code> at <code>DC-WEST</code>) and publishes it into <code>IBP Target Inventory</code> and S/4HANA Material Master <code>MRP 2 (MARC-EISBE)</code>.<br/>
+              &bull; <strong>Step 4 (Supply Plan) &amp; Step 11 (MRP Live):</strong> <em>Enforce</em> that target! When MRP nets inventory, it treats Safety Stock as untouchable floor stock (<code>Usable Stock = On-Hand 350 &minus; SS 150 = 200 EA</code>) and automatically generates supply orders to keep inventory above <code>150 EA</code>.
+            </p>
+          </div>
+        </div>
+
+        <h3>3.1 Why Forecast Error (&sigma;<sub>e</sub>), NOT Raw Demand (&sigma;<sub>D</sub>) &mdash; And What About ML Models?</h3>
+        <p>
+          A classic textbook mistake is plugging raw historical demand standard deviation (&sigma;<sub>D</sub>) into the safety stock formula. If <code>STR-MUM</code> jumps from 280 to 390 on Diwali <em>and your Causal ML model predicted 385</em>, raw demand swings by 110 units—but your <strong>unpredicted error is only 5 units</strong>! Safety stock exists strictly to buffer <strong>forecast error (&sigma;<sub>e</sub> = RMSE)</strong> plus <strong>supply lead-time variability (&sigma;<sub>L</sub>)</strong>.
+        </p>
+
+        <div class="formula">
+          <span class="hl-blue">// 1. Classic Parametric Formula (Valid when forecast errors are roughly Gaussian/Normal)</span><br/>
+          SS = <span class="hl-amber">z_&alpha;</span> &times; &radic;[ (<span class="hl-green">L + R</span>)&middot;&sigma;<sub>e</sub>&sup2; + d&#772;&sup2;&middot;&sigma;<sub>L</sub>&sup2; ]<br/>
+          <span class="hl-blue">// Concrete BLD-PRO-BLK at DC-WEST: CSL 95% (z=1.645), L=4d (2d assy + 2d transit), R=5d (weekly review), d&#772;=112/d, &sigma;<sub>e</sub>=24/d, &sigma;<sub>L</sub>=0.5d</span><br/>
+          SS = 1.645 &times; &radic;[ (4 + 5)&middot;24&sup2; + 112&sup2;&middot;0.5&sup2; ] = 1.645 &times; &radic;[ 5,184 + 3,136 ] = 1.645 &times; 91.21 = <span class="hl-green">150 EA</span><br/><br/>
+          <span class="hl-blue">// 2. ML Models (LightGBM/XGBoost) OR Skewed/Lumpy Demand (STR-GOA) &mdash; NEVER blindly use z&middot;&sigma;!</span><br/>
+          &bull; <span class="hl-amber">Quantile Regression (Pinball Loss &tau;=0.95)</span>: Model directly predicts P50 and P95 over (L+R) &rArr; <span class="hl-green">SS = q&#770;<sub>0.95</sub> &minus; q&#770;<sub>0.50</sub></span><br/>
+          &bull; <span class="hl-amber">Empirical / Conformal Residual Quantiles</span>: Sort historical (L+R) forecast residuals (y &minus; y&#770;); take exact 95th percentile.<br/>
+          &bull; <span class="hl-amber">Lumpy Intermittent (STR-GOA)</span>: Negative Binomial / Gamma / Bootstrap simulation &mdash; <span class="hl-rose">computed automatically per SKU-loc, zero manual math!</span>
+        </div>
+
+        <!-- INTERACTIVE LAB 2: SAFETY STOCK & MEIO -->
+        <div class="lab" id="lab-ss">
+          <div class="lab-bar">
+            <span class="lab-title">Interactive Simulator 3.1 &mdash; Inventory Policy, ML Quantiles &amp; MEIO Risk Pooling</span>
+            <div class="btn-group">
+              <button class="btn active" id="btnRevPer" onclick="setSSMode('review','periodic')">Periodic (R,S) R=5d</button>
+              <button class="btn" id="btnRevCon" onclick="setSSMode('review','continuous')">Continuous (s,Q) R=0d</button>
+              <button class="btn active" id="btnDistG" onclick="setSSMode('dist','gaussian')">Normal Z (DC-WEST)</button>
+              <button class="btn" id="btnDistML" onclick="setSSMode('dist','ml')">ML P95 Quantile (Skewed)</button>
+              <button class="btn" id="btnDistLump" onclick="setSSMode('dist','lumpy')">Lumpy Bootstrap (STR-GOA)</button>
+            </div>
+          </div>
+          <div class="lab-body">
+            <div class="sim-grid" id="ssStats"></div>
+            <div style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+              <div>
+                <strong>MEIO Risk Pooling Toggle (2 Stores vs Pooled DC-WEST):</strong>
+                <span style="font-size:13px; color:var(--ink-secondary); margin-left:6px;">See the &radic;N square-root pooling effect live.</span>
+              </div>
+              <div class="btn-group">
+                <button class="btn active" id="btnPoolYes" onclick="setSSMode('pool','pooled')">Pooled at DC-WEST (MEIO)</button>
+                <button class="btn" id="btnPoolNo" onclick="setSSMode('pool','decentral')">Decentralized at 2 Stores</button>
+              </div>
+            </div>
+            <div id="poolBox" style="margin-top:12px;"></div>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Safety Stock Type</th>
+                <th>SAP Field / Tool</th>
+                <th>How It Behaves on BLD-PRO-BLK</th>
+                <th>Best Used For</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Static Safety Stock</strong></td>
+                <td class="mono">MRP 2: EISBE = 150</td>
+                <td>Fixed 150 EA every week—under-protects W3 Promo, over-stocks slow Jan</td>
+                <td>Stable, non-seasonal C-items</td>
+              </tr>
+              <tr class="row-hi">
+                <td><strong>Dynamic Safety Stock (Range of Coverage)</strong></td>
+                <td class="mono">MRP 2: RWPRO (5 Days Supply)</td>
+                <td>Auto-scales with forward demand: <strong>175 EA</strong> in W3 Promo, <strong>125 EA</strong> in W4 Dip</td>
+                <td>Seasonal &amp; promotional MTS SKUs</td>
+              </tr>
+              <tr>
+                <td><strong>MEIO Time-Phased Target (GSM)</strong></td>
+                <td class="mono">SAP IBP IO &rarr; Safety Stock Key Fig</td>
+                <td>Places pooled FG buffer at <code>DC-WEST</code> (150 EA) + cheap copper/motor buffer at <code>PLT-01</code> to minimize total network $ working capital</td>
+                <td>Multi-echelon Plant &rarr; DC &rarr; Store networks</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- SECTION 04: SUPPLY PLANNING -->
+      <section class="chapter" id="s4">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 04 &middot; S&amp;OP / Rough-Cut Supply Planning</div>
+            <h2>Level vs Chase vs MILP Optimizer &amp; Pure SAP S/4HANA (<code>pMRP</code>) vs IBP</h2>
+          </div>
+          <span class="chapter-tcode">SAP IBP Supply &middot; S/4HANA pMRP (F3968)</span>
+        </div>
+
+        <p>
+          Now our Consensus Demand (<code>BLD-PRO</code> family: <code>W1 800, W2 800, W3 1000, W4 720, W5 900, W6 900</code>) and Safety Stock target (<code>150 EA</code> for BLK) enter <strong>Supply Planning</strong>. Remember: Primary Line <code>PDS-A</code> holds <strong>700 EA/wk ($12/u)</strong>, Alternate Line <code>PDS-B</code> holds <strong>350 EA/wk ($16/u, +$4 premium)</strong>, and holding inventory one week early costs just <strong>$1.20/u/wk</strong>!
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Planning Engine / Strategy</th>
+                <th>Feasible?</th>
+                <th>What It Does to W3 Spike (1,000 EA)</th>
+                <th>Pros &amp; Trade-Off</th>
+                <th>SAP Implementation</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="row-danger">
+                <td><strong>Infinite Heuristic</strong></td>
+                <td><span class="tag-text t-rose">NO (143% Load)</span></td>
+                <td>Puts all 1,000 EA on <code>PDS-A</code> (cap 700) &rarr; flags <strong>+300 EA overload</strong></td>
+                <td>Super fast diagnostic view to expose bottlenecks; cannot be sent raw to shop floor</td>
+                <td class="mono">IBP Time-Series Heuristic / S/4 MRP Live</td>
+              </tr>
+              <tr>
+                <td><strong>Chase Strategy / Finite Heuristic</strong></td>
+                <td><span class="tag-text t-green">YES (Rule-Based)</span></td>
+                <td>Fills <code>PDS-A</code> to 700, spills 300 onto <code>PDS-B</code> (+$1,200 penalty)</td>
+                <td>Respects capacity &amp; priority rules, zero pre-build stock, but ignores cheaper pre-building</td>
+                <td class="mono">IBP Finite Heuristic / PP/DS Finite</td>
+              </tr>
+              <tr>
+                <td><strong>Level Strategy</strong></td>
+                <td><span class="tag-text t-green">YES (Smooth)</span></td>
+                <td>Runs flat ~853 EA/wk every week; builds stock in slow weeks to absorb W3</td>
+                <td>Stable workforce, zero overtime, higher average inventory holding cost</td>
+                <td class="mono">S&amp;OP Capacity Leveling / pMRP</td>
+              </tr>
+              <tr class="row-ok">
+                <td><strong>LP / MILP Cost Optimizer (Optimal)</strong></td>
+                <td><span class="tag-text t-green">YES ($ Optimal)</span></td>
+                <td>Sees <code>$1.20 holding &lt; $4.00 PDS-B</code> &rarr; <strong>Pre-builds 160 EA in W1&ndash;W2</strong>, uses only 140 EA on <code>PDS-B</code>!</td>
+                <td>Globally minimizes cost (or maximizes profit) across holding, overtime, alternate lines, MOQs &amp; setups. Saves <strong>$1,420/mo</strong>!</td>
+                <td class="mono">SAP IBP Supply Optimizer (CPLEX/HiGHS)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="socratic">
+          <div class="socratic-head">
+            <span>Socratic Check &middot; Pure SAP S/4HANA (Without Buying IBP)</span>
+            <span>How Do Pure MM/PP/DS Orgs Do Supply Planning?</span>
+          </div>
+          <div class="socratic-body">
+            <div class="socratic-q">"If a company only has SAP S/4HANA (MM + PP + embedded PP/DS) and does NOT own SAP IBP, where does Rough-Cut Supply Planning happen? Is that pMRP?"</div>
+            <p class="socratic-a">
+              <strong>YES—that is the exact purpose of SAP S/4HANA pMRP (Predictive MRP, Fiori Apps <code>F3967</code> / <code>F3968</code>)!</strong><br/>
+              1. <strong>pMRP</strong> pulls your PIRs, runs a fast, multi-level rough-cut simulation in a sandbox (without touching live MRP!), highlights work-center overloads (e.g., <code>PDS-A</code> at 143% in W3), and lets planners <strong>pre-build into W1/W2, switch to alternate source of supply <code>PDS-B</code>, or increase shift capacity</strong>.<br/>
+              2. Once balanced, one click in pMRP <strong>releases the constrained PIRs straight into Demand Management (<code>MD61</code>)</strong>.<br/>
+              3. Then <strong>MRP Live (<code>MD01N</code>)</strong> explodes BOMs infinitely and <strong>embedded PP/DS</strong> handles finite shop-floor scheduling. (You only need SAP IBP when optimizing multi-plant global networks with LP/MILP profit optimization across 10+ factories/DCs!)
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 05: DEMAND MANAGEMENT & PIRS -->
+      <section class="chapter" id="s5">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 05 &middot; Demand Management (PIR Hand-Off)</div>
+            <h2>MD61 PIRs, Strategy 10 vs 40 vs 50 vs 20 &amp; Consumption Mechanics</h2>
+          </div>
+          <span class="chapter-tcode">MD61 &middot; MD62 &middot; MD74 &middot; MRP 3</span>
+        </div>
+
+        <p>
+          The constrained Supply Plan for <code>BLD-PRO-BLK</code> is now published into SAP S/4HANA as <strong>Planned Independent Requirements (PIRs)</strong> via <code>MD61</code> (Requirement Type <code>VSF</code> for Strategy 40, or <code>LSF</code> for Strategy 10). Understanding how incoming Sales Orders interact with PIRs is the single biggest confusion point in PP—test it live below!
+        </p>
+
+        <!-- INTERACTIVE LAB 3: PIR CONSUMPTION SIMULATOR -->
+        <div class="lab" id="lab-pir">
+          <div class="lab-bar">
+            <span class="lab-title">Interactive Simulator 5.1 &mdash; Strategy 10 vs Strategy 40 PIR Consumption (BLD-PRO-BLK)</span>
+            <div class="btn-group">
+              <button class="btn active" id="btnStrat40" onclick="setPirStrategy('40')">Strategy 40 (MTS w/ Consumption)</button>
+              <button class="btn" id="btnStrat10" onclick="setPirStrategy('10')">Strategy 10 (Pure MTS, No Consumption)</button>
+            </div>
+          </div>
+          <div class="lab-body">
+            <p id="pirDesc" style="font-size:13px; margin-bottom:12px;"></p>
+            <div class="table-wrap" style="margin:0;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Metric (BLD-PRO-BLK)</th>
+                    <th class="num">W1 (02/10)</th>
+                    <th class="num">W2 (09/10)</th>
+                    <th class="num">W3 (16/10)</th>
+                    <th class="num">W4 (23/10)</th>
+                  </tr>
+                </thead>
+                <tbody id="pirTableBody"></tbody>
+              </table>
+            </div>
+            <div id="pirNote" style="margin-top:12px; font-size:13px;"></div>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Strategy</th>
+                <th>Name &amp; Req Type</th>
+                <th>Does SO Consume PIR?</th>
+                <th>What Drives MRP Live?</th>
+                <th>When Is PIR Reduced?</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="mono"><strong>10</strong></td>
+                <td>Pure MTS (<code>LSF</code>)</td>
+                <td><strong>NO</strong> (SO hidden from MRP netting!)</td>
+                <td>PIRs only (Sales Orders only checked in ATP)</td>
+                <td>At <strong>Goods Issue (PGI 601)</strong> of delivery</td>
+              </tr>
+              <tr class="row-hi">
+                <td class="mono"><strong>40</strong></td>
+                <td>MTS w/ Final Assembly (<code>VSF</code>)</td>
+                <td><strong>YES</strong> (<code>VRMOD 2</code>: 10d Back, then 5d Fwd)</td>
+                <td><code>Unconsumed PIR + SO = max(PIR, SO)</code> inside window!</td>
+                <td>Consumed at SO entry; physically reduced at <strong>PGI 601</strong></td>
+              </tr>
+              <tr>
+                <td class="mono"><strong>50</strong></td>
+                <td>Planning w/o Final Assy (<code>VSE</code>)</td>
+                <td><strong>YES</strong> (SO triggers final assembly)</td>
+                <td>Builds sub-assemblies (<code>SFG-MOT-1200</code>) to stock; holds final assembly for SO</td>
+                <td>At SO conversion / PGI</td>
+              </tr>
+              <tr>
+                <td class="mono"><strong>20</strong></td>
+                <td>Pure MTO (<code>KE</code>)</td>
+                <td>No PIRs at all</td>
+                <td>Individual Sales Order (Special Stock <code>E</code>)</td>
+                <td>N/A</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="sap-screen">
+          <div class="sap-screen-head">
+            <span>HANDS-ON SAP SCREEN &mdash; ENTERING &amp; VERIFYING PIRS (MD61 &rarr; PBIM/PBED &rarr; MD04)</span>
+            <span>T-Codes: MD61 &middot; MD62 &middot; MD74 &middot; MD04</span>
+          </div>
+          <div class="sap-screen-body">
+            <ul class="step-list">
+              <li><span class="step-idx">1</span><div><strong>Enter T-Code <code>MD61</code></strong> (or Fiori <em>Maintain PIRs — F3445</em>, which also supports direct <strong>Excel upload</strong>!). Select <code>Material = BLD-PRO-BLK</code>, <code>Plant = PLT-01</code> (or <code>MRP Area = PLT-01</code>), <code>Version = 00</code>, check <strong><code>Active [X]</code></strong>, <code>Planning Horizon = 02/10 to 18/12</code>, <code>Period = W (Weekly)</code>.</div></li>
+              <li><span class="step-idx">2</span><div><strong>Verify Requirement Type Auto-Populated:</strong> SAP reads <code>MRP 3 &rarr; Strategy Group 40</code> and sets Requirement Type = <strong><code>VSF</code></strong> (or <code>LSF</code> if Strategy 10). Enter weekly quantities: <code>W1: 560</code>, <code>W2: 560</code>, <code>W3: 700</code>, <code>W4: 500</code>, <code>W5: 630</code>, <code>W6: 630</code>. Hit <strong>Save</strong>.</div></li>
+              <li><span class="step-idx">3</span><div><strong>What SAP Writes Under the Hood:</strong> One header row in table <strong><code>PBIM</code></strong> (Material/Plant/Version/ReqType) + six weekly bucket rows in <strong><code>PBED</code></strong>. Open <strong><code>MD04</code></strong> &rarr; you immediately see <code>IndReq VSF</code> lines on every Monday!</div></li>
+              <li><span class="step-idx">4</span><div><strong>Monthly Housekeeping (<code>MD74</code>):</strong> Run <code>MD74</code> (Reorganize PIRs) to clear stale unconsumed historical PIRs from past weeks so they don't pollute MRP projections!</div></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 06: ORDER CAPTURE & DETERMINATION CHAIN -->
+      <section class="chapter" id="s6">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 06 &middot; Sales Order Capture (VA01)</div>
+            <h2>The SAP Configuration Determination Chain: Why Order Type &times; Material Master Controls Everything</h2>
+          </div>
+          <span class="chapter-tcode">VA01 &middot; VOV4 &middot; VOV6 &middot; OVZH &middot; OVZG</span>
+        </div>
+
+        <p>
+          On <strong>Mon 02 Oct (W1)</strong>, wholesale distributor <code>CUST-RELI</code> (Metro Retail) places Sales Order <strong><code>SO-5001</code></strong> for <strong>400 EA of <code>BLD-PRO-BLK</code></strong> with Requested Delivery Date (<code>RDD</code>) = <strong>Fri 13 Oct (end of W2)</strong>. The moment the CSR hits Enter in <code>VA01</code>, SAP executes a strict 4-link configuration chain that decides whether ATP runs, whether MRP sees the order, and whether stock is pooled or segregated:
+        </p>
+
+        <div class="figure">
+          <svg viewBox="0 0 920 235" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="SAP Sales Order Determination Chain Flowchart">
+            <defs>
+              <marker id="ar3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M0 1L10 5L0 9z" fill="#1d4ed8"/>
+              </marker>
+            </defs>
+            <!-- Step 1 -->
+            <rect x="14" y="20" width="200" height="190" rx="8" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5"/>
+            <rect x="14" y="20" width="200" height="32" rx="8" fill="#eff6ff"/>
+            <text x="114" y="40" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#1d4ed8">1. ITEM CATEGORY (VOV4)</text>
+            <text x="26" y="72" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#475569">Order Type: <tspan font-family="IBM Plex Mono, monospace" font-weight="700" fill="#0f172a">OR</tspan></text>
+            <text x="26" y="92" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#475569">Item Cat Grp: <tspan font-family="IBM Plex Mono, monospace" font-weight="700" fill="#0f172a">NORM</tspan></text>
+            <text x="26" y="112" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#475569">Usage / High-Lvl: <tspan font-family="IBM Plex Mono, monospace" fill="#64748b">blank</tspan></text>
+            <line x1="26" y1="126" x2="202" y2="126" stroke="#e2e8f0"/>
+            <text x="26" y="148" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="700" fill="#047857">&rArr; TAN (Std MTS)</text>
+            <text x="26" y="168" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#64748b">Controls: Billing-rel,</text>
+            <text x="26" y="183" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#64748b">pricing, schedule lines ON</text>
+            <text x="26" y="198" font-family="IBM Plex Mono, monospace" font-size="10" fill="#64748b">(MTO=TAK, 3rd-Party=TAS)</text>
+
+            <!-- Arrow 1->2 -->
+            <path d="M214 115 L242 115" stroke="#1d4ed8" stroke-width="2" fill="none" marker-end="url(#ar3)"/>
+
+            <!-- Step 2 -->
+            <rect x="244" y="20" width="205" height="190" rx="8" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5"/>
+            <rect x="244" y="20" width="205" height="32" rx="8" fill="#eff6ff"/>
+            <text x="346" y="40" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#1d4ed8">2. SCHED LINE CAT (VOV5)</text>
+            <text x="256" y="72" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#475569">Item Cat: <tspan font-family="IBM Plex Mono, monospace" font-weight="700" fill="#0f172a">TAN</tspan></text>
+            <text x="256" y="92" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#475569">MRP Type (MRP 1): <tspan font-family="IBM Plex Mono, monospace" font-weight="700" fill="#0f172a">PD</tspan></text>
+            <line x1="256" y1="108" x2="436" y2="108" stroke="#e2e8f0"/>
+            <text x="256" y="130" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="700" fill="#047857">&rArr; CP (Det. MRP)</text>
+            <text x="256" y="150" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#334155">&bull; Movement Type: <tspan font-family="IBM Plex Mono, monospace" font-weight="700">601</tspan></text>
+            <text x="256" y="166" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#334155">&bull; Item Relevant for Delivery</text>
+            <text x="256" y="182" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#334155">&bull; ATP Check &amp; ToR = <tspan font-weight="700" fill="#047857">ACTIVE</tspan></text>
+            <text x="256" y="198" font-family="IBM Plex Mono, monospace" font-size="10" fill="#b45309">(If MRP Type=ND &rarr; CN: No ToR!)</text>
+
+            <!-- Arrow 2->3 -->
+            <path d="M449 115 L477 115" stroke="#1d4ed8" stroke-width="2" fill="none" marker-end="url(#ar3)"/>
+
+            <!-- Step 3 -->
+            <rect x="479" y="20" width="200" height="190" rx="8" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5"/>
+            <rect x="479" y="20" width="200" height="32" rx="8" fill="#eff6ff"/>
+            <text x="579" y="40" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#1d4ed8">3. REQ. TYPE (OVZH)</text>
+            <text x="491" y="72" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#475569">Strategy Grp (MRP 3): <tspan font-family="IBM Plex Mono, monospace" font-weight="700" fill="#0f172a">40</tspan></text>
+            <text x="491" y="92" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#475569">(Fallback: Item Cat + MRP)</text>
+            <line x1="491" y1="108" x2="667" y2="108" stroke="#e2e8f0"/>
+            <text x="491" y="130" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="700" fill="#047857">&rArr; KSV (MTS w/ Cons)</text>
+            <text x="491" y="152" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#475569">Strategy 10 &rarr; KSL</text>
+            <text x="491" y="168" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#475569">Strategy 20 &rarr; KE (MTO)</text>
+            <text x="491" y="184" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#475569">Strategy 50 &rarr; KEV (ATO)</text>
+
+            <!-- Arrow 3->4 -->
+            <path d="M679 115 L707 115" stroke="#1d4ed8" stroke-width="2" fill="none" marker-end="url(#ar3)"/>
+
+            <!-- Step 4 -->
+            <rect x="709" y="20" width="197" height="190" rx="8" fill="#ecfdf5" stroke="#047857" stroke-width="1.5"/>
+            <rect x="709" y="20" width="197" height="32" rx="8" fill="#d1fae5"/>
+            <text x="807" y="40" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#065f46">4. REQ. CLASS (OVZG)</text>
+            <text x="721" y="70" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="700" fill="#047857">&rArr; Class 050</text>
+            <text x="721" y="92" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#065f46">&bull; Availability Check: <strong>ON</strong></text>
+            <text x="721" y="110" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#065f46">&bull; Transfer of Req (ToR): <strong>ON</strong></text>
+            <text x="721" y="128" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#065f46">&bull; Allocation Ind: <strong>Consumes PIR</strong></text>
+            <text x="721" y="146" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#065f46">&bull; Special Stock: <strong>Blank (MTS)</strong></text>
+            <text x="721" y="166" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#047857">(In MTO Class 040, Special</text>
+            <text x="721" y="180" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#047857">Stock = 'E' segregates inventory</text>
+            <text x="721" y="194" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#047857">strictly to that single SO!)</text>
+          </svg>
+          <div class="figure-cap">
+            <span><strong>Figure 6.1</strong> — Exact SD-to-PP handoff configuration chain triggered inside <code>VA01</code> on <code>SO-5001</code>.</span>
+            <span>OR + NORM &rarr; TAN + PD &rarr; CP &rarr; KSV &rarr; 050</span>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>If You Change MRP Type (MRP 1)</th>
+                <th>Schedule Line Cat</th>
+                <th>Concrete Effect on <code>SO-5001</code> &amp; MRP Live</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="row-hi">
+                <td class="mono"><strong>PD</strong> (Deterministic MRP)</td>
+                <td class="mono">CP</td>
+                <td>Full ToR + ATP + MRP Live nets SO against PIRs and explodes BOM automatically.</td>
+              </tr>
+              <tr>
+                <td class="mono"><strong>VB</strong> (Manual Reorder Point)</td>
+                <td class="mono">CP / CN</td>
+                <td>ATP still checks stock at VA01, <strong>but MRP Live ignores SO dates</strong>—only triggers replenishment when stock drops below Reorder Point!</td>
+              </tr>
+              <tr>
+                <td class="mono"><strong>ND</strong> (No Planning)</td>
+                <td class="mono">CN</td>
+                <td>No Transfer of Requirements, invisible in MRP Live—used for manual non-planned or phase-out SKUs.</td>
+              </tr>
+              <tr>
+                <td class="mono"><strong>X0</strong> (External / PP/DS)</td>
+                <td class="mono">CP</td>
+                <td>Classic MRP skips the material; ToR routes directly to embedded PP/DS liveCache heuristics!</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- SECTION 07: SD DELIVERY SCHEDULING -->
+      <section class="chapter" id="s7">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 07 &middot; SD Delivery Scheduling</div>
+            <h2>Backward &amp; Forward Scheduling &rarr; Material Availability Date (MAD)</h2>
+          </div>
+          <span class="chapter-tcode">OVLY &middot; 0VTC (Routes) &middot; VA01 Schedule Lines</span>
+        </div>
+
+        <p>
+          Before SAP can ask ATP <em>"Do we have 400 blenders?"</em>, it must know <strong>what exact date those 400 blenders must sit on the DC floor ready to be picked</strong>. That date is the <strong>Material Availability Date (<code>MAD</code>)</strong>. On <code>SO-5001</code> (Customer wants delivery <strong><code>RDD = Fri 13 Oct</code></strong>), SAP counts <strong>backward using working days only</strong> (skipping Sat/Sun):
+        </p>
+
+        <div class="figure">
+          <svg viewBox="0 0 920 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="SD Backward and Forward Delivery Scheduling Timeline">
+            <defs>
+              <marker id="arL" viewBox="0 0 10 10" refX="2" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M10 1L0 5L10 9z" fill="#1d4ed8"/>
+              </marker>
+              <marker id="arR" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M0 1L10 5L0 9z" fill="#b45309"/>
+              </marker>
+            </defs>
+            <!-- Calendar Header (Mon 02 Oct - Fri 13 Oct, 10 workdays) -->
+            <text x="16" y="22" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#0f172a">WORKING DAY CALENDAR (MON&ndash;FRI, WEEKENDS EXCLUDED)</text>
+
+            <!-- 10 workday columns starting x=20, width=88 each -->
+            <g font-family="IBM Plex Mono, monospace" font-size="10.5" text-anchor="middle">
+              <rect x="20" y="34" width="84" height="28" fill="#eff6ff" stroke="#93c5fd"/><text x="62" y="52" font-weight="700" fill="#1d4ed8">Mon 02</text>
+              <rect x="108" y="34" width="84" height="28" fill="#f8fafc" stroke="#cbd5e1"/><text x="150" y="52" fill="#334155">Tue 03</text>
+              <rect x="196" y="34" width="84" height="28" fill="#f8fafc" stroke="#cbd5e1"/><text x="238" y="52" fill="#334155">Wed 04</text>
+              <rect x="284" y="34" width="84" height="28" fill="#f8fafc" stroke="#cbd5e1"/><text x="326" y="52" fill="#334155">Thu 05</text>
+              <rect x="372" y="34" width="84" height="28" fill="#ecfdf5" stroke="#047857" stroke-width="1.5"/><text x="414" y="52" font-weight="700" fill="#047857">Fri 06</text>
+              <rect x="466" y="34" width="84" height="28" fill="#f8fafc" stroke="#cbd5e1"/><text x="508" y="52" fill="#334155">Mon 09</text>
+              <rect x="554" y="34" width="84" height="28" fill="#f8fafc" stroke="#cbd5e1"/><text x="596" y="52" fill="#334155">Tue 10</text>
+              <rect x="642" y="34" width="84" height="28" fill="#f8fafc" stroke="#cbd5e1"/><text x="684" y="52" fill="#334155">Wed 11</text>
+              <rect x="730" y="34" width="84" height="28" fill="#f8fafc" stroke="#cbd5e1"/><text x="772" y="52" fill="#334155">Thu 12</text>
+              <rect x="818" y="34" width="84" height="28" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.5"/><text x="860" y="52" font-weight="700" fill="#1d4ed8">Fri 13</text>
+            </g>
+            <!-- Weekend divider -->
+            <line x1="461" y1="30" x2="461" y2="178" stroke="#94a3b8" stroke-dasharray="4 3"/>
+            <text x="461" y="25" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="9.5" fill="#64748b">Sat/Sun</text>
+
+            <!-- TODAY Marker -->
+            <text x="62" y="77" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="700" fill="#1d4ed8">TODAY (VA01)</text>
+
+            <!-- Backward Scheduling Bars -->
+            <text x="16" y="96" font-family="IBM Plex Mono, monospace" font-size="10.5" font-weight="700" fill="#1d4ed8">A. BACKWARD SCHEDULING (SO-5001: RDD Fri 13 Oct &rarr; MAD Fri 06 Oct &ge; Today &rArr; VALID!)</text>
+
+            <!-- Transit: Wed 11 to Fri 13 (2d) -->
+            <rect x="684" y="108" width="176" height="30" rx="5" fill="#eff6ff" stroke="#1d4ed8"/>
+            <text x="772" y="127" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="11" font-weight="700" fill="#1e3a8a">&larr; Transit Time (2d)</text>
+
+            <!-- Loading: Tue 10 to Wed 11 (1d) -->
+            <rect x="596" y="108" width="86" height="30" rx="5" fill="#f5f3ff" stroke="#6d28d9"/>
+            <text x="639" y="127" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="11" font-weight="700" fill="#5b21b6">&larr; Load (1d)</text>
+
+            <!-- Pick/Pack: Fri 06 to Tue 10 (2 workdays: Mon 09 + Tue 10) -->
+            <rect x="414" y="108" width="180" height="30" rx="5" fill="#ecfdf5" stroke="#047857"/>
+            <text x="504" y="127" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="11" font-weight="700" fill="#065f46">&larr; Pick / Pack (2 workdays)</text>
+
+            <!-- Milestone pins -->
+            <g font-family="IBM Plex Mono, monospace" font-size="10" text-anchor="middle">
+              <text x="414" y="156" font-weight="700" fill="#047857">MAD = Fri 06</text>
+              <text x="414" y="169" fill="#64748b">(ATP checks here!)</text>
+              <text x="596" y="156" font-weight="700" fill="#6d28d9">Load = Tue 10</text>
+              <text x="684" y="156" font-weight="700" fill="#1d4ed8">GI = Wed 11</text>
+              <text x="860" y="156" font-weight="700" fill="#1d4ed8">RDD = Fri 13</text>
+            </g>
+
+            <!-- Forward Scheduling Bar -->
+            <line x1="16" y1="186" x2="904" y2="186" stroke="#e2e8f0"/>
+            <text x="16" y="204" font-family="IBM Plex Mono, monospace" font-size="10.5" font-weight="700" fill="#b45309">B. FORWARD SCHEDULING (What if rush customer asks RDD Wed 04 Oct? Backward MAD = 27 Sep &lt; Today!)</text>
+            <rect x="62" y="214" width="176" height="24" rx="4" fill="#fffbeb" stroke="#b45309"/>
+            <text x="150" y="230" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="600" fill="#92400e">Pick/Pack +2d &rarr; Wed 04</text>
+            <rect x="240" y="214" width="86" height="24" rx="4" fill="#fffbeb" stroke="#b45309"/>
+            <text x="283" y="230" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="600" fill="#92400e">Load +1d</text>
+            <rect x="328" y="214" width="180" height="24" rx="4" fill="#fef3c7" stroke="#b45309" stroke-width="1.4"/>
+            <text x="418" y="230" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="700" fill="#92400e">Transit +2d &rarr; Confirmed Mon 09 Oct!</text>
+          </svg>
+          <div class="figure-cap">
+            <span><strong>Figure 7.1</strong> — Exact SD Backward Scheduling (<code>SO-5001</code>) &amp; Forward Scheduling fallback when <code>MAD &lt; Today</code>.</span>
+            <span>Parallel: Transp. Planning Date = Load &minus; 2d = Fri 06 Oct</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 08: ATP, aATP & CTP -->
+      <section class="chapter" id="s8">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 08 &middot; Order Promising: ATP, aATP &amp; CTP via PP/DS</div>
+            <h2>Checking Group &times; Rule, RLT Limits, Pegged CTP Orders &amp; MRP Live Handoff</h2>
+          </div>
+          <span class="chapter-tcode">OVZ9 &middot; CO09 &middot; aATP (F2119) &middot; /SAPAPO/RRP3</span>
+        </div>
+
+        <p>
+          Now SAP runs the Availability Check on <code>SO-5001</code> (<strong>400 EA</strong>, <code>MAD = Fri 06 Oct</code>). What counts as "available" is strictly defined by the 2D matrix: <strong>Checking Group</strong> (from Material Master MRP 3, e.g., <code>02</code> Individual Requirements) &times; <strong>Checking Rule</strong> (from transaction context: <code>A</code> Sales Order, <code>B</code> Delivery, <code>PP</code> Production Order) configured in <strong><code>OVZ9</code></strong>.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Promising Engine</th>
+                <th>What It Checks</th>
+                <th>Result for <code>SO-5001</code> (400 EA, MAD Fri 06 Oct)</th>
+                <th>Capacity / RLT Assumption</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>1. Classic ATP (<code>CO09</code>)</strong></td>
+                <td>Material ONLY at <code>DC-WEST</code>:<br/>On-Hand 350 &minus; SS 150 (excluded in OVZ9) + In-Transit STO 100 &minus; Committed 80 = <strong>220 EA</strong></td>
+                <td>Confirms <strong>220 EA for Fri 13 Oct</strong>.<br/>Pushes shortfall <strong>180 EA</strong> to End of RLT (<code>Mon 16 Oct</code> &rarr; Delivery <code>Fri 20 Oct</code>).</td>
+                <td><span class="tag-text t-rose">INFINITE Capacity!</span><br/>Blindsided beyond RLT—assumes factory can make anything in RLT days. Does NOT check machines or PRTs.</td>
+              </tr>
+              <tr>
+                <td><strong>2. S/4HANA aATP (PAL + ABC)</strong></td>
+                <td>Material + <strong>PAL</strong> (Customer Channel Quota max 350/wk) + <strong>ABC</strong> (Checks alternate <code>DC-SOUTH</code>!).</td>
+                <td>Finds 130 EA spare stock at <code>DC-SOUTH</code> via ABC &rarr; confirms <strong>350 EA</strong> (capped by PAL quota!), schedules remaining 50 EA in W3.</td>
+                <td>Multi-DC stock &amp; allocation-aware, still no machine-level check unless paired with CTP.</td>
+              </tr>
+              <tr class="row-hi">
+                <td><strong>3. CTP via Embedded PP/DS</strong></td>
+                <td>Live call to PP/DS at <code>VA01</code>: checks <strong>BOTH BOM components (<code>SFG-MOT-1200</code>) AND finite machine slots (<code>PDS-A/B</code>)</strong>!</td>
+                <td>220 EA from DC stock + creates <strong>Pegged Planned Order <code>PLO-9901</code> (180 EA)</strong> in an actual open finite slot finishing Thu 12 Oct &rarr; real confirmed date <strong>Tue 17 Oct</strong>!</td>
+                <td><span class="tag-text t-green">FINITE Capacity + BOM!</span><br/>Does <strong>NOT</strong> blindly trust static RLT!</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="socratic">
+          <div class="socratic-head">
+            <span>Socratic Deep-Dive &middot; The Two Hardest PP/DS &harr; MRP Live Questions</span>
+            <span>No Hand-Waving Architecture Answer</span>
+          </div>
+          <div class="socratic-body">
+            <div class="socratic-q">Q1: "If CTP already checked finite capacity and created a pegged planned order at VA01, what is the point of running PP/DS Detailed Scheduling later?"</div>
+            <p class="socratic-a" style="margin-bottom:14px;">
+              <strong>Greedy Insertion vs. Global Optimization!</strong> When <code>VA01</code> calls CTP in 400 milliseconds, CTP inserts that <em>one</em> order into the first open finite gap without moving existing orders—often leaving fragmented gaps and expensive color swaps (<code>BLK &rarr; SLV &rarr; BLK</code>). Later, the nightly/weekly <strong>PP/DS Detailed Scheduling Optimizer</strong> looks at <em>all</em> orders together, campaigns Matte Black runs back-to-back, shifts overflow to <code>PDS-B</code>, and saves hours of changeover time—while keeping every promised due date intact!
+            </p>
+            <div class="socratic-q">Q2: "If my material has MRP Type = PD AND 'Advanced Planning' checked, won't running MRP Live overwrite or double-schedule my finite PP/DS orders with infinite MRP?"</div>
+            <p class="socratic-a">
+              <strong>NO—S/4HANA explicitly prevents that collision!</strong> In SAP S/4HANA, <strong><code>MRP Live (MD01N)</code> is the unified orchestrator</strong>. For every material with the <code>Advanced Planning</code> flag checked in the Product Master, MRP Live <strong>does NOT run classic infinite MRP</strong>; instead, it automatically hands that material off to the embedded <strong>PP/DS Planning Heuristic</strong> (e.g. <code>SAP_PP_002</code>) inside the same Low-Level Code run! Meanwhile, non-bottleneck C-items (screws, cartons, labels without Advanced Planning) run ultra-fast classic MRP Live in HANA memory. And firmed / fixed-pegged CTP orders inside the Frozen Horizon are never overwritten.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 09 & 10: FIRMING CADENCE, PAL & BOP -->
+      <section class="chapter" id="s9">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 09 &amp; Step 10 &middot; Controlling Volatility, Firming, PAL &amp; BOP</div>
+            <h2>Why Live Orders Don't Wreck the Factory, How Planners Firm &amp; BOP 5-Segment Allocation</h2>
+          </div>
+          <span class="chapter-tcode">F2158 (Configure BOP) &middot; F2119 (PAL) &middot; CO41</span>
+        </div>
+
+        <h3>9.1 How Do Planners Know "This Week Is Full — Firm Now" Without Watching Orders 24/7?</h3>
+        <p>
+          You worried: <em>"Orders arrive, get cancelled, spike suddenly—if I enter them all into SAP live, won't MRP go crazy? Do planners have to stare at screens 24/7 to know when to firm?"</em> Here is how real factories run smoothly without constant babysitting:
+        </p>
+        <ol>
+          <li><strong>The PTF Firewall Absorbs Noise Automatically:</strong> Because <code>PTF = 10 workdays (W1&ndash;W2)</code> is locked, live sales orders arriving today <em>never</em> move today's factory machines. They either consume existing ATP stock, trigger a W3 planned order past the fence, or pop an exception code in the planner's worklist (<code>Fiori Monitor Material Coverage</code>).</li>
+          <li><strong>Fixed Roll-Forward Firming Cadence (Not 24/7 Watching!):</strong> Every <strong>Thursday at 14:00</strong>, the Production Scheduler reviews the single week about to roll inside the Frozen Zone (<code>W3</code> rolling into <code>W2</code>), checks capacity utilization (e.g., 96% full), runs PP/DS setup sequencing, and <strong>batch-converts those Planned Orders into Released Production Orders (<code>CO41</code>)</strong>. That week is now locked.</li>
+          <li><strong>Exception-Driven Escalations Only:</strong> If a sudden VIP rush order arrives mid-week when W1 is 100% full, the planner doesn't randomly discover it—<strong>BOP (Backorder Processing)</strong> runs automatically (nightly or on-demand) to re-shuffle order confirmations by customer priority!</li>
+        </ol>
+
+        <h3 id="s10" style="scroll-margin-top:24px;">10.1 Backlog + New Orders: Product Allocation (PAL) &amp; BOP 5-Segment Redistribution</h3>
+        <p>
+          Suppose on Wednesday morning at <code>DC-WEST</code>, total supply available for W2 is <strong>600 EA</strong>, while <strong>5 orders totaling 850 EA</strong> (a mix of existing backlog + new rush orders) are competing for it. Under naive First-Come-First-Served (FIFO), a low-margin discounter who ordered Monday morning stole stock from a VIP Key Account who ordered Tuesday! Click below to watch SAP S/4HANA <strong>aATP BOP</strong> fix it using the 5 priority segments (<strong>Win &gt; Gain &gt; Redistribute &gt; Fill &gt; Lose</strong>):
+        </p>
+
+        <!-- INTERACTIVE LAB 4: BOP 5-SEGMENT ALLOCATOR -->
+        <div class="lab" id="lab-bop">
+          <div class="lab-bar">
+            <span class="lab-title">Interactive Simulator 10.1 &mdash; aATP Backorder Processing (600 EA Supply vs 850 EA Demand)</span>
+            <div class="btn-group">
+              <button class="btn active" id="btnBopBefore" onclick="setBopView('before')">Before BOP (FIFO Chaos)</button>
+              <button class="btn btn-primary" id="btnBopAfter" onclick="setBopView('after')">Run BOP 5-Segment Redistribution</button>
+            </div>
+          </div>
+          <div class="lab-body">
+            <div class="table-wrap" style="margin:0;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Sales Order</th>
+                    <th>Customer &amp; Type</th>
+                    <th>BOP Segment</th>
+                    <th>Segment Rule</th>
+                    <th class="num">Ordered</th>
+                    <th class="num">Confirmed</th>
+                    <th class="num">Unconfirmed</th>
+                  </tr>
+                </thead>
+                <tbody id="bopBody"></tbody>
+              </table>
+            </div>
+            <div id="bopSummary" style="margin-top:12px;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 11: TOR & MRP LIVE -->
+      <section class="chapter" id="s11">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 11 &middot; Transfer of Requirements &amp; MRP Live</div>
+            <h2>Planning File (<code>PPH_DBVM</code>), Low-Level Code Waterfall (<code>LLC 0 &rarr; 1 &rarr; 2</code>) &amp; MD04 Exceptions</h2>
+          </div>
+          <span class="chapter-tcode">MD01N &middot; MD04 &middot; PPH_DBVM</span>
+        </div>
+
+        <p>
+          When <code>SO-5001</code> is saved (and PIRs are active), <strong>Transfer of Requirements (ToR)</strong> immediately flips the Net-Change bit for <code>BLD-PRO-BLK</code> in HANA Planning File table <strong><code>PPH_DBVM</code></strong>. That night, <strong><code>MRP Live (MD01N)</code></strong> runs strictly from top to bottom by <strong>Low-Level Code (LLC)</strong> so every parent's requirements accumulate before exploding shared components:
+        </p>
+
+        <div class="figure">
+          <svg viewBox="0 0 920 265" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="MRP Live Low Level Code Waterfall LLC 0 to LLC 2">
+            <defs>
+              <marker id="ar4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M0 1L10 5L0 9z" fill="#1d4ed8"/>
+              </marker>
+            </defs>
+            <!-- LLC 0 -->
+            <rect x="16" y="14" width="888" height="68" rx="8" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.4"/>
+            <text x="30" y="34" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#1d4ed8">LLC 0 &mdash; FINISHED GOODS (W3 Promo Demand = 1,000 Family: 700 BLK + 300 SLV)</text>
+            <text x="30" y="54" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#1e3a8a"><tspan font-weight="700">BLD-PRO-BLK:</tspan> Gross 700 &minus; (On-Hand 210 &minus; SS 150 = 60 usable) = <tspan font-weight="700">Net 640 EA</tspan> &rArr; Lot EX &rArr; <tspan font-family="IBM Plex Mono, monospace" font-weight="700">PLO-301 (640 EA)</tspan>, Start Wed 11 Oct</text>
+            <text x="30" y="71" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#475569"><tspan font-weight="700">BLD-PRO-SLV:</tspan> Gross 300 &minus; 40 usable = Net 260 EA &rArr; <tspan font-family="IBM Plex Mono, monospace" font-weight="700">PLO-302 (260 EA)</tspan>, Start Wed 11 Oct</text>
+
+            <path d="M460 82 L460 102" stroke="#1d4ed8" stroke-width="2" fill="none" marker-end="url(#ar4)"/>
+            <text x="472" y="96" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="600" fill="#1d4ed8">BOM Explosion: 640 + 260 = 900 Dep. Req!</text>
+
+            <!-- LLC 1 -->
+            <rect x="16" y="104" width="888" height="64" rx="8" fill="#ffffff" stroke="#0f172a" stroke-width="1.3"/>
+            <text x="30" y="124" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#0f172a">LLC 1 &mdash; SHARED SUB-ASSEMBLY: SFG-MOT-1200 (1200W Motor, IHP 3d, Fixed Lot FX = 500)</text>
+            <text x="30" y="144" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#334155">Aggregated Dep. Req = <tspan font-weight="700">900 EA</tspan> due Wed 11 Oct &minus; Available 150 EA = <tspan font-weight="700">Net 750 EA</tspan></text>
+            <text x="30" y="160" font-family="Plus Jakarta Sans, sans-serif" font-size="11" fill="#047857">&rArr; Fixed Lot FX=500 creates <tspan font-family="IBM Plex Mono, monospace" font-weight="700">2 Planned Orders: 500 + 500 = 1,000 EA</tspan>, Start Fri 06 Oct (3 workdays prior)</text>
+
+            <path d="M460 168 L460 188" stroke="#1d4ed8" stroke-width="2" fill="none" marker-end="url(#ar4)"/>
+            <text x="472" y="182" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="600" fill="#1d4ed8">BOM Explosion: 1,000 EA Copper Rotor</text>
+
+            <!-- LLC 2 -->
+            <rect x="16" y="190" width="888" height="64" rx="8" fill="#fff1f2" stroke="#be123c" stroke-width="1.3"/>
+            <text x="30" y="210" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#be123c">LLC 2 &mdash; LONG-LEAD RAW MATERIAL: RAW-COP-01 (Copper Rotor, External PDT = 8 workdays)</text>
+            <text x="30" y="230" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#881337">Dep. Req 1,000 &minus; Available 200 = <tspan font-weight="700">Net 800 EA</tspan> &rArr; Creates <tspan font-family="IBM Plex Mono, monospace" font-weight="700">PR-7701 (800 EA)</tspan>, Release = Fri 06 Oct &minus; 8d = <tspan font-weight="700">Tue 26 Sep (PAST!)</tspan></text>
+            <text x="30" y="246" font-family="IBM Plex Mono, monospace" font-size="10.5" font-weight="700" fill="#be123c">&rArr; MD04 Raises Exception 05 (Opening Date in Past) &amp; 10 (Reschedule In) &rarr; Buyer expedites with VEND-COPP!</text>
+          </svg>
+          <div class="figure-cap">
+            <span><strong>Figure 11.1</strong> — Exact numerical Low-Level Code explosion across <code>LLC 0 &rarr; 1 &rarr; 2</code> in <code>MD01N</code>.</span>
+            <span>Exceptions: 05/10/15/20/52/96</span>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>MD04 Exception</th>
+                <th>Meaning</th>
+                <th>Planner Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td class="mono"><strong>10</strong></td><td>Reschedule In (Pull order earlier)</td><td>Expedite vendor / move production earlier to avoid stockout</td></tr>
+              <tr><td class="mono"><strong>15</strong></td><td>Reschedule Out (Push order later)</td><td>Delay PO/production to save working capital</td></tr>
+              <tr><td class="mono"><strong>20</strong></td><td>Cancel Process</td><td>Demand disappeared—cancel unnecessary open PR/Planned Order</td></tr>
+              <tr><td class="mono"><strong>05 / 52</strong></td><td>Opening date in the past / No BOM selected</td><td>Order inside lead time—expedite or fix Production Version</td></tr>
+              <tr><td class="mono"><strong>96</strong></td><td>Stock fallen below Safety Stock</td><td>Review buffer burn and confirm incoming replenishment covers it</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- SECTION 11B: DEEP MRP MECHANICS (SCHEDULING, LOT MODIFIERS, DDMRP) -->
+      <section class="chapter" id="s11b">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 11B &middot; Deep MRP Live Mechanics &amp; Demand-Driven MRP</div>
+            <h2><code>MD01N</code> Screen, Basic vs Lead-Time Scheduling, 5 Lot Modifiers &amp; DDMRP (<code>D1</code>)</h2>
+          </div>
+          <span class="chapter-tcode">MD01N &middot; F2705 (DDMRP) &middot; OMI4</span>
+        </div>
+
+        <div class="sap-screen">
+          <div class="sap-screen-head">
+            <span>HANDS-ON SAP SCREEN &mdash; RUNNING MRP LIVE (MD01N) &amp; THE SCHEDULING SWITCH</span>
+            <span>T-Code: MD01N &middot; Fiori: Schedule MRP Runs (F1339)</span>
+          </div>
+          <div class="sap-screen-body">
+            <ul class="step-list">
+              <li><span class="step-idx">1</span><div><strong>Scope Control:</strong> Enter <code>Plant = PLT-01, DC-WEST</code>, optional <code>MRP Area</code>, <code>Material = BLD-PRO-BLK</code>, and check <strong><code>BOM Components [X]</code></strong> + <strong><code>Stock Transfer Materials [X]</code></strong> so HANA explodes the entire cascade (<code>DC-WEST &rarr; PLT-01 &rarr; SFG &rarr; RAW</code>) in one pass!</div></li>
+              <li><span class="step-idx">2</span><div><strong>Control Parameters:</strong> <code>Planning Mode = 1 (Adapt planning data)</code> for daily net-change via <code>PPH_DBVM</code>; <code>Scheduling = 2 (Lead-Time Scheduling &amp; Capacity Planning)</code>!</div></li>
+              <li><span class="step-idx">3</span><div><strong>Why Scheduling = <code>1</code> (Basic Dates) Lies vs <code>2</code> (Lead-Time Scheduling):</strong> Basic-Date scheduling reads ONLY static <code>MRP 2: In-House Production Time = 2 days</code> whether you make 10 blenders or 10,000 blenders! <strong>Lead-Time Scheduling (<code>2</code>)</strong> reads the actual Routing (<code>CA03</code>) setup + machine time &times; lot size to compute real production hours and load capacity work centers!</div></li>
+              <li><span class="step-idx">4</span><div><strong>What Falls Back to Classic ABAP Inside <code>MD01N</code>:</strong> 95% of SKUs execute natively in HANA SQLScript; only edge cases (custom classic MRP BAdIs, obsolete forecast-based planning procedures, or unsupported lot-sizing keys) fall back cleanly to ABAP automatically—never stopping the run.</div></li>
+            </ul>
+          </div>
+        </div>
+
+        <h3>11B.1 Lot Sizing Procedures &amp; The Exact 5-Step Modifier Order</h3>
+        <p>
+          Suppose net shortage for <code>BLD-PRO-BLK</code> is <strong>625 EA</strong>, with <code>Min Lot = 200</code>, <code>Max Lot = 500</code>, <code>Rounding Value = 20</code>, and <code>Assembly Scrap = 5%</code>. SAP applies modifiers in this <strong>exact sequence</strong> (get the order wrong and your math never matches <code>MD04</code>!):
+        </p>
+        <div class="formula">
+          <span class="hl-blue">// Step 1: Base Lot Calculation</span> &rarr; Lot-for-Lot (EX) = <span class="hl-amber">625 EA</span> (vs FX=500, WB=Weekly sum, HB=Replenish to Max)<br/>
+          <span class="hl-blue">// Step 2: Minimum Lot Size Check</span> &rarr; max(625, Min 200) = 625 EA<br/>
+          <span class="hl-blue">// Step 3: Maximum Lot Size Split</span> &rarr; 625 &gt; Max 500 &rArr; splits into <span class="hl-green">Order A = 500 EA</span> + <span class="hl-green">Order B = 125 EA</span> (bumped to Min 200 if configured)<br/>
+          <span class="hl-blue">// Step 4: Rounding Value (Multiple of 20)</span> &rarr; Order A = 500 EA; Order B = ceil(125/20)&times;20 = <span class="hl-green">140 EA</span> (Total 640 EA)<br/>
+          <span class="hl-blue">// Step 5: Assembly Scrap (+5% on top!)</span> &rarr; Order A = 525 EA (yields 500 good); Order B = 147 EA (yields 140 good)!
+        </div>
+
+        <h3>11B.2 Demand-Driven MRP (DDMRP &mdash; <code>MRP Type D1</code>) in SAP S/4HANA</h3>
+        <p>
+          For volatile intermediate components like <code>SFG-MOT-1200</code> where long-horizon forecasts whip-saw back and forth (Bullwhip Effect), S/4HANA natively embeds <strong>DDMRP</strong> (Fiori Apps <code>F2705 Mass Maintenance of Products</code>, <code>F2706 Buffer Sizing</code>, <code>F2707 Replenishment Planning</code>). Instead of reacting to noisy forecasts, DDMRP places strategic <strong>Decoupling Buffers</strong> divided into three dynamic zones and triggers supply using the <strong>Net Flow Equation</strong>:
+        </p>
+
+        <div class="figure">
+          <svg viewBox="0 0 920 190" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="DDMRP Red Yellow Green Buffer Zones and Net Flow Equation">
+            <!-- Stacked Buffer Bar -->
+            <rect x="16" y="24" width="216" height="44" rx="4" fill="#ecfdf5" stroke="#047857" stroke-width="1.5"/>
+            <text x="124" y="44" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#047857">GREEN ZONE (200 EA)</text>
+            <text x="124" y="59" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="10" fill="#065f46">Order Cycle &amp; Size (Top = 650)</text>
+
+            <rect x="16" y="70" width="216" height="48" rx="4" fill="#fffbeb" stroke="#b45309" stroke-width="1.5"/>
+            <text x="124" y="90" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#b45309">YELLOW ZONE (270 EA)</text>
+            <text x="124" y="106" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="10" fill="#78350f">ADU &times; DLT = 90/d &times; 3d (Top = 450)</text>
+
+            <rect x="16" y="120" width="216" height="48" rx="4" fill="#fff1f2" stroke="#be123c" stroke-width="1.5"/>
+            <text x="124" y="140" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#be123c">RED ZONE (180 EA)</text>
+            <text x="124" y="156" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="10" fill="#881337">Safety Base + Variability (Top = 180)</text>
+
+            <!-- Net Flow Explanation Box -->
+            <rect x="248" y="24" width="656" height="144" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+            <text x="266" y="48" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#0f172a">DDMRP NET FLOW EQUATION (SFG-MOT-1200, MRP Type = D1)</text>
+            <text x="266" y="74" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#1d4ed8">Net Flow Position = On-Hand (220) + Open Supply (200) &minus; Qualified Demand (110) = 310 EA</text>
+            <line x1="266" y1="88" x2="886" y2="88" stroke="#e2e8f0"/>
+            <text x="266" y="110" font-family="Plus Jakarta Sans, sans-serif" font-size="12" fill="#334155"><tspan font-weight="700" fill="#b45309">Trigger Rule:</tspan> 310 EA sits inside the <tspan font-weight="700" fill="#b45309">YELLOW ZONE (&lt; Top of Yellow 450)</tspan>!</text>
+            <text x="266" y="130" font-family="Plus Jakarta Sans, sans-serif" font-size="12" fill="#334155"><tspan font-weight="700" fill="#047857">Order Quantity:</tspan> Top of Green (650) &minus; Net Flow (310) = <tspan font-family="IBM Plex Mono, monospace" font-weight="700" fill="#047857">340 EA Replenishment Order!</tspan></text>
+            <text x="266" y="152" font-family="Plus Jakarta Sans, sans-serif" font-size="11.5" fill="#64748b">Benefit: Compresses Decoupled Lead Time (DLT) from 15d to 3d—killing Bullwhip amplification!</text>
+          </svg>
+          <div class="figure-cap">
+            <span><strong>Figure 11.2</strong> — DDMRP decouples volatile sub-assemblies via visual Red/Yellow/Green buffers in S/4HANA Fiori.</span>
+            <span>MRP Type = D1</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 12: EMBEDDED PP/DS FINITE SCHEDULING -->
+      <section class="chapter" id="s12">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 12 &middot; Embedded PP/DS Finite Detailed Scheduling</div>
+            <h2>PDS-A vs PDS-B Alternative Modes, Setup Matrix &amp; Finite Gantt Optimization</h2>
+          </div>
+          <span class="chapter-tcode">/SAPAPO/CDPS0 (DS Board) &middot; PDS &middot; Setup Matrix</span>
+        </div>
+
+        <p>
+          Look at what infinite MRP left on the Pune Factory floor for W3: <strong><code>PLO-301 (640 EA BLK)</code> + <code>PLO-302 (260 EA SLV)</code> = <code>900 EA</code></strong> all stacked onto Primary Line <strong><code>PDS-A</code></strong> (capacity <code>700 EA/wk</code> &rarr; <strong>129% OVERLOAD!</strong>) in an unsequenced pattern (<code>BLK &rarr; SLV &rarr; BLK &rarr; SLV</code>) wasting <strong>5.0 hours</strong> in housing &amp; fixture changeovers!
+        </p>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h4 class="card-title">Setup Matrix (Sequence-Dependent Changeover)</h4>
+              <span class="card-meta">/SAPAPO/CDPSC6</span>
+            </div>
+            <div class="table-wrap" style="margin:0;">
+              <table>
+                <thead>
+                  <tr><th>From &darr; / To &rarr;</th><th class="num">BLD-PRO-BLK</th><th class="num">BLD-PRO-SLV</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><strong>BLD-PRO-BLK</strong></td><td class="num">0 min</td><td class="num"><span class="tag-text t-rose">90 min</span></td></tr>
+                  <tr><td><strong>BLD-PRO-SLV</strong></td><td class="num"><span class="tag-text t-amber">60 min</span></td><td class="num">0 min</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p style="font-size:12.5px; margin-top:10px; margin-bottom:0;">
+              Switching from Matte Black to Brushed Silver requires full fixture swap &amp; paint-dust purge (90 min). Campaigning all <code>BLK</code> orders together eliminates 3 unnecessary changeovers!
+            </p>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h4 class="card-title">Production Data Structures (PDS Modes)</h4>
+              <span class="card-meta">C223 &rarr; PDS</span>
+            </div>
+            <ul style="font-size:13px; margin-bottom:0;">
+              <li><strong><code>PDS-A</code> (Production Version 0001 — Primary):</strong> High-speed semi-automated line. <strong>700 EA/wk</strong> (140/day), Cost <code>$12/unit</code>, Priority 1.</li>
+              <li><strong><code>PDS-B</code> (Production Version 0002 — Alternate):</strong> Flexible manual-assist line. <strong>350 EA/wk</strong> (70/day), Cost <code>$16/unit</code>, Priority 2.</li>
+              <li><strong>DS Optimizer Action:</strong> Detects 200 EA overload on <code>PDS-A</code> &rarr; automatically switches <code>200 EA</code> of <code>BLD-PRO-SLV</code> to <code>PDS-B</code> and sequences <code>PDS-A</code> cleanly as <code>640 BLK &rarr; 60 SLV</code>!</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="figure">
+          <svg viewBox="0 0 920 270" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Before and After PP/DS Finite Detailed Scheduling Gantt">
+            <!-- BEFORE -->
+            <text x="16" y="22" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#be123c">BEFORE PP/DS (INFINITE MRP): PDS-A 129% OVERLOADED + 5.0 HRS WASTED CHANGEOVER</text>
+            <rect x="16" y="32" width="110" height="44" rx="4" fill="#fff1f2" stroke="#fecdd3"/>
+            <text x="71" y="51" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#be123c">PDS-A</text>
+            <text x="71" y="66" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10" fill="#be123c">900 / 700 (129%)</text>
+
+            <!-- Capacity line at x = 700 -->
+            <rect x="134" y="34" width="175" height="40" rx="4" fill="#1e293b"/><text x="221" y="58" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#fff">BLK 320</text>
+            <rect x="311" y="34" width="32" height="40" rx="2" fill="#f59e0b"/><text x="327" y="58" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="9" font-weight="700" fill="#fff">90m</text>
+            <rect x="345" y="34" width="80" height="40" rx="4" fill="#64748b"/><text x="385" y="58" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10" fill="#fff">SLV 130</text>
+            <rect x="427" y="34" width="24" height="40" rx="2" fill="#f59e0b"/><text x="439" y="58" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="9" font-weight="700" fill="#fff">60</text>
+            <rect x="453" y="34" width="175" height="40" rx="4" fill="#1e293b"/><text x="540" y="58" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#fff">BLK 320</text>
+            <rect x="630" y="34" width="32" height="40" rx="2" fill="#f59e0b"/><text x="646" y="58" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="9" font-weight="700" fill="#fff">90m</text>
+            <rect x="664" y="34" width="215" height="40" rx="4" fill="#be123c" fill-opacity="0.88"/><text x="771" y="58" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" font-weight="700" fill="#fff">SLV 130 + OVERLOAD!</text>
+
+            <!-- 100% Cap Marker -->
+            <line x1="720" y1="26" x2="720" y2="255" stroke="#be123c" stroke-width="1.5" stroke-dasharray="5 4"/>
+            <text x="726" y="252" font-family="IBM Plex Mono, monospace" font-size="10" font-weight="700" fill="#be123c">100% Weekly Cap (700 EA)</text>
+
+            <!-- Divider -->
+            <line x1="16" y1="98" x2="904" y2="98" stroke="#e2e8f0"/>
+
+            <!-- AFTER -->
+            <text x="16" y="122" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#047857">AFTER EMBEDDED PP/DS FINITE OPTIMIZER: ZERO OVERLOAD &amp; 3.5 HRS SETUP SAVED!</text>
+
+            <!-- PDS-A Finite -->
+            <rect x="16" y="134" width="110" height="44" rx="4" fill="#ecfdf5" stroke="#a7f3d0"/>
+            <text x="71" y="153" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#047857">PDS-A</text>
+            <text x="71" y="168" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10" fill="#047857">700 / 700 (100%)</text>
+
+            <rect x="134" y="136" width="486" height="40" rx="4" fill="#0f172a"/><text x="377" y="160" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11.5" font-weight="700" fill="#fff">PLO-301: BLD-PRO-BLK (640 EA Contiguous Campaign &mdash; 0 internal setups!)</text>
+            <rect x="622" y="136" width="32" height="40" rx="2" fill="#f59e0b"/><text x="638" y="160" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="9" font-weight="700" fill="#fff">90m</text>
+            <rect x="656" y="136" width="60" height="40" rx="4" fill="#475569"/><text x="686" y="160" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="9.5" fill="#fff">SLV 60</text>
+
+            <!-- PDS-B Finite -->
+            <rect x="16" y="190" width="110" height="44" rx="4" fill="#eff6ff" stroke="#bfdbfe"/>
+            <text x="71" y="209" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#1d4ed8">PDS-B (Alt)</text>
+            <text x="71" y="224" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10" fill="#1d4ed8">200 / 350 (57%)</text>
+
+            <rect x="134" y="192" width="240" height="40" rx="4" fill="#1d4ed8"/><text x="254" y="216" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#fff">PLO-302B: BLD-PRO-SLV (200 EA)</text>
+            <rect x="380" y="192" width="160" height="40" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="4 3"/>
+            <text x="460" y="216" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10" fill="#64748b">150 EA Open Buffer</text>
+          </svg>
+          <div class="figure-cap">
+            <span><strong>Figure 12.1</strong> — PP/DS Finite Scheduling resolves the 129% overload via <code>PDS-B</code> and saves 3.5 hrs setup time.</span>
+            <span>Changeovers cut: 4 &rarr; 1</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h4 class="card-title">5 PP/DS Concepts That Trip Everyone Up (Decoded)</h4>
+            <span class="card-meta">/SAPAPO/RRP3 &middot; /SAPAPO/AMON1</span>
+          </div>
+          <div class="grid-2" style="margin:0;">
+            <div>
+              <ul style="font-size:13px; margin-bottom:0;">
+                <li><strong>Planning Procedure (<code>3</code> vs <code>4</code>):</strong> Proc <code>3</code> (Cover Dependent Reqs Immediately) re-plans live on every order save (used for CTP/MTO). Proc <code>4</code> (Planning in Planning Run) batches changes for nightly PP/DS heuristics (standard for high-volume MTS!).</li>
+                <li><strong>Dynamic vs Fixed Pegging:</strong> Dynamic pegging automatically re-links supply to the earliest demand as orders shift. <strong>Fixed Pegging</strong> locks a specific receipt (e.g., VIP order <code>SO-4980</code>) to a specific planned order so BOP/MRP cannot steal it!</li>
+              </ul>
+            </div>
+            <div>
+              <ul style="font-size:13px; margin-bottom:0;">
+                <li><strong>Time-Continuous vs Bucket Capacity:</strong> Bucket capacity (e.g., 700/week) is used in S&amp;OP/MRP; <strong>Time-Continuous capacity</strong> schedules down to the exact minute (<code>Tue 08:15 &ndash; 14:45</code>) with shift breaks, downtime, and setup matrices!</li>
+                <li><strong>Alert Monitor (<code>/SAPAPO/AMON1</code>):</strong> Live radar showing exact lateness alerts, overload alerts, shelf-life violations, and pegging shortages—click any alert to jump straight into the DS Board Gantt!</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 13: EXECUTE TO CASH & ACCOUNTING SHADOW -->
+      <section class="chapter" id="s13">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 13 &middot; Execution-to-Cash &amp; Financial Accounting Shadow</div>
+            <h2>Make &rarr; Buy &rarr; EWM &rarr; Deliver (PGI) &rarr; TM &rarr; Bill &amp; Double-Entry GL Impact</h2>
+          </div>
+          <span class="chapter-tcode">ME59N &middot; CO40 &middot; MIGO &middot; VL01N &middot; VF01 &middot; KO88</span>
+        </div>
+
+        <p>
+          Finally, the finite plan turns into physical metal, warehouse pallets, freight trucks, customer invoices, and real General Ledger postings. Follow our exact <strong><code>PR-7701</code> (800 Copper Rotors)</strong>, <strong><code>PRD-8801</code> (640 Matte Black Blenders)</strong>, and <strong><code>SO-5001</code> (400 Blenders to Metro Retail @ $115)</strong> all the way to Cash &amp; Gross Margin:
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Stage &amp; SAP T-Code</th>
+                <th>Physical &amp; Document Event</th>
+                <th>Mvt / QM</th>
+                <th>Automatic Financial Accounting Shadow (Dr / Cr)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>1. Buy &amp; Receive Raw</strong><br/><span class="mono">ME59N &rarr; MIGO</span></td>
+                <td>Convert <code>PR-7701</code> &rarr; <code>PO-45001</code> (800 EA <code>RAW-COP-01</code> @ $14). Receive at <code>PLT-01</code>; pass QM Inspection Lot <code>01</code> (<code>Mvt 321</code>).</td>
+                <td class="mono">101 / QM 01</td>
+                <td class="mono"><strong>Dr</strong> Raw Inventory (BSX) $11,200<br/><strong>Cr</strong> GR/IR Clearing (WRX) $11,200</td>
+              </tr>
+              <tr>
+                <td><strong>2. Convert &amp; Issue to Floor</strong><br/><span class="mono">CO40 &rarr; MIGO</span></td>
+                <td>Convert <code>PLO-301</code> &rarr; Production Order <code>PRD-8801</code> (640 EA). Release &amp; issue motors/jars/blades to <code>PDS-A</code>.</td>
+                <td class="mono">261 (GI to Order)</td>
+                <td class="mono"><strong>Dr</strong> Raw Consumption (GBB-VBR) $35,840<br/><strong>Cr</strong> Raw/SFG Inventory (BSX) $35,840</td>
+              </tr>
+              <tr>
+                <td><strong>3. Confirm &amp; Receive FG</strong><br/><span class="mono">CO11N &rarr; MIGO</span></td>
+                <td>Confirm assembly hours on <code>PDS-A</code>; receive 640 EA <code>BLD-PRO-BLK</code> @ $68 std cost; pass QM Lot <code>04</code>.</td>
+                <td class="mono">101 / QM 04</td>
+                <td class="mono"><strong>Dr</strong> FG Inventory (BSX) $43,520<br/><strong>Cr</strong> Factory Output (GBB-AUF) $43,520</td>
+              </tr>
+              <tr>
+                <td><strong>4. Plant &rarr; DC Transfer (EWM)</strong><br/><span class="mono">ME21N (UB) &rarr; EWM</span></td>
+                <td>Stock Transport Order ships 640 EA from <code>PLT-01</code> to <code>DC-WEST</code> (2d transit); EWM Putaway into High-Bay rack.</td>
+                <td class="mono">641 / 101</td>
+                <td class="mono">Stock moves from Plant unrestricted &rarr; Stock in Transit &rarr; DC-WEST unrestricted (zero P&amp;L hit)</td>
+              </tr>
+              <tr class="row-hi">
+                <td><strong>5. Pick, Pack &amp; PGI</strong><br/><span class="mono">VL01N &rarr; EWM &rarr; VL02N</span></td>
+                <td>Create Outbound Delivery <code>DLV-9001</code> for <code>SO-5001</code> (<strong>400 EA</strong>); EWM Wave Pick &amp; Pack; <strong>Post Goods Issue</strong>. <em>Reduces PIR &amp; Stock!</em></td>
+                <td class="mono">601 (PGI)</td>
+                <td class="mono"><strong>Dr</strong> Cost of Goods Sold (COGS) $27,200<br/><strong>Cr</strong> FG Inventory (BSX) $27,200</td>
+              </tr>
+              <tr>
+                <td><strong>6. Transport (SAP TM)</strong><br/><span class="mono">TM Freight Order</span></td>
+                <td>Freight Unit auto-assigned to Freight Order <code>FO-6101</code> (Carrier BlueDart Express, 2d transit) &rarr; Proof of Delivery (POD).</td>
+                <td class="mono">TM FO</td>
+                <td class="mono"><strong>Dr</strong> Outbound Freight Expense $920<br/><strong>Cr</strong> Freight Accrual $920</td>
+              </tr>
+              <tr class="row-ok">
+                <td><strong>7. Bill Customer &amp; Settle</strong><br/><span class="mono">VF01 &amp; KO88</span></td>
+                <td>Invoice <code>INV-9901</code> (400 EA &times; $115 = <strong>$46,000</strong>). Month-end <code>KO88</code> settles <code>PRD-8801</code> favorable setup savings ($640) to COPA!</td>
+                <td class="mono">RV / KO88</td>
+                <td class="mono"><strong>Dr</strong> Accounts Receivable $46,000<br/><strong>Cr</strong> Sales Revenue $46,000<br/><strong>Gross Margin = $18,800 (40.9%)</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout-ok">
+          <strong>Full Loop Closed:</strong> Every single stage—from <code>STR-MUM</code>'s causal forecast and <code>STR-GOA</code>'s lumpy distribution, through MinT reconciliation, MEIO pooling, MILP pre-building, Strategy 40 PIR consumption, SD backward scheduling to <code>MAD</code>, CTP finite pegging, BOP 5-segment protection, MRP Live LLC netting, PP/DS setup optimization, and PGI/Billing—operated on <strong>one unified, self-consistent chain of numbers</strong>.
+        </div>
+      </section>
+
+      <!-- SECTION 13B: EWM STORAGE CONTROL, 3-WAY MATCH, SPECIAL STOCKS & RETURNS -->
+      <section class="chapter" id="s13b">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 13B &middot; Deep Execution: EWM, Procurement Controls, Special Stocks &amp; Returns</div>
+            <h2>EWM Storage Control (LOSC vs POSC), 3-Way Match (<code>MIRO</code>), Special Stocks &amp; Reverse Logistics</h2>
+          </div>
+          <span class="chapter-tcode">/SCWM/MON &middot; MIRO &middot; MRBR &middot; VA01 (RE)</span>
+        </div>
+
+        <h3>13B.1 EWM Storage Control &mdash; LOSC vs POSC &amp; WOCR (The Concept That Confuses Everyone)</h3>
+        <div class="figure">
+          <svg viewBox="0 0 920 175" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="EWM POSC vs LOSC comparison diagram">
+            <defs>
+              <marker id="arE" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M0 1L10 5L0 9z" fill="#1d4ed8"/>
+              </marker>
+            </defs>
+            <!-- POSC -->
+            <rect x="14" y="14" width="892" height="68" rx="8" fill="#eff6ff" stroke="#1d4ed8"/>
+            <text x="28" y="34" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#1d4ed8">POSC (PROCESS-ORIENTED STORAGE CONTROL) &mdash; "WHAT LOGICAL WORK STEPS MUST HAPPEN?"</text>
+            <rect x="28" y="44" width="145" height="28" rx="4" fill="#fff" stroke="#93c5fd"/><text x="100" y="62" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#0f172a">1. IB01 Unload</text>
+            <path d="M173 58 L200 58" stroke="#1d4ed8" stroke-width="1.6" fill="none" marker-end="url(#arE)"/>
+            <rect x="202" y="44" width="165" height="28" rx="4" fill="#fff" stroke="#93c5fd"/><text x="284" y="62" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#0f172a">2. IB02 Deconsolidate</text>
+            <path d="M367 58 L394 58" stroke="#1d4ed8" stroke-width="1.6" fill="none" marker-end="url(#arE)"/>
+            <rect x="396" y="44" width="175" height="28" rx="4" fill="#fff" stroke="#93c5fd"/><text x="483" y="62" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#0f172a">3. QIS1 Quality Check</text>
+            <path d="M571 58 L598 58" stroke="#1d4ed8" stroke-width="1.6" fill="none" marker-end="url(#arE)"/>
+            <rect x="600" y="44" width="175" height="28" rx="4" fill="#047857"/><text x="687" y="62" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" font-weight="700" fill="#fff">4. IB03 Final Putaway</text>
+
+            <!-- LOSC -->
+            <rect x="14" y="96" width="892" height="68" rx="8" fill="#f8fafc" stroke="#64748b"/>
+            <text x="28" y="116" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700" fill="#0f172a">LOSC (LAYOUT-ORIENTED STORAGE CONTROL) &mdash; "WHAT PHYSICAL HOPS MUST THE FORKLIFT TAKE?"</text>
+            <rect x="28" y="126" width="180" height="28" rx="4" fill="#fff" stroke="#cbd5e1"/><text x="118" y="144" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#0f172a">GR-ZONE (Floor 1)</text>
+            <path d="M208 140 L248 140" stroke="#475569" stroke-width="1.6" fill="none" marker-end="url(#arE)"/>
+            <rect x="250" y="126" width="230" height="28" rx="4" fill="#fffbeb" stroke="#b45309"/><text x="365" y="144" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" font-weight="700" fill="#b45309">ID-POINT / Elevator / Conveyor</text>
+            <path d="M480 140 L520 140" stroke="#475569" stroke-width="1.6" fill="none" marker-end="url(#arE)"/>
+            <rect x="522" y="126" width="210" height="28" rx="4" fill="#fff" stroke="#cbd5e1"/><text x="627" y="144" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="10.5" fill="#0f172a">High-Bay Narrow Aisle Rack</text>
+            <text x="748" y="144" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5" fill="#475569">+ WOCR groups tasks into waves!</text>
+          </svg>
+          <div class="figure-cap">
+            <span><strong>Figure 13.1</strong> — POSC sequences business processes; LOSC enforces physical warehouse routing; WOCR bundles Warehouse Tasks into optimal Picker Orders.</span>
+            <span>Embedded EWM</span>
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-header">
+              <h4 class="card-title">Three-Way Match (<code>MIRO</code>)</h4>
+              <span class="card-meta">P2P Control</span>
+            </div>
+            <p style="font-size:13px;">Vendor invoice in <code>MIRO</code> is auto-matched against <strong>PO Price ($14)</strong> &times; <strong>GR Qty (800 EA)</strong>. If vendor bills $15.50 or 850 EA outside tolerance, SAP posts a <strong>Payment Block (<code>R</code>)</strong>—buyer clears or disputes in <code>MRBR</code> before AP pays!</p>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h4 class="card-title">Special Stocks (<code>E, K, O, Q</code>)</h4>
+              <span class="card-meta">Stock Segregation</span>
+            </div>
+            <ul style="font-size:12.5px; margin:0;">
+              <li><code>E</code>: Sales Order Stock (MTO)</li>
+              <li><code>K</code>: Vendor Consignment (pay on GI <code>411 K</code>!)</li>
+              <li><code>O</code>: Stock at Subcontractor (<code>Mvt 541</code>)</li>
+              <li><code>Q</code>: Project/WBS Stock (ETO)</li>
+            </ul>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h4 class="card-title">Reverse Logistics (Returns)</h4>
+              <span class="card-meta">VA01 RE &rarr; G2</span>
+            </div>
+            <p style="font-size:13px;">Customer returns 10 defective blenders: <strong><code>VA01 (Order Type RE)</code></strong> &rarr; Return Delivery <code>LR</code> &rarr; <strong><code>Mvt 651</code></strong> (Blocked Returns Stock) &rarr; QM Inspection (<code>MSR_INSPWH</code>) &rarr; Scrap (<code>551</code>) or Restock (<code>453</code>) &rarr; Credit Memo (<strong><code>VF01 G2</code></strong>)!</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 14: MULTI-CASE SCENARIO EXPLORER -->
+      <section class="chapter" id="s14">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 14 &middot; Beyond Pure MTS &mdash; 5 Real-World SAP Scenarios Side-by-Side</div>
+            <h2>Interactive Multi-Case Playbook: MTS vs MTO vs ATO vs Perishable vs Subcon/3rd-Party</h2>
+          </div>
+          <span class="chapter-tcode">Strategy 10/40 &middot; 20/25 &middot; 50/70 &middot; PP-PI &middot; TAS/L</span>
+        </div>
+
+        <p>
+          Pure MTS is only one way companies run SAP S/4HANA. Click any of the <strong>5 industry archetypes</strong> below to see exactly how the planning strategy, item/schedule line determination, stock valuation, PP/DS scheduling, and execution documents transform step-by-step:
+        </p>
+
+        <div class="lab" id="lab-cases">
+          <div class="lab-bar">
+            <span class="lab-title">Interactive Archetype Switcher 14.1 &mdash; Compare Complete End-to-End SAP Flows</span>
+            <div class="btn-group" id="caseBtns">
+              <button class="btn active" data-case="mts" onclick="setCase('mts')">1. Pure MTS (Blender)</button>
+              <button class="btn" data-case="mto" onclick="setCase('mto')">2. Configurable MTO (20/25)</button>
+              <button class="btn" data-case="ato" onclick="setCase('ato')">3. Assemble-to-Order (50/70)</button>
+              <button class="btn" data-case="perishable" onclick="setCase('perishable')">4. Perishable / Shelf-Life (PP-PI)</button>
+              <button class="btn" data-case="subcon" onclick="setCase('subcon')">5. Subcon (O) &amp; 3rd-Party (TAS)</button>
+            </div>
+          </div>
+          <div class="lab-body" id="caseOutput"></div>
+        </div>
+      </section>
+
+      <!-- SECTION 15: 12-SCENARIO EXCEPTION & DISRUPTION PLAYBOOK -->
+      <section class="chapter" id="s15">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 15 &middot; Real-World Disruption &amp; Exception Handling (Guide Ch. 27)</div>
+            <h2>What to Do When Things Break: 12 Step-by-Step Exception Playbooks</h2>
+          </div>
+          <span class="chapter-tcode">MD04 &middot; /SAPAPO/AMON1 &middot; F2665 &middot; QA32</span>
+        </div>
+
+        <p>
+          Plans never survive Monday intact. Filter by category and click any of the <strong>12 real-world supply chain disruptions</strong> to see the exact detection alert, immediate SAP reaction, step-by-step T-code click path to fix it, and financial/service trade-off:
+        </p>
+
+        <div class="lab" id="lab-exc">
+          <div class="lab-bar">
+            <span class="lab-title">Interactive Disruption Resolver 15.1 &mdash; Click Any Scenario</span>
+            <div class="btn-group">
+              <button class="btn active" data-ef="all" onclick="setExcFilter('all')">All 12</button>
+              <button class="btn" data-ef="demand" onclick="setExcFilter('demand')">Demand-Side (5)</button>
+              <button class="btn" data-ef="supply" onclick="setExcFilter('supply')">Supply-Side (4)</button>
+              <button class="btn" data-ef="data" onclick="setExcFilter('data')">Data &amp; Process (3)</button>
+            </div>
+          </div>
+          <div class="lab-body">
+            <div class="exc-list" id="excGrid"></div>
+            <div id="excDetail"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 16: MASTER EXCEL-TO-SAP CLICK PATH & TABLES REFERENCE -->
+      <section class="chapter" id="s16">
+        <div class="chapter-head">
+          <div>
+            <div class="chapter-step">Step 16 &middot; Master Operator Reference</div>
+            <h2>Complete Excel-to-SAP Click-Path Cheat Sheet &amp; S/4HANA HANA Tables</h2>
+          </div>
+          <span class="chapter-tcode">MATDOC &middot; ACDOCA &middot; PBIM/PBED &middot; PPH_DBVM</span>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Stage</th>
+                <th>Where You Work (Excel / Fiori / GUI)</th>
+                <th>Key T-Code / Fiori App</th>
+                <th>Primary HANA Tables Written / Read</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>0. Master Data</strong></td>
+                <td>SAP GUI / Fiori MDG</td>
+                <td class="mono">MM02 &middot; CS01 &middot; CA01 &middot; C223 &middot; MDLV</td>
+                <td class="mono">MARA, MARC, MVKE, MKAL, STKO/STPO, MDLV</td>
+              </tr>
+              <tr>
+                <td><strong>1&ndash;4. Forecast, MEIO &amp; S&amp;OP</strong></td>
+                <td><strong>Excel (SAP IBP Add-In)</strong> / Fiori pMRP</td>
+                <td class="mono">IBP SC1 &middot; F3968 (pMRP)</td>
+                <td class="mono">IBP Time-Series &rarr; CI-DS / RTI export</td>
+              </tr>
+              <tr>
+                <td><strong>5. Demand Mgmt (PIRs)</strong></td>
+                <td>Fiori (Excel Upload) or GUI</td>
+                <td class="mono">MD61 &middot; MD62 &middot; MD74 &middot; F3445</td>
+                <td class="mono">PBIM (PIR Header), PBED (Weekly Buckets)</td>
+              </tr>
+              <tr>
+                <td><strong>6&ndash;8. Sales Order &amp; aATP/CTP</strong></td>
+                <td>SAP GUI / Fiori Sales &amp; aATP</td>
+                <td class="mono">VA01 &middot; CO09 &middot; F2119 (PAL)</td>
+                <td class="mono">VBAK, VBAP, VBEP (Sched Lines), VBBE (ToR)</td>
+              </tr>
+              <tr>
+                <td><strong>9&ndash;10. BOP &amp; Firming</strong></td>
+                <td>Fiori aATP &amp; Production Control</td>
+                <td class="mono">F2158 &middot; F2665 (BOP) &middot; CO41</td>
+                <td class="mono">VBEP (Updated Confirmations), PLAF</td>
+              </tr>
+              <tr>
+                <td><strong>11. MRP Live &amp; DDMRP</strong></td>
+                <td>Fiori / GUI MRP Live</td>
+                <td class="mono">MD01N &middot; MD04 &middot; F2706</td>
+                <td class="mono">PPH_DBVM (Planning File), PLAF, EBAN, RESB</td>
+              </tr>
+              <tr>
+                <td><strong>12. Embedded PP/DS</strong></td>
+                <td>PP/DS Planning Board / Fiori</td>
+                <td class="mono">/SAPAPO/CDPS0 &middot; RRP3 &middot; AMON1</td>
+                <td class="mono">liveCache (in-memory HANA) &harr; PLAF / AFKO</td>
+              </tr>
+              <tr>
+                <td><strong>13. Make, Buy, EWM, TM, FI</strong></td>
+                <td>Shop Floor / Warehouse / Finance</td>
+                <td class="mono">CO01 &middot; ME59N &middot; MIGO &middot; VL01N &middot; VF01</td>
+                <td class="mono">AFKO/AFPO, EKKO/EKPO, <strong>MATDOC</strong>, LIKP, VBRK, <strong>ACDOCA</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. INTERACTIVE TIME FENCES SIMULATOR (Step 1)
+    // =========================================================================
+    const weeks = [
+      { id: 'W1', dt: '02/10', zone: 'frozen', day: 1 },
+      { id: 'W2', dt: '09/10', zone: 'frozen', day: 6 },
+      { id: 'W3', dt: '16/10', zone: 'slushy', day: 11 },
+      { id: 'W4', dt: '23/10', zone: 'slushy', day: 16 },
+      { id: 'W5', dt: '30/10', zone: 'slushy', day: 21 },
+      { id: 'W6', dt: '06/11', zone: 'liquid', day: 26 },
+      { id: 'W7', dt: '13/11', zone: 'liquid', day: 31 },
+      { id: 'W8', dt: '20/11', zone: 'liquid', day: 36 },
+      { id: 'W9', dt: '27/11', zone: 'liquid', day: 41 },
+      { id: 'W10', dt: '04/12', zone: 'liquid', day: 46 },
+      { id: 'W11', dt: '11/12', zone: 'liquid', day: 51 },
+      { id: 'W12', dt: '18/12', zone: 'liquid', day: 56 }
+    ];
+    let selectedWeek = 'W2';
+    let firmType = 'P1';
+
+    function setFirmType(type) {
+      firmType = type;
+      document.querySelectorAll('#lab-fences .btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.firm === type);
+      });
+      renderFences();
+    }
+
+    function selectWeek(id) {
+      selectedWeek = id;
+      renderFences();
+    }
+
+    function renderFences() {
+      const strip = document.getElementById('weekStrip');
+      strip.innerHTML = weeks.map(w => `
+        <button class="week-btn z-${w.zone} ${w.id === selectedWeek ? 'selected' : ''}" onclick="selectWeek('${w.id}')">
+          <span class="wk-id">${w.id}</span>
+          <span class="wk-dt">${w.dt}</span>
+        </button>
+      `).join('');
+
+      const w = weeks.find(x => x.id === selectedWeek);
+      const out = document.getElementById('fenceOutput');
+      let mrpAction, atpAction, authority;
+
+      if (w.zone === 'frozen') {
+        mrpAction = firmType === 'P1'
+          ? `<strong>BLOCKED inside PTF!</strong> Firming Type P1 pushes new +150 EA planned order to <strong>Mon 16 Oct (W3)</strong> and raises Exception <code>10</code> (Reschedule In).`
+          : `<strong>BLOCKED inside PTF!</strong> Firming Type P2 creates <em>zero</em> automatic order—planner must manually create or split a production order.`;
+        atpAction = `Inside DTF: PIRs ignored. Order can ONLY confirm from existing DC ATP stock (220 EA) or gets quoted past PTF (<strong>W3</strong>).`;
+        authority = `<span class="tag-text t-rose">FROZEN ZONE</span> — Requires Plant Manager override to break schedule.`;
+      } else if (w.zone === 'slushy') {
+        mrpAction = `<strong>MIX FLEX ALLOWED:</strong> MRP Live creates a +150 EA Planned Order in <strong>${w.id}</strong>, but <code>RAW-COP-01</code> (8d PDT) is already in-flight—can swap <code>SLV &rarr; BLK</code> using shared <code>SFG-MOT-1200</code>!`;
+        atpAction = `Outside DTF: Uses <code>max(PIR, SO)</code>. CTP checks open finite slot on <code>PDS-A</code> / <code>PDS-B</code> and returns exact date.`;
+        authority = `<span class="tag-text t-amber">SLUSHY ZONE</span> — Master Scheduler can flex product mix; volume spikes need component check.`;
+      } else {
+        mrpAction = `<strong>FULLY OPEN:</strong> MRP Live creates +150 EA Planned Order in <strong>${w.id}</strong> and cleanly explodes <code>SFG-MOT-1200</code> &amp; <code>RAW-COP-01</code> PRs with zero past-due exceptions!`;
+        atpAction = `Fully forecast-driven; Supply Optimizer (MILP) can freely pre-build or allocate capacity.`;
+        authority = `<span class="tag-text t-green">LIQUID ZONE</span> — Automated MRP &amp; S&amp;OP Optimizer own this horizon.`;
+      }
+
+      out.innerHTML = `
+        <div class="sim-stat">
+          <div class="sim-stat-k">Selected Bucket (${w.id} &middot; ${w.dt})</div>
+          <div class="sim-stat-v">${w.zone.toUpperCase()}</div>
+          <div class="sim-stat-d">${authority}</div>
+        </div>
+        <div class="sim-stat">
+          <div class="sim-stat-k">MRP Live (${firmType}) Behavior</div>
+          <div class="sim-stat-v">${w.zone === 'frozen' ? 'Protected' : 'Auto-Planned'}</div>
+          <div class="sim-stat-d">${mrpAction}</div>
+        </div>
+        <div class="sim-stat">
+          <div class="sim-stat-k">ATP / Demand Behavior</div>
+          <div class="sim-stat-v">${w.zone === 'frozen' ? 'Orders Only' : 'max(PIR, SO)'}</div>
+          <div class="sim-stat-d">${atpAction}</div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 2. INTERACTIVE SAFETY STOCK & MEIO LAB (Step 3)
+    // =========================================================================
+    const ssState = { review: 'periodic', dist: 'gaussian', pool: 'pooled' };
+
+    function setSSMode(key, val) {
+      ssState[key] = val;
+      document.getElementById('btnRevPer').classList.toggle('active', ssState.review === 'periodic');
+      document.getElementById('btnRevCon').classList.toggle('active', ssState.review === 'continuous');
+      document.getElementById('btnDistG').classList.toggle('active', ssState.dist === 'gaussian');
+      document.getElementById('btnDistML').classList.toggle('active', ssState.dist === 'ml');
+      document.getElementById('btnDistLump').classList.toggle('active', ssState.dist === 'lumpy');
+      document.getElementById('btnPoolYes').classList.toggle('active', ssState.pool === 'pooled');
+      document.getElementById('btnPoolNo').classList.toggle('active', ssState.pool === 'decentral');
+      renderSS();
+    }
+
+    function renderSS() {
+      const L = 4;
+      const R = ssState.review === 'periodic' ? 5 : 0;
+      const windowDays = L + R;
+      const dBar = 112;
+      const sigE = 24;
+      const sigL = 0.5;
+      const gaussStd = Math.sqrt(windowDays * sigE * sigE + dBar * dBar * sigL * sigL);
+      const gaussSS = Math.round(1.645 * gaussStd);
+
+      let ssVal, methodTitle, formulaDesc, whyNote;
+      if (ssState.dist === 'gaussian') {
+        ssVal = `${gaussSS} EA`;
+        methodTitle = 'Normal Z-Score (95% CSL)';
+        formulaDesc = `1.645 &times; &radic;(${windowDays}&times;24&sup2; + 112&sup2;&times;0.5&sup2;)`;
+        whyNote = `Uses <strong>forecast error &sigma;<sub>e</sub>=24/d</strong>, not raw demand variance. Review window = <strong>${windowDays}d</strong> (L=${L} + R=${R}).`;
+      } else if (ssState.dist === 'ml') {
+        const mlSS = Math.round(gaussSS * 1.18);
+        ssVal = `${mlSS} EA`;
+        methodTitle = 'ML Pinball Quantile (P95 &minus; P50)';
+        formulaDesc = `Empirical right-tail residual Q<sub>0.95</sub>`;
+        whyNote = `Right-skewed promo errors violate Gaussian symmetry! LightGBM quantile loss (&tau;=0.95) automatically adds <strong>+${mlSS - gaussSS} EA</strong> right-tail protection without manual math.`;
+      } else {
+        const lumpSS = R === 5 ? 48 : 34;
+        ssVal = `${lumpSS} EA`;
+        methodTitle = 'STR-GOA Bootstrap / Neg. Binomial';
+        formulaDesc = `10,000-trial empirical lead-time sim`;
+        whyNote = `Gaussian z&middot;&sigma; breaks on 0-heavy lumpy orders (0,0,45,0,30). Bootstrapping exact order sizes over ${windowDays}d guarantees 95% fill rate cleanly.`;
+      }
+
+      document.getElementById('ssStats').innerHTML = `
+        <div class="sim-stat">
+          <div class="sim-stat-k">Protection Window (L + R)</div>
+          <div class="sim-stat-v">${windowDays} Workdays</div>
+          <div class="sim-stat-d">${ssState.review === 'periodic' ? 'Periodic (R,S): Weekly truck consolidation, higher buffer (+R=5d).' : 'Continuous (s,Q): Real-time reorder point, leaner buffer (R=0d).'}</div>
+        </div>
+        <div class="sim-stat">
+          <div class="sim-stat-k">${methodTitle}</div>
+          <div class="sim-stat-v" style="color:var(--accent);">${ssVal}</div>
+          <div class="sim-stat-d">${formulaDesc}</div>
+        </div>
+        <div class="sim-stat">
+          <div class="sim-stat-k">Distribution Insight</div>
+          <div class="sim-stat-v">${ssState.dist === 'gaussian' ? 'Symmetric' : 'Non-Normal'}</div>
+          <div class="sim-stat-d">${whyNote}</div>
+        </div>
+      `;
+
+      const poolBox = document.getElementById('poolBox');
+      if (ssState.pool === 'pooled') {
+        poolBox.innerHTML = `
+          <div class="callout-ok" style="margin:0;">
+            <strong>MEIO Pooled at DC-WEST = 70 EA</strong> (for two stores with &sigma;<sub>e</sub>=30 each): &sigma;<sub>pool</sub> = &radic;(30&sup2; + 30&sup2;) = 42.4 &rArr; 1.645 &times; 42.4 = <strong>70 EA</strong>. When Store 1 spikes while Store 2 dips, errors cancel out—saving <strong>29.3% working capital (29 EA = $1,972)</strong>!
+          </div>`;
+      } else {
+        poolBox.innerHTML = `
+          <div class="callout-warn" style="margin:0;">
+            <strong>Decentralized at 2 Stores = 99 EA</strong> (50 EA at Store 1 + 49 EA at Store 2): Each store must buffer its own worst-case peak independently—carrying <strong>+41% more buffer stock</strong> than pooling at <code>DC-WEST</code>!
+          </div>`;
+      }
+    }
+
+    // =========================================================================
+    // 3. INTERACTIVE PIR CONSUMPTION SIMULATOR (Step 5)
+    // =========================================================================
+    let pirStrategy = '40';
+    const pirBase = [560, 560, 700, 500];
+    const soInputs = [400, 620, 480, 310];
+
+    function setPirStrategy(s) {
+      pirStrategy = s;
+      document.getElementById('btnStrat40').classList.toggle('active', s === '40');
+      document.getElementById('btnStrat10').classList.toggle('active', s === '10');
+      renderPir();
+    }
+
+    function updateSo(idx, val) {
+      const n = Math.max(0, Math.min(2000, parseInt(val, 10) || 0));
+      soInputs[idx] = n;
+      renderPir();
+    }
+
+    function renderPir() {
+      const desc = document.getElementById('pirDesc');
+      const body = document.getElementById('pirTableBody');
+      const note = document.getElementById('pirNote');
+
+      let unconsumed = [];
+      let mrpTotal = [];
+
+      if (pirStrategy === '40') {
+        desc.innerHTML = `<strong>Strategy 40 (VSF &mdash; MTS with Final Assembly):</strong> Incoming Sales Orders <strong>consume PIRs</strong> inside the window (<code>VRMOD 2</code>). Total MRP Requirement = <code>Unconsumed PIR + Sales Orders = max(PIR, SO)</code>. Try raising W2 Sales Orders above 560 to watch MRP react immediately!`;
+        for (let i = 0; i < 4; i++) {
+          const rem = Math.max(0, pirBase[i] - soInputs[i]);
+          unconsumed.push(rem);
+          mrpTotal.push(rem + soInputs[i]);
+        }
+      } else {
+        desc.innerHTML = `<strong>Strategy 10 (LSF &mdash; Pure MTS):</strong> Sales Orders do <strong>NOT</strong> consume PIRs and are <strong>invisible to MRP Live</strong>! Production builds strictly to the PIR plan; Sales Orders only pull from finished stock at Goods Issue (PGI 601).`;
+        for (let i = 0; i < 4; i++) {
+          unconsumed.push(pirBase[i]);
+          mrpTotal.push(pirBase[i]);
+        }
+      }
+
+      body.innerHTML = `
+        <tr>
+          <td><strong>Original PIR (MD61)</strong></td>
+          ${pirBase.map(v => `<td class="num">${v}</td>`).join('')}
+        </tr>
+        <tr>
+          <td><strong>Actual Sales Orders (Edit!)</strong></td>
+          ${soInputs.map((v, i) => `<td class="num"><input class="input-mini" type="number" min="0" max="2000" step="10" value="${v}" onchange="updateSo(${i}, this.value)"/></td>`).join('')}
+        </tr>
+        <tr>
+          <td>Unconsumed PIR Remaining</td>
+          ${unconsumed.map(v => `<td class="num">${v}</td>`).join('')}
+        </tr>
+        <tr class="row-hi">
+          <td><strong>Total MRP Netting Requirement</strong></td>
+          ${mrpTotal.map((v, i) => `<td class="num"><strong>${v}</strong> ${pirStrategy === '40' && soInputs[i] > pirBase[i] ? '<span class="tag-text t-rose">(+SO Over!)</span>' : ''}</td>`).join('')}
+        </tr>
+      `;
+
+      note.innerHTML = pirStrategy === '40'
+        ? `Notice <strong>W2</strong>: PIR was <code>560</code>, but Sales Orders hit <code>${soInputs[1]}</code> &rarr; Unconsumed PIR drops to <code>${unconsumed[1]}</code> and MRP immediately ramps up to <strong><code>${mrpTotal[1]} EA</code></strong> (zero double-counting, instant spike response!).`
+        : `Notice <strong>W2</strong>: Even though Sales Orders hit <code>${soInputs[1]}</code>, Strategy 10 holds MRP strictly at <strong><code>560 EA</code></strong>—protecting smooth plant leveling, relying on Safety Stock (<code>150 EA</code>) to absorb the +${Math.max(0, soInputs[1] - 560)} EA variance!`;
+    }
+
+    // =========================================================================
+    // 4. INTERACTIVE BOP 5-SEGMENT SIMULATOR (Step 10)
+    // =========================================================================
+    let bopMode = 'before';
+    const bopOrders = [
+      { id: 'SO-4980', cust: 'CUST-VIP (Backlog)', seg: 'WIN', rule: 'Must fully confirm on time', qty: 200, before: 150, after: 200, cls: 't-green' },
+      { id: 'SO-5005', cust: 'CUST-VIP (New Rush)', seg: 'GAIN', rule: 'Keep or improve confirmation', qty: 150, before: 0, after: 150, cls: 't-blue' },
+      { id: 'SO-4992', cust: 'CUST-RELI (Backlog)', seg: 'REDISTRIBUTE', rule: 'Release & re-allocate fairly', qty: 200, before: 200, after: 180, cls: 't-violet' },
+      { id: 'SO-5001', cust: 'CUST-RELI (Standard)', seg: 'FILL', rule: 'Take leftovers; cannot steal', qty: 200, before: 150, after: 70, cls: 't-amber' },
+      { id: 'SO-5008', cust: 'CUST-DISC (Discounter)', seg: 'LOSE', rule: 'Give up all confirmation first', qty: 100, before: 100, after: 0, cls: 't-rose' }
+    ];
+
+    function setBopView(m) {
+      bopMode = m;
+      document.getElementById('btnBopBefore').classList.toggle('active', m === 'before');
+      document.getElementById('btnBopAfter').classList.toggle('active', m === 'after');
+      renderBop();
+    }
+
+    function renderBop() {
+      const body = document.getElementById('bopBody');
+      body.innerHTML = bopOrders.map(o => {
+        const conf = bopMode === 'before' ? o.before : o.after;
+        const unconf = o.qty - conf;
+        const rowClass = (bopMode === 'before' && (o.seg === 'WIN' || o.seg === 'GAIN') && unconf > 0)
+          ? 'row-danger'
+          : (bopMode === 'after' && (o.seg === 'WIN' || o.seg === 'GAIN'))
+          ? 'row-ok'
+          : '';
+        return `
+          <tr class="${rowClass}">
+            <td class="mono"><strong>${o.id}</strong></td>
+            <td>${o.cust}</td>
+            <td><span class="tag-text ${o.cls}">${o.seg}</span></td>
+            <td>${o.rule}</td>
+            <td class="num">${o.qty}</td>
+            <td class="num"><strong>${conf}</strong></td>
+            <td class="num">${unconf > 0 ? `<span class="tag-text t-rose">${unconf}</span>` : '0'}</td>
+          </tr>
+        `;
+      }).join('');
+
+      document.getElementById('bopSummary').innerHTML = bopMode === 'before'
+        ? `<div class="callout-warn" style="margin:0;"><strong>FIFO Failure:</strong> Total confirmed = <code>600 EA</code>, but low-priority <code>CUST-DISC</code> (LOSE) kept 100 EA while <code>CUST-VIP</code> missed 200 EA across its WIN &amp; GAIN orders!</div>`
+        : `<div class="callout-ok" style="margin:0;"><strong>BOP Protected:</strong> Total confirmed = <code>600 EA</code>. BOP stripped 100 EA from <code>LOSE</code> + trimmed <code>FILL/REDISTRIBUTE</code> so <strong>100% of WIN (200 EA) and GAIN (150 EA) VIP orders ship on time!</strong></div>`;
+    }
+
+    // =========================================================================
+    // 5. INTERACTIVE MULTI-CASE SCENARIO EXPLORER (Step 14)
+    // =========================================================================
+    const cases = {
+      mts: {
+        title: 'Case 1: Pure Make-to-Stock Non-Perishable (BLD-PRO-BLK Blender)',
+        config: 'Strategy 40 (or 10) &middot; Item Cat TAN &middot; Sched Line CP &middot; Req Type KSV/KSL &middot; Unrestricted Stock',
+        trigger: 'Forecast / PIR (MD61) triggers production BEFORE customer orders exist.',
+        chain: [
+          'IBP Excel Add-In Consensus Forecast (W3=700 BLK) &rarr; MEIO Safety Stock (150 EA) &rarr; Supply Plan / pMRP.',
+          'Published to <code>MD61</code> PIRs (<code>VSF</code>) &rarr; <code>MD01N</code> MRP Live explodes <code>SFG-MOT-1200</code> &amp; <code>RAW-COP-01</code>.',
+          'Embedded PP/DS sequences <code>PDS-A</code> (640 BLK campaign) &amp; spills 200 SLV to <code>PDS-B</code>.',
+          '<code>VA01 (OR/NORM &rarr; TAN/CP)</code> checks stock via ATP/aATP, consumes PIR, ships from DC shelf in 2 days via <code>VL01N &rarr; PGI 601 &rarr; VF01</code>.'
+        ],
+        watchout: 'Over-forecast bias inflates working capital; under-forecasting burns Safety Stock (Exception 96). Never use Strategy 10 if sales spikes must auto-adjust factory output!'
+      },
+      mto: {
+        title: 'Case 2: Configurable Make-to-Order / MTO (IND-MIX-9000 Industrial Mixer)',
+        config: 'Strategy 25 (VC MTO) or 20 &middot; Item Cat TAK/TAC &middot; Sched Line CP &middot; Req Type KE/KSV &middot; Special Stock E',
+        trigger: 'ZERO PIRs at finished level! Production starts ONLY when customer signs Sales Order <code>VA01</code>.',
+        chain: [
+          'CSR creates <code>VA01</code> on Configurable Material (<code>KMAT</code>) &rarr; picks Characteristics (Voltage 480V, 300L Drum, Stainless Frame) in Variant Configurator (<code>CU50</code>).',
+          'Super BOM &amp; Super Routing evaluate Object Dependencies live &rarr; <strong>CTP via PP/DS</strong> checks component stock &amp; finite machine slots to quote exact promise date (e.g. 6 weeks)!',
+          'Run Sales-Order MRP (<code>MD50</code> / <code>MD01N</code>) &rarr; creates planned order &amp; PRs strictly pegged to <code>SO-8100 / Item 10</code>.',
+          'Goods Receipt <code>Mvt 101 E</code> posts into <strong>Valuated Sales Order Stock (<code>Special Stock E</code>)</strong>—physically &amp; financially segregated so NO other customer can steal it! Settles directly to Sales Order Profitability Segment.'
+        ],
+        watchout: 'If customer cancels after specialized parts arrive, Special Stock <code>E</code> is stranded—must manually transfer via <code>Mvt 411 E</code> to unrestricted or charge cancellation penalty!'
+      },
+      ato: {
+        title: 'Case 3: Assemble-to-Order / ATO (BLD-MOD-X Modular Pro Kit)',
+        config: 'FG Strategy 50 (KEV) + Sub-Assembly Strategy 70 (VSFB) &middot; Decoupled Lead Time',
+        trigger: 'Forecast builds shared sub-assemblies (<code>SFG-MOT-1200</code>) to stock; Sales Order triggers ONLY final 2-day assembly!',
+        chain: [
+          'Demand Planning forecasts total motor demand &rarr; enters PIRs on <code>SFG-MOT-1200</code> (<code>Strategy 70</code>) OR on FG (<code>Strategy 50</code>, which explodes components but <em>blocks conversion</em> of FG planned orders into production orders!).',
+          'Long-lead <code>RAW-COP-01</code> (8d) and <code>SFG-MOT-1200</code> (3d) are built ahead of time and sit ready on the assembly line.',
+          'Customer places <code>VA01</code> &rarr; Sales Order consumes <code>VSE</code> PIR, flips FG Planned Order type from <code>VP</code> (non-convertible) to convertible <code>KD</code>, and converts to Production Order <code>CO01</code>.',
+          'Customer receives customized blender configuration in <strong>2 days instead of 15 days</strong> with near-zero finished-goods obsolescence!'
+        ],
+        watchout: 'Classic error: forgetting to set <code>Individual/Collective = 2</code> (Collective) on shared components—otherwise MRP refuses to let the MTO final assembly consume MTS motor stock!'
+      },
+      perishable: {
+        title: 'Case 4: Perishable / Shelf-Life MTS (YOG-PRO-500 Chilled Protein Yogurt)',
+        config: 'PP-PI Process Order (COR1) &middot; Batch Mgmt (MSC1N) &middot; SLED / Min Remaining Shelf Life &middot; EWM FEFO',
+        trigger: 'Short 21-day shelf life forbids MILP pre-building; expiry &amp; Clean-In-Place (CIP) govern everything!',
+        chain: [
+          'Material Master enables <strong>Batch Management</strong> + <strong>Total Shelf Life = 21d</strong> + <strong>Min Remaining Shelf Life = 14d</strong> (Customer Master <code>VD51</code> enforces retail SLA!).',
+          '<strong>PP/DS Shelf-Life Planning</strong> checks batch expiration dates during pegging—refuses to peg a batch expiring in 10 days to a retail order requiring 14 days remaining!',
+          '<strong>PP-PI Master Recipe (<code>C201</code>) &amp; Process Order (<code>COR1</code>)</strong> run campaign batches on Mixing Tank 1 with mandatory <strong>Allergen / CIP Washout Setup Matrix</strong> (Vanilla &rarr; Berry = 45m CIP; Peanut &rarr; Plain = 180m full sanitize!).',
+          '<strong>EWM FEFO (First-Expired-First-Out)</strong> picking strategy automatically picks oldest valid batch first; expired stock auto-blocks via <code>QA07</code> background job!'
+        ],
+        watchout: 'Never run unconstrained Level pre-building on perishables—pre-built stock turns into spoilage write-offs (<code>Mvt 551</code>)!'
+      },
+      subcon: {
+        title: 'Case 5: Subcontracting (Item Cat L), 3rd-Party Drop-Ship (TAS) &amp; Intercompany STO (NB)',
+        config: 'Subcon: Special Procurement 30 + Stock O + MRP Area &middot; 3rd-Party: TAS/CS &middot; IC STO: PO Type NB + Billing IV',
+        trigger: 'Supply leaves your own plant walls—external co-manufacturers, direct vendor drop-ship, or cross-company legal entities.',
+        chain: [
+          '<strong>Subcontracting (Co-Packer):</strong> Set <code>MRP 2: Spec Proc = 30</code> + create <strong>Subcontractor MRP Area (<code>MDLV</code>)</strong>. MRP creates Subcon PR (<code>Item Cat L</code>) &rarr; <code>ME2O</code> ships components via <code>Mvt 541</code> (moves to <strong>Special Stock <code>O</code></strong>) &rarr; Vendor returns finished kit via <code>MIGO 101</code> (auto-backflushes components via <code>Mvt 543 O</code>!).',
+          '<strong>Third-Party Drop-Ship:</strong> Sales Order <code>VA01</code> gets <code>Item Cat TAS + Sched Line CS</code> &rarr; saving SO auto-generates a <code>PR</code> &rarr; Buyer converts to <code>PO</code> shipping straight from vendor to customer &rarr; Statistical GR (<code>MIGO</code>) triggers customer invoice <code>VF01</code> (never touches your warehouse!).',
+          '<strong>Multi-Plant Intercompany STO (Company 1000 &rarr; Company 2000):</strong> Uses <code>PO Type NB</code> (not <code>UB</code>!) &rarr; Outbound Delivery <code>NLCC</code> &rarr; <code>PGI 643</code> + Intercompany Invoice <strong><code>IV</code></strong> + Customs/Transfer Pricing!'
+        ],
+        watchout: 'In S/4HANA, Subcontracting MRP <em>requires</em> Subcontractor MRP Areas—forgetting <code>Mvt 541</code> leaves components stuck in Plant stock while vendor complains they never received parts!'
+      }
+    };
+
+    function setCase(key) {
+      document.querySelectorAll('#caseBtns .btn').forEach(b => b.classList.toggle('active', b.dataset.case === key));
+      const c = cases[key];
+      document.getElementById('caseOutput').innerHTML = `
+        <div style="margin-bottom:12px;">
+          <h4 style="margin:0 0 6px; font-size:16px; color:var(--ink);">${c.title}</h4>
+          <div style="font-family:var(--mono); font-size:11.5px; color:var(--accent);">${c.config}</div>
+        </div>
+        <div class="callout-ok" style="margin:0 0 14px;"><strong>Planning Trigger:</strong> ${c.trigger}</div>
+        <ul class="step-list" style="margin-bottom:14px;">
+          ${c.chain.map((s, i) => `<li><span class="step-idx">${i + 1}</span><div>${s}</div></li>`).join('')}
+        </ul>
+        <div class="callout-warn" style="margin:0;"><strong>Where This Archetype Fails in Real Life:</strong> ${c.watchout}</div>
+      `;
+    }
+
+    // =========================================================================
+    // 6. INTERACTIVE 12-SCENARIO EXCEPTION PLAYBOOK (Step 15)
+    // =========================================================================
+    const exceptions = [
+      { id: 1, cat: 'demand', name: '1. Demand +15% Over Forecast 3 Weeks Straight', detect: 'IBP Tracking Signal / Bias Alert (+15% for 3 consecutive buckets) &amp; MD04 Exception 96 (Safety Stock breached).', impact: 'DC-WEST buffer drains rapidly; Strategy 40 sales orders exceed PIRs and create short-term factory overload.', steps: ['Open <strong>IBP Excel Add-In</strong> &rarr; run <strong>Demand Sensing</strong> to validate if lift is structural vs one-off.', 'Update <code>CONSENSUSDEMAND</code> for W3&ndash;W8 &rarr; check rough-cut capacity in <strong>pMRP (<code>F3968</code>)</strong>.', 'Activate <code>PDS-B</code> alternate shift or overtime &rarr; release updated PIRs to <code>MD62</code> &rarr; run <code>MD01N</code>.'], tradeoff: 'Acting at Week 2 saves stockout penalties; over-reacting to a temporary promo spike creates post-peak inventory overhang.' },
+      { id: 2, cat: 'demand', name: '2. 3,000-Unit Tender Lands Inside RLT (Outside PTF)', detect: '<code>VA01</code> ATP fails to confirm full 3,000 EA; CTP returns multi-week split date.', impact: 'Exceeds weekly capacity (1,050/wk) AND exceeds long-lead <code>RAW-COP-01</code> (8d PDT) buffer.', steps: ['Do NOT force-confirm in <code>VA01</code>—simulate first in <strong>pMRP (<code>F3968</code>)</strong> or PP/DS simulation version.', 'Check vendor expedite capacity on <code>RAW-COP-01</code> via buyer (<code>ME57</code>) + alternate line <code>PDS-B</code>.', 'Offer customer phased partial deliveries via <strong>aATP</strong> (e.g., 1,000 W3 / 1,000 W4 / 1,000 W5) with explicit written SLA.'], tradeoff: 'Over-promising wrecks existing VIP accounts; phased commitment wins the tender without breaking the factory.' },
+      { id: 3, cat: 'demand', name: '3. Unannounced Promo Added After PIR Release', detect: 'Commercial team enters promo in IBP or spikes orders after W3 PIRs were already released to S/4HANA.', impact: 'Components (<code>RAW-COP-01</code>) were ordered for baseline 800 EA, not promo 1,000 EA.', steps: ['Add Promo Lift Key Figure in <strong>IBP Excel Add-In</strong> &rarr; push incremental PIR delta to <code>MD62</code>.', 'Run net-change <strong><code>MD01N</code></strong> &rarr; monitor <strong>MD04 Exception 10 (Reschedule In)</strong> on <code>RAW-COP-01</code> &amp; <code>RAW-JAR-15L</code>.', 'If vendor cannot expedite, cap promo allocation via <strong>PAL (<code>F2119</code>)</strong> so promo channels cannot drain core B2B stock!'], tradeoff: 'Air-freighting copper rotors eats promo margin—PAL cap protects profitability when supply is truly capped.' },
+      { id: 4, cat: 'demand', name: '4. VIP Pulls Confirmed Order 2 Weeks Earlier', detect: 'CSR changes RDD in <code>VA02</code> &rarr; SD Backward Scheduling moves MAD inside Frozen Zone (PTF).', impact: 'ATP shows zero free stock inside W1; MRP Live refuses to auto-create orders inside PTF.', steps: ['Keep order saved with unconfirmed earlier date &rarr; assign order to <strong>BOP WIN segment</strong>.', 'Run targeted <strong>aATP BOP (<code>F2665</code>)</strong> to re-allocate stock from <code>LOSE</code> (discounter) and <code>FILL</code> orders to VIP!', 'If still short, Plant Manager manually breaks PTF in <code>/SAPAPO/CDPS0</code> using Fixed Pegging + overtime.'], tradeoff: 'BOP solves 80% of VIP pull-ins at zero factory cost by shifting stock from low-margin orders instead of ripping up shop-floor setups.' },
+      { id: 5, cat: 'demand', name: '5. Large Order Cancelled AFTER Parts Bought', detect: 'CSR sets Reason for Rejection in <code>VA02</code> &rarr; <code>MD01N</code> immediately throws <strong>Exception 20 (Cancel)</strong> on Planned Orders &amp; PRs.', impact: 'Open Planned Orders vanish cleanly, but <code>PO-45001</code> (800 Copper Rotors) is already on the vendor truck!', steps: ['Cancel open un-firmed <code>PLO</code>/<code>PR</code> in <code>MD04</code> (Exception 20).', 'For in-transit POs, check <code>ME2M</code> &amp; <strong>Where-Used List (<code>CS15</code>)</strong>: because <code>RAW-COP-01</code> feeds shared <code>SFG-MOT-1200</code>, redirect into <code>BLD-PRO-SLV</code> demand!', 'If truly dedicated/MTO (Stock <code>E</code>), negotiate vendor reschedule-out (<code>ME22N</code>) or invoice customer cancellation fee.'], tradeoff: 'Component commonality (shared motors) turns cancellation risk into harmless 1-week buffer absorption.' },
+      { id: 6, cat: 'supply', name: '6. Primary Line PDS-A Breaks Down on Wednesday W2', detect: 'Maintenance logs Breakdown Order (<code>IW31</code>) &rarr; Scheduler enters Resource Downtime in <strong><code>/SAPAPO/CDPS0</code></strong>.', impact: 'PP/DS Alert Monitor (<code>/SAPAPO/AMON1</code>) fires immediate Lateness Alerts on <code>PLO-301</code> &amp; downstream deliveries.', steps: ['Open <strong>PP/DS DS Board (<code>/SAPAPO/CDPS0</code>)</strong> &rarr; add 16-hour downtime interval on <code>PDS-A</code>.', 'Run Mode-Switch / Reschedule Heuristic (<code>SAP_PP_009</code>) to spill affected <code>BLD-PRO-SLV/BLK</code> lots onto <strong><code>PDS-B</code></strong>.', 'Run <strong>BOP (<code>F2665</code>)</strong> so any unavoidable late deliveries hit <code>LOSE/FILL</code> accounts instead of <code>WIN</code> VIP customers!'], tradeoff: 'Using <code>PDS-B</code> costs +$4/unit extra conversion cost—far cheaper than missing SLA penalties on Metro Retail.' },
+      { id: 7, cat: 'supply', name: '7. Batch Blocked in Quality Inspection (QM Lot 01/04)', detect: '<code>MIGO 101</code> posts receipt into <strong>Quality Inspection Stock (<code>Q</code>)</strong>; lab fails sample &rarr; stock stays blocked in <code>QA32</code>.', impact: 'If <code>OVZ9</code> excludes QI stock from ATP/MRP, projected stock plunges below Safety Stock &rarr; <strong>Exception 96</strong> fires!', steps: ['Inspect defect in <strong><code>QA32</code></strong> (Inspection Lot Worklist) &rarr; check if reworkable (<code>CO07</code> Rework Order) or total scrap (<code>Mvt 553</code>).', 'If partial batch passes, post split Usage Decision (e.g., 500 EA <code>Mvt 321</code> to Unrestricted, 140 EA blocked).', 'Run <code>MD01N</code> immediately to generate replacement supply &amp; notify customer service if <code>SO-5001</code> MAD slips.'], tradeoff: 'Never blindly include QI stock in ATP (<code>OVZ9</code>) for regulated/high-defect items or you promise defective goods to customers!' },
+      { id: 8, cat: 'supply', name: '8. Single-Source Component End-of-Life (EOL / LTB)', detect: 'Vendor sends EOL notice for <code>RAW-COP-01</code> (last order date in 30 days).', impact: 'Future MRP runs will fail to source once vendor closes line.', steps: ['Calculate total remaining lifecycle demand from IBP &rarr; issue <strong>Last-Time-Buy PO</strong> for bridge stock.', 'In <strong><code>MM02 &rarr; MRP 4</code></strong> on old rotor, set <code>Discontinuation Ind = 1</code>, <code>Effective-Out Date</code>, and <code>Follow-Up Material = RAW-COP-02</code>.', 'MRP Live automatically drains remaining old rotor inventory to zero, then seamlessly switches all dependent requirements to <code>RAW-COP-02</code>!'], tradeoff: 'Clean MRP 4 discontinuation prevents writing off obsolete bridge stock while guaranteeing zero production gap.' },
+      { id: 9, cat: 'supply', name: '9. Transit Time Doubles (Port Strike / Carrier Delay)', detect: 'TM Carrier Event / Track &amp; Trace reports 4-day delay instead of 2-day route.', impact: 'In-transit STOs miss <code>DC-WEST</code> MAD; new sales orders get mis-quoted if Route isn\'t updated.', steps: ['Update Route Transit Time in <strong><code>0VTC</code></strong> (e.g., 2d &rarr; 4d) so all new <code>VA01</code> orders calculate honest MADs immediately.', 'Update delivery dates on open STOs (<code>ME22N</code>) and open TM Freight Orders &rarr; run <strong>BOP (<code>F2665</code>)</strong>.', 'Recalculate <strong>IBP Safety Stock</strong> with higher lead time <code>L</code> &amp; variance <code>&sigma;<sub>L</sub></code> until carrier stabilizes.'], tradeoff: 'Updating <code>0VTC</code> hurts short-term quote speed by 2 days, but prevents 100% of broken OTIF promises!' },
+      { id: 10, cat: 'data', name: '10. Someone Accidentally Changes GR Proc Time 1d &rarr; 3d', detect: 'Overnight flood of false <strong>Exception 10 (Reschedule In)</strong> across dozens of SKUs with zero real demand spike!', impact: 'Every receipt shifts +2 workdays later in MRP/ATP, making healthy inventory look 2 days late everywhere.', steps: ['Do NOT expedite 50 POs blindly! Open <strong><code>MM04</code> (Material Change Documents)</strong> on affected SKU.', 'Spot exact user &amp; timestamp who changed <code>MARC-WEBAZ</code> (GR Processing Time) from <code>1</code> to <code>3</code>.', 'Revert <code>WEBAZ = 1</code> via <code>MM17</code> (Mass Maintenance) &rarr; re-run <code>MD01N</code> &rarr; all false exceptions vanish immediately!'], tradeoff: 'Master-data governance locks (MDG approval workflows) prevent a single keystroke from triggering millions in fake expedites.' },
+      { id: 11, cat: 'data', name: '11. Monthly PIRs Create Artificial Week-1 Saw-Tooth', detect: '<code>MD04</code> &amp; <code>CM01</code> show 3,200 EA hitting Mon 01 Oct (457% overload!) and 0 EA in Weeks 2, 3, and 4!', impact: 'MRP dumps an entire month of demand onto Day 1, causing fake capacity alarms and massive premature raw material orders.', steps: ['Open <strong><code>MM02 &rarr; MRP 3</code></strong> &rarr; assign a <strong>Period Split Profile</strong> (e.g., split Monthly PIR into 4 equal Weekly buckets).', 'Or switch IBP CI-DS export granularity to <strong>Weekly ISO buckets (<code>MD61 Period = W</code>)</strong> directly.', 'Re-run <code>MD01N</code> &rarr; demand flattens cleanly to 800 EA/week across all 4 weeks!'], tradeoff: 'Zero cost fix—instant elimination of fake bottleneck alarms and 25% lower average raw inventory.' },
+      { id: 12, cat: 'data', name: '12. Product Phase-In / Phase-Out (AeroBlend v2 Launch)', detect: 'Marketing schedules Gen-2 launch (<code>BLD-PRO2-BLK</code>) on 01 Dec while phasing out Gen-1.', impact: 'Naive forecasting gives Gen-2 zero history while over-ordering Gen-1 into obsolescence.', steps: ['In <strong>IBP Demand (Manage Product Lifecycle)</strong>, assign Gen-1 as Reference Product with Phase-In/Out ramp curves (e.g., 25% &rarr; 50% &rarr; 100%).', 'In S/4HANA, maintain <strong>BOM Valid-From / Valid-To</strong> dates via Engineering Change Number (<strong><code>CC01</code> / <code>CS02</code></strong>).', 'Enable <strong>aATP Product Substitution (ABC)</strong> so once Gen-1 stock hits zero, open orders automatically substitute to Gen-2!'], tradeoff: 'Synchronizing IBP curves + S/4HANA ABC substitution prevents both launch stockouts and Gen-1 scrap write-offs.' }
+    ];
+
+    let excFilter = 'all';
+    let selectedExcId = 1;
+
+    function setExcFilter(f) {
+      excFilter = f;
+      document.querySelectorAll('#lab-exc .lab-bar .btn').forEach(b => b.classList.toggle('active', b.dataset.ef === f));
+      const filtered = f === 'all' ? exceptions : exceptions.filter(e => e.cat === f);
+      if (!filtered.some(e => e.id === selectedExcId)) selectedExcId = filtered[0].id;
+      renderExceptions();
+    }
+
+    function selectExc(id) {
+      selectedExcId = id;
+      renderExceptions();
+    }
+
+    function renderExceptions() {
+      const filtered = excFilter === 'all' ? exceptions : exceptions.filter(e => e.cat === excFilter);
+      document.getElementById('excGrid').innerHTML = filtered.map(e => `
+        <button class="exc-btn ${e.id === selectedExcId ? 'active' : ''}" onclick="selectExc(${e.id})">
+          <span class="exc-cat">${e.cat === 'demand' ? 'Demand-Side' : e.cat === 'supply' ? 'Supply-Side' : 'Data &amp; Process'}</span>
+          <span class="exc-name">${e.name}</span>
+        </button>
+      `).join('');
+
+      const cur = exceptions.find(e => e.id === selectedExcId) || filtered[0];
+      document.getElementById('excDetail').innerHTML = `
+        <div class="sap-screen" style="margin:0;">
+          <div class="sap-screen-head">
+            <span>PLAYBOOK #${cur.id} &mdash; ${cur.name.toUpperCase()}</span>
+            <span>Step-by-Step SAP Resolution</span>
+          </div>
+          <div class="sap-screen-body">
+            <div class="grid-2" style="margin:0 0 12px;">
+              <div class="sim-stat"><div class="sim-stat-k">1. Where You Spot It</div><div class="sim-stat-d" style="margin-top:0;">${cur.detect}</div></div>
+              <div class="sim-stat"><div class="sim-stat-k">2. Immediate System Impact</div><div class="sim-stat-d" style="margin-top:0;">${cur.impact}</div></div>
+            </div>
+            <div style="font-family:var(--mono); font-size:11px; font-weight:700; text-transform:uppercase; color:var(--accent); margin-bottom:8px;">3. Exact Step-by-Step Resolution Click Path</div>
+            <ul class="step-list" style="margin-bottom:12px;">
+              ${cur.steps.map((s, i) => `<li><span class="step-idx">${i + 1}</span><div>${s}</div></li>`).join('')}
+            </ul>
+            <div class="callout-warn" style="margin:0;"><strong>4. Operational &amp; Financial Trade-Off:</strong> ${cur.tradeoff}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 7. SCROLL-SPY TOC HIGHLIGHT
+    // =========================================================================
+    const sections = Array.from(document.querySelectorAll('section.chapter'));
+    const tocLinks = Array.from(document.querySelectorAll('#tocNav a'));
+
+    function updateSpy() {
+      const scrollY = window.scrollY + 120;
+      let currentId = sections[0].id;
+      for (const sec of sections) {
+        if (sec.offsetTop <= scrollY) currentId = sec.id;
+      }
+      tocLinks.forEach(a => {
+        a.classList.toggle('active', a.getAttribute('href') === '#' + currentId);
+      });
+    }
+
+    window.addEventListener('scroll', updateSpy, { passive: true });
+    renderFences();
+    renderSS();
+    renderPir();
+    renderBop();
+    setCase('mts');
+    renderExceptions();
+    updateSpy();
+  </script>
+</body>
+</html>

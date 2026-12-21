@@ -42,18 +42,54 @@ export function Demand({ route }: { route: string[] }) {
   const view = ((route[1] as View) || "plan") as View;
   const [released, setReleased] = useState<ReleaseInfo | null>(null);
   const [releaseErr, setReleaseErr] = useState<string | null>(null);
+  const [releaseCancelled, setReleaseCancelled] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [autoRecalc, setAutoRecalc] = useState(true);
   const [releasing, setReleasing] = useState(false);
   const [tool, setTool] = useState<"none" | "upload" | "clean" | "promo">("none");
   const quality = useMemo(() => auditHistoryQuality(ds), [ds]);
 
-  const release = async () => {
+  const releasePreview = useMemo(() => {
+    const currentPir = (ds.demand ?? [])
+      .filter((d) => d.kind === "forecast")
+      .reduce((sum, d) => sum + Number(d.qty || 0), 0);
+    const currentSo = (ds.demand ?? [])
+      .filter((d) => d.kind === "sales_order")
+      .reduce((sum, d) => sum + Number(d.qty || 0), 0);
+    const nextPir = Math.round(fc?.summary?.total_final ?? 0);
+    const delta = nextPir - Math.round(currentPir);
+    const deltaPct = currentPir > 0 ? delta / currentPir : null;
+    const mtoKeys = new Set(
+      (ds.location_products ?? [])
+        .filter((lp) => lp.strategy === "MTO")
+        .map((lp) => `${lp.location}|${lp.product}`),
+    );
+    const skippedMto = (fc?.series ?? []).filter((s) => mtoKeys.has(`${s.location}|${s.product}`)).length;
+    return {
+      currentPir: Math.round(currentPir),
+      currentSo: Math.round(currentSo),
+      nextPir,
+      delta,
+      deltaPct,
+      seriesCount: fc?.summary?.series ?? 0,
+      skippedMto,
+    };
+  }, [ds.demand, ds.location_products, fc]);
+
+  const confirmRelease = async () => {
     setReleasing(true);
     setReleaseErr(null);
+    setReleaseCancelled(false);
     try {
       const r = await api.release(ds);
       store.replace(r.dataset, ds);
-      setReleased({ ...r.release, at: new Date().toLocaleTimeString("en-GB") });
-      void store.run("forecast");
+      setPreviewOpen(false);
+      setReleased({ ...r.release, at: new Date().toLocaleTimeString("en-GB"), autoRecalc });
+      if (autoRecalc) {
+        void store.planAll();
+      } else {
+        void store.run("forecast");
+      }
     } catch (e) {
       setReleaseErr(`Forecast release failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -63,38 +99,27 @@ export function Demand({ route }: { route: string[] }) {
 
   const head = (
     <StageHeader title="Demand" kicker={view === "plan" ? "What customers will order, week by week: the demand the supply plan works to. Type it in, upload it, or forecast it from past sales."
-      : "A forecast of what customers will order, from past sales. The supply plan uses it once you say so."}
+      : "A forecast of what customers will order, from past sales. Review the numbers, then release them as PIRs when ready."}
       how={<>For each location and product the engine backtests a set of forecasting models on past sales and keeps the best
         (lowest <Term t="WAPE" />). History is first cleansed of promotions and outliers, and weeks out of stock are read as the demand they turned away; demand events lift the forecast, new products
-        borrow a similar product's history, and consensus overrides adjust it. Using the forecast in the supply plan writes it into
-        your demand data as forecast records (undoable).</>}
+        borrow a similar product's history, and consensus overrides adjust it. Releasing the forecast writes it into
+        your demand data as PIR records (undoable with Ctrl+Z).</>}
       answer={view !== "plan" && fc?.ok && fc.series.length > 0 && fc.summary && <>Customers are expected to order {qty(Math.round(fc.summary.total_final))} units over the next {plural(fc.periods.length, fc.period)},
         across {plural(fc.summary.series, "product and place", "products and places")}{fc.summary.total_high > fc.summary.total_final + 0.5
           ? <>, up to {qty(Math.round(fc.summary.total_high))} at the high end ({highEnd(ds)}, which about one period in {overEvery(ds)} goes over)</> : null}.{fc.summary.wape !== null && <> Tested on past sales it misses by about {pct(fc.summary.wape, 0)}
         {fc.summary.bias !== null && Math.abs(fc.summary.bias) >= 0.05 ? <> and runs {fc.summary.bias > 0 ? "high" : "low"} by {pct(Math.abs(fc.summary.bias), 0)}</> : null}.</>}</>}
-      right={view === "plan" ? undefined : <>
+      right={view === "plan" ? (
+        <button type="button" className="btn primary" onClick={() => go("demand", "overview")} data-testid="demand-goto-forecast-btn">
+          Review Forecast &amp; Release PIRs →
+        </button>
+      ) : <>
       {fc && <Provenance kind="solved" at={run.at} stale={stale} />}
       <RunButton running={run.running} has={!!fc} onClick={() => store.run("forecast")} disabled={blocking} />
-      <Edits><button className="btn primary" onClick={release} disabled={!fc || !fc.ok || !fc.series.length || stale || releasing || run.running}
-        title={stale ? "Recalculate first: the data changed" : "Releases this consensus forecast as PIRs (Planned Independent Requirements) into your demand data for Safety Stock & MRP netting. Undo reverts it."}>
+      <Edits><button className="btn primary" onClick={() => { setReleaseCancelled(false); setPreviewOpen(true); }} disabled={!fc || !fc.ok || !fc.series.length || stale || releasing || run.running}
+        data-testid="release-pirs-btn"
+        title={stale ? "Recalculate first: the data changed" : "Preview the volume change and release this consensus forecast as PIRs for MRP netting."}>
         {releasing ? "Releasing PIRs…" : "Release consensus as PIRs"}
       </button></Edits></>} />
-  );
-  const pirFlowStrip = (
-    <div className="sap-flow-strip" data-testid="demand-pir-flow-strip">
-      <div className="sap-flow-steps">
-        <span className="sap-flow-node current">1. Forecast &amp; Consensus</span>
-        <span className="sap-flow-arrow">→</span>
-        <span className="sap-flow-node">2. Release PIRs (Planned Independent Req.)</span>
-        <span className="sap-flow-arrow">→</span>
-        <a className="sap-flow-node" href={href("inventory")}>3. Safety Stock &amp; MEIO</a>
-        <span className="sap-flow-arrow">→</span>
-        <a className="sap-flow-node" href={href("sop")}>4. pMRP / S&amp;OP</a>
-        <span className="sap-flow-arrow">→</span>
-        <a className="sap-flow-node" href={href("plan")}>5. MRP Live</a>
-      </div>
-      <span className="faint small">Customer Requirements (Sales Orders) enter via <a href={href("promise")}>ATP / BOP</a> and consume PIRs per <a href={href("material")}>MRP 3 Strategy</a>.</span>
-    </div>
   );
   const tabs = <Tabs<View> value={view} onChange={(v) => go("demand", v)} tabs={[
     { id: "plan", label: "Demand plan (PIRs & SO)" },
@@ -107,7 +132,13 @@ export function Demand({ route }: { route: string[] }) {
     { id: "settings", label: "Forecast settings" },
   ]} />;
   const notYet = <>
-    {pirFlowStrip}
+    {releaseCancelled && (
+      <div className="banner info" role="status" data-testid="pir-cancel-notice">
+        <span><b>PIR release cancelled</b> — your existing demand plan ({qty(releasePreview.currentPir)} forecast units) was kept unchanged.</span>
+        <span className="spacer" />
+        <button type="button" className="btn sm ghost" onClick={() => setReleaseCancelled(false)} aria-label="Dismiss">✕</button>
+      </div>
+    )}
     {outdated && !released && <div className="banner warning" role="status">
       <span><b>Not released as PIRs yet:</b> a demand event, new-product rule, override or forecast setting changed after the forecast was
         last released. Recalculate the forecast and press <i>Release consensus as PIRs</i>.</span>
@@ -174,7 +205,98 @@ export function Demand({ route }: { route: string[] }) {
       <button className="btn sm ghost" onClick={() => setReleaseErr(null)} aria-label="Dismiss">✕</button>
     </div>
   );
-  const body = (children: React.ReactNode) => <div>{head}<div className="content">{tabs}{notYet}{releaseErrBanner}{dataBar}{dataDrawer}{children}</div></div>;
+  const previewModal = previewOpen && (
+    <div
+      className="pir-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="pir-modal-title"
+      data-testid="pir-release-modal"
+      onClick={() => { if (!releasing) { setPreviewOpen(false); setReleaseCancelled(true); } }}
+    >
+      <div className="pir-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="pir-modal-head">
+          <div>
+            <div className="small faint">Stage 2 → Stage 6 Handoff</div>
+            <h3 id="pir-modal-title" style={{ margin: "2px 0 0" }}>Release Consensus Forecast as PIRs?</h3>
+          </div>
+          <button
+            type="button"
+            className="btn sm ghost"
+            disabled={releasing}
+            onClick={() => { setPreviewOpen(false); setReleaseCancelled(true); }}
+            aria-label="Close dialog"
+          >
+            ✕
+          </button>
+        </div>
+        <p className="small muted" style={{ margin: "0 0 12px" }}>
+          This overwrites open <b>forecast (PIR)</b> demand records across <b>{releasePreview.seriesCount}</b> series with your consensus forecast.
+          Existing firm customer sales orders ({qty(releasePreview.currentSo)} units) stay untouched. You can undo anytime with <kbd>Ctrl+Z</kbd>.
+        </p>
+        <div className="pir-delta-grid">
+          <div className="pir-delta-cell">
+            <span className="faint small">Current PIR plan</span>
+            <strong className="num">{qty(releasePreview.currentPir)} units</strong>
+          </div>
+          <div className="pir-delta-cell">
+            <span className="faint small">New consensus PIRs</span>
+            <strong className="num">{qty(releasePreview.nextPir)} units</strong>
+          </div>
+          <div className={`pir-delta-cell ${Math.abs(releasePreview.deltaPct ?? 0) >= 0.2 ? "is-warn" : ""}`}>
+            <span className="faint small">Volume change</span>
+            <strong className="num">
+              {releasePreview.delta >= 0 ? "+" : ""}{qty(releasePreview.delta)}
+              {releasePreview.deltaPct !== null && ` (${releasePreview.delta >= 0 ? "+" : ""}${Math.round(releasePreview.deltaPct * 100)}%)`}
+            </strong>
+          </div>
+        </div>
+        {Math.abs(releasePreview.deltaPct ?? 0) >= 0.25 && (
+          <div className="banner warning" style={{ margin: "12px 0 0" }}>
+            <span>
+              <b>Large demand shift ({releasePreview.delta >= 0 ? "+" : ""}{Math.round((releasePreview.deltaPct ?? 0) * 100)}%):</b>{" "}
+              releasing this will materially change MRP planned orders, machine load, and purchasing requirements.
+            </span>
+          </div>
+        )}
+        {releasePreview.skippedMto > 0 && (
+          <p className="faint small" style={{ margin: "10px 0 0" }}>
+            Note: {releasePreview.skippedMto} Make-to-Order (MTO) series will be skipped automatically so only customer orders drive them.
+          </p>
+        )}
+        <label className="pir-recalc-check">
+          <input
+            type="checkbox"
+            checked={autoRecalc}
+            onChange={(e) => setAutoRecalc(e.target.checked)}
+            data-testid="pir-auto-recalc-check"
+          />
+          <span>Automatically recalculate <b>Supply Plan (MRP)</b>, <b>Capacity</b> &amp; <b>Buying</b> right after release</span>
+        </label>
+        <div className="pir-modal-actions">
+          <button
+            type="button"
+            className="btn"
+            disabled={releasing}
+            data-testid="pir-cancel-btn"
+            onClick={() => { setPreviewOpen(false); setReleaseCancelled(true); }}
+          >
+            Cancel (keep current demand)
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={releasing}
+            data-testid="pir-confirm-btn"
+            onClick={confirmRelease}
+          >
+            {releasing ? "Releasing…" : autoRecalc ? "Release & Recalculate Plan" : "Release PIRs Only"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+  const body = (children: React.ReactNode) => <div>{head}<div className="content">{tabs}{notYet}{releaseErrBanner}{dataBar}{dataDrawer}{children}</div>{previewModal}</div>;
   if (view === "plan") return body(<>{released && <ReleaseBanner info={released} ds={ds} onClose={() => setReleased(null)} />}<DemandPlan ds={ds} /></>);
   if (view === "intelligence") return body(<DemandIntelligence ds={ds} />);
   if (view === "value") return body(<ValueAddView ds={ds} />);
@@ -209,7 +331,7 @@ export function Demand({ route }: { route: string[] }) {
 
 // ------------------------------------------------------------------------------------------------
 interface ReleaseInfo {
-  records: number; series: number; replaced: number; at: string; dropped?: { location: string; product: string }[];
+  records: number; series: number; replaced: number; at: string; autoRecalc?: boolean; dropped?: { location: string; product: string }[];
   made_to_order?: { location: string; product: string }[];
   cv_suggestions: { location: string; product: string; current: number | null; suggested: number }[];
 }
@@ -226,17 +348,15 @@ function ReleaseBanner({ info, ds, onClose }: { info: ReleaseInfo; ds: Dataset; 
   });
   const applicable = info.cv_suggestions.filter((c) => ds.location_products?.some((x) => x.location === c.location && x.product === c.product));
   return (
-    <div className="banner info">
+    <div className="banner ok" data-testid="pir-released-banner">
       <Badge sev="ok">Released</Badge>
-      <span>{info.records} forecast records for {info.series} series written to demand at {info.at} (replaced {info.replaced}).
-        {gone.length > 0 && <> Removed the forecast an earlier release wrote for {gone.length === 1 ? "a series" : `${gone.length} series`} this
-          one no longer has: {gone.map((g) => `${nm.prod(g.product)} at ${nm.loc(g.location)}`).join(", ")}.</>}
-        {mto.length > 0 && <> Not written: {mto.map((g) => `${nm.prod(g.product)} at ${nm.loc(g.location)}`).join(", ")}, made to
-          order there, so customer orders drive {mto.length === 1 ? "it" : "them"}.</>}
-        {" "}The supply plan is now stale. Undo reverts the release.</span>
+      <span>{info.records} forecast PIR records for {info.series} series written at {info.at} (replaced {info.replaced}).
+        {gone.length > 0 && <> Removed older forecast for {gone.map((g) => `${nm.prod(g.product)} at ${nm.loc(g.location)}`).join(", ")}.</>}
+        {mto.length > 0 && <> Skipped MTO: {mto.map((g) => `${nm.prod(g.product)} at ${nm.loc(g.location)}`).join(", ")}.</>}
+        {" "}{info.autoRecalc ? "Recalculating Supply Plan, Capacity & Buying now." : "Supply plan is stale — click Plan everything or open Supply Plan."}</span>
       <span className="spacer" />
-      {applicable.length > 0 && <Edits><button className="btn sm" onClick={apply}>Size safety stock from forecast error ({applicable.length} item{applicable.length === 1 ? "" : "s"})</button></Edits>}
-      <a className="btn sm" href={href("plan")}>Open supply plan</a>
+      {applicable.length > 0 && <Edits><button className="btn sm" onClick={apply}>Size safety stock from error ({applicable.length})</button></Edits>}
+      <a className="btn sm primary" href={href("plan")} data-testid="pir-open-supply-plan">Open Supply Plan →</a>
       <button className="btn sm ghost" onClick={onClose} aria-label="Dismiss">✕</button>
     </div>
   );
@@ -270,11 +390,13 @@ function Overview({ fc }: { fc: ForecastResult }) {
         <StatTile label="Value added vs naïve" value={s.fva === null ? "—" : `${(s.fva * 100).toFixed(1)} pts`} sub="WAPE points saved" />
         <StatTile label="Forecast volume" value={qty(s.total_final)} sub="units in horizon (released)" />
       </div>
-      <Reading formula={<>WAPE = Σ|forecast − actual| ÷ Σ actual over rolling backtest origins; bias = Σ(forecast − actual) ÷ Σ actual;
-        value added = naïve WAPE − champion WAPE.</>}
-        soWhat={s.fva !== null && s.fva > 0 ? `The chosen models beat a naïve forecast by ${(s.fva * 100).toFixed(1)} WAPE points: the statistics are earning their keep.`
-          : s.fva === null ? "There isn't enough history to test the models against a naïve forecast yet."
-          : "The models do not beat a naïve forecast on this history. Check for structural breaks, or rely on consensus input."} />
+      <p className="small muted" style={{ margin: "0 2px" }}>
+        {s.fva !== null && s.fva > 0
+          ? <><b>Model lift:</b> Champion models beat a naïve baseline by <b>{(s.fva * 100).toFixed(1)} WAPE points</b> across rolling backtests.</>
+          : s.fva === null
+            ? <><b>Backtest note:</b> Add more history periods to measure model value-added against a naïve forecast.</>
+            : <><b>Backtest note:</b> Statistical models did not beat a naïve baseline on this history — review outliers or apply consensus overrides.</>}
+      </p>
       <div className="grid-2">
         <Panel title="ABC × XYZ segmentation">
           <div className="row" style={{ alignItems: "flex-start", gap: 18, flexWrap: "wrap" }}>

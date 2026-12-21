@@ -8,6 +8,12 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
     required: ["company_name", "currency", "planning_start"],
     properties: {
       company_name: { type: "string", title: "Company name", default: "My Company", description: "Display name used on dashboards, reports, and GST/commercial invoices." },
+      industry: {
+        type: "string",
+        enum: ["discrete_mfg", "process_pharma", "hightech_aero", "retail_omnichannel", "wholesale_distribution", "cpg_beverage"],
+        title: "Industry blueprint",
+        description: "SAP Industry Solution profile that adapts planning steps, terminology, highlighted KPIs, and visible modules.",
+      },
       company_address: { type: "string", title: "Company address", default: "", description: "Registered business address printed on POs and customer tax invoices." },
       company_tax_id: { type: "string", title: "Tax ID (GSTIN / VAT)", default: "", description: "Your GSTIN or VAT registration number used for tax invoices and GSTR-1 exports." },
       company_region: { type: "string", title: "Home region / state", default: "", description: "Home state or province; determines intra-state CGST+SGST vs inter-state IGST." },

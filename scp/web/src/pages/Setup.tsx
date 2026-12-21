@@ -17,6 +17,7 @@ import { postAct } from "./ExecutionStock";
 import { go, href } from "../lib/router";
 import { store, useStore } from "../state/store";
 import { applyCompany, CompanyPanel, coverLabel } from "./Company";
+import { resolveIndustryProfile } from "../lib/industryProfile";
 import { MasterHygiene } from "./MasterHygiene";
 import { ErpOnboarding } from "./ErpOnboarding";
 
@@ -113,17 +114,18 @@ export function Setup({ route }: { route: string[] }) {
 
 function SetupHome({ ds }: { ds: Dataset }) {
   const setup = useStore((s) => s.validation?.setup ?? NO_SETUP);
+  const profile = resolveIndustryProfile(ds);
   const n = (k: keyof Dataset) => ((ds[k] as unknown[] | undefined) ?? []).length;
   return (
     <div>
-      <StageHeader title="Set up your company" kicker={<>Describe your business the way you'd explain it to a new colleague: the places goods move
-        between, the products, and for each product how it is made, bought or shipped. Everything here writes ordinary master
+      <StageHeader title="Set up your company" kicker={<>Describe your business the way you'd explain it to a new colleague: your industry blueprint, the places goods move
+        between, the products, and for each product how it is supplied. Everything here writes ordinary master
         data, so you can refine any record later in Master data.</>} />
       <div className="content stack">
         <div className="setup-cards">
-          <a className="setup-card" href={href("setup", "company")}><b>Your company</b>
-            <span>Name, currency, when planning starts, the working week, how much each order covers, exchange rates.</span>
-            <span className="faint small">{ds.settings.currency} · orders cover {coverLabel(ds.settings as never)}</span></a>
+          <a className="setup-card" href={href("setup", "company")}><b>Your company &amp; industry</b>
+            <span>Name, SAP industry blueprint ({profile.shortLabel}), currency, planning horizon, working week, and exchange rates.</span>
+            <span className="faint small">{profile.shortLabel} · {ds.settings.currency} · orders cover {coverLabel(ds.settings as never)}</span></a>
           <a className="setup-card" href={href("setup", "network")}><b>1. Places and routes</b>
             <span>Plants, warehouses, suppliers and customers, and which routes goods take between them.</span>
             <span className="faint small">{n("locations")} places · {n("lanes")} routes</span></a>
@@ -248,7 +250,7 @@ function NetworkBuilder({ ds }: { ds: Dataset }) {
         <div className="grid-2 setup-net">
           <Panel title="Places">
             <div className="qrow">
-              <Field label="Name"><input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Pune plant"
+              <Field label="Name"><input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={resolveIndustryProfile(ds).terms.sitePlaceholder}
                 onKeyDown={(e) => e.key === "Enter" && addPlace()} /></Field>
               <Field label="What it is"><select className="select" value={type} onChange={(e) => setType(e.target.value)}>
                 {PLACE_TYPES.map((t) => <option key={t.type} value={t.type}>{TYPE_LABEL[t.type]}: {t.what}</option>)}</select></Field>

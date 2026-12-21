@@ -29,6 +29,19 @@ function hashSecret(secret: string): string {
   return crypto.createHash("sha256").update(secret).digest("hex");
 }
 
+function receiptSupplierOf(ds: Dataset, rec: NonNullable<Dataset["receipts"]>[number]): string {
+  if (rec.po) {
+    const po = (ds.purchase_orders ?? []).find((p) => p.id === rec.po);
+    if (po?.supplier) return po.supplier;
+  }
+  if (rec.source) {
+    const src = (ds.purchasing_sources ?? []).find((s) => s.id === rec.source);
+    if (src?.supplier) return src.supplier;
+    if ((ds.locations ?? []).some((l) => l.id === rec.source && l.type === "supplier")) return rec.source;
+  }
+  return "";
+}
+
 export interface PortalLine {
   order: string;
   po: string;
@@ -254,22 +267,32 @@ export function applyPortalAction(
   if (body.action === "respond") {
     const items = body.lines ?? [];
     if (!items.length) throw new Error("Select at least one order line to confirm.");
+    const expectedSupplier = (body.supplier || "").trim();
     let updated = 0;
     for (const item of items) {
       const rec = ds.receipts.find((r) => r.id === item.order && r.kind === "purchase");
       if (!rec) continue;
+      if (expectedSupplier) {
+        const ownerSup = receiptSupplierOf(ds, rec);
+        if (ownerSup !== expectedSupplier) {
+          throw new Error(`Order line '${item.order}' does not belong to supplier '${expectedSupplier}'.`);
+        }
+      }
       if (item.parts && item.parts.length > 0) {
         const cleanParts = item.parts
-          .filter((p) => p.date && p.qty > 0)
+          .filter((p) => p.date && Number.isFinite(Number(p.qty)) && Number(p.qty) > 0)
           .sort((a, b) => a.date.localeCompare(b.date));
         if (cleanParts.length) {
-          rec.confirmations = cleanParts.map((p) => ({ date: p.date, qty: p.qty }));
+          rec.confirmations = cleanParts.map((p) => ({ date: p.date, qty: Number(p.qty) }));
           rec.confirmed_date = cleanParts[cleanParts.length - 1].date;
-          rec.confirmed_qty = cleanParts.reduce((s, p) => s + p.qty, 0);
+          rec.confirmed_qty = cleanParts.reduce((s, p) => s + Number(p.qty), 0);
         }
       } else {
+        if (item.qty != null && (!Number.isFinite(Number(item.qty)) || Number(item.qty) < 0)) {
+          throw new Error("Confirmed quantity must be a finite non-negative number.");
+        }
         rec.confirmed_date = item.date || rec.due_date;
-        rec.confirmed_qty = item.qty != null ? Math.max(0, Number(item.qty)) : (rec.ordered_qty ?? rec.qty);
+        rec.confirmed_qty = item.qty != null ? Number(item.qty) : (rec.ordered_qty ?? rec.qty);
         rec.confirmations = [{ date: rec.confirmed_date, qty: rec.confirmed_qty }];
       }
       if (rec.po) {
@@ -293,18 +316,27 @@ export function applyPortalAction(
   if (body.action === "dispatch") {
     const items = body.lines ?? [];
     if (!items.length) throw new Error("Select at least one order line to dispatch.");
+    const expectedSupplier = (body.supplier || "").trim();
     const shippedOn = body.shipped_on || today;
     const firstRec = ds.receipts.find((r) => r.id === items[0].order);
     const po = firstRec?.po ? (ds.purchase_orders ?? []).find((p) => p.id === firstRec.po) : undefined;
     const src = firstRec?.source ? (ds.purchasing_sources ?? []).find((s) => s.id === firstRec.source) : undefined;
-    const supplier = body.supplier || po?.supplier || src?.supplier || "SUPPLIER";
+    const supplier = expectedSupplier || po?.supplier || src?.supplier || "SUPPLIER";
     const transitDays = Math.max(1, Math.min(30, src?.lead_time_days ?? 5));
     const arrivesOn = body.arrives_on || addDays(shippedOn, transitDays);
 
     const noticeLines = items
       .map((ln) => {
-        const rec = (ds.receipts ?? []).find((r) => r.id === ln.order);
-        const q = ln.qty != null && Number.isFinite(ln.qty) && ln.qty > 0 ? Number(ln.qty) : (rec?.qty ?? 0);
+        const rec = (ds.receipts ?? []).find((r) => r.id === ln.order && r.kind === "purchase");
+        if (expectedSupplier) {
+          if (!rec || receiptSupplierOf(ds, rec) !== expectedSupplier) {
+            throw new Error(`Order line '${ln.order}' does not belong to supplier '${expectedSupplier}'.`);
+          }
+        }
+        if (ln.qty != null && (!Number.isFinite(Number(ln.qty)) || Number(ln.qty) <= 0)) {
+          throw new Error("Dispatch quantity must be a finite positive number.");
+        }
+        const q = ln.qty != null ? Number(ln.qty) : (rec?.qty ?? 0);
         return {
           order: ln.order,
           product: rec?.product ?? "",
@@ -395,16 +427,23 @@ export function applyPortalAction(
   throw new Error(`Unsupported portal action '${String(body.action)}'.`);
 }
 
-export function generateUblOrderXml(ds: Dataset, poId: string): string {
+export function generateUblOrderXml(ds: Dataset, poId: string, expectedSupplier?: string): string {
   const po = (ds.purchase_orders ?? []).find((p) => p.id === poId);
   const lines = (ds.receipts ?? []).filter((r) => r.kind === "purchase" && (r.po === poId || r.id === poId));
   if (!po && !lines.length) throw new Error(`Purchase order '${poId}' not found.`);
+  if (expectedSupplier) {
+    const poMatches = po ? po.supplier === expectedSupplier : true;
+    const linesMatch = lines.every((r) => receiptSupplierOf(ds, r) === expectedSupplier);
+    if (!poMatches || !linesMatch || (!po && lines.length === 0)) {
+      throw new Error(`Purchase order '${poId}' not found for supplier.`);
+    }
+  }
 
   const locById = new Map((ds.locations ?? []).map((l) => [l.id, l]));
   const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
   const cur = ds.settings?.currency || "USD";
   const issueDate = po?.order_date || ds.settings?.planning_start || new Date().toISOString().slice(0, 10);
-  const supId = po?.supplier || "SUPPLIER";
+  const supId = po?.supplier || (lines[0] ? receiptSupplierOf(ds, lines[0]) : "") || "SUPPLIER";
   const supName = locById.get(supId)?.name || supId;
   const buyerName = ds.settings?.company_name || "Buyer Company";
 

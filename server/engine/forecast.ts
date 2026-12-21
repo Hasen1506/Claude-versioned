@@ -123,7 +123,7 @@ function forecastHoltDamped(state: { level: number; trend: number; phi: number }
   return out;
 }
 
-function fitHoltWintersAdditive(train: number[], s: number): { level: number; trend: number; seasonals: number[]; s: number } {
+export function fitHoltWintersAdditive(train: number[], s: number): { level: number; trend: number; seasonals: number[]; s: number } {
   const alpha = 0.3;
   const beta = 0.1;
   const gamma = 0.25;
@@ -147,7 +147,7 @@ function fitHoltWintersAdditive(train: number[], s: number): { level: number; tr
   return { level, trend, seasonals, s };
 }
 
-function forecastHoltWintersAdditive(
+export function forecastHoltWintersAdditive(
   state: { level: number; trend: number; seasonals: number[]; s: number },
   trainLen: number,
   steps: number,
@@ -155,7 +155,7 @@ function forecastHoltWintersAdditive(
   const out: number[] = [];
   for (let h = 1; h <= steps; h++) {
     const idx = (trainLen + h - 1) % state.s;
-    out.push(Math.max(0, state.level + h * state.trend * 0.7 + state.seasonals[idx]));
+    out.push(Math.max(0, state.level + h * state.trend + state.seasonals[idx]));
   }
   return out;
 }

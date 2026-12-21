@@ -9,6 +9,8 @@ import { situations, codeLabel } from "../lib/situations";
 import { bucketWords, day, money, ORDER_LABEL, pct, plural, qty } from "../lib/format";
 import { Loc, Msg, Prod, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
+import { resolveIndustryProfile } from "../lib/industryProfile";
+import { buildPlanActionQueue } from "../lib/planActions";
 import { isStale, store, usePlanTrace, useStore } from "../state/store";
 import { firmCandidates, Firming } from "./Firming";
 
@@ -100,33 +102,96 @@ function Overview({ plan, ds }: { plan: PlanResult; ds: Dataset }) {
   const counts = { error: 0, warning: 0, info: 0 } as Record<string, number>;
   plan.exceptions.forEach((e) => counts[e.severity]++);
   const sits = useMemo(() => situations(plan, ds), [plan, ds]);
+  const profile = useMemo(() => resolveIndustryProfile(ds), [ds]);
+  const nextActions = useMemo(() => buildPlanActionQueue(plan, ds, profile), [plan, ds, profile]);
   const hasUrgent = counts.error > 0 || counts.warning > 0;
   const ppdsMarkedCount = (ds.location_products ?? []).filter((x) => Boolean(x.advanced_planning)).length;
   const planningFileChanged = plan.planned_again ?? plan.nodes.length;
+  const worstShortageNode = useMemo(
+    () =>
+      plan.nodes
+        .map((n) => ({ n, late: n.buckets.reduce((s, b) => s + Number(b.at_risk ?? 0), 0) }))
+        .filter((x) => x.late > 0.5)
+        .sort((a, b) => b.late - a.late)[0]?.n ?? null,
+    [plan.nodes],
+  );
+  const totalOrders = (k.orders_make ?? 0) + (k.orders_buy ?? 0) + (k.orders_transfer ?? 0);
   return (
     <div className="stack">
-      <div className="sap-flow-strip" data-testid="mrp-planning-file-strip">
-        <div className="row wrap" style={{ gap: 10 }}>
-          <Badge sev="info">Net-Change Planning File</Badge>
-          <span>
-            <b>{qty(planningFileChanged)}</b> of {qty(plan.nodes.length)} SKU-sites planned this run (infinite-capacity low-level-code netting).
-            {" "}<b>{ppdsMarkedCount}</b> material{ppdsMarkedCount === 1 ? "" : "s"} flagged for <b>PP/DS</b> finite scheduling.
-          </span>
-        </div>
-        <div className="row wrap" style={{ gap: 8 }}>
-          <a className="btn sm" href={href("sop")}>pMRP / S&amp;OP Pre-Check →</a>
-          <a className="btn sm" href={href("schedule")}>PP/DS Finite Gantt →</a>
-          <a className="btn sm ghost" href={href("material")}>MRP 1–4 Master</a>
-        </div>
-      </div>
       <div className="grid-auto">
-        <StatTile label="Demand on time" value={pct(k.on_time_fill_rate)} sub={`${qty(k.on_time_qty)} of ${qty(k.independent_demand)} units`} />
-        <StatTile label="Planned orders" value={qty((k.orders_make ?? 0) + (k.orders_buy ?? 0) + (k.orders_transfer ?? 0))}
-          sub={`${k.orders_make} make · ${k.orders_buy} buy · ${k.orders_transfer} move`} />
-        <StatTile label="Total plan cost" value={money(k.total_cost, c)} sub={`over ${plan.buckets.length} weeks`} />
+        <a
+          className="stat-tile-link"
+          href={worstShortageNode ? href("plan", "node", worstShortageNode.location, worstShortageNode.product) : href("plan", "node")}
+          title="Click to inspect Stock & Requirements (MD04)"
+        >
+          <StatTile
+            label="Demand on time"
+            value={pct(k.on_time_fill_rate)}
+            sub={`${qty(k.on_time_qty)} of ${qty(k.independent_demand)} units · View MD04 →`}
+            tone={(k.on_time_fill_rate ?? 1) < 0.95 ? "hl" : undefined}
+          />
+        </a>
+        <a className="stat-tile-link" href={href("plan", "orders")} title="Click to browse all planned orders">
+          <StatTile
+            label="Planned orders"
+            value={qty(totalOrders)}
+            sub={`${k.orders_make} make · ${k.orders_buy} buy · ${k.orders_transfer} move →`}
+          />
+        </a>
+        <a className="stat-tile-link" href={href("finance")} title="Click to open full Finance cost breakdown">
+          <StatTile label="Total plan cost" value={money(k.total_cost, c)} sub={`over ${plan.buckets.length} weeks · Finance →`} />
+        </a>
         <StatTile label="Average stock value" value={money(k.inventory_value_avg, c)} sub={`start ${money(k.inventory_value_start, c)} → end ${money(k.inventory_value_end, c)}`} />
-        <StatTile label="Busiest machine's load" value={pct(k.max_utilization, 0)} sub={peak && peakBucket ? `${nm.res(peak.r.resource)}, ${bucketWords(peakBucket)}: load ÷ regular hours` : "of its regular capacity"} />
+        <a
+          className="stat-tile-link"
+          href={peak ? href("plan", "capacity", peak.r.resource) : href("plan", "capacity")}
+          title="Click to inspect machine capacity load"
+        >
+          <StatTile
+            label="Busiest machine's load"
+            value={pct(k.max_utilization, 0)}
+            sub={peak && peakBucket ? `${nm.res(peak.r.resource)}, ${bucketWords(peakBucket)} · Inspect →` : "of its regular capacity"}
+            tone={(k.max_utilization ?? 0) > 1.0 ? "hl" : undefined}
+          />
+        </a>
       </div>
+      <Panel
+        title="What to do next from this MRP run"
+        actions={
+          <span className="faint small">
+            Net-change: {qty(planningFileChanged)}/{qty(plan.nodes.length)} SKU-sites planned
+            {profile.hasManufacturing ? ` · ${ppdsMarkedCount} PP/DS flagged` : ""}
+          </span>
+        }
+      >
+        <div className="plan-actions-grid" data-testid="plan-next-actions">
+          {nextActions.map((act) => (
+            <div key={act.id} className={`plan-action-card sev-${act.severity}`} data-testid={`plan-action-${act.id}`}>
+              <div className="plan-action-head">
+                <span className="plan-action-step">{act.step}</span>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="plan-action-title">{act.title}</div>
+                  <div className="plan-action-metric">{act.metric}</div>
+                </div>
+                <Badge sev={act.severity === "critical" ? "error" : act.severity === "warning" ? "warning" : act.severity === "ok" ? "ok" : "info"}>
+                  {act.severity === "critical" ? "Action required" : act.severity === "warning" ? "Review" : act.severity === "ok" ? "Ready" : "Next"}
+                </Badge>
+              </div>
+              <p className="small muted plan-action-reason">{act.reason}</p>
+              <div className="plan-action-btns">
+                <a className={`btn sm ${act.step === 1 && act.severity !== "ok" ? "primary" : ""}`} href={href(...act.ctaRoute)}>
+                  {act.ctaLabel} →
+                </a>
+                {act.secondaryLabel && act.secondaryRoute && (
+                  <a className="btn sm ghost" href={href(...act.secondaryRoute)}>
+                    {act.secondaryLabel}
+                  </a>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </Panel>
       <Situations list={sits} />
       <Panel title="Where the cost comes from">
         <div className="bar-list">

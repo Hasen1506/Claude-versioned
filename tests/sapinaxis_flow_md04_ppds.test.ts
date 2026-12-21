@@ -221,11 +221,11 @@ test("MD04-01: buildMd04Timeline produces SAP element codes, running available b
   assert.ok(codes.includes("PO"), "Must emit PO row");
   assert.ok(codes.includes("PlndOrd"), "Must emit PlndOrd row");
 
-  // Verify SAP exception codes
+  // Verify authentic SAP S/4HANA MD04 exception codes
   const excCodes = new Set(md04.rows.map((r) => r.exceptionCode).filter(Boolean));
-  assert.ok(excCodes.has("52"), "Must flag past-due requirement with SAP code 52");
+  assert.ok(excCodes.has("07"), "Must flag past-due requirement with SAP code 07");
   assert.ok(excCodes.has("96"), "Must flag negative projected stock with SAP code 96");
-  assert.ok(excCodes.has("10"), "Must flag start-in-past planned order with SAP code 10");
+  assert.ok(excCodes.has("06"), "Must flag start-in-past planned order with SAP code 06");
   assert.ok(md04.firstStockoutDate !== null, "Must detect first stockout date");
   assert.ok(md04.chartPoints.length >= 4, "Must collapse into daily sawtooth chartPoints");
   assert.ok(md04.chartPoints.some((p) => p.shortage), "Sawtooth curve must mark shortage point");

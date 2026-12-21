@@ -180,7 +180,7 @@ export const SAP_PROCESS_STAGES: ProcessStage[] = [
     title: "Finite Detailed Scheduling (PP/DS), Shop-Floor & Control Tower",
     sapEquivalent: "ePP/DS (/SAPAPO/CDPS0) · CO01 · ME21N · EWM/TM",
     target: "schedule",
-    pages: ["schedule", "buying", "outside", "execution", "quality", "warehouse", "transport", "finance", "accounts", "group", "tower", "verticals", "executive", "home", "history", "proof"],
+    pages: ["schedule"],
     summary: "Sequence Advanced Planning orders in finite clock time (DS Heuristics & DS Optimizer), commit dates back to MRP, and execute POs, WMS, TMS & Finance.",
     inputs: [
       "Planned & Firm Production Orders from MRP Live (filtered by PP/DS flag)",

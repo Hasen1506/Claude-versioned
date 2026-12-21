@@ -4,6 +4,7 @@
  * schema-valid Dataset with zero blocking errors so MSMEs get a live plan immediately.
  */
 import type { Dataset } from "../api/types";
+import type { IndustryType } from "./industryProfile";
 
 export interface MsmeProductRow {
   sku: string;
@@ -22,6 +23,7 @@ export interface MsmeProductRow {
 
 export interface MsmeOnboardingInput {
   companyName: string;
+  industry?: IndustryType;
   currency: string;
   region: string;
   taxId: string;
@@ -242,14 +244,14 @@ export function buildMsmeDataset(input: MsmeOnboardingInput): Dataset {
     volume_m3: 0.01,
     standard_cost: Math.max(1, Number(r.unitCost) || 100),
     price: r.kind === "finished" ? Math.max(1, Number(r.sellingPrice) || Math.round((r.unitCost || 100) * 1.5)) : null,
-    shelf_life_days: null,
-    min_remaining_shelf_life_days: null,
+    shelf_life_days: input.industry === "process_pharma" && r.kind === "finished" ? 90 : null,
+    min_remaining_shelf_life_days: input.industry === "process_pharma" && r.kind === "finished" ? 30 : null,
     setup_group: r.kind === "finished" ? "STD" : "",
     tax_rate: gstRate,
     barcode: "",
-    inspect_on_receipt: false,
+    inspect_on_receipt: input.industry === "process_pharma",
     serial_numbers: false,
-    cold_chain: false,
+    cold_chain: input.industry === "process_pharma",
     planning_factor: 1,
     substitutes: [],
     conversions: [],
@@ -476,10 +478,11 @@ export function buildMsmeDataset(input: MsmeOnboardingInput): Dataset {
 
   const dataset = {
     settings: {
-      company_name: input.companyName.trim() || "My Factory",
-      company_address: input.region.trim() || "Industrial Area",
+      company_name: input.companyName.trim() || "My Company",
+      ...(input.industry ? { industry: input.industry } : {}),
+      company_address: input.region.trim() || "Business Park",
       company_tax_id: input.taxId.trim() || "",
-      company_region: input.region.trim() || "Maharashtra",
+      company_region: input.region.trim() || "Primary Region",
       currency,
       planning_start: start,
       horizon_days: 84,

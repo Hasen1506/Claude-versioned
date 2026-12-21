@@ -1317,6 +1317,11 @@ export function buildAccountingView(ds: Dataset): AccountingView {
 
   // 2. Goods movements -> double-entry inventory / WIP / COGS / GR-IR / Variance vouchers
   const wipByOrder = new Map<string, { order: string; product: string; location: string; issued: number; received: number }>();
+  const grPriceByOrderProd = new Map<string, { location: string; qty: number; value: number; control: string }>();
+  const qtyByLocProd = new Map<string, number>();
+  for (const lp of ds.location_products ?? []) {
+    qtyByLocProd.set(`${lp.location}|${lp.product}`, Math.max(0, lp.on_hand ?? 0));
+  }
   const prodOrderIds = new Set([
     ...(ds.receipts ?? []).filter((r) => r.kind === "production").map((r) => r.id),
     ...(ds.closed_orders ?? []).filter((c) => c.kind === "production").map((c) => c.id),
@@ -1340,6 +1345,15 @@ export function buildAccountingView(ds: Dataset): AccountingView {
       const stdAmt = round2(Math.abs(m.qty) * stdVal);
       const docAmt = round2(Math.abs(m.qty) * docPrice);
       const ppv = ctrl === "standard" && !isProd ? round2(docAmt - stdAmt) : 0;
+      const lk = `${m.location}|${m.product}`;
+      qtyByLocProd.set(lk, (qtyByLocProd.get(lk) ?? 0) + Math.abs(m.qty));
+      if (!isProd && ref) {
+        const gk = `${ref}|${m.product}`;
+        const prevGr = grPriceByOrderProd.get(gk) ?? { location: m.location, qty: 0, value: 0, control: String(ctrl) };
+        prevGr.qty += Math.abs(m.qty);
+        prevGr.value = round2(prevGr.value + docAmt);
+        grPriceByOrderProd.set(gk, prevGr);
+      }
       if (isProd) {
         const w = wipByOrder.get(ref) ?? { order: ref, product: m.product, location: m.location, issued: 0, received: 0 };
         w.received += amt;
@@ -1361,6 +1375,8 @@ export function buildAccountingView(ds: Dataset): AccountingView {
         ]);
       }
     } else if (m.type === "issue") {
+      const lk = `${m.location}|${m.product}`;
+      qtyByLocProd.set(lk, Math.max(0, (qtyByLocProd.get(lk) ?? 0) - Math.abs(m.qty)));
       if (ref) {
         const w = wipByOrder.get(ref) ?? { order: ref, product: m.product, location: m.location, issued: 0, received: 0 };
         w.issued += amt;
@@ -1371,11 +1387,15 @@ export function buildAccountingView(ds: Dataset): AccountingView {
         makeLine("1400", 0, amt, { location: m.location, product: m.product, production_order: ref }),
       ]);
     } else if (m.type === "sale") {
+      const lk = `${m.location}|${m.product}`;
+      qtyByLocProd.set(lk, Math.max(0, (qtyByLocProd.get(lk) ?? 0) - Math.abs(m.qty)));
       addVoucher(m.date, "cogs", m.id, `COGS for ${m.qty} ${m.product} shipped from ${m.location}`, [
         makeLine("5100", amt, 0, { location: m.location, product: m.product }),
         makeLine("1400", 0, amt, { location: m.location, product: m.product }),
       ]);
     } else if (m.type === "scrap") {
+      const lk = `${m.location}|${m.product}`;
+      qtyByLocProd.set(lk, Math.max(0, (qtyByLocProd.get(lk) ?? 0) - Math.abs(m.qty)));
       addVoucher(m.date, "scrap", m.id, `Scrap ${m.qty} ${m.product} at ${m.location}`, [
         makeLine("5200", amt, 0, { location: m.location, product: m.product }),
         makeLine("1400", 0, amt, { location: m.location, product: m.product }),
@@ -1426,7 +1446,7 @@ export function buildAccountingView(ds: Dataset): AccountingView {
     }
   }
 
-  // 4. Supplier Invoices & Payments -> GR-IR / Input Tax / AP / Bank
+  // 4. Supplier Invoices & Payments -> GR-IR (WRX) / Inventory or PRD variance / Input Tax / AP / Bank
   for (const si of ds.supplier_invoices ?? []) {
     if (si.cancelled) continue;
     const cur = si.currency || currency;
@@ -1435,15 +1455,55 @@ export function buildAccountingView(ds: Dataset): AccountingView {
     const total = round2(net + tax);
     if (total > 0.005) {
       const isCredit = si.kind === "credit_memo" || si.kind === "subsequent_credit";
+      // Match invoice lines against PO Goods Receipts to clear GR-IR (2110) at GR value and post price variance to 1400 (MAP V) or 5220 (PRD S/shortage)
+      let grIrTotal = round2(toCompanyCurrency(ds, si.delivery_costs ?? 0, cur));
+      const varLines: ReturnType<typeof makeLine>[] = [];
+      for (const ln of si.lines ?? []) {
+        const lineInvAmt = round2(toCompanyCurrency(ds, ln.qty * ln.price, cur));
+        const gk = `${ln.order}|${ln.product}`;
+        const gr = grPriceByOrderProd.get(gk);
+        if (gr && gr.qty > 1e-9) {
+          const grUnit = gr.value / gr.qty;
+          const lineGrAmt = round2(ln.qty * grUnit);
+          const diff = round2(lineInvAmt - lineGrAmt);
+          grIrTotal = round2(grIrTotal + lineGrAmt);
+          if (Math.abs(diff) > 0.005) {
+            if (gr.control === "standard") {
+              const dr = !isCredit ? (diff > 0 ? diff : 0) : (diff < 0 ? -diff : 0);
+              const cr = !isCredit ? (diff < 0 ? -diff : 0) : (diff > 0 ? diff : 0);
+              varLines.push(makeLine("5220", dr, cr, { party: si.supplier, location: gr.location, product: ln.product }));
+            } else {
+              const curStock = qtyByLocProd.get(`${gr.location}|${ln.product}`) ?? 0;
+              const cov = ln.qty > 1e-9 ? Math.min(1, Math.max(0, curStock / ln.qty)) : 0;
+              const toStock = round2(diff * cov);
+              const toPrd = round2(diff - toStock);
+              if (Math.abs(toStock) > 0.005) {
+                const dr = !isCredit ? (toStock > 0 ? toStock : 0) : (toStock < 0 ? -toStock : 0);
+                const cr = !isCredit ? (toStock < 0 ? -toStock : 0) : (toStock > 0 ? toStock : 0);
+                varLines.push(makeLine("1400", dr, cr, { party: si.supplier, location: gr.location, product: ln.product }));
+              }
+              if (Math.abs(toPrd) > 0.005) {
+                const dr = !isCredit ? (toPrd > 0 ? toPrd : 0) : (toPrd < 0 ? -toPrd : 0);
+                const cr = !isCredit ? (toPrd < 0 ? -toPrd : 0) : (toPrd > 0 ? toPrd : 0);
+                varLines.push(makeLine("5220", dr, cr, { party: si.supplier, location: gr.location, product: ln.product }));
+              }
+            }
+          }
+        } else {
+          grIrTotal = round2(grIrTotal + lineInvAmt);
+        }
+      }
       if (isCredit) {
         addVoucher(si.date, "supplier_credit", si.id, `Supplier credit memo ${si.id} (${si.supplier})`, [
           makeLine("2100", total, 0, { party: si.supplier }),
-          makeLine("2110", 0, net, { party: si.supplier }),
+          makeLine("2110", 0, grIrTotal, { party: si.supplier }),
+          ...varLines,
           ...(tax > 0 ? [makeLine("1250", 0, tax, { party: si.supplier })] : []),
         ]);
       } else {
         addVoucher(si.date, "supplier_invoice", si.id, `Supplier invoice ${si.id} (${si.supplier})`, [
-          makeLine("2110", net, 0, { party: si.supplier }),
+          makeLine("2110", grIrTotal, 0, { party: si.supplier }),
+          ...varLines,
           ...(tax > 0 ? [makeLine("1250", tax, 0, { party: si.supplier })] : []),
           makeLine("2100", 0, total, { party: si.supplier }),
         ]);

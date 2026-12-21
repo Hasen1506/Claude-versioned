@@ -384,6 +384,10 @@ export function createCsrfToken(): string {
 }
 
 export function signUp(email: string, name: string, password: string): { session: Session; token: string } {
+  const cfg = getAuthConfig();
+  if (cfg.signup === "closed" && usersByEmail.size > 0) {
+    throw new Error("New account sign-ups are closed. Ask an administrator for an invitation.");
+  }
   const norm = email.trim().toLowerCase();
   if (!norm || !norm.includes("@")) throw new Error("Enter a valid e-mail address.");
   if (password.length < 12) throw new Error("Password must be at least 12 characters.");
@@ -445,6 +449,12 @@ export function getUserFromToken(token: string | null): User | null {
   if (!token) return null;
   const sess = sessions.get(token);
   if (!sess) return null;
+  const expMs = sess.expiresAt ? Date.parse(sess.expiresAt) : NaN;
+  if (Number.isFinite(expMs) && expMs <= Date.now()) {
+    sessions.delete(token);
+    persistStateNow();
+    return null;
+  }
   const u = usersByEmail.get(sess.email);
   if (!u) return null;
   return {
@@ -454,6 +464,14 @@ export function getUserFromToken(token: string | null): User | null {
     verified: u.verified,
     two_step: u.two_step,
   };
+}
+
+export function updateSessionExpiry(token: string, expiresAtIso: string): boolean {
+  const sess = sessions.get(token);
+  if (!sess) return false;
+  sess.expiresAt = expiresAtIso;
+  persistStateNow();
+  return true;
 }
 
 export function signOut(token: string | null): void {
@@ -710,8 +728,16 @@ export function commitCompanyDataset(
   c.updated_at = now;
   c.updated_by = actorName;
   c.revisions.set(c.revision, { dataset: JSON.parse(JSON.stringify(dataset)) as Dataset, at: now, by: actorName, note: summary });
+  // Bound retained revision snapshots to latest 50 so disk/memory stays bounded in production
+  const MAX_REVISIONS = 50;
+  if (c.revisions.size > MAX_REVISIONS) {
+    const sortedKeys = [...c.revisions.keys()].sort((a, b) => a - b);
+    for (const oldKey of sortedKeys.slice(0, c.revisions.size - MAX_REVISIONS)) {
+      c.revisions.delete(oldKey);
+    }
+  }
   c.history.unshift({
-    id: c.history.length + 1,
+    id: (c.history[0]?.id ?? 0) + 1,
     at: now,
     by: actorName,
     kind: action,
@@ -719,6 +745,7 @@ export function commitCompanyDataset(
     revision: c.revision,
     changes: listChanges,
   });
+  if (c.history.length > 500) c.history = c.history.slice(0, 500);
   if (fieldChanges.length) {
     c.fieldChanges = [...fieldChanges.reverse(), ...c.fieldChanges].slice(0, 2000);
   }

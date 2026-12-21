@@ -102,18 +102,6 @@ export function Promising({ route }: { route: string[] }) {
   }
   return body(<>
     {banners}
-    <div className="sap-flow-strip" data-testid="atp-bop-flow-strip" style={{ marginBottom: 14 }}>
-      <div className="sap-flow-steps">
-        <a className="sap-flow-node" href={href("sales")}>1. Order Capture (Sales Orders)</a>
-        <span className="sap-flow-arrow">→</span>
-        <span className="sap-flow-node current">2. aATP / CTP / BOP Check</span>
-        <span className="sap-flow-arrow">→</span>
-        <span className="sap-flow-node">3. Material Avail. Date → Planning File</span>
-        <span className="sap-flow-arrow">→</span>
-        <a className="sap-flow-node" href={href("plan")}>4. MRP Live Netting</a>
-      </div>
-      <span className="faint small">Committed schedule lines send Customer Requirements &amp; required dates directly into MRP netting.</span>
-    </div>
     {stale && <StaleMark what="availability check" onRerun={() => store.run("promise")} busy={run.running} />}
     {res.kpis.at_risk_orders > 0 && (
       <div className="banner error"><Badge sev="error">{res.kpis.at_risk_orders} promises at risk</Badge>

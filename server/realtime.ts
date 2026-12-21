@@ -8,6 +8,7 @@
  */
 import type http from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
+import { getCompanyRecord, getUserFromToken } from "./state.ts";
 
 export interface PresencePeer {
   clientId: string;
@@ -22,7 +23,29 @@ export interface PresencePeer {
 interface ClientSocket extends WebSocket {
   clientId?: string;
   room?: string;
+  userEmail?: string | null;
   isAlive?: boolean;
+}
+
+function readTokenFromUpgrade(req: http.IncomingMessage): string | null {
+  const auth = req.headers.authorization;
+  if (auth && auth.startsWith("Bearer ")) return auth.slice(7).trim();
+  const raw = req.headers.cookie;
+  if (!raw) return null;
+  for (const part of raw.split(";")) {
+    const [k, ...rest] = part.trim().split("=");
+    if (k === "scp_session") return decodeURIComponent(rest.join("="));
+  }
+  return null;
+}
+
+export function companyIdFromRoom(room: string): string | null {
+  const candidate = room.startsWith("company:")
+    ? room.slice(8)
+    : room.startsWith("co:")
+      ? room.slice(3)
+      : room;
+  return getCompanyRecord(candidate) ? candidate : null;
 }
 
 const PALETTE = ["#1D4ED8", "#047857", "#B45309", "#7C3AED", "#BE123C", "#0F766E"];
@@ -78,7 +101,7 @@ function leaveRoom(ws: ClientSocket): void {
 }
 
 export function attachRealtimeServer(httpServer: http.Server): WebSocketServer {
-  const wss = new WebSocketServer({ server: httpServer, path: "/ws/collab" });
+  const wss = new WebSocketServer({ server: httpServer, path: "/ws/collab", maxPayload: 64 * 1024 });
 
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients as Set<ClientSocket>) {
@@ -95,9 +118,11 @@ export function attachRealtimeServer(httpServer: http.Server): WebSocketServer {
 
   wss.on("close", () => clearInterval(heartbeat));
 
-  wss.on("connection", (rawWs) => {
+  wss.on("connection", (rawWs, req) => {
     const ws = rawWs as ClientSocket;
     ws.isAlive = true;
+    const authedUser = getUserFromToken(readTokenFromUpgrade(req));
+    ws.userEmail = authedUser?.email ?? null;
     ws.on("pong", () => {
       ws.isAlive = true;
     });
@@ -113,6 +138,14 @@ export function attachRealtimeServer(httpServer: http.Server): WebSocketServer {
 
       if (type === "join") {
         const room = String(msg.room ?? "default").slice(0, 80);
+        const cid = companyIdFromRoom(room);
+        if (cid) {
+          const rec = getCompanyRecord(cid);
+          if (!ws.userEmail || !rec?.members.has(ws.userEmail)) {
+            sendJson(ws, { type: "error", detail: "Unauthorized workspace room" });
+            return;
+          }
+        }
         const clientId = String(msg.clientId ?? `p-${Math.random().toString(36).slice(2, 10)}`).slice(0, 48);
         const name = String(msg.name ?? "Planner").trim().slice(0, 48) || "Planner";
         const page = String(msg.page ?? "home").slice(0, 64);
@@ -161,6 +194,15 @@ export function attachRealtimeServer(httpServer: http.Server): WebSocketServer {
       }
 
       if (type === "dataset:updated" || type === "plan:rippled") {
+        const cid = companyIdFromRoom(ws.room);
+        if (cid) {
+          const rec = getCompanyRecord(cid);
+          const role = ws.userEmail ? rec?.members.get(ws.userEmail)?.role : undefined;
+          if (!role || role === "viewer") {
+            sendJson(ws, { type: "error", detail: "Read-only viewers cannot broadcast dataset edits" });
+            return;
+          }
+        }
         const eventId = String(msg.eventId ?? "");
         if (eventId) {
           if (seenEvents.has(eventId)) return; // Idempotency guard

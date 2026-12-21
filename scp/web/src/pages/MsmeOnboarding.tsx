@@ -16,6 +16,8 @@ import {
   type MsmeProductRow,
 } from "../lib/msmeOnboarding";
 import { go } from "../lib/router";
+import { money } from "../lib/format";
+import { detectIndustryType, INDUSTRY_LIST, INDUSTRY_PROFILES, type IndustryType } from "../lib/industryProfile";
 import { setWorkspaceMode } from "../lib/workspaceMode";
 import { store } from "../state/store";
 import { nextMonday } from "./Company";
@@ -43,6 +45,7 @@ export function MsmeOnboarding({ ds }: { ds?: Dataset | null }) {
 
   // Step 1: Company profile (derived from active company when open, or clean starter defaults when starting fresh)
   const [companyName, setCompanyName] = useState(cleanName || "");
+  const [industry, setIndustry] = useState<IndustryType>(() => detectIndustryType(ds));
   const [currency, setCurrency] = useState(ds?.settings.currency || "INR");
   const [region, setRegion] = useState(inferredRegion || "");
   const [taxId, setTaxId] = useState(ds?.settings.company_tax_id || "");
@@ -52,6 +55,8 @@ export function MsmeOnboarding({ ds }: { ds?: Dataset | null }) {
   const [customerRegion, setCustomerRegion] = useState(existingCustomer?.region || inferredRegion || "");
   const [customerTaxId, setCustomerTaxId] = useState("");
   const [planningStart, setPlanningStart] = useState(ds?.settings.planning_start || nextMonday());
+  const indProfile = INDUSTRY_PROFILES[industry];
+  const isInr = currency === "INR";
 
   // Step 2 & 3: Products, stock, weekly sales
   const [products, setProducts] = useState<MsmeProductRow[]>(() =>
@@ -101,6 +106,7 @@ export function MsmeOnboarding({ ds }: { ds?: Dataset | null }) {
     try {
       const built = buildMsmeDataset({
         companyName,
+        industry,
         currency,
         region,
         taxId,
@@ -130,8 +136,8 @@ export function MsmeOnboarding({ ds }: { ds?: Dataset | null }) {
   return (
     <div data-testid="msme-onboarding">
       <StageHeader
-        title="10-Minute MSME Quick Setup"
-        kicker="Set up your factory, products, stock, and GST details in 4 plain steps — we configure calendars, safety buffers, BOMs, and forecasts automatically."
+        title="10-Minute Quick Setup"
+        kicker={`Set up your operations, products, stock, and ${isInr ? "GST" : "tax"} details in 4 plain steps — we configure calendars, safety buffers, ${indProfile.hasManufacturing ? "BOMs" : "replenishment lanes"}, and forecasts automatically.`}
       />
 
       <div className="content stack" style={{ gap: 16 }}>
@@ -145,14 +151,14 @@ export function MsmeOnboarding({ ds }: { ds?: Dataset | null }) {
               onClick={() => setStep(s.id)}
               data-testid={`wizard-step-${s.id}`}
             >
-              {s.label}
+              {s.id === 1 ? (isInr ? "1. Company & GST" : "1. Company & Tax") : s.label}
             </button>
           ))}
         </nav>
 
-        {/* STEP 1: Company & GST */}
+        {/* STEP 1: Company & Industry Profile */}
         {step === 1 && (
-          <Panel title="Step 1 · Your Company, Factory & GST Profile">
+          <Panel title="Step 1 · Your Company, Industry Blueprint & Tax Profile">
             <div className="msme-bank-grid">
               <label className="msme-field">
                 <span>Company name</span>
@@ -160,8 +166,22 @@ export function MsmeOnboarding({ ds }: { ds?: Dataset | null }) {
                   className="input"
                   value={companyName}
                   onChange={(e) => setCompanyName(e.target.value)}
+                  placeholder="e.g. Acme Industrial Systems"
                   data-testid="wiz-company-name"
                 />
+              </label>
+              <label className="msme-field">
+                <span>Industry blueprint</span>
+                <select
+                  className="select"
+                  value={industry}
+                  onChange={(e) => setIndustry(e.target.value as IndustryType)}
+                  data-testid="wiz-industry-select"
+                >
+                  {INDUSTRY_LIST.map((ind) => (
+                    <option key={ind.id} value={ind.id}>{ind.label}</option>
+                  ))}
+                </select>
               </label>
               <label className="msme-field">
                 <span>Currency</span>
@@ -174,15 +194,15 @@ export function MsmeOnboarding({ ds }: { ds?: Dataset | null }) {
                 </select>
               </label>
               <label className="msme-field">
-                <span>State / Region (GST split)</span>
+                <span>{isInr ? "State / Region (GST split)" : "Region / State"}</span>
                 <input className="input" value={region} onChange={(e) => setRegion(e.target.value)} />
               </label>
               <label className="msme-field">
-                <span>Company GSTIN / Tax ID</span>
+                <span>{isInr ? "Company GSTIN / Tax ID" : "Company Tax / VAT ID"}</span>
                 <input className="input mono" value={taxId} onChange={(e) => setTaxId(e.target.value.toUpperCase())} />
               </label>
               <label className="msme-field">
-                <span>Default GST / Tax rate (%)</span>
+                <span>{isInr ? "Default GST rate (%)" : "Default Tax / VAT rate (%)"}</span>
                 <input
                   className="input mono"
                   type="number"
@@ -193,8 +213,8 @@ export function MsmeOnboarding({ ds }: { ds?: Dataset | null }) {
                 />
               </label>
               <label className="msme-field">
-                <span>Main factory / warehouse name</span>
-                <input className="input" value={plantName} onChange={(e) => setPlantName(e.target.value)} />
+                <span>{indProfile.terms.onboardingPlantLabel}</span>
+                <input className="input" value={plantName} placeholder={indProfile.terms.sitePlaceholder} onChange={(e) => setPlantName(e.target.value)} />
               </label>
               <label className="msme-field">
                 <span>Primary customer / distributor name</span>
@@ -205,7 +225,7 @@ export function MsmeOnboarding({ ds }: { ds?: Dataset | null }) {
                 <input className="input" value={customerRegion} onChange={(e) => setCustomerRegion(e.target.value)} />
               </label>
               <label className="msme-field">
-                <span>Customer GSTIN (optional)</span>
+                <span>{isInr ? "Customer GSTIN (optional)" : "Customer Tax / VAT ID (optional)"}</span>
                 <input
                   className="input mono"
                   value={customerTaxId}
@@ -477,26 +497,26 @@ export function MsmeOnboarding({ ds }: { ds?: Dataset | null }) {
           <Panel title="Step 4 · Ready to Build Your Live Supply Chain & Billing Workspace">
             <div className="msme-kpi-grid" style={{ marginBottom: 14 }}>
               <div className="msme-kpi-card">
-                <div className="msme-kpi-label">Company</div>
-                <div className="msme-kpi-val" style={{ fontSize: 17 }}>{companyName}</div>
-                <div className="msme-kpi-sub">{region} · GST {gstRatePct}% · {currency}</div>
+                <div className="msme-kpi-label">Company &amp; Blueprint</div>
+                <div className="msme-kpi-val" style={{ fontSize: 17 }}>{companyName || "New Company"}</div>
+                <div className="msme-kpi-sub">{indProfile.shortLabel} · {isInr ? `GST ${gstRatePct}%` : `Tax ${gstRatePct}%`} · {currency}</div>
               </div>
               <div className="msme-kpi-card">
                 <div className="msme-kpi-label">Catalog ready</div>
                 <div className="msme-kpi-val mono">{fgCount} FG · {rmCount} RM</div>
-                <div className="msme-kpi-sub">Auto-wired BOMs &amp; suppliers</div>
+                <div className="msme-kpi-sub">{indProfile.hasManufacturing ? "Auto-wired BOMs & suppliers" : "Auto-wired suppliers & replenishment"}</div>
               </div>
               <div className="msme-kpi-card">
                 <div className="msme-kpi-label">Est. weekly revenue</div>
                 <div className="msme-kpi-val mono">
-                  {currency} {estWeeklyRev.toLocaleString("en-IN")}
+                  {money(estWeeklyRev, currency)}
                 </div>
                 <div className="msme-kpi-sub">12-week forecast + booked orders</div>
               </div>
               <div className="msme-kpi-card">
                 <div className="msme-kpi-label">Auto-configured</div>
-                <div className="msme-kpi-val" style={{ fontSize: 17 }}>6-day factory</div>
-                <div className="msme-kpi-sub">Safety stock, Tally XML &amp; GSTR-1</div>
+                <div className="msme-kpi-val" style={{ fontSize: 17 }}>6-day calendar</div>
+                <div className="msme-kpi-sub">{isInr ? "Safety stock, Tally XML & GSTR-1" : "Safety stock, invoicing & tax export"}</div>
               </div>
             </div>
 

@@ -312,8 +312,9 @@ export function buildQmView(ds: Dataset): QmView {
 
 export function createQmLot(ds: Dataset, input: QmCreateInput): QmActionResult {
   const next = JSON.parse(JSON.stringify(ds)) as Dataset;
-  const qty = round3(Number(input.qty) || 0);
-  if (!input.location || !input.product || qty <= 0) {
+  const rawQty = Number(input.qty);
+  const qty = Number.isFinite(rawQty) ? round3(rawQty) : 0;
+  if (!input.location || !input.product || !Number.isFinite(rawQty) || qty <= 0) {
     return {
       ok: false,
       message: "Select a location, product, and positive inspection quantity.",
@@ -393,10 +394,21 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
     };
   }
 
-  const passQty = Math.max(0, round3(Number(input.pass_qty) || 0));
-  const reworkQty = Math.max(0, round3(Number(input.rework_qty) || 0));
-  const scrapQty = Math.max(0, round3(Number(input.scrap_qty) || 0));
-  const returnQty = Math.max(0, round3(Number(input.return_qty) || 0));
+  const rawVals = [input.pass_qty, input.rework_qty, input.scrap_qty, input.return_qty];
+  if (rawVals.some((v) => v != null && (!Number.isFinite(Number(v)) || Number(v) < 0))) {
+    return {
+      ok: false,
+      message: "Usage decision quantities must be finite non-negative numbers.",
+      lot,
+      movements: [],
+      dataset: ds,
+      view: buildQmView(ds),
+    };
+  }
+  const passQty = round3(Number(input.pass_qty) || 0);
+  const reworkQty = round3(Number(input.rework_qty) || 0);
+  const scrapQty = round3(Number(input.scrap_qty) || 0);
+  const returnQty = round3(Number(input.return_qty) || 0);
   const totalDecided = round3(passQty + reworkQty + scrapQty + returnQty);
 
   if (totalDecided <= 0) {

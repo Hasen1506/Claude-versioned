@@ -252,7 +252,7 @@ export const STRATEGY_BEHAVIOR: Record<string, StrategyBehaviorSpec> = {
     code: "MTS",
     sapCode: "Strategy 10",
     title: "Make-to-Stock (Net Requirements)",
-    pirRole: "Consensus forecast is released as PIRs (VSF) that drive production/purchasing.",
+    pirRole: "Consensus forecast is released as PIRs (LSF) that drive production/purchasing.",
     soRole: "Customer sales orders ship from stock; they do NOT trigger separate MTO orders and do NOT consume PIRs directly.",
     consumptionRule: "No forecast consumption — PIRs are reduced only at Goods Issue.",
     safetyStockGuidance: "FG Safety Stock recommended (MTS buffer protects customer fill rate against forecast error & lead-time jitter).",

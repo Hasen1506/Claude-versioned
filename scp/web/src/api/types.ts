@@ -6,7 +6,9 @@ type S = components["schemas"];
 
 export type Dataset = S["Dataset"];
 export type ProductionUsageInput = S["ProductionUsageInput"];
-export type Settings = S["Settings"];
+export type Settings = S["Settings"] & {
+  industry?: string | null;
+};
 export type Location = S["Location"] & {
   tier?: number | null;
   country?: string | null;

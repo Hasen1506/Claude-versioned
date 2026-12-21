@@ -32,6 +32,12 @@ export function VerticalsHub({ ds }: { ds: Dataset }) {
   const [tracing, setTracing] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
+  const scopeKey = `${ds.settings?.company_name ?? ""}|${(ds.settings as unknown as { industry?: string })?.industry ?? ""}`;
+
+  useEffect(() => {
+    setLens(null);
+  }, [scopeKey]);
+
   useEffect(() => {
     let alive = true;
     setLoading(true);

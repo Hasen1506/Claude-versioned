@@ -14,7 +14,7 @@ import type {
   ValuationView,
   WarehouseView,
 } from "../types.ts";
-import { addDays, diffDays, sellingPriceOf, unitValueOf } from "./core.ts";
+import { addDays, diffDays, sellingPriceOf, toCompanyCurrency, unitValueOf } from "./core.ts";
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const round4 = (n: number) => Math.round((n + Number.EPSILON) * 10000) / 10000;
@@ -201,6 +201,7 @@ export function runValuationEngine(ds: Dataset, books: "entity" | "group" = "ent
   let intercompanyCost = 0;
   let inTransit = 0;
   const transitCostByOrder = new Map<string, { qty: number; unitCost: number; entityPrice: number; fromEntity: string }>();
+  const grCostByOrderProd = new Map<string, { location: string; qty: number; value: number }>();
 
   for (const m of sortedMovs) {
     if (!m.location || !m.product) continue;
@@ -223,6 +224,13 @@ export function runValuationEngine(ds: Dataset, books: "entity" | "group" = "ent
         const crossEntity = tr.fromEntity !== toEnt;
         incomingUnit = books === "group" || !crossEntity ? tr.unitCost : tr.entityPrice;
         tr.qty = Math.max(0, round4(tr.qty - d));
+      }
+      if (t === "receipt" && refId) {
+        const gk = `${refId}|${m.product}`;
+        const prevGr = grCostByOrderProd.get(gk) ?? { location: m.location, qty: 0, value: 0 };
+        prevGr.qty = round4(prevGr.qty + d);
+        prevGr.value = round2(prevGr.value + d * incomingUnit);
+        grCostByOrderProd.set(gk, prevGr);
       }
       if (b.control === "standard") {
         amount = round2(d * b.standard);
@@ -285,6 +293,77 @@ export function runValuationEngine(ds: Dataset, books: "entity" | "group" = "ent
       price_before: round4(priceBefore),
       price_after: round4(b.price),
     });
+  }
+
+  // SAP MIRO Invoice Verification price variance:
+  // - Standard price (S): full (invoice - GR) variance posts to Price Difference (PRD)
+  // - Moving Average Price (V): stock-covered portion revalues inventory & MAP; uncovered stock-shortage portion posts to PRD
+  for (const si of ds.supplier_invoices ?? []) {
+    if (si.cancelled) continue;
+    const isCredit = si.kind === "credit_memo" || si.kind === "subsequent_credit";
+    const sign = isCredit ? -1 : 1;
+    const cur = si.currency || currency;
+    for (const ln of si.lines ?? []) {
+      const invQty = Math.abs(ln.qty ?? 0);
+      if (invQty <= 1e-9 || !ln.product) continue;
+      const gk = `${ln.order}|${ln.product}`;
+      const gr = grCostByOrderProd.get(gk);
+      const rc = (ds.receipts ?? []).find((r) => r.id === ln.order && r.product === ln.product);
+      const grLoc = gr?.location ?? rc?.location;
+      if (!grLoc) continue;
+      const grUnitPrice =
+        gr && gr.qty > 1e-9
+          ? gr.value / gr.qty
+          : rc && (rc as { unit_cost?: number }).unit_cost != null
+            ? (rc as { unit_cost?: number }).unit_cost!
+            : null;
+      if (grUnitPrice == null) continue;
+      const invUnitPrice = toCompanyCurrency(ds, ln.price, cur);
+      const totalVar = round2(sign * invQty * (invUnitPrice - grUnitPrice));
+      if (Math.abs(totalVar) <= 0.005) continue;
+      const b = getBucket(grLoc, ln.product);
+      if (b.control === "standard") {
+        differences.push({
+          date: si.date,
+          location: grLoc,
+          product: ln.product,
+          reference: si.id,
+          amount: totalVar,
+          why: `Invoice price (${round2(invUnitPrice)}) vs GR price (${round2(grUnitPrice)}) — standard price PRD`,
+        });
+      } else {
+        const coverageRatio = Math.min(1, Math.max(0, b.qty / invQty));
+        const toStock = round2(totalVar * coverageRatio);
+        const toPrd = round2(totalVar - toStock);
+        if (Math.abs(toStock) > 0.005) {
+          const priceBefore = b.price;
+          b.value = round2(b.value + toStock);
+          b.price = b.qty > 1e-9 ? round4(b.value / b.qty) : b.price;
+          if (Math.abs(b.price - priceBefore) > 1e-4) b.changes += 1;
+          entries.push({
+            date: si.date,
+            location: grLoc,
+            product: ln.product,
+            what: "invoice variance",
+            reference: si.id,
+            qty: 0,
+            amount: toStock,
+            price_before: round4(priceBefore),
+            price_after: round4(b.price),
+          });
+        }
+        if (Math.abs(toPrd) > 0.005) {
+          differences.push({
+            date: si.date,
+            location: grLoc,
+            product: ln.product,
+            reference: si.id,
+            amount: toPrd,
+            why: `Invoice price (${round2(invUnitPrice)}) vs GR (${round2(grUnitPrice)}) — stock-shortage PRD`,
+          });
+        }
+      }
+    }
   }
 
   for (const tr of transitCostByOrder.values()) {

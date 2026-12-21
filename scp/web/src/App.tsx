@@ -19,6 +19,13 @@ import { PrintPreviewHost } from "./components/PrintPreviewModal";
 import { FlowRibbon } from "./components/FlowRibbon";
 import { collab, useRealtimePresence } from "./lib/realtime";
 import { filterNavForMode, MODE_META, useWorkspaceMode, type WorkspaceMode } from "./lib/workspaceMode";
+import {
+  adaptNavForIndustry,
+  INDUSTRY_LIST,
+  resolveIndustryProfile,
+  type IndustryProfile,
+  type IndustryType,
+} from "./lib/industryProfile";
 import { closestFromTarget, isEditableTarget, pageDocumentTitle, pageLabelFor } from "./lib/domGuards";
 import { freshness, isModified, planFreshness, store, useStore, NO_ISSUES } from "./state/store";
 
@@ -110,7 +117,8 @@ export function App() {
       void api.example("chennai_port_pumps").then((ex) => {
         if (!store.get().dataset) {
           store.load(ex);
-          go("home");
+          const h = window.location.hash;
+          if (!h || h === "#" || h === "#/") go("home");
           void store.planAll();
         }
       }).catch(() => { /* ignore */ });
@@ -153,7 +161,21 @@ export function App() {
   useEffect(() => {
     if (!supplier && ds) collab.updatePage(page);
   }, [supplier, ds, page]);
-  const item = ds ? navItemFor(page) : undefined;
+  const profile = resolveIndustryProfile(ds);
+  const [showAllModules, setShowAllModules] = useState<boolean>(() => {
+    try { return localStorage.getItem("scp_show_all_modules") === "1"; } catch { return false; }
+  });
+  const toggleShowAllModules = () => {
+    setShowAllModules((prev) => {
+      const next = !prev;
+      try { localStorage.setItem("scp_show_all_modules", next ? "1" : "0"); } catch { /* ignore */ }
+      return next;
+    });
+  };
+  const adaptedBase = ds ? adaptNavForIndustry(NAV, profile, showAllModules) : null;
+  const item = ds
+    ? (adaptedBase?.groups.flatMap((g) => g.items).find((it) => it.id === page || it.tabs?.some((t) => t.id === page)) ?? navItemFor(page))
+    : undefined;
   const [navOpen, setNavOpen] = useState(false);   // phones: the rail opens over the page from the Menu button
   const [railCollapsed, setRailCollapsed] = useState<boolean>(() => {
     try { return localStorage.getItem("scp_rail_collapsed") === "1"; } catch { return false; }
@@ -241,17 +263,25 @@ export function App() {
       />
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
       {navOpen && <div className="nav-scrim" onClick={() => setNavOpen(false)} aria-hidden />}
-      {ds ? <Rail page={page} route={route} /> : (
+      {ds ? (
+        <Rail
+          page={page}
+          route={route}
+          profile={profile}
+          showAllModules={showAllModules}
+          onToggleShowAll={toggleShowAllModules}
+        />
+      ) : (
         <nav className="rail" id="main-nav" aria-label="Main">
           <div className="rail-group">
             <a className={`rail-item ${page !== "proof" && page !== "account" && !(page === "msme" && route[1] === "onboarding") ? "active" : ""}`} href="#/">
               <RailIcon id="home" /><span className="rail-text">Start</span>
             </a>
             <a className={`rail-item ${page === "msme" && route[1] === "onboarding" ? "active" : ""}`} href={href("msme", "onboarding")}>
-              <RailIcon id="msme/onboarding" /><span className="rail-text">10-Min MSME Setup</span>
+              <RailIcon id="msme/onboarding" /><span className="rail-text">10-Min Quick Setup</span>
             </a>
             <a className={`rail-item ${page === "account" ? "active" : ""}`} href={href("account")}>
-              <RailIcon id="setup" /><span className="rail-text">Sign in and companies</span>
+              <RailIcon id="setup" /><span className="rail-text">Sign in &amp; Cloud Sync</span>
             </a>
             <a className={`rail-item ${page === "proof" ? "active" : ""}`} href={href("proof")}>
               <RailIcon id="tower" /><span className="rail-text">Proof</span>
@@ -260,8 +290,8 @@ export function App() {
         </nav>
       )}
       <main className="main" id="main-content" tabIndex={-1} ref={mainRef}>
-        {ds && wsMode !== "msme" && <FlowRibbon page={page} />}
-        {item?.tabs && wsMode !== "msme" && <SectionTabs item={item} page={page} />}
+        {ds && wsMode !== "msme" && wsMode !== "executive" && <FlowRibbon page={page} profile={profile} />}
+        {item?.tabs && wsMode !== "msme" && wsMode !== "executive" && <SectionTabs item={item} page={page} />}
         <SaveBanner />
         {collabState.notice && (
           <div className="banner info" role="status" data-testid="collab-notice">
@@ -379,10 +409,24 @@ function PlanButton() {
     return <button className="btn plan-btn" disabled aria-live="polite">
       <span className="spin" aria-hidden />Planning… {planning.done + 1}/{planning.of}</button>;
   }
+  const isStalePlan = f === "stale" && !blocked && !empty;
+  const isUnplanned = f === "none" && !blocked && !empty;
   return (
-    <button className={`btn plan-btn ${f !== "fresh" && !blocked && !empty ? "accent" : "primary"}`} onClick={() => store.planAll()}
-      title={blocked ? "Fix the data problems first (Set up → Data check)" : empty ? "Your company isn't fully set up yet: see the Data check" : "Calculate every result from the current data. Your data is not changed."}>
-      <span>Plan<span className="plan-more">{f === "stale" ? " everything again" : " everything"}</span></span>
+    <button
+      className={`btn plan-btn ${isStalePlan ? "accent" : isUnplanned ? "primary" : ""}`}
+      onClick={() => store.planAll()}
+      data-freshness={f}
+      title={
+        blocked
+          ? "Fix the data problems first (Set up → Data check)"
+          : empty
+            ? "Your company isn't fully set up yet: see the Data check"
+            : isStalePlan
+              ? "Your data changed — click to recalculate Demand, MRP, Capacity, Buying & Finance."
+              : "All modules are up to date. Click to re-run every engine."
+      }
+    >
+      <span>{isStalePlan ? "Recalculate all" : "Plan"}<span className="plan-more">{isStalePlan ? "" : " everything"}</span></span>
     </button>
   );
 }
@@ -479,10 +523,28 @@ function TwinSwitcher({ activeCompany }: { activeCompany: string }) {
         <span className="twin-switcher-caret" aria-hidden>▾</span>
       </button>
       {open && (
-        <div className="menu twin-switcher-menu" role="menu" aria-label="Switch Industry Digital Twin" data-testid="twin-switcher-menu">
+        <div className="menu twin-switcher-menu" role="menu" aria-label="Switch workspace or sample industry twin" data-testid="twin-switcher-menu">
           <div className="twin-menu-head">
-            <span>Switch Industry Digital Twin (12)</span>
-            <a href="#/" onClick={() => setOpen(false)}>All twins →</a>
+            <span>Sample Industry Blueprints (12)</span>
+            <a href="#/" onClick={() => setOpen(false)}>All blueprints →</a>
+          </div>
+          <div className="twin-menu-create-bar">
+            <a
+              href={href("setup", "company")}
+              className="twin-menu-create-link"
+              onClick={() => setOpen(false)}
+              data-testid="twin-menu-company-settings"
+            >
+              Configure this company &amp; industry
+            </a>
+            <a
+              href={href("msme", "onboarding")}
+              className="twin-menu-create-link"
+              onClick={() => setOpen(false)}
+              data-testid="twin-menu-new-company"
+            >
+              + New company wizard
+            </a>
           </div>
           {TWIN_CATEGORIES.filter((c) => c !== "All 12").map((cat) => (
             <div key={cat} className="twin-menu-group">
@@ -709,15 +771,7 @@ function TopBar({
           <a role="menuitem" data-close href={href("proof")}>Proof: check the numbers</a>
           <hr />
         </>}
-        <a role="menuitem" data-close href={href("account")}>{session ? `${session.user.name}: companies and people` : "Sign in"}</a>
-        <div className="menu-row-stack">
-          <span className="app-pop-label">Color Theme</span>
-          <ThemeSwitch />
-        </div>
-        <div className="menu-row-stack">
-          <span className="app-pop-label">Font Style</span>
-          <FontSwitch />
-        </div>
+        <a role="menuitem" data-close href={href("account")}>{session ? `${session.user.name}: companies & cloud` : "Sign in & Cloud Sync"}</a>
         {ds && <>
           <hr />
           <button
@@ -782,8 +836,20 @@ function PresenceAvatars() {
   );
 }
 
-/** The rail: one link per question, grouped. Adapts cleanly to MSME / Executive / Guided / Expert persona. */
-function Rail({ page, route }: { page: string; route: string[] }) {
+/** The rail: one link per question, grouped. Adapts cleanly to both Persona Mode and SAP Industry Blueprint. */
+function Rail({
+  page,
+  route,
+  profile,
+  showAllModules,
+  onToggleShowAll,
+}: {
+  page: string;
+  route: string[];
+  profile: IndustryProfile;
+  showAllModules: boolean;
+  onToggleShowAll: () => void;
+}) {
   const s = useStore((x) => x);
   const [mode, setMode] = useWorkspaceMode();
   const issues = s.validation?.issues ?? NO_ISSUES;
@@ -793,12 +859,22 @@ function Rail({ page, route }: { page: string; route: string[] }) {
   const active = navItemFor(page);
   const fullRoute = route.slice(0, 2).join("/") || "home";
   const live = !!s.company?.live;
-  const navGroups = filterNavForMode(NAV, mode);
+  const modeFiltered = filterNavForMode(NAV, mode);
+  const { groups: navGroups, hiddenCount } = adaptNavForIndustry(
+    modeFiltered,
+    profile,
+    showAllModules || mode === "msme",
+  );
   const isItemActive = (id: string) => {
     if (id.includes("/")) return fullRoute === id;
     if (id === "msme") return (page === "msme" && !route[1]) || (mode === "msme" && (page === "home" || !page));
     if (id === "home") return active?.id === "home" || page === "executive";
     return active?.id === id || page === id;
+  };
+  const changeIndustry = (next: IndustryType) => {
+    store.update((d) => {
+      (d.settings as unknown as { industry?: IndustryType }).industry = next;
+    });
   };
   const right = (it: NavItem) => {
     if (it.id === "setup" && errors) return <Badge sev="error">{errors}</Badge>;
@@ -831,6 +907,23 @@ function Rail({ page, route }: { page: string; route: string[] }) {
             </button>
           ))}
         </div>
+        <div className="rail-industry-box">
+          <label className="rail-industry-label" htmlFor="rail-industry-select">
+            Industry blueprint
+          </label>
+          <select
+            id="rail-industry-select"
+            className="rail-industry-select"
+            value={profile.id}
+            onChange={(e) => changeIndustry(e.target.value as IndustryType)}
+            data-testid="industry-blueprint-select"
+            title={profile.summary}
+          >
+            {INDUSTRY_LIST.map((ind) => (
+              <option key={ind.id} value={ind.id}>{ind.shortLabel}</option>
+            ))}
+          </select>
+        </div>
       </div>
       {navGroups.map((g, i) => (
         <div className="rail-group" key={g.label ?? i}>
@@ -847,6 +940,20 @@ function Rail({ page, route }: { page: string; route: string[] }) {
           })}
         </div>
       ))}
+      {mode !== "msme" && (hiddenCount > 0 || showAllModules) && profile.hiddenPages.size > 0 && (
+        <div className="rail-hidden-toggle">
+          <button
+            type="button"
+            className="linkish small"
+            onClick={onToggleShowAll}
+            data-testid="toggle-all-modules"
+          >
+            {showAllModules
+              ? `Streamline for ${profile.shortLabel}`
+              : `Show ${hiddenCount} other module${hiddenCount === 1 ? "" : "s"}`}
+          </button>
+        </div>
+      )}
       <div className="rail-foot">
         <a className={page === "account" || page === "history" ? "active" : ""} href={href("account")}>Sign in &amp; Cloud Sync</a>
         {live && <a className={page === "connections" ? "active" : ""} href={href("connections")}>Connections</a>}

@@ -7,6 +7,8 @@
  *   - ISO 20022 pain.001.001.03 Bank Credit Transfer XML Export with SHA-256 checksum
  */
 import crypto from "node:crypto";
+import dns from "node:dns/promises";
+import net from "node:net";
 import {
   commitCompanyDataset,
   getAllCompanies,
@@ -298,9 +300,104 @@ export function ingestErpRecords(cid: string, payload: Record<string, unknown>, 
   return { message: msg, revision: rev, held: null };
 }
 
+const ERP_RECORD_COLLECTIONS = new Set([
+  "locations",
+  "products",
+  "location_products",
+  "resources",
+  "production_sources",
+  "purchasing_sources",
+  "lanes",
+  "demand",
+  "receipts",
+  "purchase_orders",
+  "deliveries",
+  "shipments",
+  "movements",
+  "history",
+  "batches",
+  "closed_orders",
+  "shipping_notices",
+  "quality_lots",
+]);
+
+function isBlockedIpv4(ip: string): boolean {
+  const parts = ip.split(".").map((x) => Number(x));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function isBlockedIp(rawIp: string): boolean {
+  const ip = rawIp.trim().toLowerCase();
+  const ver = net.isIP(ip);
+  if (ver === 4) return isBlockedIpv4(ip);
+  if (ver === 6) {
+    if (ip === "::" || ip === "::1") return true;
+    if (ip.startsWith("::ffff:")) return isBlockedIpv4(ip.slice(7));
+    const firstHextet = parseInt(ip.split(":")[0] || "0", 16);
+    if ((firstHextet & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+    if ((firstHextet & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((firstHextet & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    return false;
+  }
+  return true;
+}
+
+export async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error("Import URL is invalid.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Import URL must use http:// or https://.");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Import URL must not embed credentials.");
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "metadata.google.internal"
+  ) {
+    throw new Error("Import URL points to a disallowed internal host.");
+  }
+  if (net.isIP(host)) {
+    if (isBlockedIp(host)) {
+      throw new Error("Import URL points to a disallowed private or loopback IP address.");
+    }
+    return parsed;
+  }
+  let resolved: { address: string }[];
+  try {
+    resolved = await dns.lookup(host, { all: true, verbatim: true });
+  } catch {
+    throw new Error("Import URL hostname could not be resolved.");
+  }
+  if (!resolved.length || resolved.some((r) => isBlockedIp(r.address))) {
+    throw new Error("Import URL resolves to a disallowed private or internal network address.");
+  }
+  return parsed;
+}
+
 export function getErpRecords(cid: string, name: string) {
   const c = getCompanyRecord(cid);
   if (!c) return null;
+  if (!ERP_RECORD_COLLECTIONS.has(name)) {
+    throw new Error(`Unknown ERP record collection '${name}'.`);
+  }
   const list = (c.dataset as unknown as Record<string, unknown>)[name];
   return {
     name,
@@ -601,12 +698,16 @@ export async function runImportJob(cid: string, jid: string, by: string, dryRun 
 
   let bodyText = "";
   try {
+    await assertSafeExternalUrl(sourceUrl);
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 8000);
-    const resp = await fetch(sourceUrl, { signal: ctrl.signal });
+    const resp = await fetch(sourceUrl, { signal: ctrl.signal, redirect: "error" });
     clearTimeout(timer);
     if (!resp.ok) throw new Error(`Remote endpoint returned HTTP ${resp.status}`);
     bodyText = await resp.text();
+    if (bodyText.length > 10 * 1024 * 1024) {
+      throw new Error("Remote payload exceeds 10 MB safety limit");
+    }
   } catch (err) {
     const errMsg = `Live fetch failed for '${job.name}': ${err instanceof Error ? err.message : String(err)}`;
     const failRow: StoredMessageRow = dryRun

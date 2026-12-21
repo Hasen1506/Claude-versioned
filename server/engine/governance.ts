@@ -294,6 +294,10 @@ export function mergeCompany(
 ) {
   const c = getCompanyRecord(cid);
   if (!c || !c.members.has(user.email)) return null;
+  const memberRole = c.members.get(user.email)?.role;
+  if (!body.preview && memberRole === "viewer") {
+    throw new Error("Read-only viewer role cannot commit merges.");
+  }
   const baseDs = body.base ?? c.revisions.get(body.base_revision)?.dataset ?? c.dataset;
   const mineDs = body.dataset ?? c.dataset;
   const { merged, report } = threeWayMergeDatasets(baseDs, c.dataset, mineDs, body.choose ?? {});
@@ -486,6 +490,9 @@ export function getCompanyRevision(cid: string, actorEmail: string, rev: number)
 export function restoreCompanyRevision(cid: string, actor: User, rev: number) {
   const c = getCompanyRecord(cid);
   if (!c || !c.members.has(actor.email)) return null;
+  if (c.members.get(actor.email)?.role === "viewer") {
+    throw new Error("Read-only viewer role cannot restore revisions.");
+  }
   const snap = c.revisions.get(rev);
   if (!snap) throw new Error(`Revision ${rev} not found.`);
   commitCompanyDataset(c, snap.dataset, actor.name, "restore", `Restored revision ${rev}`);
@@ -558,6 +565,9 @@ export function publishScenarioToCompany(
   const c = getCompanyRecord(cid);
   const ver = getVersion(vid);
   if (!c || !c.members.has(actor.email) || !ver) return null;
+  if (c.members.get(actor.email)?.role === "viewer") {
+    throw new Error("Read-only viewer role cannot publish scenarios.");
+  }
   if (body.base_revision != null && body.base_revision !== c.revision) {
     throw new Error(`Company moved to revision ${c.revision}; re-preview publication before publishing.`);
   }
@@ -578,6 +588,9 @@ export function publishScenarioToCompany(
 export function runCompanyCommand(cid: string, actor: User, command: Record<string, unknown>) {
   const c = getCompanyRecord(cid);
   if (!c || !c.members.has(actor.email)) return null;
+  if (c.members.get(actor.email)?.role === "viewer") {
+    throw new Error("Read-only viewer role cannot execute commands.");
+  }
   const cmdId = String(command.id || `cmd-${crypto.randomBytes(6).toString("hex")}`);
   const existing = c.commands.find((x) => x.id === cmdId);
   if (existing) {

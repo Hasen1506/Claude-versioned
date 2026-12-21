@@ -132,14 +132,15 @@ export function postActual(
       };
     }
     const rec = next.receipts[recIdx];
-    const rQty = Math.max(0, req.qty ?? rec.qty);
-    if (rQty <= 0) {
+    const rawQty = req.qty != null ? Number(req.qty) : Number(rec.qty);
+    if (!Number.isFinite(rawQty) || rawQty <= 0) {
       return {
         dataset: null,
         patch: null,
-        report: { ok: false, message: "Receipt quantity must be positive.", movements: [], doc: null, id: rec.id, sent: [], short_orders: [] },
+        report: { ok: false, message: "Receipt quantity must be a finite positive number.", movements: [], doc: null, id: rec.id, sent: [], short_orders: [] },
       };
     }
+    const rQty = Math.round(rawQty * 1000) / 1000;
 
     // Increase finished/purchased stock
     adjustStock(next, rec.location, rec.product, rQty);
@@ -221,13 +222,80 @@ export function postActual(
       };
     }
     const dem = next.demand[demIdx];
-    const shipQty = Math.max(0, req.qty ?? dem.qty);
+    const rawShipQty = req.qty != null ? Number(req.qty) : Number(dem.qty);
+    if (!Number.isFinite(rawShipQty) || rawShipQty <= 0) {
+      return {
+        dataset: null,
+        patch: null,
+        report: { ok: false, message: "Delivery quantity must be a finite positive number.", movements: [], doc: null, id: dem.id || req.order, sent: [], short_orders: [] },
+      };
+    }
+    const shipQty = Math.round(rawShipQty * 1000) / 1000;
+    if (shipQty > dem.qty + 1e-6) {
+      return {
+        dataset: null,
+        patch: null,
+        report: {
+          ok: false,
+          message: `Cannot deliver ${shipQty}; only ${dem.qty} open on sales order '${dem.id || req.order}'.`,
+          movements: [],
+          doc: null,
+          id: dem.id || req.order,
+          sent: [],
+          short_orders: [
+            {
+              order: dem.id || req.order,
+              product: dem.product,
+              part: dem.product,
+              location: dem.location,
+              needs: shipQty,
+              available: dem.qty,
+              can_make: dem.qty,
+              qty: shipQty,
+              starts: null,
+              complete_on: null,
+            },
+          ],
+        },
+      };
+    }
     // Find shipping warehouse
     const shipFrom =
       req.ship_from ||
       (next.lanes ?? []).find((l) => l.destination === dem.location && (!l.products || l.products.length === 0 || l.products.includes(dem.product)))?.origin ||
       (next.location_products ?? []).find((lp) => lp.product === dem.product && (lp.on_hand ?? 0) > 0)?.location ||
       dem.location;
+
+    const shipLp = (next.location_products ?? []).find((lp) => lp.location === shipFrom && lp.product === dem.product);
+    const availStock = Math.max(0, Number(shipLp?.on_hand ?? 0));
+    if (availStock + 1e-6 < shipQty) {
+      return {
+        dataset: null,
+        patch: null,
+        report: {
+          ok: false,
+          message: `Insufficient stock at ${shipFrom} for ${dem.product}: available ${availStock}, requested ${shipQty}.`,
+          movements: [],
+          doc: null,
+          id: dem.id || req.order,
+          sent: [],
+          short_orders: [
+            {
+              order: dem.id || req.order,
+              product: dem.product,
+              part: dem.product,
+              location: shipFrom,
+              needs: shipQty,
+              available: availStock,
+              can_make: availStock,
+              qty: shipQty,
+              starts: null,
+              complete_on: null,
+            },
+          ],
+        },
+      };
+    }
 
     adjustStock(next, shipFrom, dem.product, -shipQty);
     pushMov("sale", shipFrom, dem.product, shipQty, dem.id, `Delivered to ${dem.location}`);
@@ -283,17 +351,30 @@ export function postActual(
 
   if (action === "ship" && req.order) {
     const rec = next.receipts.find((r) => r.id === req.order && r.kind === "transfer");
-    if (rec) {
-      const sQty = Math.max(0, req.qty ?? rec.qty);
-      const fromLoc = req.ship_from || rec.source || rec.location;
-      adjustStock(next, fromLoc, rec.product, -sQty);
-      pushMov("transfer_out" as NonNullable<Dataset["movements"]>[number]["type"], fromLoc, rec.product, sQty, rec.id);
+    if (!rec) {
       return {
-        dataset: next,
+        dataset: null,
         patch: null,
-        report: { ok: true, message: `Dispatched ${sQty} of ${rec.product} from ${fromLoc}.`, movements: createdMovIds, doc: null, id: rec.id, sent: [], short_orders: [] },
+        report: { ok: false, message: `Transfer order '${req.order}' not found.`, movements: [], doc: null, id: req.order, sent: [], short_orders: [] },
       };
     }
+    const rawShip = req.qty != null ? Number(req.qty) : Number(rec.qty);
+    if (!Number.isFinite(rawShip) || rawShip <= 0) {
+      return {
+        dataset: null,
+        patch: null,
+        report: { ok: false, message: "Transfer dispatch quantity must be a finite positive number.", movements: [], doc: null, id: rec.id, sent: [], short_orders: [] },
+      };
+    }
+    const sQty = Math.round(rawShip * 1000) / 1000;
+    const fromLoc = req.ship_from || rec.source || rec.location;
+    adjustStock(next, fromLoc, rec.product, -sQty);
+    pushMov("transfer_out" as NonNullable<Dataset["movements"]>[number]["type"], fromLoc, rec.product, sQty, rec.id);
+    return {
+      dataset: next,
+      patch: null,
+      report: { ok: true, message: `Dispatched ${sQty} of ${rec.product} from ${fromLoc}.`, movements: createdMovIds, doc: null, id: rec.id, sent: [], short_orders: [] },
+    };
   }
 
   if (action === "count" || action === "cycle_count") {
@@ -315,31 +396,53 @@ export function postActual(
     };
   }
 
-  if (action === "scrap" && req.location && req.product && req.qty != null && req.qty > 0) {
-    adjustStock(next, req.location, req.product, -req.qty);
-    pushMov("scrap", req.location, req.product, req.qty, req.order ?? null);
+  if (action === "scrap") {
+    const rawScrap = Number(req.qty);
+    if (!req.location || !req.product || !Number.isFinite(rawScrap) || rawScrap <= 0) {
+      return {
+        dataset: null,
+        patch: null,
+        report: { ok: false, message: "Scrap requires location, product, and a finite positive quantity.", movements: [], doc: null, id: null, sent: [], short_orders: [] },
+      };
+    }
+    const scrapQty = Math.round(rawScrap * 1000) / 1000;
+    adjustStock(next, req.location, req.product, -scrapQty);
+    pushMov("scrap", req.location, req.product, scrapQty, req.order ?? null);
     return {
       dataset: next,
       patch: null,
-      report: { ok: true, message: `Scrapped ${req.qty} of ${req.product} at ${req.location}.`, movements: createdMovIds, doc: null, id: null, sent: [], short_orders: [] },
+      report: { ok: true, message: `Scrapped ${scrapQty} of ${req.product} at ${req.location}.`, movements: createdMovIds, doc: null, id: null, sent: [], short_orders: [] },
     };
   }
 
   if (action === "reverse" && req.movement) {
     const orig = next.movements.find((m) => m.id === req.movement);
-    if (orig) {
-      const sign =
-        orig.type === "receipt" || orig.type === "opening" || orig.type === "return" || orig.type === "adjustment"
-          ? -1
-          : 1;
-      adjustStock(next, orig.location, orig.product, sign * orig.qty);
-      pushMov("adjustment", orig.location, orig.product, sign * orig.qty, orig.reference ?? null, `Reversal of ${orig.id}`);
+    if (!orig) {
       return {
-        dataset: next,
+        dataset: null,
         patch: null,
-        report: { ok: true, message: `Reversed movement ${orig.id}.`, movements: createdMovIds, doc: null, id: orig.id, sent: [], short_orders: [] },
+        report: { ok: false, message: `Movement '${req.movement}' not found.`, movements: [], doc: null, id: req.movement, sent: [], short_orders: [] },
       };
     }
+    const alreadyReversed = next.movements.some((m) => m.note === `Reversal of ${orig.id}`);
+    if (alreadyReversed || String(orig.note || "").startsWith("Reversal of ")) {
+      return {
+        dataset: null,
+        patch: null,
+        report: { ok: false, message: `Movement '${orig.id}' has already been reversed.`, movements: [], doc: null, id: orig.id, sent: [], short_orders: [] },
+      };
+    }
+    const sign =
+      orig.type === "receipt" || orig.type === "opening" || orig.type === "return" || orig.type === "adjustment"
+        ? -1
+        : 1;
+    adjustStock(next, orig.location, orig.product, sign * orig.qty);
+    pushMov("adjustment", orig.location, orig.product, sign * orig.qty, orig.reference ?? null, `Reversal of ${orig.id}`);
+    return {
+      dataset: next,
+      patch: null,
+      report: { ok: true, message: `Reversed movement ${orig.id}.`, movements: createdMovIds, doc: null, id: orig.id, sent: [], short_orders: [] },
+    };
   }
 
   return {

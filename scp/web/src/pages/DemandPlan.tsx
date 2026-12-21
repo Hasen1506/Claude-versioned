@@ -238,9 +238,9 @@ export function DemandPlan({ ds }: { ds: Dataset }) {
             <table className="t dp">
               <thead><tr>
                 <th className="dp-stub">Product at place</th>
+                <th className="num dp-total-col" title="Full horizon total (Forecast + Firm Sales Orders)">Total</th>
                 {series.some((s) => s.before > 0) && <th className="num" title="Due before the plan starts: planned as overdue">Overdue</th>}
                 {cols.map((w) => <th key={w} className="num" title={`Week of ${day(w)} to ${day(addDays(w, 6))}`}>{day(w)}</th>)}
-                <th className="num">Total</th>
               </tr></thead>
               <tbody>{shown.slice(0, DP_ROWS).map((s, row) => {
                 const fcT = s.fc.reduce((a, b) => a + b, 0), soT = s.so.reduce((a, b) => a + b, 0);
@@ -248,6 +248,7 @@ export function DemandPlan({ ds }: { ds: Dataset }) {
                   <tr key={`${s.location}|${s.product}`}>
                     <td className="dp-stub"><b>{names.prod[s.product] ?? s.product}</b> <span className="muted">at {names.loc[s.location] ?? s.location}</span>
                       {(!names.prod[s.product] || !names.loc[s.location]) && <Badge sev="warning">unknown</Badge>}</td>
+                    <td className="num dp-total-col"><b>{qty(Math.round(fcT + soT))}</b></td>
                     {series.some((x) => x.before > 0) && <td className="num faint">{s.before ? qty(Math.round(s.before)) : ""}</td>}
                     {s.fc.map((v, i) => <td key={i} className="num dp-cell">
                       <input className="dp-in" inputMode="decimal" defaultValue={v ? +v.toFixed(2) : ""} key={`${v}`}
@@ -274,7 +275,6 @@ export function DemandPlan({ ds }: { ds: Dataset }) {
                         }}
                         onPaste={(e) => paste(e, row, i)}
                         onKeyDown={(e) => { if (fill(e, row, i)) return; if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} /></td>)}
-                    <td className="num"><b>{qty(Math.round(fcT + soT))}</b></td>
                   </tr>,
                   soT > 0 && <tr key={`${s.location}|${s.product}|so`} className="dp-so" title="Firm booked customer orders — managed on the Orders page">
                     <td className="dp-stub small muted">
@@ -283,9 +283,9 @@ export function DemandPlan({ ds }: { ds: Dataset }) {
                         <a href={href("promise")} className="small" style={{ fontWeight: 600 }}>Manage →</a>
                       </span>
                     </td>
+                    <td className="num small dp-total-col">{qty(Math.round(soT))}</td>
                     {series.some((x) => x.before > 0) && <td />}
                     {s.so.map((v, i) => <td key={i} className="num small">{v ? qty(Math.round(v)) : ""}</td>)}
-                    <td className="num small">{qty(Math.round(soT))}</td>
                   </tr>,
                 ];
               })}</tbody>

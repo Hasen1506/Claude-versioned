@@ -270,17 +270,17 @@ export function buildMd04Timeline(
       exceptionText = "Stockout / shortage";
       exceptionSeverity = "error";
     } else if (e.pastDue) {
-      exceptionCode = "52";
-      exceptionText = "Past-due requirement";
+      exceptionCode = "07";
+      exceptionText = "Finish / requirement date in the past";
       exceptionSeverity = "error";
     } else if (e.startInPast) {
-      exceptionCode = "10";
-      exceptionText = "Start date in past — expedite";
+      exceptionCode = "06";
+      exceptionText = "Start date in the past — expedite";
       exceptionSeverity = "warning";
     } else if (safetyStock > EPS && bal < safetyStock - EPS) {
       if (!firstSafetyBreachDate) firstSafetyBreachDate = e.date;
-      exceptionCode = "05";
-      exceptionText = e.kind === "stock" ? "Opening stock below safety" : "Below safety stock";
+      exceptionCode = "96";
+      exceptionText = e.kind === "stock" ? "Opening stock below safety stock" : "Stock fallen below safety stock";
       exceptionSeverity = "warning";
     }
 

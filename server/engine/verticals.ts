@@ -114,7 +114,7 @@ function daysBetween(fromIso: string, toIso: string): number {
 
 /** Deterministic ESG baseline heuristic by region + cold-chain/lead-time footprint. */
 function estimateEsgScore(region: string, avgLeadDays: number, hasQualityIssue: boolean): number {
-  const r = region.toLowerCase();
+  const r = String(region ?? "").toLowerCase();
   let base = 78;
   if (/eu|europe|nordic|dach|uk/.test(r)) base = 86;
   else if (/us|north america|canada|west|east|central/.test(r)) base = 82;
@@ -554,7 +554,7 @@ export interface OmnichannelResult {
 
 function classifyChannel(customerName: string, locName: string): string {
   const matchOne = (raw: string): string | null => {
-    const s = raw.toLowerCase();
+    const s = String(raw ?? "").toLowerCase();
     if (!s.trim()) return null;
     if (/qcom|quick|blinkit|zepto|instamart|10-?min|express/.test(s)) return "Quick-Commerce";
     if (/d2c|direct|web|ecom|online|app|shopify/.test(s)) return "D2C Online";
@@ -684,7 +684,7 @@ export function computeOmnichannelVertical(ds: Dataset): OmnichannelResult {
   const totalCogs = [...chanAgg.values()].reduce((s, c) => s + c.cogs, 0);
 
   const rtoBase = (ch: string) => {
-    const l = ch.toLowerCase();
+    const l = String(ch ?? "").toLowerCase();
     if (l.includes("quick")) return 2.4;
     if (l.includes("d2c")) return 6.8;
     if (l.includes("market")) return 8.2;
@@ -1208,16 +1208,21 @@ export function computeBatchRecallVertical(ds: Dataset, recallQuery?: string): B
     availableTargets.push({ id: p.id, label: `${p.id} · ${p.name || p.id}` });
   }
 
-  const qRaw = (recallQuery || "").trim();
+  const qRaw = String(recallQuery || "").trim();
   const qLow = qRaw.toLowerCase();
   const matchedBatchObj =
-    (ds.batches ?? []).find((b) => b.id.toLowerCase() === qLow || (qLow && b.id.toLowerCase().includes(qLow))) ??
-    (!qRaw ? (ds.batches ?? [])[0] : undefined);
+    (ds.batches ?? []).find((b) => {
+      const bid = String(b?.id ?? "").toLowerCase();
+      return bid !== "" && (bid === qLow || (qLow !== "" && bid.includes(qLow)));
+    }) ??
+    (!qRaw ? (ds.batches ?? []).find((b) => Boolean(b?.id)) : undefined);
   const matchedProdObj =
     (matchedBatchObj ? prodMap.get(matchedBatchObj.product) : undefined) ??
-    products.find(
-      (p) => p.id.toLowerCase() === qLow || (qLow && (p.id.toLowerCase().includes(qLow) || (p.name || "").toLowerCase().includes(qLow))),
-    ) ??
+    products.find((p) => {
+      const pid = String(p?.id ?? "").toLowerCase();
+      const pname = String(p?.name ?? "").toLowerCase();
+      return pid !== "" && (pid === qLow || (qLow !== "" && (pid.includes(qLow) || pname.includes(qLow))));
+    }) ??
     products.find((p) => p.type === "FG") ??
     products[0];
 
@@ -1329,7 +1334,7 @@ export function computeBatchRecallVertical(ds: Dataset, recallQuery?: string): B
   const avgLaneFlow = Math.max(120, Math.round(totalDemandUnits / Math.max(1, (ds.lanes ?? []).length)));
 
   const defaultCo2 = (mode: string) => {
-    const m = mode.toLowerCase();
+    const m = String(mode ?? "").toLowerCase();
     if (m.includes("air")) return 8.5;
     if (m.includes("reefer")) return 2.1;
     if (m.includes("truck") || m.includes("ftl") || m.includes("ltl")) return 1.25;
@@ -1459,11 +1464,30 @@ export function buildVerticalsHub(ds: Dataset, recallQuery?: string): VerticalsH
   const batch_carbon = computeBatchRecallVertical(ds, recallQuery);
   const supplier_scorecard = computeSupplierScorecard(ds);
 
+  const explicitIndustry = String((ds.settings as unknown as { industry?: string })?.industry ?? "").toLowerCase();
   const name = (ds.settings?.company_name || "").toLowerCase();
   let recommended_vertical: VerticalId = "omnichannel";
   let recommended_reason = "Balanced multi-channel commercial and inventory lens.";
 
-  if (/pharma|dairy|fresh|cold|food|bio/.test(name) || expiry_rma.expiry_summary.total_at_risk_value > 0) {
+  if (explicitIndustry === "process_pharma") {
+    recommended_vertical = /chem|coat|resin|polymer/.test(name) && expiry_rma.expiry_summary.total_at_risk_value === 0 ? "batch_carbon" : "expiry_rma";
+    recommended_reason = "Process & Life Sciences blueprint active — FEFO shelf-life, batch recall & QM prioritized.";
+  } else if (explicitIndustry === "hightech_aero") {
+    recommended_vertical = /semicon|silicon|wafer/.test(name) ? "supplier_scorecard" : "spares_mro";
+    recommended_reason = "High-Tech & Aerospace MRO blueprint active — intermittent spares, long-lead sourcing & carbon prioritized.";
+  } else if (explicitIndustry === "retail_omnichannel") {
+    recommended_vertical = "omnichannel";
+    recommended_reason = "Retail & Omnichannel D2C blueprint active — channel margin, stockout cover & RTO prioritized.";
+  } else if (explicitIndustry === "wholesale_distribution") {
+    recommended_vertical = "working_capital";
+    recommended_reason = "Wholesale & 3PL Distribution blueprint active — Cash-to-Cash CCC (DIO + DSO − DPO) & aging prioritized.";
+  } else if (explicitIndustry === "cpg_beverage") {
+    recommended_vertical = expiry_rma.expiry_summary.total_at_risk_value > 0 ? "expiry_rma" : "omnichannel";
+    recommended_reason = "CPG & Bottling blueprint active — promo velocity, channel fill & shelf-life prioritized.";
+  } else if (explicitIndustry === "discrete_mfg") {
+    recommended_vertical = "supplier_scorecard";
+    recommended_reason = "Discrete Manufacturing blueprint active — supplier OTIF, dual-sourcing & ESG prioritized.";
+  } else if (/pharma|dairy|fresh|cold|food|bio/.test(name) || expiry_rma.expiry_summary.total_at_risk_value > 0) {
     recommended_vertical = "expiry_rma";
     recommended_reason = "Shelf-life controlled stock detected — FEFO expiry & RMA recovery prioritized.";
   } else if (/aero|mro|spare|turbine|aviation|maintenance/.test(name) || spares_mro.summary.lumpy_or_intermittent >= Math.max(2, Math.ceil(spares_mro.summary.tracked_skus * 0.5))) {

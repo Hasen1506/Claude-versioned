@@ -363,9 +363,9 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
   min-width: 0; overflow: visible; white-space: nowrap; flex: 0 1 auto;
 }
 .crumb-trail .crumb-sep { color: var(--text-3); opacity: 0.55; flex: none; }
-.crumb-trail .crumb-parent { color: var(--text-2); font-weight: 500; overflow: hidden; text-overflow: ellipsis; max-width: 140px; }
+.crumb-trail .crumb-parent { color: var(--text-2); font-weight: 500; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
 .crumb-trail .crumb-cur,
-.crumb-trail .crumb-now { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
+.crumb-trail .crumb-now { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
 .company { font-weight: 600; font-size: 13.5px; color: var(--text-2); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar-search {
   display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 11px; min-width: 204px;
@@ -811,9 +811,9 @@ button.tile.choice.on { border-color: var(--ink); background: var(--surface-2); 
 .prop-fill.tone-amber { background: linear-gradient(90deg, #fbbf24 0%, #f59e0b 100%); }
 .prop-fill.tone-slate { background: linear-gradient(90deg, #71717a 0%, #3f3f46 100%); }
 
-/* ---- tabs (legacy SubTabNav) ---- */
-.tabs { display: flex; flex-wrap: wrap; gap: 2px 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
-.tab { padding: 8px 12px 7px; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--text-2); font: 600 13.5px var(--font); cursor: pointer; white-space: nowrap; position: relative; display: flex; align-items: center; gap: 7px; }
+/* ---- tabs (single-row clean scrollable bar) ---- */
+.tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; gap: 2px 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+.tab { padding: 8px 11px 7px; border: 0; border-bottom: 2.5px solid transparent; background: none; color: var(--text-2); font: 600 13px var(--font); cursor: pointer; white-space: nowrap; flex: none; position: relative; display: flex; align-items: center; gap: 6px; }
 .tab:hover { color: var(--text); }
 .tab.active { color: var(--text); border-bottom-color: var(--ink); }
 .tab .count { font: 500 11px var(--mono); color: var(--text-3); margin-left: 2px; }
@@ -873,9 +873,9 @@ button.tile.choice.on { border-color: var(--ink); background: var(--surface-2); 
 .peg-tree { font-size: 12.5px; }
 .peg-tree ul { list-style: none; margin: 0; padding-left: 18px; border-left: 1.5px solid var(--ink); }
 .peg-tree li { padding: 3px 0; }
-.matrix { display: grid; gap: 0; border: var(--rule) solid var(--ink); width: fit-content; }
-.matrix > div { padding: 6px 10px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); font: 600 12px var(--mono); text-align: center; min-width: 64px; }
-.matrix .h { background: var(--ink); color: var(--surface); font-size: 10px; letter-spacing: 0.08em; }
+.matrix { display: grid; gap: 0; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; width: fit-content; }
+.matrix > div { padding: 7px 10px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); font: 600 12.5px var(--mono); text-align: center; min-width: 64px; transition: background 120ms ease; }
+.matrix .h { background: var(--surface-2); color: var(--text-2); font-size: 11px; font-weight: 700; letter-spacing: 0.06em; }
 
 @media (max-width: 900px) {
   .app { grid-template-columns: minmax(0, 1fr); }
@@ -1211,22 +1211,23 @@ table.t tr.group-start td { border-top: 1px solid var(--border-strong); }
 /* Phase 6 & 7: Global Live Impact Delta Strip ("What Changed & Why") & inline selects */
 .select-inline { width: auto !important; min-width: 148px; max-width: 240px; flex: 0 1 auto; }
 .impact-strip {
-  display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap;
-  padding: 7px 16px; background: var(--surface); border-bottom: 1.5px solid var(--ink);
-  border-left: 4px solid var(--ink); font-size: 12px;
+  display: flex; align-items: center; gap: 8px 10px; flex-wrap: nowrap;
+  padding: 6px 18px; background: var(--surface); border-bottom: 1px solid var(--border);
+  font-size: 12px;
 }
 .impact-head { display: flex; align-items: center; gap: 7px; flex: none; white-space: nowrap; }
-.impact-kicker { font: 700 10px var(--mono); text-transform: uppercase; letter-spacing: .06em; padding: 2px 6px; background: var(--ink); color: var(--surface); }
-.impact-trigger { font-weight: 600; color: var(--text); max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.impact-cells { display: flex; align-items: stretch; gap: 6px; flex-wrap: wrap; flex: 1 1 360px; min-width: 0; }
+.impact-kicker { font: 700 10px var(--mono); text-transform: uppercase; letter-spacing: .06em; padding: 2px 6px; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text-2); }
+.impact-trigger { font-weight: 600; color: var(--text); max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.impact-cells { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; flex: 1 1 auto; min-width: 0; }
+.impact-cells::-webkit-scrollbar { display: none; }
 .impact-cell {
-  display: inline-flex; align-items: baseline; gap: 5px; padding: 3px 8px; white-space: nowrap;
-  border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+  display: inline-flex; align-items: baseline; gap: 5px; padding: 3px 8px; white-space: nowrap; flex: none;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); color: var(--text);
   text-decoration: none; font-variant-numeric: tabular-nums;
 }
-.impact-cell:hover { border-color: var(--ink); background: var(--surface); text-decoration: none; }
-.impact-cell.is-good { border-left: 3px solid var(--good); background: var(--good-soft); }
-.impact-cell.is-bad { border-left: 3px solid var(--critical); background: var(--critical-soft); }
+.impact-cell:hover { border-color: var(--border-strong); background: var(--surface); text-decoration: none; }
+.impact-cell.is-good { border-color: color-mix(in srgb, var(--good) 45%, var(--border)); background: var(--good-soft); }
+.impact-cell.is-bad { border-color: color-mix(in srgb, var(--critical) 45%, var(--border)); background: var(--critical-soft); }
 .impact-label { color: var(--text-2); font-size: 11px; font-weight: 600; }
 .impact-val { font-weight: 700; font-size: 12px; color: var(--text); }
 .impact-delta { font-size: 11px; font-weight: 600; color: var(--text-2); }
@@ -1340,8 +1341,8 @@ table.t tr.group-start td { border-top: 1px solid var(--border-strong); }
 /* Demand Inline Sales History Upload + Data Cleaning & Imputation Bar */
 .demand-data-bar {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
-  padding: 9px 12px; margin-bottom: 12px;
-  border: 1px solid var(--border); border-left: 4px solid var(--ink); background: var(--surface);
+  padding: 9px 14px; margin-bottom: 12px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
 }
 .clean-metrics {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
@@ -1368,8 +1369,8 @@ table.t tr.group-start td { border-top: 1px solid var(--border-strong); }
 /* Phase 1: MILP Discrete Constraints & Scope-3 Carbon Cap Bar */
 .milp-bar {
   display: flex; flex-direction: column; gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--border); border-left: 4px solid var(--ink);
+  padding: 10px 14px;
+  border: 1px solid var(--border); border-radius: 8px;
   background: var(--surface);
 }
 
@@ -2532,19 +2533,19 @@ tr.is-dragging {
   align-items: center;
   justify-content: space-between;
   flex-wrap: nowrap;
-  gap: 14px;
+  gap: 10px;
   height: 34px;
-  padding: 0 22px;
+  padding: 0 16px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--border);
-  font-size: 12px;
+  font-size: 11.5px;
   overflow-x: auto;
 }
 .flow-steps {
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
-  gap: 4px;
+  gap: 3px;
   flex: none;
 }
 .flow-step-wrap {
@@ -6067,5 +6068,368 @@ tr.is-dragging {
     flex-wrap: wrap;
   }
 }
+
+/* ---------------------------------------------------------------------------------------------
+   SAP Industry-Adaptive Blueprint Controls, Home Focus Strip & Responsive Executive KPI Grid
+   ------------------------------------------------------------------------------------------- */
+.rail-industry-box {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rail-industry-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
+}
+.rail-industry-select {
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.rail-industry-select:hover,
+.rail-industry-select:focus {
+  border-color: var(--border-strong);
+  outline: none;
+}
+.rail-hidden-toggle {
+  padding: 8px 12px 4px;
+}
+.rail-hidden-toggle button {
+  width: 100%;
+  text-align: left;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.rail-hidden-toggle button:hover {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.flow-industry-tag {
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--accent-text);
+  padding-right: 8px;
+  margin-right: 2px;
+  border-right: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.twin-menu-create-bar {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.twin-menu-create-link {
+  flex: 1;
+  text-align: center;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.twin-menu-create-link:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-3);
+  text-decoration: none;
+}
+
+.industry-focus-bar {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md, 10px);
+  padding: 14px 18px;
+  margin-bottom: 16px;
+}
+.industry-focus-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.industry-focus-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--accent-text);
+}
+.industry-focus-flows {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding-top: 12px;
+}
+.industry-flow-link {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  text-decoration: none;
+  color: var(--text);
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.industry-flow-link:hover {
+  background: var(--surface-2);
+  border-color: var(--border);
+  text-decoration: none;
+}
+.industry-flow-link strong {
+  font-size: 12.75px;
+  font-weight: 600;
+}
+
+button.save-chip {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.exec-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 1024px) {
+  .exec-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .industry-focus-flows {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 640px) {
+  .exec-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+  .flow-industry-tag {
+    display: none;
+  }
+  .industry-focus-head {
+    flex-direction: column;
+  }
+}
+
+/* Clickable KPI tiles on Supply Plan */
+.stat-tile-link {
+  display: flex;
+  text-decoration: none;
+  color: inherit;
+  border-radius: var(--radius);
+  transition: transform 120ms ease;
+}
+.stat-tile-link .stat {
+  flex: 1;
+}
+.stat-tile-link:hover {
+  text-decoration: none;
+}
+.stat-tile-link:hover .stat {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+/* Demand Plan horizon Total column */
+.dp-total-col {
+  background: var(--surface-2);
+  border-right: 1px solid var(--border-strong);
+  white-space: nowrap;
+}
+
+/* Supply Plan Next-Steps Action Workbench */
+.plan-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 900px) {
+  .plan-actions-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.plan-action-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 15px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.plan-action-card.sev-critical {
+  background: color-mix(in srgb, var(--critical-soft) 55%, var(--surface));
+  border-color: color-mix(in srgb, var(--critical) 32%, var(--border));
+}
+.plan-action-card.sev-warning {
+  background: color-mix(in srgb, var(--warning-soft) 55%, var(--surface));
+  border-color: color-mix(in srgb, var(--warning) 35%, var(--border));
+}
+.plan-action-card.sev-ok {
+  background: color-mix(in srgb, var(--good-soft) 55%, var(--surface));
+  border-color: color-mix(in srgb, var(--good) 32%, var(--border));
+}
+.plan-action-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.plan-action-step {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: 700 12px var(--mono);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+}
+.plan-action-card.sev-critical .plan-action-step {
+  background: var(--critical);
+  border-color: var(--critical);
+  color: #ffffff;
+}
+.plan-action-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text);
+  line-height: 1.3;
+}
+.plan-action-metric {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  margin-top: 2px;
+}
+.plan-action-reason {
+  margin: 0;
+  line-height: 1.48;
+  flex: 1;
+}
+.plan-action-btns {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+/* PIR Release Preview Dialog */
+.pir-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(15, 23, 42, 0.48);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.pir-modal {
+  width: min(540px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow-pop);
+  padding: 20px 22px;
+}
+.pir-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.pir-delta-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 560px) {
+  .pir-delta-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.pir-delta-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.pir-delta-cell strong {
+  font-size: 15px;
+  color: var(--text);
+}
+.pir-delta-cell.is-warn {
+  background: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+}
+.pir-delta-cell.is-warn strong {
+  color: var(--warning-text);
+}
+.pir-recalc-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+.pir-recalc-check input {
+  margin-top: 2px;
+}
+.pir-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+
 
 

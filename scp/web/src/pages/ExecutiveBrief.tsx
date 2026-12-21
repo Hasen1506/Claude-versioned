@@ -130,14 +130,8 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
       />
 
       <div className="content stack" style={{ gap: 18 }}>
-        {/* 4-Column Horizontal Executive KPI Strip */}
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
-            gap: 12,
-          }}
-        >
+        {/* 4-Column Responsive Executive KPI Strip */}
+        <div className="exec-kpi-grid">
           <div className="exec-kpi">
             <div className="exec-kpi-label">Customer delivery (OTIF)</div>
             <div className="exec-kpi-val num">

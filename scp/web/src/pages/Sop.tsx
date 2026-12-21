@@ -27,17 +27,23 @@ export function Sop({ route }: { route: string[] }) {
   const view = ((route[1] as View) || "overview") as View;
   const [releasing, setReleasing] = useState(false);
   const [released, setReleased] = useState<string | null>(null);
+  const [releaseCancelled, setReleaseCancelled] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [autoRecalc, setAutoRecalc] = useState(true);
   const [err, setErr] = useState<string | null>(null);
 
-  const release = async () => {
+  const confirmRelease = async () => {
     setReleasing(true);
     setErr(null);
+    setReleaseCancelled(false);
     try {
       const out = await api.sopRelease(ds);
       store.replace(out.dataset, ds);
       const r = out.release;
+      setPreviewOpen(false);
       setReleased(`${r.records} constrained demand records for ${r.nodes} demand points replaced ${r.replaced} forecast records ` +
-        `(${qty(r.constrained_qty)} of ${qty(r.unconstrained_qty)} units can be supplied).`);
+        `(${qty(r.constrained_qty)} of ${qty(r.unconstrained_qty)} units can be supplied).${autoRecalc ? " Recalculating Supply Plan & Buying now." : " The supply plan is now stale; undo reverts the release."}`);
+      if (autoRecalc) void store.planAll();
     } catch (e) {
       setErr(String(e));
     } finally {
@@ -56,16 +62,95 @@ export function Sop({ route }: { route: string[] }) {
           the difference is timing inside the month, not capacity.</>}</>}
       right={<>
       {res && <Provenance kind="solved" at={run.at} stale={stale} />}
-      {res?.ok && <Edits><button className="btn" onClick={release} disabled={releasing || stale}
-        title={stale ? "Recalculate first: the data changed" : "Replaces open PIRs in your data with this pMRP/S&OP feasible constrained plan and pre-build targets. Undo reverts it."}>
+      {res?.ok && <Edits><button className="btn" onClick={() => { setReleaseCancelled(false); setPreviewOpen(true); }} disabled={releasing || stale}
+        data-testid="sop-release-pirs-btn"
+        title={stale ? "Recalculate first: the data changed" : "Preview and replace open PIRs with this capacity-feasible S&OP plan. Undo reverts it."}>
         {releasing ? "Releasing…" : "Release feasible PIRs to MRP"}</button></Edits>}
       <RunButton running={run.running} has={!!res} onClick={() => store.run("sop")} disabled={blocking} /></>} />
   );
-  const body = (children: React.ReactNode) => <div>{head}<div className="content">{children}</div></div>;
+  const sopPreviewModal = previewOpen && res?.ok && res.kpis && (
+    <div
+      className="pir-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="sop-modal-title"
+      data-testid="sop-release-modal"
+      onClick={() => { if (!releasing) { setPreviewOpen(false); setReleaseCancelled(true); } }}
+    >
+      <div className="pir-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="pir-modal-head">
+          <div>
+            <div className="small faint">Stage 4 → Stage 6 Handoff</div>
+            <h3 id="sop-modal-title" style={{ margin: "2px 0 0" }}>Release Capacity-Feasible PIRs to MRP?</h3>
+          </div>
+          <button
+            type="button"
+            className="btn sm ghost"
+            disabled={releasing}
+            onClick={() => { setPreviewOpen(false); setReleaseCancelled(true); }}
+            aria-label="Close dialog"
+          >
+            ✕
+          </button>
+        </div>
+        <p className="small muted" style={{ margin: "0 0 12px" }}>
+          Replaces open forecast PIRs with the capacity-feasible plan and pre-build targets computed by pMRP/S&amp;OP. Firm customer orders are preserved, and <kbd>Ctrl+Z</kbd> reverts anytime.
+        </p>
+        <div className="pir-delta-grid">
+          <div className="pir-delta-cell">
+            <span className="faint small">Unconstrained demand</span>
+            <strong className="num">{qty(Math.round(res.kpis.demand))} units</strong>
+          </div>
+          <div className="pir-delta-cell">
+            <span className="faint small">Feasible supply</span>
+            <strong className="num">{qty(Math.round(res.kpis.demand - res.kpis.lost))} units</strong>
+          </div>
+          <div className={`pir-delta-cell ${res.kpis.lost > 0.5 ? "is-warn" : ""}`}>
+            <span className="faint small">Capacity-capped</span>
+            <strong className="num">{qty(Math.round(res.kpis.lost))} units</strong>
+          </div>
+        </div>
+        <label className="pir-recalc-check">
+          <input
+            type="checkbox"
+            checked={autoRecalc}
+            onChange={(e) => setAutoRecalc(e.target.checked)}
+          />
+          <span>Automatically recalculate <b>Supply Plan (MRP)</b> &amp; <b>Buying</b> right after release</span>
+        </label>
+        <div className="pir-modal-actions">
+          <button
+            type="button"
+            className="btn"
+            disabled={releasing}
+            onClick={() => { setPreviewOpen(false); setReleaseCancelled(true); }}
+          >
+            Cancel (keep current PIRs)
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={releasing}
+            onClick={confirmRelease}
+          >
+            {releasing ? "Releasing…" : autoRecalc ? "Release & Recalculate Plan" : "Release Feasible PIRs"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+  const body = (children: React.ReactNode) => <div>{head}<div className="content">{children}</div>{sopPreviewModal}</div>;
   const banners = <>
+    {releaseCancelled && (
+      <div className="banner info" role="status">
+        <span><b>Release cancelled</b> — your existing PIRs were kept unchanged.</span>
+        <span className="spacer" />
+        <button type="button" className="btn sm ghost" aria-label="Dismiss" onClick={() => setReleaseCancelled(false)}>✕</button>
+      </div>
+    )}
     {released && (
-      <div className="banner info"><Badge sev="ok">Released</Badge><span>{released} The supply plan is now stale; undo reverts the release.</span>
-        <span className="spacer" /><a className="btn sm" href={href("plan")}>Open supply plan</a>
+      <div className="banner ok"><Badge sev="ok">Released</Badge><span>{released}</span>
+        <span className="spacer" /><a className="btn sm primary" href={href("plan")}>Open Supply Plan →</a>
         <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setReleased(null)}>✕</button></div>
     )}
     {err && <div className="banner error"><Badge sev="error">Release failed</Badge>{err}</div>}

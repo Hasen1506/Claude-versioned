@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import type { Dataset } from "../api/types";
 import { Panel } from "../components/ui";
+import { detectIndustryType, INDUSTRY_LIST, INDUSTRY_PROFILES, type IndustryType } from "../lib/industryProfile";
 
 type Obj = Record<string, unknown>;
 
@@ -39,7 +40,7 @@ export function nextMonday(): string {
 export function blankCompany(v: CompanyValues): Dataset {
   return {
     schema_version: "1",
-    settings: { company_name: v.name, company_address: v.address ?? "", company_tax_id: v.taxId ?? "", currency: v.currency, planning_start: v.start,
+    settings: { company_name: v.name, ...(v.industry ? { industry: v.industry } : {}), company_address: v.address ?? "", company_tax_id: v.taxId ?? "", currency: v.currency, planning_start: v.start,
       horizon_days: 7 * (v.horizonWeeks ?? ASSUMPTIONS.horizonWeeks), bucket: "week", week_start: 0, fx_rates: v.fx,
       wacc: (v.wacc ?? ASSUMPTIONS.wacc) / 100, holding_spread: (v.spread ?? ASSUMPTIONS.spread) / 100,
       default_service_level: (v.service ?? ASSUMPTIONS.service) / 100, default_calendar: "CAL-STD", ...(v.timezone ? { timezone: v.timezone } : {}),
@@ -67,6 +68,7 @@ function workweekName(days: number[]): string {
 
 export interface CompanyValues {
   name: string; currency: string; start: string; workdays: number[]; cover: string; fx: Record<string, number>;
+  industry?: IndustryType;
   address?: string; taxId?: string;
   // finance and planning assumptions, shown and editable (UX audit: set at creation without being shown), in percent
   // and weeks as the form shows them
@@ -91,6 +93,7 @@ export function companyValues(ds: Dataset): CompanyValues {
   const cal = (ds.calendars ?? []).find((c) => c.id === s.default_calendar) ?? (ds.calendars ?? [])[0];
   return {
     name: String(s.company_name ?? ""), currency: String(s.currency ?? "INR"), start: String(s.planning_start),
+    industry: detectIndustryType(ds),
     workdays: cal?.workdays ?? [0, 1, 2, 3, 4], cover: coverOf(s as never), fx: { ...((s.fx_rates as Record<string, number>) ?? {}) },
     address: String(s.company_address ?? ""), taxId: String(s.company_tax_id ?? ""),
     wacc: pct(s.wacc, ASSUMPTIONS.wacc), spread: pct(s.holding_spread, ASSUMPTIONS.spread), service: pct(s.default_service_level, ASSUMPTIONS.service),
@@ -104,7 +107,7 @@ export function companyValues(ds: Dataset): CompanyValues {
 export function applyCompany(d: Dataset, v: CompanyValues, alsoExact: boolean) {
   const s = d.settings as unknown as Obj;
   const c = COVER.find((x) => x.id === v.cover)!;
-  Object.assign(s, { company_name: v.name, company_address: (v.address ?? "").trim(), company_tax_id: (v.taxId ?? "").trim(), currency: v.currency, planning_start: v.start, fx_rates: v.fx,
+  Object.assign(s, { company_name: v.name, ...(v.industry ? { industry: v.industry } : {}), company_address: (v.address ?? "").trim(), company_tax_id: (v.taxId ?? "").trim(), currency: v.currency, planning_start: v.start, fx_rates: v.fx,
     default_lot_policy: c.policy, default_lot_periods: c.periods });
   if (v.wacc !== undefined) s.wacc = v.wacc / 100;
   if (v.spread !== undefined) s.holding_spread = v.spread / 100;
@@ -182,7 +185,20 @@ export function CompanyForm({ ds, initial, submit, submitLabel, cancel }: {
     <div className="stack company-form">
       <div className="qrow">
         <label className="qf"><span className="qf-l">Company name</span>
-          <input className="input" value={v.name} onChange={(e) => set({ name: e.target.value })} placeholder="e.g. Kaveri Paints" aria-label="Company name" /></label>
+          <input className="input" value={v.name} onChange={(e) => set({ name: e.target.value })} placeholder="e.g. Acme Supply Systems" aria-label="Company name" /></label>
+        <label className="qf"><span className="qf-l">Industry blueprint</span>
+          <select
+            className="select"
+            value={v.industry ?? "discrete_mfg"}
+            onChange={(e) => set({ industry: e.target.value as IndustryType })}
+            aria-label="Industry blueprint"
+            data-testid="company-industry-select"
+          >
+            {INDUSTRY_LIST.map((ind) => (
+              <option key={ind.id} value={ind.id}>{ind.label}</option>
+            ))}
+          </select>
+          <span className="qf-h">{INDUSTRY_PROFILES[v.industry ?? "discrete_mfg"].summary}</span></label>
         <label className="qf"><span className="qf-l">Currency</span>
           <input className="input" list="currencies" value={v.currency} maxLength={3} style={{ width: 80, textTransform: "uppercase" }}
             onChange={(e) => set({ currency: e.target.value.toUpperCase() })} aria-label="Currency" />
@@ -195,10 +211,10 @@ export function CompanyForm({ ds, initial, submit, submitLabel, cancel }: {
       <div className="qrow">
         <label className="qf" style={{ flex: "2 1 260px" }}><span className="qf-l">Address</span>
           <textarea className="input" rows={3} value={v.address ?? ""} onChange={(e) => set({ address: e.target.value })} aria-label="Company address"
-            placeholder={"Plot 14, GIDC Estate\nVapi 396195, Gujarat"} />
+            placeholder={"Registered street address\nCity, State / Postal Code"} />
           <span className="qf-h">optional: printed on purchase orders as the address to invoice</span></label>
         <label className="qf"><span className="qf-l">Tax number</span>
-          <input className="input" value={v.taxId ?? ""} onChange={(e) => set({ taxId: e.target.value })} aria-label="Company tax number" placeholder="GSTIN or VAT number" />
+          <input className="input" value={v.taxId ?? ""} onChange={(e) => set({ taxId: e.target.value })} aria-label="Company tax number" placeholder="GSTIN, VAT, or EIN" />
           <span className="qf-h">optional</span></label>
       </div>
       <div className="qf"><span className="qf-l">Working days</span>

@@ -58,6 +58,32 @@ export function isWorkday(ds: Dataset, calId: string | null | undefined, iso: st
   return wds.includes(weekdayMon0(iso));
 }
 
+export function addWorkdays(ds: Dataset, calId: string | null | undefined, iso: string, workdays: number): string {
+  const steps = Math.max(0, Math.round(workdays));
+  let cur = iso;
+  let done = 0;
+  let guard = 0;
+  while (done < steps && guard < steps * 7 + 365) {
+    cur = addDays(cur, 1);
+    guard += 1;
+    if (isWorkday(ds, calId, cur)) done += 1;
+  }
+  return cur;
+}
+
+export function subWorkdays(ds: Dataset, calId: string | null | undefined, iso: string, workdays: number): string {
+  const steps = Math.max(0, Math.round(workdays));
+  let cur = iso;
+  let done = 0;
+  let guard = 0;
+  while (done < steps && guard < steps * 7 + 365) {
+    cur = addDays(cur, -1);
+    guard += 1;
+    if (isWorkday(ds, calId, cur)) done += 1;
+  }
+  return cur;
+}
+
 export function fxRateOf(ds: Dataset, currency: string | null | undefined): number {
   const base = (ds.settings?.currency ?? "INR").toUpperCase();
   const c = (currency || base).toUpperCase();
@@ -489,6 +515,7 @@ export function applyForecastConsumption(
   strategy: string,
   backDays: number,
   fwdDays: number,
+  mode: string | number = "backward_first",
 ): {
   id: string;
   kind: "forecast" | "sales_order";
@@ -574,18 +601,39 @@ export function applyForecastConsumption(
     }));
   }
 
-  // MTS_CONSUME (SAP 40) or ATO (SAP 50): sales orders consume forecasts backward first, then forward
+  // MTS_CONSUME (SAP 40) or ATO (SAP 50): sales orders consume forecasts per SAP VRMOD (1=back, 2=back/fwd, 3=fwd, 4=fwd/back)
+  const normMode = String(mode ?? "backward_first").toLowerCase();
+  const isBackOnly = normMode === "1" || normMode === "backward_only" || normMode === "backward";
+  const isFwdOnly = normMode === "3" || normMode === "forward_only" || normMode === "forward";
+  const isFwdFirst = normMode === "4" || normMode === "forward_first" || normMode === "forward_backward";
+
   for (const so of sos) {
     let need = so.qty;
     const lo = addDays(so.date, -Math.max(0, backDays));
     const hi = addDays(so.date, Math.max(0, fwdDays));
 
-    const backward = [...fcs]
-      .reverse()
-      .filter((f) => f.date <= so.date && addDays(f.date, f.span - 1) >= lo);
-    const forward = fcs.filter((f) => f.date > so.date && f.date <= hi);
+    let orderedCandidates: typeof fcs;
+    if (isBackOnly) {
+      orderedCandidates = [...fcs]
+        .reverse()
+        .filter((f) => f.date <= so.date && addDays(f.date, f.span - 1) >= lo);
+    } else if (isFwdOnly) {
+      orderedCandidates = fcs.filter((f) => f.date >= so.date && f.date <= hi);
+    } else if (isFwdFirst) {
+      const fwd = fcs.filter((f) => f.date >= so.date && f.date <= hi);
+      const bwd = [...fcs]
+        .reverse()
+        .filter((f) => f.date < so.date && addDays(f.date, f.span - 1) >= lo);
+      orderedCandidates = [...fwd, ...bwd];
+    } else {
+      const backward = [...fcs]
+        .reverse()
+        .filter((f) => f.date <= so.date && addDays(f.date, f.span - 1) >= lo);
+      const forward = fcs.filter((f) => f.date > so.date && f.date <= hi);
+      orderedCandidates = [...backward, ...forward];
+    }
 
-    for (const f of [...backward, ...forward]) {
+    for (const f of orderedCandidates) {
       if (need <= EPS) break;
       const take = Math.min(need, f.remaining);
       if (take > EPS) {
@@ -781,9 +829,11 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
     const hasFc = list.some((x) => x.kind === "forecast");
     // Respect explicit strategy (e.g. SAP Strategy 10 pure MTS); default to Strategy 40 (MTS_CONSUME) when unspecified and both SO + forecast exist
     const effectiveStrat = lp?.strategy ?? (hasSo && hasFc ? "MTS_CONSUME" : "MTS");
-    const backDays = lp?.consumption_backward_days ?? 14;
-    const fwdDays = lp?.consumption_forward_days ?? 14;
-    const eff = applyForecastConsumption(list, effectiveStrat, backDays, fwdDays);
+    const lpCons = (lp as { consumption?: { mode?: string | number; backward_days?: number; forward_days?: number } } | undefined)?.consumption;
+    const backDays = lp?.consumption_backward_days ?? lpCons?.backward_days ?? 14;
+    const fwdDays = lp?.consumption_forward_days ?? lpCons?.forward_days ?? 14;
+    const consMode = lpCons?.mode ?? (lp as { consumption_mode?: string | number } | undefined)?.consumption_mode ?? "backward_first";
+    const eff = applyForecastConsumption(list, effectiveStrat, backDays, fwdDays, consMode);
     for (const r of eff) {
       const bi = bucketIndexFor(r.date, start, buckets);
       ensureArr(indDemand, nk)[bi] += r.qty;
@@ -826,7 +876,8 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
     });
   }
 
-  // Topological low-level code ordering (consumers before suppliers, FG -> SFG -> RM, customer -> dc -> plant)
+  // True Low-Level Code (LLC) topological ordering via Kahn's algorithm:
+  // Every BOM parent and lane destination is planned strictly BEFORE its components and supplying origins.
   const rankNode = (locId: string, prodId: string): number => {
     const l = locById.get(locId);
     const p = (ds.products ?? []).find((x) => x.id === prodId);
@@ -834,22 +885,78 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
     const prodRank = p?.type === "FG" ? 0 : p?.type === "SFG" ? 1 : 2;
     return prodRank * 10 + locRank;
   };
+  const cmpNodeKey = (a: string, b: string) => {
+    const [la, pa] = a.split("|");
+    const [lb, pb] = b.split("|");
+    return rankNode(la, pa) - rankNode(lb, pb) || a.localeCompare(b);
+  };
 
   const allNodeKeys = new Set<string>([
     ...net.nodes.map((n) => `${n.location}|${n.product}`),
     ...indDemand.keys(),
     ...lpByKey.keys(),
   ]);
-  const orderedKeys = [...allNodeKeys]
-    .filter((k) => {
-      const [locId] = k.split("|");
-      return locById.get(locId)?.type !== "supplier";
-    })
-    .sort((a, b) => {
-      const [la, pa] = a.split("|");
-      const [lb, pb] = b.split("|");
-      return rankNode(la, pa) - rankNode(lb, pb) || a.localeCompare(b);
-    });
+  for (const ps of ds.production_sources ?? []) {
+    allNodeKeys.add(`${ps.location}|${ps.product}`);
+    for (const c of ps.components ?? []) {
+      allNodeKeys.add(`${ps.location}|${c.product}`);
+    }
+  }
+  const activeKeys = [...allNodeKeys].filter((k) => {
+    const [locId] = k.split("|");
+    return locById.get(locId)?.type !== "supplier";
+  });
+  const activeSet = new Set(activeKeys);
+  const adj = new Map<string, Set<string>>();
+  const inDeg = new Map<string, number>();
+  for (const k of activeKeys) {
+    adj.set(k, new Set());
+    inDeg.set(k, 0);
+  }
+  const addTopoEdge = (from: string, to: string) => {
+    if (from === to || !activeSet.has(from) || !activeSet.has(to)) return;
+    const s = adj.get(from)!;
+    if (!s.has(to)) {
+      s.add(to);
+      inDeg.set(to, (inDeg.get(to) ?? 0) + 1);
+    }
+  };
+  // BOM parent -> component child (same plant)
+  for (const ps of ds.production_sources ?? []) {
+    const parentKey = `${ps.location}|${ps.product}`;
+    for (const c of ps.components ?? []) {
+      addTopoEdge(parentKey, `${ps.location}|${c.product}`);
+    }
+  }
+  // Distribution lane destination -> supplying origin (for every product carried)
+  const allProducts = [...new Set([...(ds.products ?? []).map((p) => p.id), ...activeKeys.map((k) => k.split("|")[1])])];
+  for (const ln of ds.lanes ?? []) {
+    if (locById.get(ln.origin)?.type === "supplier" || locById.get(ln.destination)?.type === "supplier") continue;
+    const prods = ln.products && ln.products.length > 0 ? ln.products : allProducts;
+    for (const pid of prods) {
+      addTopoEdge(`${ln.destination}|${pid}`, `${ln.origin}|${pid}`);
+    }
+  }
+  const ready = activeKeys.filter((k) => (inDeg.get(k) ?? 0) === 0).sort(cmpNodeKey);
+  const orderedKeys: string[] = [];
+  const visited = new Set<string>();
+  while (ready.length > 0) {
+    const cur = ready.shift()!;
+    orderedKeys.push(cur);
+    visited.add(cur);
+    for (const nxt of adj.get(cur) ?? []) {
+      const deg = (inDeg.get(nxt) ?? 1) - 1;
+      inDeg.set(nxt, deg);
+      if (deg === 0) {
+        ready.push(nxt);
+        ready.sort(cmpNodeKey);
+      }
+    }
+  }
+  if (orderedKeys.length < activeKeys.length) {
+    const rem = activeKeys.filter((k) => !visited.has(k)).sort(cmpNodeKey);
+    orderedKeys.push(...rem);
+  }
 
   const orders: PlannedOrder[] = [];
   const orderById = new Map<string, PlannedOrder>();
@@ -970,9 +1077,11 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
           const laterDeltas: number[] = [];
           for (let d = 1; d <= 42; d++) laterDeltas.push(d);
           const searchOrder = capDirection === "later" ? [...laterDeltas, ...earlierDeltas] : [...earlierDeltas, ...laterDeltas];
+          const plantCalSearch = locById.get(ps.location)?.calendar ?? null;
           for (const delta of searchOrder) {
             const cand = addDays(baseStart, delta);
             if (cand < start) continue;
+            if (!isWorkday(ds, plantCalSearch, cand)) continue;
             if (allFitAt(cand)) {
               chosenStart = cand;
               shiftDays = delta;
@@ -1025,7 +1134,8 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
     }
 
     const convC = (ps.conversion_cost_per_unit ?? 0) * qty;
-    const dueDate = addDays(chosenStart, leadDays);
+    const plantCal = locById.get(ps.location)?.calendar ?? null;
+    const dueDate = addWorkdays(ds, plantCal, chosenStart, leadDays);
     return {
       startDate: chosenStart,
       dueDate,
@@ -1082,20 +1192,27 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
     const primaryKind: "make" | "buy" | "transfer" | null =
       makeSrcs.length > 0 ? "make" : buySrcs.length > 0 ? "buy" : laneSrcs.length > 0 ? "transfer" : null;
 
+    const grDays = Math.max(0, Math.round(lp?.gr_processing_days ?? 0));
+    const makeProdDays =
+      makeSrcs.length > 0
+        ? Math.max(1, Math.round(makeSrcs[0].fixed_lead_time_workdays ?? (makeSrcs[0] as { lead_time_days?: number }).lead_time_days ?? 2))
+        : 2;
     const leadTimeDays =
       primaryKind === "make"
-        ? Math.max(1, Math.round(makeSrcs[0].fixed_lead_time_workdays ?? 2))
+        ? makeProdDays + grDays
         : primaryKind === "buy"
-          ? Math.max(1, Math.round((buySrcs[0].lead_time_days ?? 7) + (lp?.gr_processing_days ?? 0)))
+          ? Math.max(1, Math.round((buySrcs[0].lead_time_days ?? 7) + grDays))
           : primaryKind === "transfer"
-            ? Math.max(1, Math.round((laneSrcs[0].modes?.[0]?.transit_days ?? 3) + (lp?.gr_processing_days ?? 0)))
+            ? Math.max(1, Math.round((laneSrcs[0].modes?.[0]?.transit_days ?? 3) + grDays))
             : null;
 
     const lotPolicy = lp?.lot_sizing?.policy ?? ds.settings?.default_lot_policy ?? "L4L";
     const fixedLot = lp?.lot_sizing?.fixed_qty ?? 0;
     const minQty = lp?.lot_sizing?.min_qty ?? 0;
-    const maxQty = lp?.lot_sizing?.max_qty ?? 0;
-    const rounding = lp?.lot_sizing?.rounding_qty ?? 0;
+    const lsExt = lp?.lot_sizing as { round_qty?: number; rounding?: number; multiple?: number } | undefined;
+    const rounding = lp?.lot_sizing?.rounding_qty ?? lsExt?.round_qty ?? lsExt?.rounding ?? lsExt?.multiple ?? 0;
+    const maxStock = lp?.max_stock ?? (lotPolicy === "MIN_MAX" ? lp?.lot_sizing?.max_qty : undefined) ?? 0;
+    const maxQty = lotPolicy === "MIN_MAX" && lp?.max_stock == null ? 0 : (lp?.lot_sizing?.max_qty ?? 0);
     const poqPeriods = Math.max(1, lp?.lot_sizing?.periods ?? 2);
 
     // Safety stock: all 5 methods (none, fixed, days_of_supply, service_level, fill_rate)
@@ -1150,13 +1267,20 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
 
     const isMto = lp?.strategy === "MTO";
     const isAto = lp?.strategy === "ATO";
-    // SAP Strategy 20 (Pure MTO / Special Stock E): MTO segment never holds MTS safety stock
+    const isRop = lp?.mrp_type === "reorder_point";
+    const ropLevel = Math.max(0, (lp as { reorder_point?: number } | undefined)?.reorder_point ?? ssQty);
+    const ptfDays = Math.max(0, Math.round((lp as { planning_time_fence_days?: number } | undefined)?.planning_time_fence_days ?? 0));
+    const fenceEnd = ptfDays > 0 ? addWorkdays(ds, loc?.calendar ?? null, start, ptfDays) : null;
+    // SAP Strategy 20 (Pure MTO / Special Stock E): MTO segment never holds MTS safety stock; tracks dedicated order_stock
     if (isMto) ssQty = 0;
+    let orderStock = isMto ? Math.max(0, (lp as { order_stock?: number } | undefined)?.order_stock ?? 0) : 0;
 
-    // Build supply pool for FIFO pegging at this node (Pure MTO never consumes unrestricted warehouse on_hand)
+    // Build supply pool for FIFO pegging at this node (Pure MTO uses only Special Stock E order_stock, never unrestricted on_hand)
     const supplies: InternalSupply[] = [];
     if (!isMto && startOnHand > EPS) {
       supplies.push({ kind: "on_hand", id: `OH:${nk}`, date: start, avail_date: start, qty: startOnHand, rem: startOnHand });
+    } else if (isMto && orderStock > EPS) {
+      supplies.push({ kind: "on_hand", id: `OS:${nk}`, date: start, avail_date: start, qty: orderStock, rem: orderStock });
     }
     for (const sr of schedRecByNode.get(nk) ?? []) {
       supplies.push({ kind: "receipt", id: sr.id, date: sr.due_date, avail_date: sr.due_date, qty: sr.qty, rem: sr.qty });
@@ -1171,8 +1295,8 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
       const grossDep = dep[bi];
       const sched = rec[bi];
       const needBeforeOrder = grossInd + grossDep;
-      // Pure MTO ignores unrestricted on-hand stock (Special Stock E segment per customer order)
-      const effectiveOnHand = isMto ? 0 : onHand;
+      // Pure MTO uses dedicated Special Stock E (order_stock), ignoring unrestricted on-hand stock
+      const effectiveOnHand = isMto ? orderStock : onHand;
       const projectedBefore = effectiveOnHand + sched - needBeforeOrder;
       let plannedQty = 0;
       let shortage = 0;
@@ -1180,200 +1304,347 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
       const bucketSos = nodeReqsList.filter(
         (r) => r.kind === "sales_order" && bucketIndexFor(r.date, start, buckets) === bi && r.qty > EPS,
       );
+      const bucketFcs = nodeReqsList.filter(
+        (r) => r.kind === "forecast" && bucketIndexFor(r.date, start, buckets) === bi && r.qty > EPS,
+      );
       const primarySoId = bucketSos.length > 0 ? bucketSos[0].id : null;
       const hasFirmSoInBucket = bucketSos.length > 0;
+      const bucketSoQty = bucketSos.reduce((s, r) => s + r.qty, 0);
+      const bucketFcQty = bucketFcs.reduce((s, r) => s + r.qty, 0);
 
       const skipMrp = lp?.mrp_type === "none";
-      if (!skipMrp && projectedBefore < ssQty - EPS && (needBeforeOrder > EPS || (loc?.type !== "customer" && ssQty > EPS))) {
-        const netReq = Math.max(0, ssQty - projectedBefore);
-        if (primaryKind && netReq > EPS) {
-          let qty = netReq;
-          // Pure MTO (Strategy 20) always uses exact lot-for-lot (EX) per customer order unless min/rounding specified
-          if (!isMto && lotPolicy === "FIXED" && fixedLot > 0) {
-            qty = Math.ceil(netReq / fixedLot) * fixedLot;
-          } else if (lotPolicy === "MIN_MAX" && lp?.max_stock && lp.max_stock > projectedBefore) {
-            qty = Math.max(netReq, lp.max_stock - projectedBefore);
-          } else if (lotPolicy === "POQ") {
-            let look = netReq;
-            for (let k = 1; k < poqPeriods && bi + k < buckets.length; k++) {
-              look += Math.max(0, ind[bi + k] + dep[bi + k] - rec[bi + k]);
-            }
-            qty = Math.max(netReq, look);
-          } else if (lotPolicy === "EOQ") {
-            const annualDem = Math.max(1, avgDaily * 365);
-            const orderSetup =
-              primaryKind === "buy"
-                ? Math.max(250, buySrcs[0].ordering_cost ?? 500)
-                : primaryKind === "make"
-                  ? Math.max(500, (makeSrcs[0].operations ?? []).reduce((s, o) => s + (o.setup_hours ?? 0.5) * 350, 0))
-                  : 500;
-            const holdPerUnitYr = Math.max(0.5, unitVal * rate);
-            const eoq = Math.sqrt((2 * annualDem * orderSetup) / holdPerUnitYr);
-            qty = Math.max(netReq, Math.round(eoq));
+      const ropTriggered =
+        isRop &&
+        ropLevel > EPS &&
+        (projectedBefore < ropLevel - EPS || (projectedBefore <= ropLevel + EPS && (bi === 0 || needBeforeOrder > EPS)));
+      const mrpTriggered = isRop
+        ? ropTriggered
+        : projectedBefore < ssQty - EPS && (needBeforeOrder > EPS || (loc?.type !== "customer" && ssQty > EPS));
+
+      if (!skipMrp && mrpTriggered) {
+        const netReq = isRop
+          ? Math.max(0, (maxStock > ropLevel ? maxStock : ropLevel) - projectedBefore)
+          : Math.max(0, ssQty - projectedBefore);
+        if (primaryKind && (netReq > EPS || (isRop && (fixedLot > 0 || maxStock > projectedBefore)))) {
+          const baseNet = Math.max(netReq, isRop ? Math.max(1, ropLevel - projectedBefore) : netReq);
+          // Build order specs: Strategy 50 (ATO) splits same-bucket firm SO (convertible) vs unconsumed PIR (non-convertible VP)
+          const rawSpecs: { net: number; convertible: boolean; salesOrder: string | null }[] = [];
+          if (isAto && hasFirmSoInBucket && bucketFcQty > EPS && bucketSoQty > EPS && baseNet > EPS) {
+            const soNet = Math.min(baseNet, bucketSoQty);
+            const fcNet = Math.max(0, baseNet - soNet);
+            if (soNet > EPS) rawSpecs.push({ net: soNet, convertible: true, salesOrder: primarySoId });
+            if (fcNet > EPS) rawSpecs.push({ net: fcNet, convertible: false, salesOrder: null });
+          } else {
+            rawSpecs.push({
+              net: baseNet,
+              convertible: isAto ? hasFirmSoInBucket : true,
+              salesOrder: isMto || (isAto && hasFirmSoInBucket) ? primarySoId : null,
+            });
           }
-          if (minQty > 0 && qty < minQty) qty = minQty;
-          if (maxQty > 0 && qty > maxQty) qty = maxQty;
-          if (rounding > 0) qty = Math.ceil(qty / rounding) * rounding;
-          qty = Math.ceil(qty);
+
+          const sizeLotList = (specNet: number): number[] => {
+            let qty = specNet;
+            // Pure MTO (Strategy 20) always uses exact lot-for-lot (EX) per customer order
+            if (!isMto) {
+              if (lotPolicy === "FIXED" && fixedLot > 0) {
+                qty = Math.ceil(specNet / fixedLot) * fixedLot;
+              } else if (lotPolicy === "MIN_MAX" && maxStock > projectedBefore) {
+                qty = Math.max(specNet, maxStock - projectedBefore);
+              } else if (lotPolicy === "POQ") {
+                let look = specNet;
+                for (let k = 1; k < poqPeriods && bi + k < buckets.length; k++) {
+                  look += Math.max(0, ind[bi + k] + dep[bi + k] - rec[bi + k]);
+                }
+                qty = Math.max(specNet, look);
+              } else if (lotPolicy === "EOQ") {
+                const annualDem = Math.max(1, avgDaily * 365);
+                const orderSetup =
+                  primaryKind === "buy"
+                    ? Math.max(250, buySrcs[0].ordering_cost ?? 500)
+                    : primaryKind === "make"
+                      ? Math.max(500, (makeSrcs[0].operations ?? []).reduce((s, o) => s + (o.setup_hours ?? 0.5) * 350, 0))
+                      : 500;
+                const holdPerUnitYr = Math.max(0.5, unitVal * rate);
+                const eoq = Math.sqrt((2 * annualDem * orderSetup) / holdPerUnitYr);
+                qty = Math.max(specNet, Math.round(eoq));
+              }
+            }
+            // Modifier 1: Assembly scrap uplift (production_sources.scrap_rate)
+            if (primaryKind === "make") {
+              const scrapRate = Math.max(0, (makeSrcs[0] as { scrap_rate?: number }).scrap_rate ?? 0);
+              if (scrapRate > EPS && scrapRate < 0.99) {
+                qty = Math.ceil(qty / (1 - scrapRate));
+              }
+            }
+            // Modifiers 2-4: Min lot size, Max lot size splitting (BSTMA — never truncate!), Rounding
+            let rem = Math.ceil(qty);
+            if (rem <= 0) return [];
+            if (maxQty > 0 && rem > maxQty) {
+              const chunks: number[] = [];
+              const cap = rounding > 0 ? Math.max(rounding, Math.floor(maxQty / rounding) * rounding) : Math.floor(maxQty);
+              const safeCap = Math.max(1, cap);
+              while (rem > 0) {
+                let chunk = Math.min(rem, safeCap);
+                if (minQty > 0 && chunk < minQty && minQty <= maxQty) chunk = minQty;
+                if (rounding > 0) chunk = Math.ceil(chunk / rounding) * rounding;
+                chunk = Math.ceil(chunk);
+                chunks.push(chunk);
+                rem -= chunk;
+              }
+              return chunks;
+            }
+            if (minQty > 0 && rem < minQty) rem = minQty;
+            if (rounding > 0) rem = Math.ceil(rem / rounding) * rounding;
+            return [Math.ceil(rem)];
+          };
 
           const needDate = buckets[bi].start;
+          const calId = loc?.calendar ?? null;
           const lt = leadTimeDays ?? 1;
-          const wantedStart = addDays(needDate, -lt);
-          const startInPast = wantedStart < start;
-          let startDate = startInPast ? start : wantedStart;
-          let dueDate = startInPast ? addDays(start, lt) : needDate;
-          let capShift = 0;
-          let stepRes: Record<string, string> = {};
-          let otHrs: Record<string, number> = {};
 
-          let orderId = "";
-          let sourceId = "";
-          let origin: string | null = null;
-          let orderUnitCost = unitVal;
-          let orderTotalCost = 0;
-          const costs: Record<string, number> = {};
+          for (const spec of rawSpecs) {
+            const qtys = sizeLotList(spec.net);
+            for (const qty of qtys) {
+              // Calendar-aware SAP backward scheduling:
+              // - Make: GR processing (working days) + in-house production time (working days)
+              // - Buy: GR processing (working days) + planned delivery time PLIFZ (calendar days)
+              // - Transfer: GR processing (working days) + transit days (calendar days)
+              let wantedStart: string;
+              if (primaryKind === "make") {
+                const finishBeforeGr = grDays > 0 ? subWorkdays(ds, calId, needDate, grDays) : needDate;
+                wantedStart = subWorkdays(ds, calId, finishBeforeGr, makeProdDays);
+              } else if (primaryKind === "buy") {
+                const afterGr = grDays > 0 ? subWorkdays(ds, calId, needDate, grDays) : needDate;
+                const buyLt = Math.max(1, Math.round(buySrcs[0].lead_time_days ?? 7));
+                wantedStart = addDays(afterGr, -buyLt);
+              } else {
+                const afterGr = grDays > 0 ? subWorkdays(ds, calId, needDate, grDays) : needDate;
+                const trLt = Math.max(1, Math.round(laneSrcs[0].modes?.[0]?.transit_days ?? 3));
+                wantedStart = addDays(afterGr, -trLt);
+              }
 
-          if (primaryKind === "make") {
-            const ps = makeSrcs[0];
-            orderId = `MO-${String(makeSeq++).padStart(4, "0")}`;
-            sourceId = ps.id;
-            const alloc = allocateMakeCapacity(ps, qty, orderId, prodId, startDate, lt);
-            startDate = alloc.startDate;
-            dueDate = alloc.dueDate;
-            capShift = alloc.shiftDays;
-            stepRes = alloc.stepResources;
-            otHrs = alloc.overtimeHours;
-            costs.production = alloc.runCost;
-            costs.setup = alloc.setupCost;
-            orderTotalCost = alloc.runCost + alloc.setupCost;
-            orderUnitCost = qty > 0 ? orderTotalCost / qty : 0;
-            productionCost += alloc.runCost;
-            setupCost += alloc.setupCost;
+              const startInPast = wantedStart < start;
+              let startDate = startInPast
+                ? primaryKind === "make" && !isWorkday(ds, calId, start)
+                  ? addWorkdays(ds, calId, start, 1)
+                  : start
+                : wantedStart;
+              let dueDate: string;
+              if (startInPast) {
+                if (primaryKind === "make") {
+                  dueDate = addWorkdays(ds, calId, startDate, makeProdDays + grDays);
+                } else if (primaryKind === "buy") {
+                  const buyLt = Math.max(1, Math.round(buySrcs[0].lead_time_days ?? 7));
+                  const arrival = addDays(startDate, buyLt);
+                  dueDate = grDays > 0 ? addWorkdays(ds, calId, arrival, grDays) : arrival;
+                } else {
+                  const trLt = Math.max(1, Math.round(laneSrcs[0].modes?.[0]?.transit_days ?? 3));
+                  const arrival = addDays(startDate, trLt);
+                  dueDate = grDays > 0 ? addWorkdays(ds, calId, arrival, grDays) : arrival;
+                }
+              } else {
+                dueDate = needDate;
+              }
 
-            // Explode BOM dependent demand at this plant
-            const depBucket = bucketIndexFor(startDate, start, buckets);
-            const outQty = Math.max(1e-9, ps.output_qty ?? 1);
-            for (const line of ps.components ?? []) {
-              const scrap = line.scrap ?? 0;
-              const rawNeed = line.fixed_qty ? line.qty : (qty * (line.qty ?? 1)) / outQty;
-              const compQty = Math.ceil(rawNeed / Math.max(0.01, 1 - scrap));
-              const compKey = `${locId}|${line.product}`;
-              ensureArr(depDemand, compKey)[depBucket] += compQty;
-              addNodeReq(compKey, {
-                id: `REQ-${String(reqSeq++).padStart(4, "0")}`,
-                kind: "dependent",
+              let fenceShifted = false;
+              if (fenceEnd && dueDate < fenceEnd) {
+                fenceShifted = true;
+                dueDate = fenceEnd;
+                if (primaryKind === "make") {
+                  const fFinish = grDays > 0 ? subWorkdays(ds, calId, fenceEnd, grDays) : fenceEnd;
+                  const fStart = subWorkdays(ds, calId, fFinish, makeProdDays);
+                  startDate = fStart < start ? start : fStart;
+                } else if (primaryKind === "buy") {
+                  const fAfterGr = grDays > 0 ? subWorkdays(ds, calId, fenceEnd, grDays) : fenceEnd;
+                  const fStart = addDays(fAfterGr, -Math.max(1, Math.round(buySrcs[0].lead_time_days ?? 7)));
+                  startDate = fStart < start ? start : fStart;
+                } else {
+                  const fAfterGr = grDays > 0 ? subWorkdays(ds, calId, fenceEnd, grDays) : fenceEnd;
+                  const fStart = addDays(fAfterGr, -Math.max(1, Math.round(laneSrcs[0].modes?.[0]?.transit_days ?? 3)));
+                  startDate = fStart < start ? start : fStart;
+                }
+              }
+
+              let capShift = 0;
+              let stepRes: Record<string, string> = {};
+              let otHrs: Record<string, number> = {};
+
+              let orderId = "";
+              let sourceId = "";
+              let origin: string | null = null;
+              let orderUnitCost = unitVal;
+              let orderTotalCost = 0;
+              const costs: Record<string, number> = {};
+
+              if (primaryKind === "make") {
+                const ps = makeSrcs[0];
+                orderId = `MO-${String(makeSeq++).padStart(4, "0")}`;
+                sourceId = ps.id;
+                const alloc = allocateMakeCapacity(ps, qty, orderId, prodId, startDate, makeProdDays);
+                startDate = alloc.startDate;
+                if (alloc.shiftDays !== 0) {
+                  dueDate = addWorkdays(ds, calId, alloc.startDate, makeProdDays + grDays);
+                  if (fenceEnd && dueDate < fenceEnd) {
+                    dueDate = fenceEnd;
+                    fenceShifted = true;
+                  }
+                }
+                capShift = alloc.shiftDays;
+                stepRes = alloc.stepResources;
+                otHrs = alloc.overtimeHours;
+                costs.production = alloc.runCost;
+                costs.setup = alloc.setupCost;
+                orderTotalCost = alloc.runCost + alloc.setupCost;
+                orderUnitCost = qty > 0 ? orderTotalCost / qty : 0;
+                productionCost += alloc.runCost;
+                setupCost += alloc.setupCost;
+
+                // Explode BOM dependent demand at this plant
+                const depBucket = bucketIndexFor(startDate, start, buckets);
+                const outQty = Math.max(1e-9, ps.output_qty ?? 1);
+                for (const line of ps.components ?? []) {
+                  const scrap = line.scrap ?? 0;
+                  const lineQty = line.qty ?? (line as { qty_per?: number }).qty_per ?? 1;
+                  const rawNeed = line.fixed_qty ? lineQty : (qty * lineQty) / outQty;
+                  const compQty = Math.ceil(rawNeed / Math.max(0.01, 1 - scrap));
+                  const compKey = `${locId}|${line.product}`;
+                  ensureArr(depDemand, compKey)[depBucket] += compQty;
+                  addNodeReq(compKey, {
+                    id: `REQ-${String(reqSeq++).padStart(4, "0")}`,
+                    kind: "dependent",
+                    location: locId,
+                    product: line.product,
+                    date: startDate,
+                    qty: compQty,
+                    parent_order: orderId,
+                    priority: 100,
+                    consumed_forecast: 0,
+                    past_due: startDate < start,
+                  });
+                }
+              } else if (primaryKind === "buy") {
+                const pu = buySrcs[0];
+                orderId = `PO-P-${String(buySeq++).padStart(4, "0")}`;
+                sourceId = pu.id;
+                origin = pu.supplier;
+                const rawUnitPrice = pu.price ?? unitVal;
+                const unitPrice = toCompanyCurrency(ds, rawUnitPrice, pu.currency);
+                const purC = Math.round(unitPrice * qty * (1 + (pu.duty_rate ?? 0)) * 100) / 100;
+                const ordC = Math.round(toCompanyCurrency(ds, pu.ordering_cost ?? 0, pu.currency) * 100) / 100;
+                costs.purchase = purC;
+                costs.ordering = ordC;
+                orderTotalCost = purC + ordC;
+                orderUnitCost = unitPrice;
+                purchaseCost += purC;
+                orderingCost += ordC;
+              } else {
+                const ln = laneSrcs[0];
+                orderId = `TR-${String(trSeq++).padStart(4, "0")}`;
+                sourceId = ln.id;
+                origin = ln.origin;
+                const mode = ln.modes?.[0];
+                const freightPerUnit = mode?.cost_per_unit ?? 1.5;
+                const trC = Math.round((freightPerUnit * qty + (mode?.cost_per_shipment ?? 0)) * 100) / 100;
+                const handC = Math.round((loc?.handling_cost_per_unit ?? 0) * qty * 100) / 100;
+                costs.transport = trC;
+                if (handC > 0) costs.handling = handC;
+                orderTotalCost = trC + handC;
+                orderUnitCost = freightPerUnit;
+                transportCost += trC;
+                handlingCost += handC;
+
+                const depBucket = bucketIndexFor(startDate, start, buckets);
+                const origKey = `${ln.origin}|${prodId}`;
+                ensureArr(depDemand, origKey)[depBucket] += qty;
+                addNodeReq(origKey, {
+                  id: `REQ-${String(reqSeq++).padStart(4, "0")}`,
+                  kind: "transfer",
+                  location: ln.origin,
+                  product: prodId,
+                  date: startDate,
+                  qty,
+                  parent_order: orderId,
+                  priority: 100,
+                  consumed_forecast: 0,
+                  past_due: startDate < start,
+                });
+              }
+
+              const delayDays = Math.max(0, diffDays(needDate, dueDate));
+              const orderObj: PlannedOrder = {
+                id: orderId,
+                kind: primaryKind,
                 location: locId,
-                product: line.product,
-                date: startDate,
-                qty: compQty,
-                parent_order: orderId,
-                priority: 100,
-                consumed_forecast: 0,
-                past_due: startDate < start,
-              });
+                product: prodId,
+                qty,
+                source_id: sourceId,
+                origin,
+                need_date: needDate,
+                start_date: startDate,
+                due_date: dueDate,
+                available_date: dueDate,
+                start_in_past: startInPast,
+                wanted_start: startInPast ? wantedStart : null,
+                fence_shifted: fenceShifted,
+                convertible: spec.convertible,
+                sales_order: spec.salesOrder,
+                unit_cost: Math.round(orderUnitCost * 100) / 100,
+                total_cost: Math.round(orderTotalCost * 100) / 100,
+                costs,
+                shipments: primaryKind === "transfer" ? 1 : null,
+                delay_days: delayDays,
+                projected_available_date: dueDate,
+                projected_on_time_qty: delayDays > 0 ? 0 : qty,
+                limited_by: fenceShifted
+                  ? "fence"
+                  : delayDays > 0 && capShift > 0
+                    ? "capacity"
+                    : delayDays > 0
+                      ? "lead_time"
+                      : null,
+                limited_at: delayDays > 0 ? locId : null,
+                limited_until: delayDays > 0 ? dueDate : null,
+                lot_excess: Math.max(0, qty - spec.net),
+                for_buffer: Math.min(qty, Math.max(0, ssQty - Math.max(0, projectedBefore))),
+                for_lot_size: Math.max(0, qty - spec.net),
+                capacity_shift_days: capShift,
+                step_resources: stepRes,
+                overtime_hours: otHrs,
+                open_later: [],
+              };
+              orders.push(orderObj);
+              orderById.set(orderId, orderObj);
+              orderIds.push(orderId);
+              supplies.push({ kind: "order", id: orderId, date: needDate, avail_date: dueDate, qty, rem: qty });
+              plannedQty += qty;
+
+              if (startInPast) {
+                exceptions.push({
+                  code: "START_IN_PAST",
+                  severity: "warning",
+                  location: locId,
+                  product: prodId,
+                  resource: null,
+                  order_id: orderId,
+                  message: `${orderId} for ${prodId} at ${locId} needs to start on ${wantedStart}, before planning start.`,
+                  date: needDate,
+                  qty,
+                });
+              }
+              if (fenceShifted) {
+                exceptions.push({
+                  code: "FENCE_SHIFTED",
+                  severity: "warning",
+                  location: locId,
+                  product: prodId,
+                  resource: null,
+                  order_id: orderId,
+                  message: `${orderId} for ${prodId} at ${locId} shifted to planning time fence end ${fenceEnd}.`,
+                  date: needDate,
+                  qty,
+                });
+              }
             }
-          } else if (primaryKind === "buy") {
-            const pu = buySrcs[0];
-            orderId = `PO-P-${String(buySeq++).padStart(4, "0")}`;
-            sourceId = pu.id;
-            origin = pu.supplier;
-            const rawUnitPrice = pu.price ?? unitVal;
-            const unitPrice = toCompanyCurrency(ds, rawUnitPrice, pu.currency);
-            const purC = Math.round(unitPrice * qty * (1 + (pu.duty_rate ?? 0)) * 100) / 100;
-            const ordC = Math.round(toCompanyCurrency(ds, pu.ordering_cost ?? 0, pu.currency) * 100) / 100;
-            costs.purchase = purC;
-            costs.ordering = ordC;
-            orderTotalCost = purC + ordC;
-            orderUnitCost = unitPrice;
-            purchaseCost += purC;
-            orderingCost += ordC;
-          } else {
-            const ln = laneSrcs[0];
-            orderId = `TR-${String(trSeq++).padStart(4, "0")}`;
-            sourceId = ln.id;
-            origin = ln.origin;
-            const mode = ln.modes?.[0];
-            const freightPerUnit = mode?.cost_per_unit ?? 1.5;
-            const trC = Math.round((freightPerUnit * qty + (mode?.cost_per_shipment ?? 0)) * 100) / 100;
-            const handC = Math.round(((loc?.handling_cost_per_unit ?? 0) * qty) * 100) / 100;
-            costs.transport = trC;
-            if (handC > 0) costs.handling = handC;
-            orderTotalCost = trC + handC;
-            orderUnitCost = freightPerUnit;
-            transportCost += trC;
-            handlingCost += handC;
-
-            const depBucket = bucketIndexFor(startDate, start, buckets);
-            const origKey = `${ln.origin}|${prodId}`;
-            ensureArr(depDemand, origKey)[depBucket] += qty;
-            addNodeReq(origKey, {
-              id: `REQ-${String(reqSeq++).padStart(4, "0")}`,
-              kind: "transfer",
-              location: ln.origin,
-              product: prodId,
-              date: startDate,
-              qty,
-              parent_order: orderId,
-              priority: 100,
-              consumed_forecast: 0,
-              past_due: startDate < start,
-            });
-          }
-
-          const delayDays = Math.max(0, diffDays(needDate, dueDate));
-          const orderObj: PlannedOrder = {
-            id: orderId,
-            kind: primaryKind,
-            location: locId,
-            product: prodId,
-            qty,
-            source_id: sourceId,
-            origin,
-            need_date: needDate,
-            start_date: startDate,
-            due_date: dueDate,
-            available_date: dueDate,
-            start_in_past: startInPast,
-            wanted_start: startInPast ? wantedStart : null,
-            fence_shifted: false,
-            convertible: isAto ? hasFirmSoInBucket : true,
-            sales_order: (isMto || (isAto && hasFirmSoInBucket)) ? primarySoId : null,
-            unit_cost: Math.round(orderUnitCost * 100) / 100,
-            total_cost: Math.round(orderTotalCost * 100) / 100,
-            costs,
-            shipments: primaryKind === "transfer" ? 1 : null,
-            delay_days: delayDays,
-            projected_available_date: dueDate,
-            projected_on_time_qty: delayDays > 0 ? 0 : qty,
-            limited_by: delayDays > 0 && capShift > 0 ? "capacity" : delayDays > 0 ? "lead_time" : null,
-            limited_at: delayDays > 0 ? locId : null,
-            limited_until: delayDays > 0 ? dueDate : null,
-            lot_excess: Math.max(0, qty - netReq),
-            for_buffer: Math.min(qty, Math.max(0, ssQty - Math.max(0, projectedBefore))),
-            for_lot_size: Math.max(0, qty - netReq),
-            capacity_shift_days: capShift,
-            step_resources: stepRes,
-            overtime_hours: otHrs,
-            open_later: [],
-          };
-          orders.push(orderObj);
-          orderById.set(orderId, orderObj);
-          orderIds.push(orderId);
-          supplies.push({ kind: "order", id: orderId, date: needDate, avail_date: dueDate, qty, rem: qty });
-          plannedQty = qty;
-
-          if (startInPast) {
-            exceptions.push({
-              code: "START_IN_PAST",
-              severity: "warning",
-              location: locId,
-              product: prodId,
-              resource: null,
-              order_id: orderId,
-              message: `${orderId} for ${prodId} at ${locId} needs to start on ${wantedStart}, before planning start.`,
-              date: needDate,
-              qty,
-            });
           }
         } else if (projectedBefore < -EPS) {
           shortage = Math.abs(projectedBefore);
@@ -1391,8 +1662,12 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
         }
       }
 
-      onHand = Math.max(0, projectedBefore + plannedQty);
-      const belowSafety = Math.max(0, ssQty - onHand);
+      if (isMto) {
+        orderStock = Math.max(0, projectedBefore + plannedQty);
+      } else {
+        onHand = Math.max(0, projectedBefore + plannedQty);
+      }
+      const belowSafety = Math.max(0, ssQty - (isMto ? orderStock : onHand));
       const bucketDays = Math.max(1, diffDays(buckets[bi].start, buckets[bi].end) + 1);
       const bHold = Math.round(onHand * unitVal * rate * (bucketDays / 365) * 100) / 100;
       holdingCost += bHold;

@@ -2299,7 +2299,7 @@ Classic transaction codes are kept because they remain the fastest way to name a
 <tr><td>Demand management</td><td>Planned independent requirement (PIR)</td><td><code>PBIM</code>, <code>PBED</code>, <code>PBHI</code></td><td>Independent requirement (VSF/BSF/LSF/…)</td><td>Consumed by sales orders (per strategy)</td></tr>
 <tr><td>Order capture</td><td>Sales order</td><td><code>VBAK</code>/<code>VBAP</code>/<code>VBEP</code>, <code>VBBE</code></td><td>Customer requirement (KSV/KEV/KE/…)</td><td>Consumes PIR, consumes allocation</td></tr>
 <tr><td>Confirmation</td><td>ATP result / BOP run / allocation</td><td><code>ATP</code> CDS, <code>/SAPAPO/*</code>-free (native), <code>PALSEQ</code></td><td>Confirmed schedule line</td><td>Available stock &amp; receipts</td></tr>
-<tr><td>MRP</td><td>Planned order / purchase requisition</td><td><code>PLAF</code>, <code>EBAN</code>, <code>MDVM</code> (planning file)</td><td>Order-level supply proposals</td><td>Net requirement coverage</td></tr>
+<tr><td>MRP</td><td>Planned order / purchase requisition</td><td><code>PLAF</code>, <code>EBAN</code>, <code>PPH_DBVM</code> (planning file; replaces <code>MDVM</code>/<code>DBVM</code>)</td><td>Order-level supply proposals</td><td>Net requirement coverage</td></tr>
 <tr><td>PP/DS</td><td>Planned order with finite dates + fixed pegging</td><td><code>PLAF</code>, <code>/SCMB/*</code>, order network</td><td>Resource capacity load</td><td>Resource capacity</td></tr>
 <tr><td>Make</td><td>Production / process order</td><td><code>AUFK</code>, <code>AFKO</code>, <code>AFPO</code>, <code>RESB</code>, <code>AFVC</code></td><td>Dependent requirements, capacity, WIP</td><td>Components, capacity, planned order</td></tr>
 <tr><td>Buy</td><td>Purchase order / scheduling agreement</td><td><code>EKKO</code>, <code>EKPO</code>, <code>EKET</code>, <code>EKES</code></td><td>Purchase-order receipt, commitment (FM)</td><td>Purchase requisition</td></tr>
@@ -2481,7 +2481,7 @@ flowchart TB
 <tr><td>Basic / Plant</td><td>Base UoM, alternative UoM, gross/net weight, volume</td><td>Conversion for pricing, HU/pallet capacity, freight charge basis, EWM capacity checks</td><td>Missing pallet UoM → EWM cannot round to full layers; freight charges computed on wrong basis</td></tr>
 <tr><td>MRP 1</td><td>MRP type</td><td>Selects the planning procedure (<code>PD</code> deterministic, <code>VB</code>/<code>VM</code> reorder point, <code>V1/V2</code> forecast-based, <code>ND</code> no planning, <code>X0</code> external/PP-DS-only)</td><td><code>VB</code> on a component that must be planned deterministically → chronic stock-outs</td></tr>
 <tr><td>MRP 1</td><td>MRP controller, MRP group, plant-material status</td><td>Work queues, MRP-group defaults, and blocking of procurement/usage per status</td><td>Status set to "block" mid-project → planned orders vanish silently</td></tr>
-<tr><td>MRP 1</td><td>Lot size key, min/max/fixed lot size, rounding value / profile</td><td>How net requirements become order quantities (see §9.4)</td><td>Fixed lot size + high requirement → hundreds of orders in one day</td></tr>
+<tr><td>MRP 1</td><td>Lot size key, min/max/fixed lot size, rounding value / profile</td><td>How net requirements become order quantities (see §8.3)</td><td>Fixed lot size + high requirement → hundreds of orders in one day</td></tr>
 <tr><td>MRP 2</td><td>Procurement type (E/F/X), special procurement key</td><td>In-house vs external vs both; SPK models phantom, withdrawal from alt. plant, stock transfer, subcontracting, direct production/procurement</td><td>SPK 50 (phantom) left on a real purchased part → no PR ever created</td></tr>
 <tr><td>MRP 2</td><td>In-house production time / GR processing time / planned delivery time</td><td>Basic-date scheduling and replenishment lead time for ATP</td><td>GR processing time forgotten → ATP promises stock before putaway completes</td></tr>
 <tr><td>MRP 2</td><td>Scheduling margin key</td><td>Float before/after production, release period — the buffer PP/DS then compresses</td><td>Zero float → every order is "late" on day one</td></tr>
@@ -2493,7 +2493,7 @@ flowchart TB
 <tr><td>Sales: sales org</td><td>Delivering plant, division, item category group, min order/delivery qty, cash discount</td><td>Plant &amp; item-category determination, hence the entire downstream flow</td><td>Item category group <code>BANS</code> vs <code>NORM</code> decides third-party vs stock sale</td></tr>
 <tr><td>Sales: general/plant</td><td>Transportation group, loading group, shipping-condition-relevant data, batch mgmt flag, serial profile</td><td>Shipping point &amp; route determination, HU handling, batch/serial obligation</td><td>Loading group blank → shipping point determination fails at delivery creation</td></tr>
 <tr><td>Purchasing</td><td>Purchasing group, GR processing time, order unit, batch entry, source-list requirement</td><td>P2P defaults and enforcement</td><td>Source list mandatory without a valid entry → PR cannot be converted</td></tr>
-<tr><td>Accounting / Costing</td><td>Price control (S/V), standard price, valuation class, price determination (2 = ML single/multi-level), costing lot size, origin group</td><td>Inventory valuation, variance calculation, actual costing runs</td><td>Price control V with ML actual costing → conceptual conflict; std cost missing → GR blocked</td></tr>
+<tr><td>Accounting / Costing</td><td>Price control (S/V), standard price, valuation class, price determination (2 = transaction-based, 3 = ML single/multi-level), costing lot size, origin group</td><td>Inventory valuation, variance calculation, actual costing runs</td><td>Price control V with ML actual costing (determination 3) → conceptual conflict; std cost missing → GR blocked</td></tr>
 <tr><td>QM</td><td>Inspection types active, QM procurement key, control key</td><td>Whether GR posts to quality inspection stock and blocks ATP</td><td>Insp. type 01 active with no plan → GR posts, stock unusable, ATP short</td></tr>
 <tr><td>Warehouse (EWM)</td><td>Putaway/removal control indicator, storage section indicator, HU requirement, serial-number profile, shelf-life data</td><td>Bin determination, task creation, FEFO removal</td><td>Shelf life maintained in ERP but not warehouse product → FEFO ignored</td></tr>
 <tr><td>Forecasting</td><td>Forecast model, periods, alpha/beta/gamma, consumption history</td><td>Consumption-based planning (<code>V1/V2</code>) and reorder-point recalculation</td><td>History not updated after cutover → forecast collapses to zero</td></tr>
@@ -2646,8 +2646,8 @@ flowchart TB
     <li>Writes <code>PBIM</code> (header per material/plant/version/req.type) and <code>PBED</code> (period buckets)</li>
     <li>Determines requirement type from the strategy, unless entered manually</li>
     <li>Sets planning-file entry so MRP reconsiders the material</li>
-    <li>At sales-order entry, performs <em>consumption</em> against the PIR per consumption mode and periods (<code>PBED-VBMNG</code> increases)</li>
-    <li>Reduction at goods issue (or at delivery, per requirement class)</li>
+    <li>At sales-order entry, performs <em>consumption</em> dynamically at runtime (comparing <code>VBBE</code> customer requirements against <code>PBED-PLNMG</code> per consumption mode and periods; not persisted as a separate DB column)</li>
+    <li>Reduction at goods issue (or at delivery, per requirement class), updating withdrawal quantity <code>PBED-ENTMG</code></li>
   </ul></div>
   <div class="out"><h5>Outputs</h5><ul>
     <li>Independent requirement rows visible in <code>MD04</code> as <code>VSF</code>/<code>BSF</code>/<code>LSF</code>/<code>VSE</code></li>
@@ -2668,7 +2668,7 @@ flowchart TB
 <tr><td><b>30</b></td><td>Production by lot size</td><td>— / <code>KL</code></td><td>Sales orders are planned but consume nothing; MRP groups requirements into lots per lot-size procedure. Anonymous stock.</td><td>Short-lead-time assembly where forecasting is pointless but batching matters</td></tr>
 <tr><td><b>40</b></td><td>Planning with final assembly</td><td><code>VSF</code> / <code>KSV</code></td><td><b>The workhorse hybrid.</b> PIR pre-builds; sales orders consume the PIR within the consumption periods; unconsumed forecast still produces stock; demand above the forecast increases production (final assembly is planned).</td><td>Most consumer &amp; industrial MTS businesses with real customer orders</td></tr>
 <tr><td><b>50</b></td><td>Planning without final assembly</td><td><code>VSE</code> / <code>KEV</code></td><td>PIR generates procurement/production only up to the <b>semi-finished</b> level; final assembly waits for the sales order. Planned orders from PIR are non-convertible (order type <code>VP</code>) until a sales order assigns to them.</td><td>Assemble-to-order with long component lead times and short assembly time</td></tr>
-<tr><td><b>52</b></td><td>Planning w/o final assembly for MTO-like flows / planning with planning material variants</td><td><code>VSEV</code>/<code>VSE</code> / <code>KSVS</code></td><td>Sales order consumes PIR <em>and</em> ATP checks against the PIR quantity rather than stock — the forecast becomes the promise limit.</td><td>Allocating scarce planned capacity to orders without hard allocation objects</td></tr>
+<tr><td><b>52</b></td><td>Planning without final assembly and without MTO</td><td><code>VSEV</code> / <code>KSVS</code></td><td>Anonymous MTS stock (no special stock <code>E</code>); sales order consumes PIR <em>and</em> ATP checks against the PIR quantity rather than stock — the forecast becomes the promise limit.</td><td>Allocating scarce planned capacity to anonymous MTS orders without MTO valuation or hard allocation objects</td></tr>
 <tr><td><b>60 / 63</b></td><td>Planning with / without final assembly at planning-material level</td><td><code>VSFB</code>/<code>VSEB</code> / <code>KSVB</code>/<code>KEVV</code></td><td>Forecast is held on a <b>planning material</b> (a non-sellable placeholder) with conversion factors; variants consume the common forecast.</td><td>Many variants sharing a common platform/base assembly</td></tr>
 <tr><td><b>70</b></td><td>Planning at assembly level</td><td><code>VSF</code> on the assembly</td><td>PIRs are placed on the assembly itself; dependent requirements from higher levels consume them.</td><td>Sub-assemblies with long lead time built to forecast</td></tr>
 <tr><td><b>74</b></td><td>Planning at assembly level without final assembly</td><td><code>VSE</code> on assembly</td><td>As 70 but assembly production waits for the actual dependent requirement.</td><td>Component pre-planning where you want material availability, not finished sub-assemblies</td></tr>
@@ -2701,20 +2701,21 @@ flowchart LR
   SO["Sales order item<br/>qty 100, req. date 15 Mar"]
   CM{"Consumption mode<br/>MARC-VRMOD"}
   B["Backward only<br/>mode 1: look back<br/>N work days"]
-  BF["Backward/forward<br/>mode 2 or 3<br/>look back then forward"]
-  F["Forward only<br/>mode 4"]
+  BF["Backward then forward<br/>mode 2: look back<br/>then forward"]
+  F["Forward only (mode 3)<br/>or Forward then backward<br/>(mode 4)"]
   P1["PIR bucket 10 Mar: 60 open"]
   P2["PIR bucket 17 Mar: 80 open"]
-  RES["Consumed: 60 from 10 Mar +<br/>40 from 17 Mar<br/>PBED-VBMNG updated"]
+  RES["Consumed dynamically: 60 from 10 Mar +<br/>40 from 17 Mar (computed at runtime<br/>from VBBE vs PBED-PLNMG)"]
   REM["Remaining forecast 40 on 17 Mar<br/>still produces stock (strategy 40)"]
   SO --> CM
   CM -->|"1"| B
-  CM -->|"2 / 3"| BF
-  CM -->|"4"| F
+  CM -->|"2"| BF
+  CM -->|"3 / 4"| F
   B --> P1
   BF --> P1
   BF --> P2
   F --> P2
+  F -.->|"mode 4 fallback"| P1
   P1 --> RES
   P2 --> RES
   RES --> REM
@@ -2845,7 +2846,7 @@ Two engines interact: <em>scheduling</em> (calendar arithmetic above) and <em>AT
 <div class="deep"><b>Deep dive — the ATP quantity</b>
 For each date <code>d</code> in the checking horizon the system builds a cumulative time series:
 <br><code>ATP(d) = Σ inflows(≤ d) − Σ outflows(≤ d)</code>
-<br>where the elements included are decided <em>entirely</em> by the <b>scope of check</b> for the combination <em>availability-check group</em> (material master, MRP 3) × <em>checking rule</em> (from the application: <code>A</code> for SD delivery, <code>B</code> for order, <code>PP</code> for production order, <code>BS</code> for STO…). Inflows: unrestricted stock, purchase orders, purchase requisitions, planned orders, production orders, stock transfers, receipts in quality inspection (optionally). Outflows: sales requirements, deliveries, dependent requirements, reservations, released production-order components.
+<br>where the elements included are decided <em>entirely</em> by the <b>scope of check</b> for the combination <em>availability-check group</em> (material master, MRP 3) × <em>checking rule</em> (from the application: <code>A</code> for SD sales order, <code>B</code> for SD delivery, <code>PP</code> for production order, <code>BS</code> for STO…). Inflows: unrestricted stock, purchase orders, purchase requisitions, planned orders, production orders, stock transfers, receipts in quality inspection (optionally). Outflows: sales requirements, deliveries, dependent requirements, reservations, released production-order components.
 <br><br>Three subtleties decide most disputes:
 <br>① <b>No cumulation vs cumulation</b> of confirmed quantities — controls whether a later shortage can un-confirm an earlier promise.
 <br>② <b>Replenishment lead time (RLT)</b>: if "check without RLT" is <em>not</em> set, everything beyond <code>today + RLT</code> is confirmed unconditionally — the famous "the system promises anything 60 days out". RLT = in-house production time (or planned delivery time) + GR processing time + purchasing dept. processing time.
@@ -2926,11 +2927,11 @@ flowchart LR
 <table>
 <thead><tr><th style="width:16%">Confirmation strategy</th><th style="width:14%">May lose?</th><th style="width:14%">May gain?</th><th>Meaning in practice</th></tr></thead>
 <tbody>
-<tr><td><b>Win</b></td><td>No</td><td>Yes</td><td>Protected requirements — VIP customers, already-promised orders. They keep everything and can improve.</td></tr>
-<tr><td><b>Gain</b></td><td>No</td><td>Yes</td><td>Like Win but placed later in the sequence; used to grant improvements only from leftovers.</td></tr>
-<tr><td><b>Redistribute</b></td><td>Yes</td><td>Yes</td><td>Fully re-planned: confirmation is recomputed from scratch, so quantity can move to a higher-priority requirement.</td></tr>
-<tr><td><b>Fill</b></td><td>No</td><td>Yes, up to full</td><td>Top up existing confirmations toward the requested quantity without touching what is confirmed.</td></tr>
-<tr><td><b>Lose</b></td><td>Yes</td><td>No</td><td>Deliberately release supply — e.g. low-priority stock orders, internal demand — so higher segments can take it.</td></tr>
+<tr><td><b>Win</b></td><td>No</td><td>Yes</td><td>Protected requirements — VIP customers, already-promised orders. Guaranteed full confirmation on time (or improved) ahead of all lower segments.</td></tr>
+<tr><td><b>Gain</b></td><td>No</td><td>Yes</td><td>Keeps at least its existing confirmation and tops up toward the requested quantity if remaining supply permits.</td></tr>
+<tr><td><b>Redistribute</b></td><td>Yes</td><td>Yes</td><td>Fully re-planned: confirmation is recomputed from scratch, so quantity can move to a higher-priority requirement or improve if supply allows.</td></tr>
+<tr><td><b>Fill</b></td><td>Yes</td><td>No</td><td>Retains up to its prior confirmation if supply permits, or loses quantity to Win/Gain/Redistribute; never gains above its prior confirmation.</td></tr>
+<tr><td><b>Lose</b></td><td>Yes</td><td>No</td><td>Deliberately releases all existing confirmations (to zero) — e.g. low-priority stock orders or internal demand — so higher segments can take the supply.</td></tr>
 </tbody>
 </table>
 
@@ -2941,7 +2942,7 @@ flowchart TB
   classDef st fill:#eafaf3,stroke:#00a884,color:#054d3a;
   SUP["Available supply pool<br/>stock + receipts in scope"]:::seg
   S1["Segment 1 — Key accounts<br/>filter: delivery priority 01<br/>strategy: WIN"]:::st
-  S2["Segment 2 — Contracted<br/>filter: order type ZKA<br/>strategy: FILL"]:::st
+  S2["Segment 2 — Contracted<br/>filter: order type ZKA<br/>strategy: GAIN"]:::st
   S3["Segment 3 — Standard<br/>sort: requested date, order value<br/>strategy: REDISTRIBUTE"]:::st
   S4["Segment 4 — Internal / stock transfer<br/>strategy: LOSE"]:::st
   RES["Persisted confirmations<br/>+ gain/loss log"]:::seg
@@ -2965,7 +2966,7 @@ flowchart TB
 <p>Allocation with no quantity maintained for a valid combination = zero confirmation (looks like a stock problem, is not). A missing "no allocation check" exclusion for samples/intercompany blocks internal flows. Characteristic derivation from the order (e.g. via a derivation of region from ship-to) failing silently sends everything to a catch-all bucket.</p></div>
 </div>
 
-<div class="warn"><b>Pitfall — checking rules per application</b>Availability is also checked outside SD: production-order component check (checking rule <code>PP</code>), STO (<code>BS</code>), delivery creation (<code>A</code>, re-check!), and EWM picking. Different scopes of check per rule are legitimate — but if the delivery rule is stricter than the order rule, orders confirm and deliveries then fail; if it is looser, deliveries ship what MRP had earmarked elsewhere. Align them deliberately and document the intent.</div>
+<div class="warn"><b>Pitfall — checking rules per application</b>Availability is also checked outside SD: production-order component check (checking rule <code>PP</code>), STO (<code>BS</code>), delivery creation (<code>B</code>, re-check vs sales order <code>A</code>!), and EWM picking. Different scopes of check per rule are legitimate — but if the delivery rule is stricter than the order rule, orders confirm and deliveries then fail; if it is looser, deliveries ship what MRP had earmarked elsewhere. Align them deliberately and document the intent.</div>
 
 <div class="tip"><b>Tip</b>Instrument confirmation quality from day one: fill rate on requested date, promise-to-confirm delta, quantity lost per BOP run, allocation utilisation per bucket. Without these, aATP tuning becomes anecdote-driven.</div>
 <h2><span class="num">8</span>Phase 5 — Requirements planning: MRP Live, pMRP and DDMRP</h2>
@@ -2999,7 +3000,7 @@ flowchart TB
     <li>Supply: unrestricted &amp; (optionally) QI stock, POs, PRs, planned/production orders, inbound deliveries, STOs, firmed receipts</li>
     <li>Material master MRP 1–4 fields, MRP group, plant/MRP-area parameters</li>
     <li>Production version → BOM + routing; source list, quota arrangement, info record, SPK</li>
-    <li>Planning file entries (<code>MDVM</code>/<code>DBVM</code>), planning horizon, factory calendar</li>
+    <li>Planning file entries (<code>PPH_DBVM</code>; replaces classic <code>MDVM</code>/<code>DBVM</code>), planning horizon, factory calendar</li>
     <li>Plant/MRP-group config: creation indicators, scheduling, availability, exception-message activation</li>
   </ul></div>
   <div class="proc"><h5>Processing</h5><ul>
@@ -3090,7 +3091,7 @@ For each requirement date <code>d</code>, walking forward in time:
 <table>
 <thead><tr><th style="width:12%">Group</th><th style="width:30%">Typical messages</th><th>Recommended handling</th></tr></thead>
 <tbody>
-<tr><td>Dates</td><td>10 <em>reschedule out</em>, 15 <em>reschedule in</em>, 20 <em>cancel process</em>, 26 <em>excess stock</em></td><td>Automate: mass-reschedule POs/planned orders within tolerance; escalate what exceeds it</td></tr>
+<tr><td>Dates</td><td>10 <em>reschedule in</em>, 15 <em>reschedule out</em>, 20 <em>cancel process</em>, 26 <em>excess stock</em></td><td>Automate: mass-reschedule POs/planned orders within tolerance; escalate what exceeds it</td></tr>
 <tr><td>Availability</td><td>06 <em>start date in the past</em>, 07 <em>finish date in the past</em>, 25 <em>excess in individual segment</em>, 30 <em>plan process according to schedule</em></td><td>Root-cause lead times and calendars; recurring past-date exceptions mean the plan is structurally infeasible</td></tr>
 <tr><td>Quantities</td><td>52 <em>no BOM selected</em>, 53 <em>no production version</em>, 55 <em>phantom assembly not exploded</em>, 62 <em>scheduling: no routing</em></td><td>These are master-data errors — feed them into a daily data-quality dashboard, never into planner worklists</td></tr>
 <tr><td>Coverage</td><td>96 <em>stock fallen below safety stock</em>, 98 <em>reorder point reached</em></td><td>Drive the <em>Manage Material Coverage</em> worklist; combine with days-of-supply KPI</td></tr>
@@ -3542,7 +3543,7 @@ The same "which batch?" question is answered by different engines depending on t
     <li>Shipping point (determined at order entry), route, delivering plant, storage location determination rule (<code>MALA</code>/<code>RETA</code>)</li>
     <li>Delivery type &amp; item category config, copy control from order, picking/packing relevance</li>
     <li>Partner &amp; text determination, output condition records, incoterms</li>
-    <li>Stock availability (re-check with checking rule <code>A</code>), batch/serial requirements, HU requirement</li>
+    <li>Stock availability (re-check with checking rule <code>B</code>), batch/serial requirements, HU requirement</li>
   </ul></div>
   <div class="proc"><h5>Processing</h5><ul>
     <li>Delivery creation: combination/split criteria (ship-to, route, incoterms, shipping point, delivery date)</li>
@@ -3573,7 +3574,7 @@ flowchart TB
 
   DUE["Delivery due list<br/>selection by shipping point,<br/>date, route, priority"]:::a
   SPLIT["Delivery creation<br/>group / split by ship-to · route ·<br/>incoterms · plant · date"]:::a
-  RECHK["Availability re-check<br/>checking rule A"]:::a
+  RECHK["Availability re-check<br/>checking rule B"]:::a
   PICK["Picking<br/>WM task / EWM warehouse order"]:::b
   PACK["Packing into HUs<br/>packaging spec · nesting"]:::b
   FU["Freight units for TM<br/>FUBR splits by weight/volume/product"]:::c
@@ -3987,10 +3988,10 @@ flowchart LR
 <table>
 <thead><tr><th style="width:16%">Area</th><th style="width:34%">Tables</th><th>Notes / typical CDS entry points</th></tr></thead>
 <tbody>
-<tr><td>Demand management</td><td><code>PBIM</code> header, <code>PBED</code> periods, <code>PBHI</code> history</td><td>Consumption in <code>PBED-VBMNG</code>; independent-requirement CDS for reporting</td></tr>
+<tr><td>Demand management</td><td><code>PBIM</code> header, <code>PBED</code> periods, <code>PBHI</code> history</td><td>Planned qty in <code>PBED-PLNMG</code>, GI withdrawal in <code>PBED-ENTMG</code> (SO consumption computed dynamically against <code>VBBE</code>); independent-requirement CDS for reporting</td></tr>
 <tr><td>Sales</td><td><code>VBAK VBAP VBEP VBKD VBPA VBUK/status via CDS PRCD_ELEMENTS</code></td><td><code>I_SalesOrder</code>, <code>I_SalesOrderItem</code>, <code>C_SalesOrderItemQry</code>; document flow <code>VBFA</code></td></tr>
 <tr><td>Requirements / ATP</td><td><code>VBBE</code> (individual), aggregated via CDS; allocation tables</td><td>Do not read <code>VBBS</code>-style aggregates; use released ATP CDS views</td></tr>
-<tr><td>MRP</td><td><code>PLAF</code> planned orders, <code>MDVM/DBVM</code> planning file, <code>MDKP/MDTB</code> replaced by on-the-fly MD04</td><td>MRP results are read via <code>MD04</code>/CDS, not persisted lists</td></tr>
+<tr><td>MRP</td><td><code>PLAF</code> planned orders, <code>PPH_DBVM</code> planning file (replaces <code>MDVM/DBVM</code>), <code>MDKP/MDTB</code> replaced by on-the-fly MD04</td><td>MRP results are read via <code>MD04</code>/CDS, not persisted lists</td></tr>
 <tr><td>Production</td><td><code>AUFK AFKO AFPO AFVC AFVV RESB AFRU JEST</code></td><td><code>I_ManufacturingOrder</code>; status via <code>JEST</code>/<code>TJ02T</code></td></tr>
 <tr><td>Purchasing</td><td><code>EBAN EBKN EKKO EKPO EKET EKES EKBE EINA EINE EORD EQUK</code></td><td><code>I_PurchaseOrderAPI01</code>, <code>I_PurchaseRequisitionItem</code></td></tr>
 <tr><td>Inventory</td><td><code>MATDOC</code> (+ <code>MATDOC_EXTRACT</code>), compat. views <code>NSDM_V_MARD</code>, <code>NSDM_V_MCHB</code></td><td><code>I_MaterialStock</code>, <code>I_MaterialDocumentItem</code>; never join <code>MSEG</code></td></tr>
@@ -4048,7 +4049,7 @@ flowchart LR
 <tr><td>Production orders</td><td><code>CO01 CO02 CO40 CO11N CO15 COHV COGI</code></td><td>Manage Production Orders; Confirm Production Order; Monitor Production Orders</td></tr>
 <tr><td>Process orders</td><td><code>COR1 COR2 CO53</code></td><td>Manage Process Orders; Execute Process Instruction Sheets</td></tr>
 <tr><td>Purchase requisitions / orders</td><td><code>ME51N ME21N ME29N ME2M</code></td><td>Manage Purchase Requisitions/Orders; My Purchasing Documents; Monitor Supplier Confirmations</td></tr>
-<tr><td>Goods movements</td><td><code>MIGO MB1B MB52 MMBE</code></td><td>Post Goods Movement; Manage Stock; Material Documents Overview</td></tr>
+<tr><td>Goods movements</td><td><code>MIGO MB52 MMBE</code> (<code>MB1B</code> retired in S/4HANA)</td><td>Post Goods Movement; Manage Stock; Material Documents Overview</td></tr>
 <tr><td>Sales orders</td><td><code>VA01 VA02 VA05 V.02</code></td><td>Manage Sales Orders (F1873); Sales Order Fulfilment Issues</td></tr>
 <tr><td>ATP &amp; backorders</td><td><code>CO09</code>, BOP variants</td><td>Check Availability; Configure BOP Segments/Variants; Schedule BOP Run; Release for Delivery; Monitor Product Allocations</td></tr>
 <tr><td>Deliveries</td><td><code>VL10A/VL10B VL01N VL02N VL06O</code></td><td>Create Outbound Deliveries; My Delivery Documents; Delivery Blocks</td></tr>
@@ -4311,7 +4312,7 @@ Two controls make this safe: (a) reconcile the released quantity against the edi
 <tr><td><b>S6</b></td><td>Constrained supply plan</td><td>IBP Supply (optimiser)</td><td>Demand is not a plan. Decide overtime vs pre-build vs contract manufacture vs lost sales, once, with costs</td><td>Constrained demand + production plan</td></tr>
 <tr><td><b>S7</b></td><td>Release decision</td><td>IBP → S/4 integration</td><td>Choose <em>which</em> plan becomes executable, and in which PIR version</td><td>Release run</td></tr>
 <tr><td><b>S8</b></td><td>PIRs land in S/4</td><td><code>MD61</code> / OData</td><td>Turn a planning-area cell into a dated requirement MRP will act on</td><td><code>PBIM</code>/<code>PBED</code></td></tr>
-<tr><td><b>S9</b></td><td>Strategy, consumption, reduction</td><td>Demand management</td><td>Stop double counting forecast and real orders; decide who wins when they disagree</td><td><code>PBED-VBMNG</code>, <code>PBHI</code></td></tr>
+<tr><td><b>S9</b></td><td>Strategy, consumption, reduction</td><td>Demand management</td><td>Stop double counting forecast and real orders; decide who wins when they disagree</td><td>Dynamic <code>VBBE</code> vs <code>PBED-PLNMG</code>, <code>PBED-ENTMG</code>, <code>PBHI</code></td></tr>
 <tr><td><b>S9b</b></td><td>pMRP simulation</td><td>pMRP</td><td>Catch a capacity-infeasible demand plan <em>before</em> MRP turns it into thousands of orders</td><td>Simulation + adjusted PIRs</td></tr>
 <tr><td><b>S10</b></td><td>Net requirements calculation</td><td>MRP Live</td><td>How much is genuinely missing, on which day, after stock, receipts and buffers</td><td>Shortage quantities</td></tr>
 <tr><td><b>S11</b></td><td>Lot sizing</td><td>MRP Live</td><td>Trade setup/order cost against holding cost — the <em>uncapacitated</em> dynamic lot-sizing problem</td><td>Order quantities</td></tr>
@@ -4606,11 +4607,11 @@ And one more: the release must handle <b>zeros explicitly</b>. If the new plan s
 <div class="card"><h4><code>PBIM</code> — one header row</h4>
 <p><code>MATNR</code> FG-DRILL-X · <code>WERKS</code> 1010 · <code>BERID</code> (MRP area) 1010 · <code>VERSB</code> 00 · <code>VRSEX</code> X (active) · <code>BEDAE</code> <b>VSF</b> (requirement type from strategy 40) · <code>PBDNR</code> (requirements plan) blank.</p></div>
 <div class="card"><h4><code>PBED</code> — one row per bucket</h4>
-<p><code>PDATU</code> requirement date · <code>PERKZ</code> <b>W</b> · <code>PLNMG</code> planned quantity · <code>VBMNG</code> consumed quantity (starts at 0) · <code>ENTLI</code> consumption indicator. The row <em>is</em> the bucket; there is no separate calendar object.</p></div>
+<p><code>PDATU</code> requirement date · <code>ENTLI</code> date/period type (<code>W</code> = week, <code>M</code> = month, <code>D</code> = day) · <code>PLNMG</code> planned quantity · <code>ENTMG</code> withdrawn/reduced quantity at GI (starts at 0). Note: sales-order consumption is computed <em>dynamically</em> at runtime from <code>VBBE</code> against <code>PBED-PLNMG</code> rather than stored as a DB column. The row <em>is</em> the bucket; there is no separate calendar object.</p></div>
 </div>
 
 <table>
-<thead><tr><th style="width:10%">Bucket</th><th style="width:16%"><code>PDATU</code> written</th><th style="width:12%"><code>PLNMG</code></th><th style="width:12%"><code>VBMNG</code></th><th style="width:14%">Shown in <code>MD04</code> as</th><th>MRP treats it as</th></tr></thead>
+<thead><tr><th style="width:10%">Bucket</th><th style="width:16%"><code>PDATU</code> written</th><th style="width:12%"><code>PLNMG</code></th><th style="width:14%">Consumed (dynamic)</th><th style="width:14%">Shown in <code>MD04</code> as</th><th>MRP treats it as</th></tr></thead>
 <tbody>
 <tr><td>W01</td><td>05.01.2026 (Mon)</td><td>432</td><td>0</td><td><code>VSF</code> 05.01.2026 −432</td><td>432 units of demand due on 05 Jan, in full, that morning</td></tr>
 <tr><td>W02</td><td>12.01.2026</td><td>468</td><td>0</td><td><code>VSF</code> 12.01.2026 −468</td><td>—</td></tr>
@@ -4658,7 +4659,7 @@ And one more: the release must handle <b>zeros explicitly</b>. If the new plan s
 <table>
 <thead><tr><th style="width:11%">Order</th><th style="width:9%">Qty</th><th style="width:13%">Req. date</th><th style="width:24%">Consumption window (5 wd back / 5 wd fwd)</th><th style="width:22%">Buckets eaten</th><th>PIR state after</th></tr></thead>
 <tbody>
-<tr><td><code>SO-100</code><br>cust. BauMax</td><td>200</td><td>Wed 21.01 (W03)</td><td>14.01 → 28.01; buckets in range: W03 (19.01), W04 (26.01)</td><td>W03: 200 (backward first, nearest bucket at/before the date)</td><td>W03 <code>PLNMG</code> 492, <code>VBMNG</code> 200 → <b>292 open</b></td></tr>
+<tr><td><code>SO-100</code><br>cust. BauMax</td><td>200</td><td>Wed 21.01 (W03)</td><td>14.01 → 28.01; buckets in range: W03 (19.01), W04 (26.01)</td><td>W03: 200 (backward first, nearest bucket at/before the date)</td><td>W03 <code>PLNMG</code> 492, dynamically consumed 200 → <b>292 open</b></td></tr>
 <tr><td><code>SO-101</code><br>cust. Hornbach</td><td>350</td><td>Thu 22.01 (W03)</td><td>15.01 → 29.01; buckets: W03, W04</td><td>W03: 292 (all that is left), then forward W04: 58</td><td>W03 <b>0 open</b>; W04 540 − 58 = <b>482 open</b></td></tr>
 <tr><td><code>SO-102</code><br>cust. Obi</td><td>150</td><td>Mon 26.01 (W04)</td><td>19.01 → 02.02; buckets: W03 (empty), W04, W05</td><td>W04: 150</td><td>W04 <b>332 open</b></td></tr>
 </tbody>
@@ -4685,11 +4686,11 @@ flowchart TB
   classDef c fill:#eafaf3,stroke:#00a884,color:#054d3a;
   classDef d fill:#fff7e6,stroke:#d35400,color:#7a3b00;
 
-  A["PIR created<br/>PBED-PLNMG = 492<br/>VBMNG = 0"]:::a
+  A["PIR created<br/>PBED-PLNMG = 492<br/>PBED-ENTMG = 0"]:::a
   B["Sales order saved<br/>requirement type KSV"]:::b
-  C["<b>Consumption</b><br/>VBMNG += 200<br/>reversible: change or reject the<br/>order and it is given back"]:::b
+  C["<b>Consumption (dynamic)</b><br/>200 netted against PLNMG in MD04/MRP<br/>reversible: change or reject the<br/>order and it is given back"]:::b
   D["Delivery created<br/>requirement moves from<br/>order to delivery"]:::c
-  E["<b>Reduction</b> at goods issue<br/>PLNMG decreased permanently<br/>history written to PBHI"]:::c
+  E["<b>Reduction</b> at goods issue<br/>PBED-ENTMG incremented &amp; open PIR<br/>decreased permanently; history in PBHI"]:::c
   F["Unconsumed past PIR<br/>still sitting in PBED"]:::d
   G["MD74 — adjust requirements<br/>MD75/MD76 — delete history / old PIRs"]:::d
 
@@ -4729,8 +4730,8 @@ flowchart TB
 <table>
 <thead><tr><th style="width:20%">Lever</th><th style="width:26%">What it changes in the simulation</th><th style="width:24%">Applied here</th><th>Consequence you must accept</th></tr></thead>
 <tbody>
-<tr><td><b>Pre-production</b> (shift demand earlier)</td><td>Moves a PIR quantity to an earlier bucket with free capacity</td><td>1 628 PC pulled into W01–W06 to survive the W07 rebuild</td><td>Holding cost and space; the pre-built stock is committed before the orders exist</td></tr>
-<tr><td><b>Capacity adjustment</b></td><td>Raises available capacity in a bucket (extra shift, weekend)</td><td>+4.0 h in W04, W05, W06 (the three Saturdays from S6)</td><td>Overtime premium and the assumption that people are available</td></tr>
+<tr><td><b>Pre-production</b> (shift demand earlier)</td><td>Moves a PIR quantity to an earlier bucket with free capacity</td><td>626 PC of DE PIRs pulled from W07 into W01–W06 (plus FR STO pre-build and opening stock → 1 628 PC plant pre-build entering W07)</td><td>Holding cost and space; the pre-built stock is committed before the orders exist</td></tr>
+<tr><td><b>Capacity adjustment</b></td><td>Raises available capacity in a bucket (extra shift, weekend)</td><td>+8.0 h in W04, W05, W06 (the three 8-hour Saturdays from S6 = +180 PC/week at 0.0445 h/PC)</td><td>Overtime premium and the assumption that people are available</td></tr>
 <tr><td><b>Change source of supply</b></td><td>Re-points a bucket's demand to another production version, plant or a purchased source</td><td>Not used — contract manufacture was rejected on cost in S6</td><td>Qualification, tooling, different cost</td></tr>
 <tr><td><b>Reduce demand</b></td><td>Cuts the PIR quantity in the bucket</td><td>Not used</td><td>This is a commercial decision disguised as a planning one; never do it silently</td></tr>
 </tbody>
@@ -4741,11 +4742,11 @@ flowchart TB
 <thead><tr><th style="width:22%">Plant 1010, PIR (<code>VSF</code>)</th><th>W01</th><th>W02</th><th>W03</th><th>W04</th><th>W05</th><th>W06</th><th>W07</th><th>W08</th><th>W09</th><th>W10</th><th>W11</th><th>W12</th></tr></thead>
 <tbody>
 <tr><td>Before pMRP (S8)</td><td>432</td><td>468</td><td>492</td><td>540</td><td>570</td><td>600</td><td>648</td><td>630</td><td>600</td><td>588</td><td>570</td><td>540</td></tr>
-<tr><td>Pre-production shift</td><td>+156</td><td>+104</td><td>+48</td><td>+160</td><td>+110</td><td>+48</td><td>−648</td><td>−130</td><td>−92</td><td>−68</td><td>−30</td><td>+10</td></tr>
-<tr><td><b>After pMRP release</b></td><td><b>588</b></td><td><b>572</b></td><td><b>540</b></td><td><b>700</b></td><td><b>680</b></td><td><b>648</b></td><td><b>0</b></td><td><b>500</b></td><td><b>508</b></td><td><b>520</b></td><td><b>540</b></td><td><b>550</b></td></tr>
+<tr><td>Pre-production shift (net = 0)</td><td>+156</td><td>+104</td><td>+48</td><td>+160</td><td>+110</td><td>+48</td><td>−648</td><td>0</td><td>0</td><td>0</td><td>0</td><td>+22</td></tr>
+<tr><td><b>After pMRP release (total = 6 678)</b></td><td><b>588</b></td><td><b>572</b></td><td><b>540</b></td><td><b>700</b></td><td><b>680</b></td><td><b>648</b></td><td><b>0</b></td><td><b>630</b></td><td><b>600</b></td><td><b>588</b></td><td><b>570</b></td><td><b>562</b></td></tr>
 </tbody>
 </table>
-<p class="tbl-note">The shifted PIRs now describe the <em>build</em> profile rather than the <em>ship</em> profile, which is exactly the semantic cost of pattern B + pMRP: the PIR is still a demand object but it is no longer a forecast of customer demand. Two consequences must be managed deliberately: (a) forecast-accuracy reporting must compare against the <em>pre-shift</em> key figure held in IBP, not against the PIR; (b) consumption windows must be widened, or an order in W07 will find an empty bucket and increase demand on top of a plan that already built for it. Many teams therefore prefer to keep the PIR unshifted and let PP/DS pre-build — see S18 for that trade-off.</p>
+<p class="tbl-note">Total DE market PIR volume is strictly conserved (6 678 PC before and after; net shift = 0 — never silently drop demand). W01–W06 absorb 626 PC of the W07 shutdown into exact spare capacity (with the three +8.0 h Saturdays) and the remaining 22 PC moves to W12; the smaller W08–W11 overloads (320 PC) are absorbed at MRP level by the net opening stock + PO-4711 buffer (+770 PC) and overtime. The shifted PIRs now describe the <em>build</em> profile rather than the <em>ship</em> profile, which is exactly the semantic cost of pattern B + pMRP: the PIR is still a demand object but it is no longer a forecast of customer demand. Two consequences must be managed deliberately: (a) forecast-accuracy reporting must compare against the <em>pre-shift</em> key figure held in IBP, not against the PIR; (b) consumption windows must be widened, or an order in W07 will find an empty bucket and increase demand on top of a plan that already built for it. Many teams therefore prefer to keep the PIR unshifted and let PP/DS pre-build — see S18 for that trade-off.</p>
 
 <div class="note"><b>Note — what pMRP is not</b>pMRP is a <em>simulation</em>: rough-cut, bucketed, critical resources only, no sequencing, no material feasibility below the resources you flagged. It does not replace S&amp;OP (it has no cost model and no cross-plant view) and it does not replace PP/DS (it has no finite sequencing). Its value is exactly one thing, and it is a big one: it makes an infeasible plan visible <b>before</b> MRP turns it into thousands of orders that then have to be un-planned.</div>
 
@@ -4849,14 +4850,14 @@ The practical rule: <b>if capacity is your binding constraint, the plan must be 
 <table>
 <thead><tr><th style="width:22%">Date derived</th><th style="width:16%">Arithmetic</th><th style="width:14%">Result</th><th style="width:16%">Field</th><th>What it means to a human</th></tr></thead>
 <tbody>
-<tr><td>Requirement / availability date</td><td>given by the PIR bucket</td><td><b>Mon 16.02</b></td><td><code>PLAF-PEDTR</code></td><td><b>"Must be finished-goods stock by this morning"</b></td></tr>
-<tr><td>Order finish date</td><td>16.02 − 1 wd (GR processing)</td><td><b>Fri 13.02</b></td><td><code>PLAF-PEDTR</code>/<code>GSTRP</code> pair</td><td>Last unit off the line</td></tr>
-<tr><td>Float after production</td><td>13.02 − 1 wd</td><td>Thu 12.02</td><td>from <code>SM1</code></td><td>Buffer for the unexpected at the end</td></tr>
-<tr><td><b>Order start date</b></td><td>12.02 − 4 wd (in-house production time)</td><td><b>Fri 06.02</b></td><td><code>PLAF-GSTRP</code></td><td><b>"Must start by this date"</b> — the date the shop floor cares about</td></tr>
-<tr><td>Float before production</td><td>06.02 − 2 wd</td><td>Wed 04.02</td><td>from <code>SM1</code></td><td>Buffer for staging and readiness</td></tr>
-<tr><td>Order release date</td><td>04.02 − 3 wd (release period)</td><td>Fri 30.01</td><td><code>PLAF-</code>release</td><td>When the production order must be released</td></tr>
-<tr><td><b>Opening date</b></td><td>30.01 − 10 wd (opening period)</td><td><b>Fri 16.01</b></td><td><code>PLAF-PERTR</code></td><td><b>"Must convert the planned order by this date"</b> — this is the date the MRP worklist sorts on</td></tr>
-<tr><td>Component requirement date</td><td>= order start date</td><td><b>Fri 06.02</b></td><td><code>RESB-BDTER</code></td><td>Components must be available for staging</td></tr>
+<tr><td>Requirement / availability date</td><td>given by the PIR bucket</td><td><b>Mon 16.02</b></td><td><code>PBED-PDATU</code></td><td><b>"Must be finished-goods stock by this morning"</b></td></tr>
+<tr><td>Basic finish date</td><td>16.02 − 1 wd (GR processing)</td><td><b>Fri 13.02</b></td><td><code>PLAF-PEDTR</code></td><td>Basic order finish (after float after production)</td></tr>
+<tr><td>Scheduled finish date</td><td>13.02 − 1 wd (float after prod.)</td><td>Thu 12.02</td><td>from <code>SM1</code></td><td>Last unit off the line (buffer for end-of-order variance)</td></tr>
+<tr><td><b>Scheduled start date</b></td><td>12.02 − 4 wd (in-house prod. time)</td><td><b>Fri 06.02</b></td><td>lead-time / prod. start</td><td><b>"Must start on the shop floor by this date"</b></td></tr>
+<tr><td><b>Basic start date</b></td><td>06.02 − 2 wd (float before prod.)</td><td><b>Wed 04.02</b></td><td><code>PLAF-PSTTR</code> (<code>AFKO-GSTRP</code> once converted)</td><td>Order basic start date (includes staging/readiness float)</td></tr>
+<tr><td>Order release date</td><td>06.02 − 3 wd (release period from sched. start)</td><td>Tue 03.02</td><td>from <code>SM1</code></td><td>When the converted production order must be released</td></tr>
+<tr><td><b>Opening date</b></td><td>04.02 − 10 wd (opening period from basic start)</td><td><b>Wed 21.01</b></td><td><code>PLAF-PERTR</code></td><td><b>"Must convert the planned order by this date"</b> — sorted on in the MRP worklist</td></tr>
+<tr><td>Component requirement date</td><td>= scheduled production start</td><td><b>Fri 06.02</b></td><td><code>RESB-BDTER</code></td><td>Components must be available for staging</td></tr>
 </tbody>
 </table>
 
@@ -4877,8 +4878,8 @@ gantt
     Float after production 1 d  :b3, 2026-02-12, 1d
     GR processing 1 wd          :b4, 2026-02-13, 1d
     section Milestones
-    Opening date 16 Jan         :milestone, m1, 2026-01-16, 0d
-    Release date 30 Jan         :milestone, m2, 2026-01-30, 0d
+    Opening date 21 Jan         :milestone, m1, 2026-01-21, 0d
+    Release date 03 Feb         :milestone, m2, 2026-02-03, 0d
     Requirement date 16 Feb     :milestone, m3, 2026-02-16, 0d
 </div>
 <div class="cap"><b>Figure 24.1 — The date cascade.</b> Read it right to left: the requirement date is the only <em>given</em>; every other date is derived by subtracting a master-data element. Change one field — say the GR processing time from 1 to 3 days — and every date to its left moves, including the supplier's delivery date. This is why lead-time master data is a change-controlled object, not a field anyone may edit.</div>
@@ -4903,9 +4904,9 @@ gantt
 <thead><tr><th style="width:26%">Step</th><th style="width:18%">Date</th><th>What the system does</th></tr></thead>
 <tbody>
 <tr><td>Requirement date</td><td>Mon 12.01</td><td>—</td></tr>
-<tr><td>Order finish</td><td>Fri 09.01</td><td>—</td></tr>
-<tr><td>Order start (backward)</td><td>Mon 05.01</td><td>Equal to today — no slack at all</td></tr>
-<tr><td>Component availability needed</td><td>Mon 05.01</td><td>Today</td></tr>
+<tr><td>Basic finish / after 1 wd float</td><td>Fri 09.01 / Thu 08.01</td><td>12.01 − 1 wd GR = 09.01; − 1 wd float after = 08.01</td></tr>
+<tr><td>Scheduled start (backward)</td><td><b>Fri 02.01</b></td><td>08.01 − 4 wd prod = 02.01 (already <b>in the past</b> vs Mon 05.01; basic start without float after = Mon 05.01, zero slack)</td></tr>
+<tr><td>Component availability needed</td><td>Fri 02.01 (clamped to Mon 05.01)</td><td>Today</td></tr>
 <tr><td>Battery PO would have to be placed</td><td><b>Fri 05.12.2025</b></td><td>05.01 − 2 wd GR − 21 cal d PDT − 3 wd purchasing = <b>in the past</b></td></tr>
 <tr><td>System reaction</td><td>—</td><td>Backward scheduling produces a start date before today → MRP switches to <b>forward scheduling from today</b> (or "today scheduling", per the plant parameter) and raises <b>exception 05 / 06 / 07</b> (opening/start/finish date in the past). The order finish date now lands <em>after</em> the requirement date, and the shortage is <b>visible rather than hidden</b></td></tr>
 </tbody>
@@ -4923,7 +4924,7 @@ gantt
 <thead><tr><th style="width:15%">Mechanism</th><th style="width:15%">Field</th><th style="width:20%">Question it answers</th><th style="width:24%">How it uses the number</th><th>What it cannot do</th></tr></thead>
 <tbody>
 <tr><td><b>MRP scheduling</b></td><td><code>DZEIT</code> (in-house), <code>PLIFZ</code> (planned delivery), <code>WEBAZ</code> (GR), floats</td><td>"Given this requirement date, when must everything start?"</td><td>Subtracts element by element, backwards, on the plant calendar (S12)</td><td>Cannot change the requirement date, cannot see capacity, cannot see whether the supplier will accept the date</td></tr>
-<tr><td><b>ATP RLT check</b></td><td><code>WZEIT</code> — total replenishment lead time, <b>calendar days</b></td><td>"Can I promise this date without checking any receipts?"</td><td>A pure rule: any quantity requested <em>beyond</em> today + <code>WZEIT</code> is confirmed unconditionally, on the assumption that supply can still be created</td><td>Creates nothing, schedules nothing, and does not verify that the assumption is true</td></tr>
+<tr><td><b>ATP RLT check</b></td><td><code>WZEIT</code> — total replenishment lead time, <b>working days</b> (plant factory calendar)</td><td>"Can I promise this date without checking any receipts?"</td><td>A pure rule: any quantity requested <em>beyond</em> today + <code>WZEIT</code> is confirmed unconditionally, on the assumption that supply can still be created</td><td>Creates nothing, schedules nothing, and does not verify that the assumption is true</td></tr>
 <tr><td><b>PP/DS scheduling</b></td><td>PDS/routing durations, resource calendars, setup matrix</td><td>"On which resource, in which sequence, at what time?"</td><td>Finite forward/backward scheduling against real resource availability</td><td>Runs on a limited horizon and planning segment</td></tr>
 </tbody>
 </table>
@@ -4985,9 +4986,9 @@ flowchart LR
   classDef i fill:#eef6ff,stroke:#0984e3,color:#0b3a66;
 
   T0["<b>today</b><br/>Mon 05 Jan"]:::i
-  F1["<b>Frozen — planning time fence</b><br/>05 Jan → 23 Jan (15 working days)<br/>MRP type P3: orders firmed,<br/>new proposals pushed to the fence end"]:::f
+  F1["<b>Frozen — planning time fence</b><br/>05 Jan → 23 Jan (15 working days)<br/>MRP type P3 (manual firming + shifting; P1 = auto firming):<br/>new proposals pushed to the fence end"]:::f
   F2["<b>Firm-ish — inside RLT</b><br/>23 Jan → 09 Feb<br/>no new component supply possible;<br/>only re-allocation of existing supply"]:::s
-  F3["<b>Free — beyond RLT (35 cal d)</b><br/>from 09 Feb<br/>MRP re-plans freely; ATP confirms<br/>unconditionally under the RLT rule"]:::o
+  F3["<b>Free — beyond RLT (25 wd ≈ 35 cal d)</b><br/>from 09 Feb<br/>MRP re-plans freely; ATP confirms<br/>unconditionally under the RLT rule"]:::o
   F4["<b>Planning horizon end</b><br/>+26 weeks<br/>beyond it MRP does not look"]:::i
 
   T0 --> F1 --> F2 --> F3 --> F4
@@ -5034,15 +5035,15 @@ flowchart LR
 <table>
 <thead><tr><th style="width:14%">FG planned order</th><th style="width:10%">Qty</th><th style="width:13%">Start date</th><th style="width:15%"><code>BAT-18V</code> req.</th><th style="width:15%"><code>SEMI-MOTOR</code> req.</th><th style="width:15%"><code>HOUSING-KIT</code> req.</th><th><code>CHARGER-A</code> req.</th></tr></thead>
 <tbody>
-<tr><td>W02 — 800 PC</td><td>800</td><td>05.01</td><td>1 600 @ 05.01</td><td>800 @ 05.01</td><td>800 @ 05.01</td><td>800 @ 05.01</td></tr>
-<tr><td>W03 — 850 PC</td><td>850</td><td>12.01</td><td>1 700 @ 12.01</td><td>850 @ 12.01</td><td>850 @ 12.01</td><td>850 @ 12.01</td></tr>
-<tr><td>W04 — 900 PC</td><td>900</td><td>19.01</td><td>1 800 @ 19.01</td><td>900 @ 19.01</td><td>900 @ 19.01</td><td>900 @ 19.01</td></tr>
-<tr><td>W05 — 1 000 PC</td><td>1 000</td><td>26.01</td><td>2 000 @ 26.01</td><td>1 000 @ 26.01</td><td>1 000 @ 26.01</td><td>1 000 @ 26.01</td></tr>
-<tr><td>W06 — 1 000 PC</td><td>1 000</td><td>02.02</td><td>2 000 @ 02.02</td><td>1 000 @ 02.02</td><td>1 000 @ 02.02</td><td>1 000 @ 02.02</td></tr>
+<tr><td>W02 — 800 PC</td><td>800</td><td>02.01 → 05.01*</td><td>1 600 @ 05.01</td><td>800 @ 05.01</td><td>800 @ 05.01</td><td>800 @ 05.01</td></tr>
+<tr><td>W03 — 850 PC</td><td>850</td><td>09.01</td><td>1 700 @ 09.01</td><td>850 @ 09.01</td><td>850 @ 09.01</td><td>850 @ 09.01</td></tr>
+<tr><td>W04 — 900 PC</td><td>900</td><td>16.01</td><td>1 800 @ 16.01</td><td>900 @ 16.01</td><td>900 @ 16.01</td><td>900 @ 16.01</td></tr>
+<tr><td>W05 — 1 000 PC</td><td>1 000</td><td>23.01</td><td>2 000 @ 23.01</td><td>1 000 @ 23.01</td><td>1 000 @ 23.01</td><td>1 000 @ 23.01</td></tr>
+<tr><td>W06 — 1 000 PC</td><td>1 000</td><td>30.01</td><td>2 000 @ 30.01</td><td>1 000 @ 30.01</td><td>1 000 @ 30.01</td><td>1 000 @ 30.01</td></tr>
 <tr><td>W07 — 1 100 PC</td><td>1 100</td><td>06.02</td><td><b>2 200 @ 06.02</b></td><td>1 100 @ 06.02</td><td>1 100 @ 06.02</td><td>1 100 @ 06.02</td></tr>
 </tbody>
 </table>
-<p class="tbl-note">Two things to notice. First, the W06 and W07 battery requirements are only four days apart (02.02 and 06.02) even though the finished goods are a week apart — because the W07 order's longer duration pulled its start date forward. Second, 2 200 batteries on 06.02 is exactly the supplier's weekly ceiling: any further increase in that lot breaks the supply contract, and nothing in MRP will tell you, because MRP does not read supplier capacity.</p>
+<p class="tbl-note">Two things to notice. First, applying S12's exact formula consistently to every week (1 wd GR + 1 wd float after + 4 wd <code>DZEIT</code> = 6 wd back from Monday) places every weekly order start on the Friday six working days prior (*W02 falls on 02.01 and is clamped to today 05.01 by forward scheduling); under <em>lead-time scheduling</em> against the routing, the larger 1 100-PC W07 lot needs 6.4 days and pulls start even earlier to 04.02 (exception 63). Second, 2 200 batteries on 06.02 is exactly the supplier's weekly ceiling: any further increase in that lot breaks the supply contract, and nothing in MRP will tell you, because MRP does not read supplier capacity.</p>
 
 <h4>The battery requisition, scheduled backwards</h4>
 <table>
@@ -5184,7 +5185,7 @@ flowchart TB
 <table>
 <thead><tr><th style="width:20%">Policy</th><th style="width:9%">Siemens</th><th style="width:9%">BauMax</th><th style="width:9%">Hornbach</th><th style="width:9%">DC FR</th><th style="width:8%">Obi</th><th style="width:9%">Shop24</th><th>Character</th></tr></thead>
 <tbody>
-<tr><td>First come, first served (no allocation)</td><td>0</td><td>180</td><td>160</td><td>200</td><td>90</td><td>200 →<br>capped at 70</td><td>Rewards EDI latency. Indefensible, and the default if you do nothing</td></tr>
+<tr><td>First come, first served (no allocation, arrival order SO-201…206)</td><td>0</td><td>180</td><td>160</td><td>160</td><td>0</td><td>200</td><td>Shop24 (first in) takes 200, BauMax 180, Hornbach 160, DC FR gets remaining 160; Obi and Siemens get 0. Rewards EDI latency, not priority</td></tr>
 <tr><td>Pro-rata / equal fill rate (700 ÷ 970 = 72.2 %)</td><td>101</td><td>130</td><td>116</td><td>144</td><td>65</td><td>144</td><td>Feels fair, satisfies nobody, and ignores that a 65 % fill at Obi triggers a contractual penalty while a 65 % fill at Shop24 costs nothing</td></tr>
 <tr><td>Historic allocation (as configured above)</td><td>80</td><td>180</td><td>120</td><td>200</td><td>0</td><td>120</td><td>Stable and predictable; systematically wrong during a disruption</td></tr>
 <tr><td><b>Priority / cost-of-non-delivery (optimiser-derived)</b></td><td><b>140</b></td><td><b>180</b></td><td><b>120</b></td><td><b>200</b></td><td><b>0</b></td><td><b>60</b></td><td>Protects contract penalties and the key account; takes the loss where demand is elastic. Requires the cost of non-delivery to be maintained per customer — usually the hardest data to get and the highest-value</td></tr>
@@ -5211,9 +5212,9 @@ flowchart TB
 <thead><tr><th style="width:8%">Seq.</th><th style="width:22%">Segment (filter)</th><th style="width:14%">Sort within segment</th><th style="width:14%">Strategy</th><th>Meaning</th></tr></thead>
 <tbody>
 <tr><td>1</td><td>Delivery priority 01 — key accounts</td><td>Requested date</td><td><b>WIN</b></td><td>Cannot lose, may gain. Protected absolutely</td></tr>
-<tr><td>2</td><td>Contracted retail (order type ZKA)</td><td>Requested date, then order value</td><td><b>FILL</b></td><td>Keeps what it has, tops up toward the requested quantity</td></tr>
+<tr><td>2</td><td>Contracted retail (order type ZKA)</td><td>Requested date, then order value</td><td><b>GAIN</b></td><td>Cannot lose existing confirmation; tops up toward requested quantity if supply permits</td></tr>
 <tr><td>3</td><td>Standard retail + stock transfers</td><td>Requested date</td><td><b>REDISTRIBUTE</b></td><td>Fully re-planned; quantity may move to a higher segment</td></tr>
-<tr><td>4</td><td>eCommerce (channel 30)</td><td>Order value descending</td><td><b>LOSE</b></td><td>Deliberately releases supply upward. A commercial decision, encoded</td></tr>
+<tr><td>4</td><td>eCommerce (channel 30)</td><td>Order value descending</td><td><b>FILL</b> (after cap cut; or <b>LOSE</b> to release all)</td><td>May lose, cannot gain: keeps up to its reassigned 60-unit cap and releases 60 upward (pure <b>LOSE</b> would release all 120 to 0)</td></tr>
 </tbody>
 </table>
 
@@ -5224,11 +5225,11 @@ flowchart TB
 <thead><tr><th style="width:14%">Requirement</th><th style="width:12%">Segment</th><th style="width:11%">Requested</th><th style="width:13%">Confirmed before</th><th style="width:13%">Confirmed after</th><th style="width:10%">Δ</th><th>Why</th></tr></thead>
 <tbody>
 <tr><td><code>SO-206</code> Siemens-Bau</td><td>1 — WIN</td><td>140</td><td>80</td><td><b>140</b></td><td class="pill m">+60</td><td>Allocation raised to 140 and the WIN strategy claims supply first</td></tr>
-<tr><td><code>SO-202</code> BauMax</td><td>2 — FILL</td><td>180</td><td>180</td><td><b>180</b></td><td>0</td><td>Already full; FILL cannot lose</td></tr>
-<tr><td><code>SO-203</code> Hornbach</td><td>2 — FILL</td><td>160</td><td>120</td><td><b>120</b></td><td>0</td><td>No supply left to top up with after segment 1 claimed its 60</td></tr>
+<tr><td><code>SO-202</code> BauMax</td><td>2 — GAIN</td><td>180</td><td>180</td><td><b>180</b></td><td>0</td><td>Already full; GAIN cannot lose</td></tr>
+<tr><td><code>SO-203</code> Hornbach</td><td>2 — GAIN</td><td>160</td><td>120</td><td><b>120</b></td><td>0</td><td>No supply left to top up with after segment 1 claimed its 60</td></tr>
 <tr><td><code>SO-204</code> STO → DC 1710</td><td>3 — REDIST.</td><td>200</td><td>200</td><td><b>200</b></td><td>0</td><td>Re-planned from scratch and still wins on requested date within its segment</td></tr>
 <tr><td><code>SO-205</code> Obi</td><td>3 — REDIST.</td><td>90</td><td>0</td><td><b>0</b></td><td>0</td><td>Nothing available at its priority — escalated to the commercial exception list</td></tr>
-<tr><td><code>SO-201</code> Shop24</td><td>4 — LOSE</td><td>200</td><td>120</td><td><b>60</b></td><td class="pill b">−60</td><td>Segment 4 releases supply upward by design</td></tr>
+<tr><td><code>SO-201</code> Shop24</td><td>4 — FILL</td><td>200</td><td>120</td><td><b>60</b></td><td class="pill b">−60</td><td>Allocation reduced to 60 and FILL releases the 60 excess upward (pure LOSE would release all 120 to 0)</td></tr>
 <tr><td colspan="3"><b>Total confirmed</b></td><td><b>700</b></td><td><b>700</b></td><td>0</td><td>BOP redistributes; it never creates supply</td></tr>
 </tbody>
 </table>
@@ -5332,17 +5333,17 @@ If stock drops below the reorder point on Tuesday morning, nothing can be ordere
 <code>SS(L)     = 1.96 × 38 × √10  = </code><b>236 PC</b> ← what you get if you size for the lead time alone<br>
 <code>SS(L+R)   = 1.96 × 38 × √15  = </code><b>289 PC</b> ← what the policy actually requires<br>
 <b>The weekly ordering window costs 53 extra units of permanent buffer</b> — about 0.3 days of cover, for free, purely because of an administrative constraint. On a large catalogue that is a very visible number.<br><br>
-Reorder point and order-up-to level follow directly:<br>
-<code>s = ADU × (L + R) + SS = 190 × 15 + 289 = </code><b>3 139 PC</b><br>
-<code>S = s + one review period of demand = 3 139 + 950 = 4 089 → </code><b>4 100 PC</b> (rounding value 100)<br><br>
+Order-up-to level and (for <code>(R, s, S)</code>) reorder point follow directly without double-counting <code>R</code>:<br>
+<code>S = ADU × (L + R) + SS(L+R) = 190 × 15 + 289 = 3 139 → </code><b>3 200 PC</b> (order-up-to level, rounding value 100)<br>
+<code>s = ADU × L + SS(L+R) = 190 × 10 + 289 = </code><b>2 189 PC</b> (reorder trigger checked on Mondays in <code>(R, s, S)</code>; in pure <code>(R, S)</code> every Monday orders up to <code>S = 3 200</code>)<br><br>
 Two things follow that people find counter-intuitive: (a) shortening the review period is often cheaper than improving the forecast — moving to daily ordering here removes 53 units of buffer at zero cost if the supplier agrees; (b) the MRP run frequency is itself a review period. A material planned weekly has <code>R</code> = 5 days even if the supplier accepts daily orders. Check both.</div>
 
 <h4>What happens when reality misses the window</h4>
 <table>
 <thead><tr><th style="width:14%">Event</th><th style="width:20%">What the system shows</th><th style="width:24%">Effect on the projection</th><th style="width:18%">Correct response</th><th>Trap</th></tr></thead>
 <tbody>
-<tr><td><b>Supplier 4 days late</b> (2 200 batteries due 04.02 arrive 10.02)</td><td>PO confirmation date updated → <code>MD04</code> receipt moves right → <b>exception 10 "reschedule in"</b> on the dependent FG order, and the FG order's start date is now unsupported</td><td>Batteries dip to 640 on 06.02 against a requirement of 2 200 → the W07 FG order cannot start → its finish slips past 16.02 → the customer requirement behind it is at risk</td><td>Expedite (partial air freight of 800 covers the start), or split the FG order to start with what exists, or re-promise via BOP</td><td>Nobody looks at exception 10 on a component because the FG order still <em>looks</em> fine — its dates do not change automatically. Peg the exception to the customer order, not to the component</td></tr>
-<tr><td><b>Supplier 6 days early</b> (arrives 29.01)</td><td><b>Exception 15 "reschedule out"</b>, then <b>25/26 "excess stock"</b>; if the PO has a delivery window with GR blocked outside it, the receipt is refused at the gate</td><td>1 730 extra battery-days of holding ≈ €390; storage space consumed at a peak-inventory moment; payment terms start earlier</td><td>Accept if space allows and the item is not shelf-life critical; otherwise enforce the delivery window in the PO confirmation control</td><td>Silent early receipts make the supplier's on-time-delivery KPI look perfect while quietly financing them. Measure OTIF against the <em>window</em>, both sides</td></tr>
+<tr><td><b>Supplier 4 days late</b> (2 200 batteries due 04.02 arrive 10.02)</td><td>PO confirmation date updated → <code>MD04</code> receipt moves right → <b>exception 10 "reschedule in"</b> on the <b>late battery PO</b> (in <code>BAT-18V</code>'s MD04), while the dependent FG order's start date is now unsupported</td><td>Batteries dip to 640 on 06.02 against a requirement of 2 200 → the W07 FG order cannot start → its finish slips past 16.02 → the customer requirement behind it is at risk</td><td>Expedite (partial air freight of 800 covers the start), or split the FG order to start with what exists, or re-promise via BOP</td><td>Nobody looks at exception 10 on a component PO because the FG order still <em>looks</em> fine — its dates do not change automatically. Peg the exception to the customer order, not to the component</td></tr>
+<tr><td><b>Supplier 6 days early</b> (arrives 29.01)</td><td><b>Exception 15 "reschedule out"</b>, then <b>25/26 "excess stock"</b>; if the PO has a delivery window with GR blocked outside it, the receipt is refused at the gate</td><td>2 200 × 6 = <b>13 200 extra battery-days</b> of holding; storage space consumed at a peak-inventory moment; payment terms start earlier</td><td>Accept if space allows and the item is not shelf-life critical; otherwise enforce the delivery window in the PO confirmation control</td><td>Silent early receipts make the supplier's on-time-delivery KPI look perfect while quietly financing them. Measure OTIF against the <em>window</em>, both sides</td></tr>
 <tr><td><b>Demand spike between reviews</b></td><td>Nothing until the next review date — that is the definition of periodic review</td><td>Up to <code>R</code> days of unprotected exposure, which is exactly what the extra 53 units of buffer were bought for</td><td>Let the buffer do its job; only override for genuinely exceptional demand</td><td>Manual emergency orders on every spike destroy the policy and the supplier relationship, and the buffer is then paid for twice</td></tr>
 <tr><td><b>Receipt inside the tolerance days</b></td><td>No exception at all</td><td>Small date drift absorbed silently — by design</td><td>Set tolerance days to the noise level you genuinely do not care about (1–2 days typically)</td><td>Tolerance set to 5+ days hides real deterioration in supplier performance for a week at a time</td></tr>
 <tr><td><b>MRP run frequency &lt; ordering frequency</b></td><td>Nothing visible anywhere</td><td>Silent extra review period, so the true exposure is <code>L + R<sub>supplier</sub> + R<sub>MRP</sub></code></td><td>Run MRP net-change daily at minimum; use the planning-file-driven scope so it is cheap</td><td>The most invisible of all these problems, and the easiest to fix</td></tr>
@@ -5357,9 +5358,9 @@ flowchart LR
   classDef r fill:#ffecec,stroke:#c0392b,color:#7b1c14;
   classDef n fill:#eef6ff,stroke:#0984e3,color:#0b3a66;
 
-  A["<b>S = 4 100</b><br/>order-up-to level"]:::g
+  A["<b>S = 3 200</b><br/>order-up-to level<br/>= ADU × (L + R) + SS"]:::g
   B["Consumption<br/>190 PC/day"]:::n
-  C["<b>s = 3 139</b><br/>reorder point<br/>= ADU × (L + R) + SS"]:::y
+  C["<b>s = 2 189</b><br/>reorder point<br/>= ADU × L + SS(L+R)"]:::y
   D{"Review date?<br/>Mondays only"}:::n
   E["Order S − stock on hand<br/>rounded to 100"]:::g
   F["<b>SS = 289</b><br/>covers L + R variability"]:::y
@@ -5396,14 +5397,14 @@ flowchart LR
 </div>
 
 <div class="card">
-<h4>Scenario 2 — A 3 000-unit tender lands inside the planning time fence</h4>
-<p><b>Signal.</b> On 07 January a public-sector tender is won: 3 000 PC, requested 30 January (W04). Normal weekly demand is ~930.</p>
-<p><b>Absorbing step: S14 (fence) tells you it cannot be done automatically; S6 tells you what it would cost.</b></p>
+<h4>Scenario 2 — A 3 000-unit tender lands inside the replenishment lead time (just outside the fence)</h4>
+<p><b>Signal.</b> On 07 January a public-sector tender is won: 3 000 PC, requested 30 January (W04) — 23 calendar days out (inside RLT, outside the 23 Jan planning time fence). Normal weekly demand is ~930.</p>
+<p><b>Absorbing step: S13 (RLT rule) stops ATP over-promising; S6 tells you what is feasible and what it would cost.</b></p>
 <table>
 <thead><tr><th style="width:16%">Question</th><th style="width:22%">Where it is answered</th><th>Answer for this tender</th></tr></thead>
 <tbody>
-<tr><td>Can ATP confirm it?</td><td>S13 — the RLT rule</td><td>30 January is 25 days out, inside <code>WZEIT</code> = 35 days → ATP checks receipts only → confirms whatever the projection has spare, which is roughly 280 PC. <b>Refused, correctly.</b></td></tr>
-<tr><td>Can MRP plan it?</td><td>S14 — fence ends 23 January</td><td>30 January is outside the fence, so MRP <em>will</em> create supply — a planned order for ~3 000 in W04, on top of the 900 already there</td></tr>
+<tr><td>Can ATP confirm it?</td><td>S13 — the RLT rule</td><td>30 January is 23 calendar days out, inside <code>WZEIT</code> (25 wd ≈ 35 cal d) → ATP checks receipts only → confirms whatever the projection has spare, which is roughly 280 PC. <b>Refused, correctly.</b></td></tr>
+<tr><td>Can MRP plan it?</td><td>S14 — fence ends 23 January</td><td>30 January is outside the 23 Jan fence, so MRP <em>will</em> create supply — a planned order for ~3 000 in W04, on top of the 900 already there</td></tr>
 <tr><td>Can the line build it?</td><td>S11/S18 — capacity</td><td>No: 3 900 PC needs 173 h against 40 h available. MRP creates the order anyway; PP/DS then schedules it three weeks late</td></tr>
 <tr><td>Can the components arrive?</td><td>S15 — cascade</td><td>6 000 extra batteries at a 2 200/week ceiling = 3 extra weeks of supplier capacity, ordered 21 days ahead. <b>Physically impossible for 30 January</b></td></tr>
 <tr><td>What is actually possible?</td><td>S6 — re-run the optimiser as a scenario</td><td>1 200 PC by 30 January from the pre-build, the balance across W06–W09, with 4 extra Saturdays. Cost €9 200. <b>This is the number to negotiate with</b></td></tr>
@@ -5577,7 +5578,7 @@ flowchart LR
 <p>⑩ Fill rate on the customer's <em>requested</em> date, not the confirmed one<br>⑪ Promise-to-confirm delta and confirmation stability<br>⑫ Quantity lost per BOP run, by segment<br>⑬ Allocation utilisation per bucket (unused allocation is refused business)<br>⑭ Days of supply vs target by node<br>⑮ Supplier OTIF measured against the <b>delivery window</b>, both early and late</p></div>
 </div>
 
-<div class="tip"><b>Tip — the two measurements that predict everything else</b>If you can only instrument two, choose <b>rolling forecast bias</b> (⑪ upstream cause) and <b>fill rate on the requested date</b> (⑩ downstream effect). Almost every other number on this list is an explanation of the gap between them, and a team that watches only those two will still find most problems a week before they become incidents.</div>
+<div class="tip"><b>Tip — the two measurements that predict everything else</b>If you can only instrument two, choose <b>rolling forecast bias</b> (① upstream cause) and <b>fill rate on the requested date</b> (⑩ downstream effect). Almost every other number on this list is an explanation of the gap between them, and a team that watches only those two will still find most problems a week before they become incidents.</div>
 <h2><span class="num">28</span>Glossary</h2>
 <div class="grid g2">
 <div class="card"><h4>Planning</h4>

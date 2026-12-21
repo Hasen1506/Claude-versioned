@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import type { AskAnswer, AskCite, AskProposal, Dataset, FixResult, VersionMeta, WhatIfChip } from "../api/types";
 import { Empty, Panel } from "../components/ui";
 import { money } from "../lib/format";
+import { buildAskPlaceholder, resolveIndustryProfile } from "../lib/industryProfile";
 import { href } from "../lib/router";
 import { store, useReadOnly } from "../state/store";
 import { FixOutcome, keepEdits } from "./Tower";
@@ -32,7 +33,7 @@ export function Ask({ ds }: { ds: Dataset }) {
           <label className="ask-label" htmlFor="ask-q">Ask the plan</label>
           <div className="row" style={{ gap: 8 }}>
             <input id="ask-q" className="input ask-input" value={q} maxLength={500} onChange={(e) => setQ(e.target.value)}
-              placeholder="Why is the kettle late for E-commerce? What if Hindalco is out? Who owns MG-750?" />
+              placeholder={buildAskPlaceholder(ds, resolveIndustryProfile(ds))} />
             <button className="btn primary" type="submit" disabled={busy || !q.trim()}>{busy ? "Asking…" : "Ask"}</button>
           </div>
           <div className="row wrap" style={{ gap: 6 }} aria-label="Questions to try">

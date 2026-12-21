@@ -236,8 +236,49 @@ export function generateRecoveryCodes(count = 6): string[] {
   return codes;
 }
 
+const ROLE_RANK: Record<"viewer" | "planner" | "owner", number> = {
+  viewer: 1,
+  planner: 2,
+  owner: 3,
+};
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+  return proto === "https";
+}
+
+function cookieSecuritySuffix(req: Request): string {
+  return isHttpsRequest(req) ? "SameSite=None; Secure; Partitioned" : "SameSite=Lax";
+}
+
+function requireCompanyRole(
+  req: Request,
+  res: Response,
+  cid: string,
+  minRole: "viewer" | "planner" | "owner",
+): ReturnType<typeof getUserFromToken> | null {
+  const user = getUserFromToken(sessionTokenOf(req));
+  if (!user) {
+    res.status(401).json({ detail: "Sign in first" });
+    return null;
+  }
+  const rec = getCompanyRecord(cid);
+  const member = rec?.members.get(user.email);
+  if (!rec || !member) {
+    res.status(404).json({ detail: "Company not found" });
+    return null;
+  }
+  if (ROLE_RANK[member.role] < ROLE_RANK[minRole]) {
+    res.status(403).json({ detail: `This action requires the ${minRole} role.` });
+    return null;
+  }
+  return user;
+}
+
 export function createApp() {
   const app = express();
+  app.set("trust proxy", 1);
   app.disable("x-powered-by");
 
   // Baseline security headers (intentionally omits X-Frame-Options so preview iframes remain functional)
@@ -250,6 +291,27 @@ export function createApp() {
 
   app.use(express.json({ limit: "50mb" }));
   app.use(express.text({ type: ["application/xml", "text/xml", "text/plain"], limit: "10mb" }));
+
+  // CSRF origin guard for cookie-authenticated mutating API requests
+  app.use("/api", (req, res, next) => {
+    const method = req.method.toUpperCase();
+    if (method === "GET" || method === "HEAD" || method === "OPTIONS") return next();
+    const hasCookieSession = Boolean(readCookie(req, "scp_session"));
+    const hasExplicitToken = Boolean(req.headers.authorization || req.headers["x-api-key"] || req.headers["x-portal-token"]);
+    const origin = req.headers.origin;
+    if (hasCookieSession && !hasExplicitToken && typeof origin === "string" && origin.trim()) {
+      try {
+        const originHost = new URL(origin).host.toLowerCase();
+        const reqHost = String(req.get("host") || "").toLowerCase();
+        if (reqHost && originHost !== reqHost) {
+          return res.status(403).json({ detail: "Cross-origin state-changing request rejected." });
+        }
+      } catch {
+        return res.status(403).json({ detail: "Invalid Origin header." });
+      }
+    }
+    return next();
+  });
 
   // Enforce authentication + company membership on all /api/companies/:id/* endpoints (except /erp/* which uses scoped X-API-Key or member session)
   app.use("/api/companies/:id", (req, res, next) => {
@@ -870,18 +932,19 @@ export function createApp() {
 
   // ---- Auth & Companies (in-memory) ----
   app.get("/api/auth/config", (_req, res) => res.json(getAuthConfig()));
-  app.get("/api/auth/csrf", (_req, res) => {
+  app.get("/api/auth/csrf", (req, res) => {
     const csrf = createCsrfToken();
-    res.setHeader("Set-Cookie", `scp_csrf=${encodeURIComponent(csrf)}; Path=/; SameSite=Lax`);
+    res.setHeader("Set-Cookie", `scp_csrf=${encodeURIComponent(csrf)}; Path=/; ${cookieSecuritySuffix(req)}`);
     res.json({ csrf });
   });
   app.post("/api/auth/signup", (req, res) => {
     try {
       const b = (req.body ?? {}) as { email?: string; name?: string; password?: string };
       const { session, token } = signUp(String(b.email ?? ""), String(b.name ?? ""), String(b.password ?? ""));
+      const sec = cookieSecuritySuffix(req);
       res.setHeader("Set-Cookie", [
-        `scp_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax`,
-        `scp_csrf=${encodeURIComponent(session.csrf ?? "")}; Path=/; SameSite=Lax`,
+        `scp_session=${encodeURIComponent(token)}; Path=/; HttpOnly; ${sec}`,
+        `scp_csrf=${encodeURIComponent(session.csrf ?? "")}; Path=/; ${sec}`,
       ]);
       return res.json(session);
     } catch (e) {
@@ -892,9 +955,10 @@ export function createApp() {
     try {
       const b = (req.body ?? {}) as { email?: string; password?: string };
       const { session, token } = signIn(String(b.email ?? ""), String(b.password ?? ""));
+      const sec = cookieSecuritySuffix(req);
       res.setHeader("Set-Cookie", [
-        `scp_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax`,
-        `scp_csrf=${encodeURIComponent(session.csrf ?? "")}; Path=/; SameSite=Lax`,
+        `scp_session=${encodeURIComponent(token)}; Path=/; HttpOnly; ${sec}`,
+        `scp_csrf=${encodeURIComponent(session.csrf ?? "")}; Path=/; ${sec}`,
       ]);
       return res.json(session);
     } catch (e) {
@@ -903,7 +967,7 @@ export function createApp() {
   });
   app.post("/api/auth/signout", (req, res) => {
     signOut(sessionTokenOf(req));
-    res.setHeader("Set-Cookie", "scp_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");
+    res.setHeader("Set-Cookie", `scp_session=; Path=/; Max-Age=0; HttpOnly; ${cookieSecuritySuffix(req)}`);
     res.json({ ok: true });
   });
   app.get("/api/auth/me", (req, res) => {
@@ -932,11 +996,12 @@ export function createApp() {
     return res.json(doc);
   });
   app.put("/api/companies/:id", (req, res) => {
-    const user = getUserFromToken(sessionTokenOf(req));
-    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const cid = String(req.params.id);
+    const user = requireCompanyRole(req, res, cid, "planner");
+    if (!user) return;
     const b = (req.body ?? {}) as { dataset?: Dataset; base_revision?: number; note?: string };
     if (!b.dataset) return res.status(409).json({ detail: "Send the full dataset", patch: "unfit" });
-    const out = saveCompany(String(req.params.id), user, normalizeDataset(b.dataset), Number(b.base_revision ?? 0), String(b.note ?? ""));
+    const out = saveCompany(cid, user, normalizeDataset(b.dataset), Number(b.base_revision ?? 0), String(b.note ?? ""));
     if (!out) return res.status(404).json({ detail: "Company not found" });
     if (out.conflict) {
       return res.status(409).json({
@@ -949,9 +1014,10 @@ export function createApp() {
     return res.json(out.report);
   });
   app.delete("/api/companies/:id", (req, res) => {
-    const user = getUserFromToken(sessionTokenOf(req));
-    if (!user) return res.status(401).json({ detail: "Sign in first" });
-    if (!deleteCompany(String(req.params.id), user.email)) return res.status(404).json({ detail: "Company not found" });
+    const cid = String(req.params.id);
+    const user = requireCompanyRole(req, res, cid, "owner");
+    if (!user) return;
+    if (!deleteCompany(cid, user.email)) return res.status(404).json({ detail: "Company not found" });
     return res.json({ ok: true });
   });
 
@@ -986,17 +1052,19 @@ export function createApp() {
     return res.json(links);
   });
   app.post("/api/companies/:id/portal-links", (req, res) => {
-    const user = getUserFromToken(sessionTokenOf(req));
-    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const cid = String(req.params.id);
+    const user = requireCompanyRole(req, res, cid, "owner");
+    if (!user) return;
     const b = (req.body ?? {}) as { supplier?: string; days?: number };
-    const created = createPortalLink(String(req.params.id), String(b.supplier ?? ""), user.name, Number(b.days ?? 90));
+    const created = createPortalLink(cid, String(b.supplier ?? ""), user.name, Number(b.days ?? 90));
     if (!created) return res.status(404).json({ detail: "Company not found" });
     return res.json(created);
   });
   app.delete("/api/companies/:id/portal-links/:lid", (req, res) => {
-    const user = getUserFromToken(sessionTokenOf(req));
-    if (!user) return res.status(401).json({ detail: "Sign in first" });
-    const links = revokePortalLink(String(req.params.id), String(req.params.lid));
+    const cid = String(req.params.id);
+    const user = requireCompanyRole(req, res, cid, "owner");
+    if (!user) return;
+    const links = revokePortalLink(cid, String(req.params.lid));
     if (!links) return res.status(404).json({ detail: "Company not found" });
     return res.json(links);
   });
@@ -1043,18 +1111,17 @@ export function createApp() {
       const tok = String(req.headers["x-portal-token"] || "");
       const found = resolvePortalToken(tok);
       if (!found) return res.status(401).json({ detail: "Invalid or expired portal link." });
-      const xml = generateUblOrderXml(found.company.dataset, String(req.query.po ?? ""));
+      const xml = generateUblOrderXml(found.company.dataset, String(req.query.po ?? ""), found.link.supplier);
       res.setHeader("Content-Type", "application/xml; charset=utf-8");
       return res.send(xml);
     } catch (e) {
-      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+      return res.status(404).json({ detail: e instanceof Error ? e.message : String(e) });
     }
   });
 
   // ---- Phase 4.2: Enterprise Governance, RBAC, 4-Eyes Approval & 3-Way Scenario Merge ----
   app.post("/api/companies/:id/merge", (req, res) => {
-    const user = getUserFromToken(sessionTokenOf(req));
-    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const cid = String(req.params.id);
     const b = (req.body ?? {}) as {
       base?: Dataset;
       dataset?: Dataset;
@@ -1063,16 +1130,22 @@ export function createApp() {
       choose?: Record<string, "mine" | "theirs">;
       preview?: boolean;
     };
-    const out = mergeCompany(String(req.params.id), user, {
-      base: b.base ? normalizeDataset(b.base) : undefined,
-      dataset: b.dataset ? normalizeDataset(b.dataset) : undefined,
-      base_revision: Number(b.base_revision ?? 0),
-      clean_only: Boolean(b.clean_only),
-      choose: b.choose ?? {},
-      preview: Boolean(b.preview),
-    });
-    if (!out) return res.status(404).json({ detail: "Company not found" });
-    return res.json(out);
+    const user = requireCompanyRole(req, res, cid, b.preview ? "viewer" : "planner");
+    if (!user) return;
+    try {
+      const out = mergeCompany(cid, user, {
+        base: b.base ? normalizeDataset(b.base) : undefined,
+        dataset: b.dataset ? normalizeDataset(b.dataset) : undefined,
+        base_revision: Number(b.base_revision ?? 0),
+        clean_only: Boolean(b.clean_only),
+        choose: b.choose ?? {},
+        preview: Boolean(b.preview),
+      });
+      if (!out) return res.status(404).json({ detail: "Company not found" });
+      return res.json(out);
+    } catch (e) {
+      return res.status(403).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
   });
   app.get("/api/companies/:id/history", (req, res) => {
     const user = getUserFromToken(sessionTokenOf(req));
@@ -1091,10 +1164,11 @@ export function createApp() {
   });
   app.post("/api/companies/:id/restore", (req, res) => {
     try {
-      const user = getUserFromToken(sessionTokenOf(req));
-      if (!user) return res.status(401).json({ detail: "Sign in first" });
+      const cid = String(req.params.id);
+      const user = requireCompanyRole(req, res, cid, "planner");
+      if (!user) return;
       const b = (req.body ?? {}) as { revision?: number };
-      const out = restoreCompanyRevision(String(req.params.id), user, Number(b.revision ?? 0));
+      const out = restoreCompanyRevision(cid, user, Number(b.revision ?? 0));
       if (!out) return res.status(404).json({ detail: "Company not found" });
       return res.json(out);
     } catch (e) {
@@ -1200,10 +1274,11 @@ export function createApp() {
   });
   app.post("/api/companies/:id/scenarios/:vid/publish", (req, res) => {
     try {
-      const user = getUserFromToken(sessionTokenOf(req));
-      if (!user) return res.status(401).json({ detail: "Sign in first" });
+      const cid = String(req.params.id);
+      const user = requireCompanyRole(req, res, cid, "planner");
+      if (!user) return;
       const b = (req.body ?? {}) as { base_revision?: number; plan_sha256?: string };
-      const out = publishScenarioToCompany(String(req.params.id), String(req.params.vid), user, b);
+      const out = publishScenarioToCompany(cid, String(req.params.vid), user, b);
       if (!out) return res.status(404).json({ detail: "Company or scenario not found" });
       return res.json(out);
     } catch (e) {
@@ -1211,9 +1286,10 @@ export function createApp() {
     }
   });
   app.post("/api/companies/:id/commands", (req, res) => {
-    const user = getUserFromToken(sessionTokenOf(req));
-    if (!user) return res.status(401).json({ detail: "Sign in first" });
-    const out = runCompanyCommand(String(req.params.id), user, (req.body ?? {}) as Record<string, unknown>);
+    const cid = String(req.params.id);
+    const user = requireCompanyRole(req, res, cid, "planner");
+    if (!user) return;
+    const out = runCompanyCommand(cid, user, (req.body ?? {}) as Record<string, unknown>);
     if (!out) return res.status(404).json({ detail: "Company not found" });
     return res.json(out);
   });
@@ -1226,12 +1302,33 @@ export function createApp() {
   });
 
   // ---- Phase 4.3: Scoped API Keys, Live ERP Connectors, Scheduled Imports, Mail & ISO 20022 ----
-  const resolveErpActor = (req: Request, cid: string): string | null => {
+  const resolveErpActor = (
+    req: Request,
+    res: Response,
+    cid: string,
+    requireWrite: boolean,
+  ): string | null => {
     const user = getUserFromToken(sessionTokenOf(req));
-    if (user && getCompanyRecord(cid)?.members.has(user.email)) return user.name;
+    const rec = getCompanyRecord(cid);
+    if (user && rec?.members.has(user.email)) {
+      const role = rec.members.get(user.email)?.role;
+      if (requireWrite && role === "viewer") {
+        res.status(403).json({ detail: "Read-only viewer role cannot modify ERP records." });
+        return null;
+      }
+      return user.name;
+    }
     const rawKey = String(req.headers["x-api-key"] || sessionTokenOf(req) || "");
     const found = authenticateApiKey(rawKey, cid);
-    return found ? `API:${found.key.name}` : null;
+    if (found) {
+      if (requireWrite && found.key.role === "viewer") {
+        res.status(403).json({ detail: "Read-only viewer API key cannot modify ERP records." });
+        return null;
+      }
+      return `API:${found.key.name}`;
+    }
+    res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    return null;
   };
 
   app.get("/api/companies/:id/keys", (req, res) => {
@@ -1242,73 +1339,79 @@ export function createApp() {
     return res.json(out);
   });
   app.post("/api/companies/:id/keys", (req, res) => {
-    const user = getUserFromToken(sessionTokenOf(req));
-    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const cid = String(req.params.id);
+    const user = requireCompanyRole(req, res, cid, "owner");
+    if (!user) return;
     const b = (req.body ?? {}) as { name?: string; role?: "planner" | "viewer" };
-    const out = createApiKey(String(req.params.id), String(b.name ?? ""), b.role === "viewer" ? "viewer" : "planner", user.name);
+    const out = createApiKey(cid, String(b.name ?? ""), b.role === "viewer" ? "viewer" : "planner", user.name);
     if (!out) return res.status(404).json({ detail: "Company not found" });
     return res.json(out);
   });
   app.delete("/api/companies/:id/keys/:kid", (req, res) => {
-    const user = getUserFromToken(sessionTokenOf(req));
-    if (!user) return res.status(401).json({ detail: "Sign in first" });
-    const out = revokeApiKey(String(req.params.id), String(req.params.kid));
+    const cid = String(req.params.id);
+    const user = requireCompanyRole(req, res, cid, "owner");
+    if (!user) return;
+    const out = revokeApiKey(cid, String(req.params.kid));
     if (!out) return res.status(404).json({ detail: "Company not found" });
     return res.json(out);
   });
 
   app.post("/api/companies/:id/erp/orders", (req, res) => {
     const cid = String(req.params.id);
-    const actor = resolveErpActor(req, cid);
-    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    const actor = resolveErpActor(req, res, cid, true);
+    if (!actor) return;
     return res.json(ingestErpOrders(cid, (req.body ?? {}) as Record<string, unknown>, actor));
   });
   app.post("/api/companies/:id/erp/stock", (req, res) => {
     const cid = String(req.params.id);
-    const actor = resolveErpActor(req, cid);
-    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    const actor = resolveErpActor(req, res, cid, true);
+    if (!actor) return;
     return res.json(ingestErpStock(cid, (req.body ?? {}) as Record<string, unknown>, actor));
   });
   app.post("/api/companies/:id/erp/postings", (req, res) => {
     const cid = String(req.params.id);
-    const actor = resolveErpActor(req, cid);
-    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    const actor = resolveErpActor(req, res, cid, true);
+    if (!actor) return;
     return res.json(ingestErpPostings(cid, (req.body ?? {}) as Record<string, unknown>, actor));
   });
   app.post("/api/companies/:id/erp/records", (req, res) => {
     const cid = String(req.params.id);
-    const actor = resolveErpActor(req, cid);
-    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    const actor = resolveErpActor(req, res, cid, true);
+    if (!actor) return;
     return res.json(ingestErpRecords(cid, (req.body ?? {}) as Record<string, unknown>, actor));
   });
   app.get("/api/companies/:id/erp/records/:name", (req, res) => {
-    const cid = String(req.params.id);
-    const actor = resolveErpActor(req, cid);
-    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
-    return res.json(getErpRecords(cid, String(req.params.name)));
+    try {
+      const cid = String(req.params.id);
+      const actor = resolveErpActor(req, res, cid, false);
+      if (!actor) return;
+      return res.json(getErpRecords(cid, String(req.params.name)));
+    } catch (e) {
+      return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
+    }
   });
   app.get("/api/companies/:id/erp/purchase-orders", (req, res) => {
     const cid = String(req.params.id);
-    const actor = resolveErpActor(req, cid);
-    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    const actor = resolveErpActor(req, res, cid, false);
+    if (!actor) return;
     return res.json(exportErpOrders(cid, "purchase"));
   });
   app.get("/api/companies/:id/erp/production-orders", (req, res) => {
     const cid = String(req.params.id);
-    const actor = resolveErpActor(req, cid);
-    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    const actor = resolveErpActor(req, res, cid, false);
+    if (!actor) return;
     return res.json(exportErpOrders(cid, "production"));
   });
   app.get("/api/companies/:id/erp/transfer-orders", (req, res) => {
     const cid = String(req.params.id);
-    const actor = resolveErpActor(req, cid);
-    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    const actor = resolveErpActor(req, res, cid, false);
+    if (!actor) return;
     return res.json(exportErpOrders(cid, "transfer"));
   });
   app.post("/api/companies/:id/erp/acknowledge", (req, res) => {
     const cid = String(req.params.id);
-    const actor = resolveErpActor(req, cid);
-    if (!actor) return res.status(401).json({ detail: "Sign in or provide X-API-Key" });
+    const actor = resolveErpActor(req, res, cid, true);
+    if (!actor) return;
     return res.json(acknowledgeErpOrders(cid, (req.body ?? {}) as Record<string, unknown>, actor));
   });
 
@@ -1320,47 +1423,53 @@ export function createApp() {
     return res.json(out);
   });
   app.post("/api/companies/:id/imports", (req, res) => {
-    const user = getUserFromToken(sessionTokenOf(req));
-    if (!user) return res.status(401).json({ detail: "Sign in first" });
-    const out = saveImportJob(String(req.params.id), (req.body ?? {}) as Record<string, unknown>, undefined, user.email);
+    const cid = String(req.params.id);
+    const user = requireCompanyRole(req, res, cid, "planner");
+    if (!user) return;
+    const out = saveImportJob(cid, (req.body ?? {}) as Record<string, unknown>, undefined, user.email);
     if (!out) return res.status(404).json({ detail: "Company not found" });
     return res.json(out);
   });
   app.put("/api/companies/:id/imports/:jid", (req, res) => {
-    const user = getUserFromToken(sessionTokenOf(req));
-    if (!user) return res.status(401).json({ detail: "Sign in first" });
-    const out = saveImportJob(String(req.params.id), (req.body ?? {}) as Record<string, unknown>, String(req.params.jid), user.email);
+    const cid = String(req.params.id);
+    const user = requireCompanyRole(req, res, cid, "planner");
+    if (!user) return;
+    const out = saveImportJob(cid, (req.body ?? {}) as Record<string, unknown>, String(req.params.jid), user.email);
     if (!out) return res.status(404).json({ detail: "Company not found" });
     return res.json(out);
   });
   app.delete("/api/companies/:id/imports/:jid", (req, res) => {
-    const user = getUserFromToken(sessionTokenOf(req));
-    if (!user) return res.status(401).json({ detail: "Sign in first" });
-    const out = removeImportJob(String(req.params.id), String(req.params.jid));
+    const cid = String(req.params.id);
+    const user = requireCompanyRole(req, res, cid, "planner");
+    if (!user) return;
+    const out = removeImportJob(cid, String(req.params.jid));
     if (!out) return res.status(404).json({ detail: "Company not found" });
     return res.json(out);
   });
   app.post("/api/companies/:id/imports/try", (req, res) => {
-    const user = getUserFromToken(sessionTokenOf(req));
-    if (!user) return res.status(401).json({ detail: "Sign in first" });
-    const out = tryImportJob(String(req.params.id), (req.body ?? {}) as { job?: Record<string, unknown>; content?: string | null }, user.name);
+    const cid = String(req.params.id);
+    const user = requireCompanyRole(req, res, cid, "planner");
+    if (!user) return;
+    const out = tryImportJob(cid, (req.body ?? {}) as { job?: Record<string, unknown>; content?: string | null }, user.name);
     if (!out) return res.status(404).json({ detail: "Company not found" });
     return res.json(out);
   });
   app.post("/api/companies/:id/imports/:jid/dry-run", async (req, res) => {
     try {
-      const user = getUserFromToken(sessionTokenOf(req));
-      if (!user) return res.status(401).json({ detail: "Sign in first" });
-      return res.json(await runImportJob(String(req.params.id), String(req.params.jid), user.name, true));
+      const cid = String(req.params.id);
+      const user = requireCompanyRole(req, res, cid, "planner");
+      if (!user) return;
+      return res.json(await runImportJob(cid, String(req.params.jid), user.name, true));
     } catch (e) {
       return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
     }
   });
   app.post("/api/companies/:id/imports/:jid/run", async (req, res) => {
     try {
-      const user = getUserFromToken(sessionTokenOf(req));
-      if (!user) return res.status(401).json({ detail: "Sign in first" });
-      return res.json(await runImportJob(String(req.params.id), String(req.params.jid), user.name, false));
+      const cid = String(req.params.id);
+      const user = requireCompanyRole(req, res, cid, "planner");
+      if (!user) return;
+      return res.json(await runImportJob(cid, String(req.params.jid), user.name, false));
     } catch (e) {
       return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
     }
@@ -1385,9 +1494,10 @@ export function createApp() {
     return res.json(out);
   });
   app.post("/api/companies/:id/mail", (req, res) => {
-    const user = getUserFromToken(sessionTokenOf(req));
-    if (!user) return res.status(401).json({ detail: "Sign in first" });
-    const out = sendCompanyMail(String(req.params.id), (req.body ?? {}) as Record<string, unknown>, user.name);
+    const cid = String(req.params.id);
+    const user = requireCompanyRole(req, res, cid, "planner");
+    if (!user) return;
+    const out = sendCompanyMail(cid, (req.body ?? {}) as Record<string, unknown>, user.name);
     if (!out) return res.status(404).json({ detail: "Company not found" });
     return res.json(out);
   });
@@ -1400,33 +1510,37 @@ export function createApp() {
   });
   app.post("/api/companies/:id/mail/:seq/retry", (req, res) => {
     try {
-      const user = getUserFromToken(sessionTokenOf(req));
-      if (!user) return res.status(401).json({ detail: "Sign in first" });
-      return res.json(retryCompanyMail(String(req.params.id), Number(req.params.seq)));
+      const cid = String(req.params.id);
+      const user = requireCompanyRole(req, res, cid, "planner");
+      if (!user) return;
+      return res.json(retryCompanyMail(cid, Number(req.params.seq)));
     } catch (e) {
       return res.status(400).json({ detail: e instanceof Error ? e.message : String(e) });
     }
   });
   app.put("/api/companies/:id/mail/reminders", (req, res) => {
-    const user = getUserFromToken(sessionTokenOf(req));
-    if (!user) return res.status(401).json({ detail: "Sign in first" });
-    const out = updateReminderSettings(String(req.params.id), (req.body ?? {}) as Record<string, unknown>);
+    const cid = String(req.params.id);
+    const user = requireCompanyRole(req, res, cid, "planner");
+    if (!user) return;
+    const out = updateReminderSettings(cid, (req.body ?? {}) as Record<string, unknown>);
     if (!out) return res.status(404).json({ detail: "Company not found" });
     return res.json(out);
   });
   app.post("/api/companies/:id/mail/reminders/send", (req, res) => {
-    const user = getUserFromToken(sessionTokenOf(req));
-    if (!user) return res.status(401).json({ detail: "Sign in first" });
-    const out = sendRemindersNow(String(req.params.id), user.name);
+    const cid = String(req.params.id);
+    const user = requireCompanyRole(req, res, cid, "planner");
+    if (!user) return;
+    const out = sendRemindersNow(cid, user.name);
     if (!out) return res.status(404).json({ detail: "Company not found" });
     return res.json(out);
   });
 
   app.post("/api/companies/:id/supplier-payment-instructions/:instruction/export", (req, res) => {
-    const user = getUserFromToken(sessionTokenOf(req));
-    if (!user) return res.status(401).json({ detail: "Sign in first" });
+    const cid = String(req.params.id);
+    const user = requireCompanyRole(req, res, cid, "planner");
+    if (!user) return;
     const out = exportSupplierPaymentIso20022(
-      String(req.params.id),
+      cid,
       String(req.params.instruction),
       (req.body ?? {}) as Record<string, unknown>,
     );
@@ -1499,7 +1613,7 @@ export function createApp() {
     const user = getUserFromToken(tok);
     if (!user) return res.status(401).json({ detail: "Sign in first" });
     const out = deleteUserAccount(user.email, tok);
-    res.setHeader("Set-Cookie", "scp_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");
+    res.setHeader("Set-Cookie", `scp_session=; Path=/; Max-Age=0; HttpOnly; ${cookieSecuritySuffix(req)}`);
     return res.json({ ok: true, ...out });
   });
   app.post("/api/auth/email/request", (_req, res) => res.json({ ok: true, mail: false }));

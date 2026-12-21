@@ -144,6 +144,7 @@ function runInventoryUncached(ds: Dataset): InventoryResult {
     cvSource: "none" | "default" | "policy" | "pooled";
     lt: number;
     ltStd: number;
+    reviewDays: number;
     cumLt: number;
     unitVal: number;
     sl: number;
@@ -170,15 +171,35 @@ function runInventoryUncached(ds: Dataset): InventoryResult {
     const histCv = fcCvByKey.get(key);
     const cvWeekly = policyCv ?? histCv ?? ds.inventory?.default_demand_cv ?? 0.3;
     const cvSource: "none" | "default" | "policy" | "pooled" = policyCv ? "policy" : histCv ? "pooled" : "default";
-    const sdDaily = (meanDaily * cvWeekly) / Math.sqrt(7);
+    // Weekly demand CV -> daily std dev scales by sqrt(7) since Var(weekly) = 7 * Var(daily) => sigma_d = mu_d * CV_w * sqrt(7)
+    const sdDaily = meanDaily * cvWeekly * Math.sqrt(7);
     const lt = Math.max(1, np.lead_time_days ?? 5);
-    const ltStd = 0;
-    const sl = lp?.safety_stock?.service_level ?? 0.95;
+    const ssExt = lp?.safety_stock as { lead_time_std_days?: number; lead_time_cv?: number; review_period_days?: number } | undefined;
+    const ssMethod = lp?.safety_stock?.method ?? "none";
+    const reviewDays = Math.max(
+      0,
+      ssExt?.review_period_days != null
+        ? ssExt.review_period_days
+        : ssMethod === "service_level" || ssMethod === "fill_rate"
+          ? 7
+          : 0,
+    );
+    const ltStd = Math.max(
+      0,
+      ssExt?.lead_time_std_days != null
+        ? ssExt.lead_time_std_days
+        : ssExt?.lead_time_cv != null
+          ? lt * ssExt.lead_time_cv
+          : ssMethod === "service_level" || ssMethod === "fill_rate"
+            ? lt * 0.1
+            : 0,
+    );
+    const sl = lp?.safety_stock?.service_level ?? ds.settings?.default_service_level ?? 0.95;
     const z = normInvApprox(sl);
     const currentSs = np.buckets[0]?.safety_stock ?? 0;
     const singleSs =
       role === "stocking" && meanDaily > 0
-        ? Math.round(z * Math.sqrt(sdDaily * sdDaily * lt + meanDaily * meanDaily * ltStd * ltStd))
+        ? Math.round(z * Math.sqrt(sdDaily * sdDaily * (lt + reviewDays) + meanDaily * meanDaily * ltStd * ltStd))
         : 0;
     const singleCost = Math.round(singleSs * np.unit_value * rate * 100) / 100;
     statsByKey.set(key, {
@@ -193,6 +214,7 @@ function runInventoryUncached(ds: Dataset): InventoryResult {
       cvSource,
       lt,
       ltStd,
+      reviewDays,
       cumLt: lt,
       unitVal: np.unit_value,
       sl,
@@ -260,7 +282,12 @@ function runInventoryUncached(ds: Dataset): InventoryResult {
       tau.set(k, netTau);
       const qty =
         st.role === "stocking" && netTau > 0 && st.meanDaily > 0
-          ? Math.round(st.z * Math.sqrt(st.sdDaily * st.sdDaily * netTau + st.meanDaily * st.meanDaily * st.ltStd * st.ltStd))
+          ? Math.round(
+              st.z *
+                Math.sqrt(
+                  st.sdDaily * st.sdDaily * (netTau + st.reviewDays) + st.meanDaily * st.meanDaily * st.ltStd * st.ltStd,
+                ),
+            )
           : 0;
       ss.set(k, qty);
       totalCost += qty * st.unitVal * rate;
@@ -689,10 +716,17 @@ function buildAtpLedgers(ds: Dataset, bundle: ReturnType<typeof computePlanBundl
     return lg;
   };
 
+  const lpByKey = new Map((ds.location_products ?? []).map((lp) => [`${lp.location}|${lp.product}`, lp]));
   for (const np of bundle.plan.nodes) {
     const loc = locById.get(np.location);
     if (loc?.type === "customer") continue;
-    ensureLedger(np.location, np.product, np.on_hand, Math.max(1, np.lead_time_days ?? 7));
+    const lp = lpByKey.get(`${np.location}|${np.product}`);
+    // SAP Strategy 20 (MTO): never expose anonymous unrestricted stock to MTO ATP; use dedicated order_stock (Special Stock E) only
+    const availOnHand =
+      lp?.strategy === "MTO"
+        ? Math.max(0, (lp as { order_stock?: number } | undefined)?.order_stock ?? 0)
+        : np.on_hand;
+    ensureLedger(np.location, np.product, availOnHand, Math.max(1, np.lead_time_days ?? 7));
   }
 
   // Scheduled firm receipts -> inflows
@@ -940,6 +974,39 @@ function runPromisePass(
     const why: OrderPromise["why"] = [];
     const ctpNotes: OrderPromise["ctp"] = [];
 
+    // SAP S/4HANA aATP BOP confirmation strategies:
+    // - LOSE: deliberately releases all prior confirmations (to 0) so higher segments can take supply
+    // - FILL: may lose confirmation if supply is gone, but NEVER gains above its prior confirmation
+    // - WIN / GAIN / REDISTRIBUTE: ranked ahead of FILL/LOSE in BOP sort sequence
+    const bopStrat = (item.strategy ?? "").toLowerCase();
+    const priorBop = priorByOrder.get(orderId);
+    if (bopStrat === "lose") {
+      remaining = 0;
+      why.push({
+        kind: "asked",
+        date: d.date,
+        location: d.location,
+        product: d.product,
+        ref: item.segment ?? "BOP-LOSE",
+        qty,
+        note: "Released all confirmation under BOP LOSE strategy so higher-priority segments can claim supply.",
+      });
+    } else if (bopStrat === "fill" && priorBop != null) {
+      const cappedByFill = Math.max(0, remaining - priorBop.confirmed);
+      remaining = Math.min(remaining, priorBop.confirmed);
+      if (cappedByFill > 0) {
+        why.push({
+          kind: "asked",
+          date: d.date,
+          location: d.location,
+          product: d.product,
+          ref: item.segment ?? "BOP-FILL",
+          qty: cappedByFill,
+          note: `BOP FILL strategy capped confirmation at prior level (${priorBop.confirmed} units; FILL cannot gain).`,
+        });
+      }
+    }
+
     if (alloc.capped > 0) {
       why.push({
         kind: "asked",
@@ -993,19 +1060,19 @@ function runPromisePass(
       }
     }
 
-    // Step 2: Late ATP scan forward (look for earliest day where cumulative ATP > 0)
+    // Step 2: Late ATP scan forward (consume across ALL available future receipt dates before falling back to CTP/RLT)
     for (let ci = 0; ci < activeCands.length && remaining > 0; ci++) {
       const cand = activeCands[ci];
       const lg = ledgers.get(`${cand.shipFrom}|${d.product}`);
       if (!lg) continue;
-      const atpArr = computeCumulativeAtp(lg);
+      let atpArr = computeCumulativeAtp(lg);
       const startScan = Math.max(0, reqDayIdx - cand.transitDays + 1);
       for (let day = startScan; day < atpArr.length && remaining > 0; day++) {
         const avail = atpArr[day];
         if (avail > 0) {
           const take = Math.min(remaining, avail);
           consumeAtp(lg, day, take);
-          // Recompute remaining ATP after consumption if more needed
+          atpArr = computeCumulativeAtp(lg);
           remaining -= take;
           allocatedUsed += take;
           const shipDate = addDays(start, day);
@@ -1029,7 +1096,6 @@ function runPromisePass(
             qty: take,
             note: `Insufficient ATP on requested date; confirmed ${take} units late on ${delivDate} from ${cand.shipFrom}.`,
           });
-          break;
         }
       }
     }
