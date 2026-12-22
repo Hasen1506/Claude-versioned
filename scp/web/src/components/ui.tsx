@@ -76,24 +76,11 @@ export function Tabs<T extends string>({ tabs, value, onChange }: {
   );
 }
 
-export type MeterTone = "coral" | "blue" | "emerald" | "amber" | "violet" | "pink" | "slate";
-
-/** Tactile segmented micro-tick bar (36 vertical ticks) inspired by modern executive SaaS KPI cards. */
-export function TickMeter({ pct, tone = "blue", ticks = 36 }: { pct: number; tone?: MeterTone; ticks?: number }) {
-  const clamped = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
-  const filled = Math.round((clamped / 100) * ticks);
-  return (
-    <div className={`tick-meter tone-${tone}`} aria-hidden="true">
-      {Array.from({ length: ticks }, (_, i) => (
-        <span key={i} className={`tick-seg ${i < filled ? "on" : ""}`} />
-      ))}
-    </div>
-  );
-}
+export type BarTone = "coral" | "blue" | "emerald" | "amber" | "violet" | "pink" | "slate";
 
 /** Spacious proportional split bar (used for channel mix, aging buckets, and vertical allocations). */
 export function PropBar({ label, meta, value, pct, tone = "coral" }: {
-  label: string; meta?: string; value: ReactNode; pct: number; tone?: MeterTone;
+  label: string; meta?: string; value: ReactNode; pct: number; tone?: BarTone;
 }) {
   const clamped = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
   return (
@@ -112,12 +99,12 @@ export function PropBar({ label, meta, value, pct, tone = "coral" }: {
   );
 }
 
-export function StatTile({ label, value, sub, tone, meter, delta, deltaTone }: {
+/** A number, what it is, and one line comparing it. Nothing is drawn that has no data behind it. */
+export function StatTile({ label, value, sub, tone, delta, deltaTone }: {
   label: string;
   value: ReactNode;
   sub?: ReactNode;
   tone?: "hl" | "ink";
-  meter?: { pct: number; tone?: MeterTone };
   delta?: string;
   deltaTone?: "good" | "warn" | "bad" | "neutral";
 }) {
@@ -125,7 +112,6 @@ export function StatTile({ label, value, sub, tone, meter, delta, deltaTone }: {
     <div className={`panel tile ${tone ?? ""}`}>
       <div className="label">{label}</div>
       <div className="value">{value}</div>
-      {meter && <TickMeter pct={meter.pct} tone={meter.tone ?? "blue"} />}
       {(delta || sub) && (
         <div className="sub">
           {delta && <span className={`tile-delta ${deltaTone ?? "neutral"}`}>{delta}</span>}

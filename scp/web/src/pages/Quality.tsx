@@ -220,27 +220,23 @@ export function Quality({ ds, embedded = false }: { ds: Dataset; embedded?: bool
         <StatTile
           label="Open Inspection Lots"
           value={view ? qty(view.kpis.open_lots) : "—"}
-          meter={{ pct: view ? Math.min(100, view.kpis.open_lots * 18 + (view.kpis.open_lots > 0 ? 15 : 4)) : 0, tone: view && view.kpis.open_lots > 0 ? "amber" : "emerald" }}
           delta={view ? `${qty(view.kpis.units_in_qa)} units held in QA` : "Loading…"}
           deltaTone={view && view.kpis.open_lots > 0 ? "warn" : "good"}
         />
         <StatTile
           label="Stock Value in QA"
           value={view ? money(view.kpis.qa_value, cur) : "—"}
-          meter={{ pct: view && view.kpis.qa_value > 0 ? 48 : 8, tone: "blue" }}
           delta="Excluded from ATP until passed"
         />
         <StatTile
           label="First-Pass Yield"
           value={view && view.kpis.first_pass_yield_pct !== null ? `${view.kpis.first_pass_yield_pct.toFixed(1)}%` : "—"}
-          meter={{ pct: view?.kpis.first_pass_yield_pct ?? 95, tone: (view?.kpis.first_pass_yield_pct ?? 95) >= 92 ? "emerald" : "amber" }}
           delta={view ? `${qty(view.kpis.total_inspected_units)} units decided` : ""}
           deltaTone={(view?.kpis.first_pass_yield_pct ?? 95) >= 92 ? "good" : "warn"}
         />
         <StatTile
           label="Rework & Scrap"
           value={view ? `${qty(view.kpis.blocked_rework_units)} rwk` : "—"}
-          meter={{ pct: view?.kpis.scrap_rate_pct != null ? Math.min(100, view.kpis.scrap_rate_pct * 5 + 10) : 6, tone: (view?.kpis.scrap_rate_pct ?? 0) > 3 ? "coral" : "emerald" }}
           delta={view && view.kpis.scrap_rate_pct !== null ? `Scrap rate ${view.kpis.scrap_rate_pct.toFixed(1)}%` : "No scrap recorded"}
           deltaTone={(view?.kpis.scrap_rate_pct ?? 0) > 3 ? "bad" : "good"}
         />

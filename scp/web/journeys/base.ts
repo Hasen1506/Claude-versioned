@@ -20,3 +20,12 @@ export async function settled(page: Page) {
     return performance.now() - w.__seen.at > 400;
   }, undefined, { polling: 100, timeout: 20_000 });
 }
+
+/** Open an example company (planned) on the given page. */
+export async function openExample(page: Page, example: string, hash = "home") {
+  const ds = await (await page.request.get(`/api/examples/${example}`)).json();
+  await page.addInitScript((d) => { if (!localStorage.getItem("scp.dataset.v1")) localStorage.setItem("scp.dataset.v1", d); }, JSON.stringify(ds));
+  await page.goto(`/#/${hash}`);
+  await expect(page.locator("main h1").first()).toBeVisible();
+  await settled(page);
+}

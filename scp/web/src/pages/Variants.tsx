@@ -149,29 +149,22 @@ export function Variants({ ds }: { ds: Dataset }) {
           <StatTile
             label="Configured SKU"
             value={<span className="mono" style={{ fontSize: 16, letterSpacing: "-0.01em" }}>{cfg?.variant_sku || "—"}</span>}
-            meter={{ pct: cfg ? Math.min(100, cfg.bom_lines.length * 14 + 25) : 10, tone: "blue" }}
             delta={cfg ? `${qty(cfg.qty)} units · ${cfg.plant_location}` : "Select options below"}
           />
           <StatTile
             label="Quoted Unit Price"
             value={cfg ? exactMoney(cfg.unit_price, cur) : "—"}
-            meter={{ pct: cfg ? Math.min(100, Math.max(20, (cfg.unit_price / Math.max(1, cfg.unit_cost * 2)) * 100)) : 0, tone: "violet" }}
             delta={cfg ? `Order value ${money(cfg.total_price, cur)}` : ""}
           />
           <StatTile
             label="Gross Margin"
             value={cfg ? `${cfg.gross_margin_pct.toFixed(1)}%` : "—"}
-            meter={{ pct: cfg ? Math.min(100, Math.max(5, cfg.gross_margin_pct * 1.5)) : 0, tone: cfg && cfg.gross_margin_pct >= 25 ? "emerald" : "amber" }}
             delta={cfg ? `Unit cost ${exactMoney(cfg.unit_cost, cur)}` : ""}
             deltaTone={cfg && cfg.gross_margin_pct >= 25 ? "good" : "warn"}
           />
           <StatTile
             label="Earliest Promise"
             value={cfg ? day(cfg.promised_date) : "—"}
-            meter={{
-              pct: cfg && cfg.bom_lines.length > 0 ? ((cfg.bom_lines.length - cfg.short_components) / cfg.bom_lines.length) * 100 : 100,
-              tone: cfg && cfg.all_components_ready ? "emerald" : "coral",
-            }}
             delta={
               cfg
                 ? cfg.all_components_ready

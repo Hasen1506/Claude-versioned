@@ -761,7 +761,7 @@ td input.cell-editable:focus { outline: none; border-color: var(--accent); box-s
 .badge.ink { background: var(--ink); color: var(--surface); border-color: transparent; }
 .sev-icon { width: 12px; height: 12px; flex: none; }
 
-/* ---- signature tactile KPI stat tiles with micro-tick bars ---- */
+/* ---- number tiles ---- */
 .tile { padding: 18px 20px; position: relative; display: flex; flex-direction: column; gap: 4px; }
 .tile .label { font: 500 13px var(--font); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tile .value { font: 700 25px/1.15 var(--font); letter-spacing: -0.025em; margin-top: 2px; font-variant-numeric: tabular-nums; color: var(--text); }
@@ -777,27 +777,6 @@ button.tile.choice.on { border-color: var(--ink); background: var(--surface-2); 
 .tile.hl .label { color: var(--warning-text); font-weight: 600; }
 .tile.hl .sub { color: var(--text-2); }
 
-/* Tactile 36-tick micro-bar visualizer (reference-inspired) */
-.tick-meter {
-  display: grid;
-  grid-template-columns: repeat(36, minmax(0, 1fr));
-  gap: 2.5px;
-  height: 11px;
-  margin-top: 8px;
-  margin-bottom: 2px;
-  align-items: center;
-}
-.tick-seg {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--surface-3);
-}
-.tick-meter.tone-coral .tick-seg.on { background: #f96543; }
-.tick-meter.tone-blue .tick-seg.on { background: #3b82f6; }
-.tick-meter.tone-emerald .tick-seg.on { background: #10b981; }
-.tick-meter.tone-amber .tick-seg.on { background: #f59e0b; }
-.tick-meter.tone-slate .tick-seg.on { background: #52525b; }
 
 /* Proportional horizontal split bars (reference Harbor Club plans style) */
 .prop-row { display: flex; flex-direction: column; gap: 6px; }
@@ -3201,9 +3180,7 @@ tr.is-dragging {
   font-size: 12px;
   color: var(--text-2);
 }
-.tick-meter.tone-violet .tick-seg.on,
 .prop-fill.tone-violet { background: #7C3AED; }
-.tick-meter.tone-pink .tick-seg.on,
 .prop-fill.tone-pink { background: #EC4899; }
 .tile-delta.warn { color: var(--warning-text); }
 

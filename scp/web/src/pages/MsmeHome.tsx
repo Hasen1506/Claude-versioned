@@ -132,10 +132,6 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
           <StatTile
             label="Orders on time"
             value={digest.ordersOnTimePct != null ? `${digest.ordersOnTimePct.toFixed(1)}%` : "—"}
-            meter={{
-              pct: digest.ordersOnTimePct ?? 0,
-              tone: (digest.ordersOnTimePct ?? 100) >= 92 ? "emerald" : (digest.ordersOnTimePct ?? 0) >= 80 ? "amber" : "coral",
-            }}
             delta={
               digest.lateOrdersCount > 0
                 ? `${digest.lateOrdersCount} delivery ${digest.lateOrdersCount === 1 ? "risk" : "risks"} to fix`
@@ -146,10 +142,6 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
           <StatTile
             label="Cash to collect"
             value={money(digest.cashReceivable, cur)}
-            meter={{
-              pct: digest.cashReceivable > 0 ? Math.max(12, 100 - (digest.cashOverdue / digest.cashReceivable) * 100) : 100,
-              tone: digest.cashOverdue > 0 ? "coral" : "blue",
-            }}
             delta={
               digest.cashOverdue > 0
                 ? `${money(digest.cashOverdue, cur)} overdue`
@@ -160,20 +152,12 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
           <StatTile
             label="Buy this week"
             value={`${digest.urgentBuysCount} ${digest.urgentBuysCount === 1 ? "order" : "orders"}`}
-            meter={{
-              pct: Math.min(100, digest.urgentBuysCount * 16 + 20),
-              tone: "blue",
-            }}
             delta={`Est. ${money(digest.urgentBuysValue, cur)} spend`}
             deltaTone="neutral"
           />
           <StatTile
             label="Slow stock cash"
             value={money(digest.cashTrappedInExcess, cur)}
-            meter={{
-              pct: Math.min(100, digest.excessStock.length * 18 + (digest.cashTrappedInExcess > 0 ? 22 : 8)),
-              tone: digest.cashTrappedInExcess > 0 ? "amber" : "emerald",
-            }}
             delta={
               digest.bottleneckMachine && digest.peakMachineLoadPct != null
                 ? `${digest.bottleneckMachine} at ${digest.peakMachineLoadPct}%`
