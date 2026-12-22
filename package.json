@@ -13,7 +13,7 @@
     "start": "node server.ts",
     "lint": "tsc --noEmit -p tsconfig.server.json && npm run typecheck --workspace=scp/web && eslint .",
     "test": "SCP_DISABLE_PERSIST=1 tsx --test --test-concurrency=4 \"server/**/*.test.ts\" \"tests/**/*.test.ts\"",
-    "test:e2e": "npm run test:e2e --workspace=scp/web"
+    "test:e2e": "npm run test:e2e --workspace=scp/web --"
   },
   "dependencies": {
     "express": "^5.1.0",
