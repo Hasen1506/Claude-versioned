@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { api } from "../api/client";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, type FrontierPoint } from "../api/client";
 import type { Dataset, DdmrpRow, InventoryResult, NodeInventory, PoolingRow } from "../api/types";
 import {
   Badge, Edits, Empty, Panel, Provenance, Reading, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term,
@@ -13,6 +13,7 @@ import { StrategyView } from "./InventoryStrategy";
 
 type View = "overview" | "placement" | "ddmrp" | "pooling" | "strategy" | "settings";
 const key = (n: { location: string; product: string }) => `${n.location}|${n.product}`;
+const METHOD: Record<string, string> = { none: "none", fixed: "fixed", days_of_supply: "days of need", service_level: "service level", fill_rate: "fill rate" };
 const days = (v: number) => `${v.toFixed(v < 10 && v % 1 ? 1 : 0)} d`;
 
 export function Inventory({ route }: { route: string[] }) {
@@ -67,8 +68,8 @@ function Nav({ view, res }: { view: View; res: InventoryResult | null }) {
   return (
     <Tabs<View> value={view} onChange={(v) => go("inventory", v)} tabs={[
       { id: "overview", label: "Overview" },
-      { id: "placement", label: "Multi-echelon placement", count: stocking },
-      { id: "ddmrp", label: "DDMRP buffers", count: res?.totals?.ddmrp_positions },
+      { id: "placement", label: "Recommended placement", count: stocking },
+      { id: "ddmrp", label: "Demand-driven buffers", count: res?.totals?.ddmrp_positions },
       { id: "pooling", label: "Pooling", count: res?.pooling.length },
       { id: "strategy", label: "Strategy" },
       { id: "settings", label: "Settings" },
@@ -86,144 +87,83 @@ function bufferAnswer(res: InventoryResult) {
     {t.saving_vs_current < -0.5 ? <> {money(-t.saving_vs_current, c)} a year more to carry than today's.</> : <> about what you hold today.</>}</>;
 }
 
-// Standard normal quantile (Acklam rational approximation) for exact service-level frontier scaling
-function normInv(p: number): number {
-  const c = Math.min(0.9995, Math.max(0.5005, p));
-  const a1 = -39.69683028665376, a2 = 220.9460984245205, a3 = -275.9285104469687;
-  const a4 = 138.357751867269, a5 = -30.66479806614716, a6 = 2.506628277459239;
-  const b1 = -54.47609879822406, b2 = 161.5858368580409, b3 = -155.6989798598866;
-  const b4 = 66.80131188771972, b5 = -13.28068155288572;
-  const c1 = -0.007784894002430293, c2 = -0.3223964580411365, c3 = -2.400758277161838;
-  const c4 = -2.549732539343734, c5 = 4.374664141464968, c6 = 2.938163982698783;
-  const d1 = 0.007784695709041462, d2 = 0.3224671290700398, d3 = 2.445134137142996, d4 = 3.754408661907416;
-  const pHigh = 1 - 0.02425;
-  if (c <= pHigh) {
-    const q = c - 0.5;
-    const r = q * q;
-    return (((((a1 * r + a2) * r + a3) * r + a4) * r + a5) * r + a6) * q /
-      (((((b1 * r + b2) * r + b3) * r + b4) * r + b5) * r + 1);
-  }
-  const q = Math.sqrt(-2 * Math.log(1 - c));
-  return -(((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) /
-    ((((d1 * q + d2) * q + d3) * q + d4) * q + 1);
-}
+const level = (v: number) => `${+(v * 100).toFixed(1)}%`;
 
-const FRONTIER_SLS = [0.85, 0.9, 0.92, 0.95, 0.97, 0.98, 0.99, 0.995];
-
-function EfficientFrontier({ res, ds }: { res: InventoryResult; ds: Dataset }) {
-  const t = res.totals!;
+/** What each service level costs in stock. Every point is calculated by the engine, none is scaled from another. */
+function ServiceCost({ res, ds }: { res: InventoryResult; ds: Dataset }) {
   const cur = res.currency;
-  const baseSl = ds.settings?.default_service_level ?? 0.95;
-  const baseZ = Math.max(0.5, normInv(baseSl));
-  const [pickedSl, setPickedSl] = useState<number>(
-    FRONTIER_SLS.reduce((best, s) => (Math.abs(s - baseSl) < Math.abs(best - baseSl) ? s : best), 0.95),
-  );
+  const target = ds.settings?.default_service_level ?? 0.95;
+  const [points, setPoints] = useState<FrontierPoint[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [picked, setPicked] = useState<number | null>(null);
+  const asked = useRef(ds);
+  asked.current = ds;
+  useEffect(() => {
+    let live = true;
+    setErr(null);
+    api.inventoryFrontier(asked.current).then((r) => { if (live) setPoints(r.points); }, (e) => { if (live) setErr(e instanceof Error ? e.message : String(e)); });
+    return () => { live = false; };
+  }, [res]);
 
-  const points = useMemo(() => {
-    return FRONTIER_SLS.map((sl) => {
-      const ratio = normInv(sl) / baseZ;
-      const single = t.single_ss_value * ratio;
-      const meio = t.meio_ss_value * ratio;
-      const saved = Math.max(0, single - meio);
-      return { sl, single, meio, saved };
-    });
-  }, [t.single_ss_value, t.meio_ss_value, baseZ]);
-
-  const active = points.find((p) => p.sl === pickedSl) ?? points[3];
-  const activeIdx = points.findIndex((p) => p.sl === active.sl);
-  const W = 720, H = 236, L = 74, R = 28, T = 20, B = 34;
-  const maxVal = Math.max(1, ...points.map((p) => p.single));
-  const xIdx = (i: number) => L + (i / Math.max(1, points.length - 1)) * (W - L - R);
-  const y = (v: number) => H - B - (v / (maxVal * 1.12)) * (H - T - B);
-  const pathOf = (vals: number[]) => vals.map((v, i) => `${i === 0 ? "M" : "L"}${xIdx(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
-  const singlePath = pathOf(points.map((p) => p.single));
-  const meioPath = pathOf(points.map((p) => p.meio));
-  const areaPath = `${meioPath} L${xIdx(points.length - 1).toFixed(1)},${y(points[points.length - 1].single).toFixed(1)} ` +
-    [...points].reverse().map((p, ri) => `L${xIdx(points.length - 1 - ri).toFixed(1)},${y(p.single).toFixed(1)}`).join(" ") + " Z";
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => maxVal * 1.12 * f);
-
+  if (err || !points?.length) {
+    return <Panel title="What each service level costs in stock">
+      {err ? <p role="alert">Could not calculate this: {err}</p> : <p className="muted" role="status">{points ? "Nothing to calculate yet." : "Calculating each service level…"}</p>}
+    </Panel>;
+  }
+  const nearest = points.reduce((b, p) => (Math.abs(p.service_level - target) < Math.abs(b.service_level - target) ? p : b));
+  const active = points.find((p) => p.service_level === picked) ?? nearest;
+  const at = points.indexOf(active);
+  const before = points[at - 1];
+  const W = 720, H = 236, L = 84, R = 28, T = 20, B = 34;
+  const top = Math.max(1, ...points.map((p) => Math.max(p.single_ss_value, p.meio_ss_value))) * 1.12;
+  const x = (i: number) => L + (i / Math.max(1, points.length - 1)) * (W - L - R);
+  const y = (v: number) => H - B - (v / top) * (H - T - B);
+  const path = (f: (p: FrontierPoint) => number) => points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(f(p)).toFixed(1)}`).join(" ");
+  const row = (label: string, v: string) => <div className="frontier-kv"><span className="muted small">{label}</span><b className="num">{v}</b></div>;
   return (
-    <Panel
-      title="Service-Level vs Working-Capital Efficient Frontier"
-      actions={
-        <div className="row" style={{ gap: 6 }}>
-          <span className="faint small">Inspect target SL:</span>
-          {[0.9, 0.95, 0.98, 0.99].map((sl) => (
-            <button
-              key={sl}
-              type="button"
-              className={`btn sm ${pickedSl === sl ? "primary" : ""}`}
-              onClick={() => setPickedSl(sl)}
-              data-testid={`frontier-sl-${Math.round(sl * 100)}`}
-            >
-              {Math.round(sl * 100)}%
-            </button>
-          ))}
-        </div>
-      }
-    >
+    <Panel title="What each service level costs in stock" actions={
+      <label className="row small">Service level{" "}
+        <select value={active.service_level} onChange={(e) => setPicked(Number(e.target.value))} data-testid="frontier-level">
+          {points.map((p) => <option key={p.service_level} value={p.service_level}>{level(p.service_level)}</option>)}
+        </select></label>}>
       <div className="frontier-grid" data-testid="inventory-frontier">
         <div>
           <div className="legend" style={{ marginBottom: 6 }}>
-            <span><span className="key" style={{ background: "var(--series-1)" }} />Single-echelon baseline</span>
-            <span><span className="key" style={{ background: "var(--series-3)" }} />Multi-echelon (GSM optimal)</span>
-            <span><span className="key box" style={{ background: "var(--good-soft)", border: "1px solid var(--good)" }} />Working capital freed by MEIO</span>
+            <span><span className="key" style={{ background: "var(--series-1)" }} />Every place covers its own lead time</span>
+            <span><span className="key" style={{ background: "var(--series-3)" }} />Stock only at the recommended places</span>
           </div>
-          <svg className="chart" viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto" }} role="img" aria-label="Service level versus working capital efficient frontier">
-            {yTicks.map((v, i) => (
-              <g key={i}>
-                <line className="gridline" x1={L} x2={W - R} y1={y(v)} y2={y(v)} />
-                <text x={L - 8} y={y(v) + 4} textAnchor="end">{money(v, cur)}</text>
+          <svg className="chart" viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto" }} role="img"
+            aria-label={`Safety stock value rises from ${money(points[0].meio_ss_value, cur)} at ${level(points[0].service_level)} to ${money(points[points.length - 1].meio_ss_value, cur)} at ${level(points[points.length - 1].service_level)}`}>
+            {[0, 0.25, 0.5, 0.75, 1].map((f) => (
+              <g key={f}>
+                <line className="gridline" x1={L} x2={W - R} y1={y(top * f)} y2={y(top * f)} />
+                <text x={L - 8} y={y(top * f) + 4} textAnchor="end">{money(top * f, cur)}</text>
               </g>
             ))}
+            {points.map((p, i) => <text key={p.service_level} x={x(i)} y={H - 10} textAnchor="middle">{level(p.service_level)}</text>)}
+            <line x1={x(at)} x2={x(at)} y1={T} y2={H - B} stroke="var(--ink)" strokeDasharray="2 2" />
+            <path d={path((p) => p.single_ss_value)} fill="none" stroke="var(--series-1)" strokeWidth={2} />
+            <path d={path((p) => p.meio_ss_value)} fill="none" stroke="var(--series-3)" strokeWidth={2} />
             {points.map((p, i) => (
-              <text key={p.sl} x={xIdx(i)} y={H - 10} textAnchor="middle">{p.sl === 0.995 ? "99.5%" : `${Math.round(p.sl * 100)}%`}</text>
+              <g key={p.service_level}>
+                <circle cx={x(i)} cy={y(p.single_ss_value)} r={p === active ? 5 : 3} fill="var(--series-1)" />
+                <circle cx={x(i)} cy={y(p.meio_ss_value)} r={p === active ? 5 : 3} fill="var(--series-3)" />
+              </g>
             ))}
-            <path d={areaPath} fill="var(--good-soft)" opacity={0.78} />
-            <path d={singlePath} fill="none" stroke="var(--series-1)" strokeWidth={2.2} strokeDasharray="5 3" />
-            <path d={meioPath} fill="none" stroke="var(--series-3)" strokeWidth={2.6} />
-            {/* Operating point vertical guide */}
-            <line x1={xIdx(activeIdx)} x2={xIdx(activeIdx)} y1={T} y2={H - B} stroke="var(--ink)" strokeWidth={1.2} strokeDasharray="2 2" />
-            {points.map((p, i) => {
-              const isSel = p.sl === active.sl;
-              return (
-                <g key={p.sl} style={{ cursor: "pointer" }} onClick={() => setPickedSl(p.sl)}>
-                  <circle cx={xIdx(i)} cy={y(p.single)} r={isSel ? 5.5 : 3.2} fill="var(--series-1)" />
-                  <circle cx={xIdx(i)} cy={y(p.meio)} r={isSel ? 6.5 : 3.8} fill={isSel ? "var(--hl)" : "var(--series-3)"} stroke="var(--ink)" strokeWidth={isSel ? 1.5 : 0} />
-                </g>
-              );
-            })}
           </svg>
         </div>
-
         <div className="frontier-inspector">
-          <div className="faint small">Selected operating point</div>
-          <div style={{ fontSize: 22, fontWeight: 700, fontFamily: "var(--display)", marginTop: 2 }}>
-            {active.sl === 0.995 ? "99.5%" : `${Math.round(active.sl * 100)}%`} Fill Target
-          </div>
-          <div className="small muted" style={{ marginBottom: 12 }}>
-            Safety factor z = {normInv(active.sl).toFixed(2)}σ across {t.stocking_nodes} stocking nodes
-          </div>
+          <div style={{ fontSize: 22, fontWeight: 700, fontFamily: "var(--display)" }}>{level(active.service_level)} service level</div>
+          <p className="small muted" style={{ margin: "2px 0 12px" }}>The chance of not running out while waiting for a replenishment. Your default is {level(target)}.</p>
           <div className="stack" style={{ gap: 8 }}>
-            <div className="frontier-kv">
-              <span className="muted small">Single-echelon capital</span>
-              <b className="num">{money(active.single, cur)}</b>
-            </div>
-            <div className="frontier-kv">
-              <span className="muted small">Multi-echelon (GSM) capital</span>
-              <b className="num">{money(active.meio, cur)}</b>
-            </div>
-            <div className="frontier-kv highlight">
-              <span className="small" style={{ fontWeight: 600 }}>Cash freed by MEIO</span>
-              <b className="num">{money(active.saved, cur)}</b>
-            </div>
-            <div className="frontier-kv">
-              <span className="muted small">Annual carrying cost saved</span>
-              <b className="num">{money(active.saved * res.carrying_rate, cur)} / yr</b>
-            </div>
+            {row("Every place covers itself", money(active.single_ss_value, cur))}
+            {row("Only the recommended places", money(active.meio_ss_value, cur))}
+            {row("Carrying cost of that", `${money(active.meio_cost, cur)} a year`)}
+            {before && row(`Extra stock compared with ${level(before.service_level)}`, money(active.meio_ss_value - before.meio_ss_value, cur))}
           </div>
         </div>
       </div>
+      <p className="faint small" style={{ marginBottom: 0 }}>Here every product aims at the same service level, so the totals can differ from the tiles above, where each uses its own.</p>
     </Panel>
   );
 }
@@ -232,54 +172,24 @@ function EfficientFrontier({ res, ds }: { res: InventoryResult; ds: Dataset }) {
 function Overview({ res, ds }: { res: InventoryResult; ds: Dataset }) {
   const t = res.totals!;
   const c = res.currency;
-  const bars: [string, number, string][] = [
-    ["Configured today", t.current_ss_value, "var(--text-3)"],
-    ["Single-echelon", t.single_ss_value, "var(--series-1)"],
-    ["Multi-echelon (GSM)", t.meio_ss_value, "var(--series-3)"],
-  ];
-  const max = Math.max(1, ...bars.map(([, v]) => v));
   return (
     <div className="stack">
       <div className="grid-auto">
-        <StatTile label="Safety stock today" value={money(t.current_ss_value, c)} sub={`${money(t.current_cost, c)} / year to carry`} />
-        <StatTile label="Single-echelon" value={money(t.single_ss_value, c)} sub="every stage buffers its own lead time" />
-        <StatTile label="Multi-echelon" value={money(t.meio_ss_value, c)} sub={`${t.buffers_placed} of ${t.stocking_nodes} stages hold stock`} />
-        <StatTile label="Saving vs single-echelon" value={money(t.saving_vs_single, c)}
-          sub={`${pct(t.single_cost ? t.saving_vs_single / t.single_cost : 0)} of carrying cost per year`} />
-        <StatTile label="Change vs today" value={money(-t.saving_vs_current, c)} sub="carrying cost per year (negative = saving)" />
+        <StatTile label="Safety stock today" value={money(t.current_ss_value, c)} sub={`${money(t.current_cost, c)} a year to carry`} />
+        <StatTile label="Recommended" value={money(t.meio_ss_value, c)} sub={`held at ${t.buffers_placed} of ${t.stocking_nodes} places; ${money(t.meio_cost, c)} a year to carry`} />
+        <StatTile label={t.saving_vs_current >= 0 ? "Saving against today" : "Extra cost against today"} value={money(Math.abs(t.saving_vs_current), c)} sub="carrying cost a year" />
+        <StatTile label="If every place covered itself" value={money(t.single_ss_value, c)} sub={`${money(t.saving_vs_single, c)} a year dearer than recommended`} />
       </div>
-      <EfficientFrontier res={res} ds={ds} />
-      <div className="grid-2">
-        <Panel title="Safety-stock value by policy">
-          <div className="bar-list">
-            {bars.map(([label, v, color]) => (
-              <div key={label} className="bar-row">
-                <span className="muted">{label}</span>
-                <div className="bar-track"><div className="bar-fill" style={{ width: `${(v / max) * 100}%`, background: color }} /></div>
-                <span className="num">{money(v, c)}</span>
-              </div>
-            ))}
-          </div>
-          <p className="faint small" style={{ marginBottom: 0 }}>Holding cost = unit value × carrying rate ({pct(res.carrying_rate)} a year unless a
-            location-product overrides it). Service levels come from each policy or the company default.</p>
-        </Panel>
-        <Panel title="Placement solver">
-          <table className="t">
-            <tbody>
-              <tr><td className="muted">Status</td><td><Badge sev={res.solver?.status === "optimal" ? "ok" : "warning"}>{res.solver?.status}</Badge></td></tr>
-              <tr><td className="muted">Model</td><td>Guaranteed service (Graves–Willems), exact MILP over whole days</td></tr>
-              <tr><td className="muted">Size</td><td className="num">{res.solver?.variables} variables · {res.solver?.constraints} constraints</td></tr>
-              <tr><td className="muted">Solve time</td><td className="num">{(res.solver?.seconds ?? 0).toFixed(2)} s</td></tr>
-            </tbody>
-          </table>
-        </Panel>
-      </div>
+      <ServiceCost res={res} ds={ds} />
       <Reading formula={<>SS<sub>j</sub> = z · √(τ<sub>j</sub>·σ<sub>d</sub>² + d̄²·σ<sub>L</sub>²), τ<sub>j</sub> = SI<sub>j</sub> + T<sub>j</sub> − S<sub>j</sub>.
         The solver picks the outbound service times S that minimise Σ h·z·σ·√τ, with demand-facing stages quoting at most the customer service time.</>}
         soWhat={<>Places that need no stock pass their suppliers' lead time straight on; stock sits where it is cheapest to hold.
-          Nothing changes in the plan until you approve a recommendation under <a href={href("inventory", "placement")}>Multi-echelon placement</a>.</>} />
+          Nothing changes in the plan until you approve a recommendation under <a href={href("inventory", "placement")}>Recommended placement</a>.</>} />
       {res.notes.length > 0 && <details className="how"><summary>Assumptions ({res.notes.length})</summary><div>
-        <ul style={{ margin: 0, paddingLeft: 18 }}>{res.notes.map((n) => <li key={n}>{n}</li>)}</ul></div></details>}
+        <ul style={{ margin: 0, paddingLeft: 18 }}>{res.notes.map((n) => <li key={n}>{n}</li>)}</ul>
+        <p className="small">Holding cost is unit value × carrying rate ({pct(res.carrying_rate)} a year unless a product sets its own).
+          Solved as a guaranteed-service model (Graves–Willems) over whole days: {res.solver?.status}, {res.solver?.variables} variables,
+          {" "}{res.solver?.constraints} constraints, {(res.solver?.seconds ?? 0).toFixed(2)} s.</p></div></details>}
     </div>
   );
 }
@@ -364,7 +274,7 @@ function Placement({ res, ds }: { res: InventoryResult; ds: Dataset }) {
       {confirm && changes.length > 0 && (
         <div className="banner info" role="dialog" aria-label="Approve safety-stock changes">
           <Badge sev="warning">Approval</Badge>
-          <span>Set {changes.length} safety-stock polic{changes.length === 1 ? "y" : "ies"} to the multi-echelon recommendation as a fixed quantity
+          <span>Set {changes.length} safety-stock polic{changes.length === 1 ? "y" : "ies"} to the recommendation as a fixed quantity
             ({changes.filter((n) => target(n) === 0).length} to none). Safety-stock value changes by <b>{money(delta, c)}</b>. The supply plan becomes stale; undo reverts it.</span>
           <span className="spacer" />
           <Edits><button className="btn sm accent" onClick={apply} disabled={applying}>{applying ? "Saving…" : "Use these buffers in the plan"}</button></Edits>
@@ -379,8 +289,8 @@ function Placement({ res, ds }: { res: InventoryResult; ds: Dataset }) {
           <table className="t nowrap">
             <thead><tr><th aria-label="Select" /><th>Location</th><th>Product</th><th>Decision</th>
               <th className="num">Demand / day</th><th className="num">CV (week)</th><th className="num">Lead time</th>
-              <th className="num">SI</th><th className="num">S</th><th className="num">τ</th>
-              <th className="num">Today</th><th className="num">Single-echelon</th><th className="num">Multi-echelon</th><th className="num">Value change</th></tr></thead>
+              <th className="num" title="Days it waits for its own suppliers (SI)">Waits</th><th className="num" title="Days it quotes the places it supplies (S)">Quotes</th><th className="num" title="Days of demand its stock must cover (τ)">Covers</th>
+              <th className="num">Today</th><th className="num">On its own</th><th className="num">Recommended</th><th className="num">Value change</th></tr></thead>
             <tbody>
               {stages.map((n) => {
                 const k = key(n);
@@ -397,7 +307,7 @@ function Placement({ res, ds }: { res: InventoryResult; ds: Dataset }) {
                     <td className="num">{n.meio_inbound_days}</td>
                     <td className="num">{n.meio_service_days}{n.max_service_days !== null && <span className="faint small"> ≤{n.max_service_days}</span>}</td>
                     <td className="num"><b>{n.meio_net_days}</b></td>
-                    <td className="num">{qty(n.current_ss)}<div className="faint small">{n.current_method}</div></td>
+                    <td className="num">{qty(n.current_ss)}<div className="faint small">{METHOD[n.current_method] ?? n.current_method}</div></td>
                     <td className="num">{qty(n.single_ss)}</td>
                     <td className="num"><b>{qty(target(n))}</b></td>
                     <td className="num">{money((target(n) - n.current_ss) * n.unit_value, c)}</td>

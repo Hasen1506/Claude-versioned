@@ -136,6 +136,7 @@ function Overview({ res, cur, ds }: { res: FinanceResult; cur: string; ds: Datas
   const inv = res.inventory!;
   const { revenue, margin, unpriced } = earnings(res.serve);
   const servedCost = res.serve.reduce((a, r) => a + r.total_cost, 0);
+  const used = res.serve.reduce((a, r) => a + (r.price == null ? 0 : (r.costs.stock ?? 0) + (r.costs.firm ?? 0)), 0);
   const turns = inv.avg > 0 ? (servedCost * 365) / ds.settings.horizon_days / inv.avg : null;
   const maxPlan = Math.max(1, ...rec.lines.map((l) => l.plan));
   const reasons = Object.entries(rec.unabsorbed_reasons).sort((a, b) => b[1] - a[1]);
@@ -150,7 +151,7 @@ function Overview({ res, cur, ds }: { res: FinanceResult; cur: string; ds: Datas
         <StatTile label="Unabsorbed" value={money(rec.total_unabsorbed, cur)} sub="no demand pegged to it" />
         <StatTile label="Revenue served" value={revenue > 0 || !unpriced.length ? money(revenue, cur) : "—"}
           sub={unpriced.length ? `${plural(unpriced.length, "product")} without a price left out` : `${res.serve.length} demand points`} />
-        <StatTile label="Margin" value={revenue > 0 || !unpriced.length ? money(margin, cur) : "—"} sub={revenue > 0 ? `${pct(margin / revenue, 1)} of revenue` : "no prices set"} />
+        <StatTile label="Margin" value={revenue > 0 || !unpriced.length ? money(margin, cur) : "—"} sub={revenue > 0 ? `${pct(margin / revenue, 1)} of revenue${used >= 1 ? `, after ${money(used, cur)} of stock and open orders used` : ""}` : "no prices set"} />
         <StatTile label="Avg inventory value" value={money(inv.avg, cur)} sub={turns !== null ? `${turns.toFixed(1)} turns a year` : "—"} />
       </div>
       {rec.reconciled

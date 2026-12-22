@@ -266,98 +266,34 @@ function FreightCreditForm({ id, voucher, earliest, planningStart, busy, post }:
   </details>;
 }
 
+/** What a lane's own tariff charges, in the words of the tariff: a truck is not a price per unit. */
+function tariff(m: NonNullable<Dataset["lanes"]>[number]["modes"][number], cur: string): string {
+  const parts = ([[m.cost_per_shipment || m.fixed_cost, "a trip"], [m.cost_per_unit, "a unit"], [m.cost_per_kg, "a kg"], [m.cost_per_m3, "a m³"]] as const)
+    .flatMap(([amount, per]) => (amount ? [`${exactMoney(amount, cur)} ${per}`] : []));
+  return parts.join(" + ") || "not set";
+}
+
 function LaneCarrierMatrix({ ds, cur }: { ds: Dataset; cur: string }) {
   const nm = useNames();
-  const rows = (ds.lanes ?? []).flatMap((lane) =>
-    (lane.modes ?? []).map((m, idx) => {
-      const modeKey = (m as unknown as { mode?: string }).mode ?? "truck_ftl";
-      const transit = (m as unknown as { transit_days?: number }).transit_days ?? 0;
-      const unitCost = (m as unknown as { unit_cost?: number }).unit_cost ?? 0;
-      const fixedCost = (m as unknown as { fixed_cost?: number }).fixed_cost ?? 0;
-      const co2 = (m as unknown as { co2_kg_per_unit?: number }).co2_kg_per_unit ?? 0;
-      const matchingCarriers = (ds.carriers ?? []).filter((c) =>
-        (c.rates ?? []).some((r) => (!r.lane || r.lane === lane.id) && (!r.mode || r.mode === modeKey)),
-      );
-      return {
-        key: `${lane.id}-${modeKey}-${idx}`,
-        laneId: lane.id,
-        origin: lane.origin,
-        destination: lane.destination,
-        mode: modeKey,
-        transit,
-        unitCost,
-        fixedCost,
-        co2,
-        carriers: matchingCarriers.map((c) => c.name || c.id),
-      };
-    }),
-  );
+  const rows = (ds.lanes ?? []).flatMap((lane) => (lane.modes ?? []).map((m, idx) => ({
+    key: `${lane.id}-${m.mode}-${idx}`, lane, m,
+    carriers: (ds.carriers ?? []).filter((c) => (c.rates ?? []).some((r) => (!r.lane || r.lane === lane.id) && (!r.mode || r.mode === m.mode)))
+      .map((c) => c.name || c.id),
+  })));
   if (!rows.length) return null;
-  const maxCost = Math.max(1e-6, ...rows.map((r) => r.unitCost));
-  const maxCo2 = Math.max(1e-6, ...rows.map((r) => r.co2));
-  const totalCarriers = (ds.carriers ?? []).length;
-
+  const co2 = rows.some((r) => r.m.co2_kg_per_unit);
   return (
-    <Panel
-      flush
-      title="Lane & Carrier Economics · Scope-3 CO₂ Matrix"
-      actions={
-        <div className="row" style={{ gap: 8 }}>
-          <span className="faint small">{rows.length} lane mode{rows.length === 1 ? "" : "s"} · {totalCarriers} configured carrier{totalCarriers === 1 ? "" : "s"}</span>
-          <a className="btn sm" href={href("data", "lanes")}>Edit lanes</a>
-        </div>
-      }
-    >
+    <Panel flush title="Lanes and their tariffs" actions={<a className="btn sm" href={href("data", "lanes")}>Edit lanes</a>}>
       <div className="table-wrap" data-testid="tms-carrier-matrix">
-        <table className="t nowrap" aria-label="Lane and carrier economics matrix">
-          <thead>
-            <tr>
-              <th>Lane</th>
-              <th>Corridor</th>
-              <th>Mode</th>
-              <th className="num">Transit</th>
-              <th className="num">Unit Cost</th>
-              <th>Cost Intensity</th>
-              <th className="num">CO₂ / Unit</th>
-              <th>Carbon Intensity</th>
-              <th>Contracted Carriers</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => {
-              const costPct = Math.min(100, (r.unitCost / maxCost) * 100);
-              const co2Pct = r.co2 > 0 ? Math.min(100, (r.co2 / maxCo2) * 100) : 0;
-              const isHighCarbon = r.co2 > 0 && co2Pct >= 70;
-              return (
-                <tr key={r.key}>
-                  <td><code>{r.laneId}</code></td>
-                  <td>{nm.loc(r.origin)} → {nm.loc(r.destination)}</td>
-                  <td><Badge sev={r.mode === "air" ? "warning" : r.mode === "reefer" ? "info" : undefined}>{MODE[r.mode] ?? r.mode}</Badge></td>
-                  <td className="num">{r.transit} d</td>
-                  <td className="num">
-                    {exactMoney(r.unitCost, cur)}
-                    {r.fixedCost > 0 && <div className="faint small">+{money(r.fixedCost, cur)} fixed</div>}
-                  </td>
-                  <td>
-                    <div className="tms-bar-track">
-                      <div className="tms-bar-fill cost" style={{ width: `${costPct}%` }} />
-                    </div>
-                  </td>
-                  <td className="num">{r.co2 > 0 ? `${r.co2.toFixed(2)} kg` : <span className="faint">—</span>}</td>
-                  <td>
-                    {r.co2 > 0 ? (
-                      <div className="tms-bar-track">
-                        <div className={`tms-bar-fill ${isHighCarbon ? "co2-high" : "co2"}`} style={{ width: `${co2Pct}%` }} />
-                      </div>
-                    ) : <span className="faint small">not set</span>}
-                  </td>
-                  <td className="small">
-                    {r.carriers.length > 0 ? r.carriers.join(", ") : <span className="faint">Lane default tariff</span>}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
+        <table className="t" aria-label="Lanes and their tariffs">
+          <thead><tr><th>From</th><th>To</th><th>By</th><th className="num">Transit</th><th className="num">Lane's own tariff</th>
+            {co2 && <th className="num">CO₂ a unit</th>}<th>Carriers with a rate</th></tr></thead>
+          <tbody>{rows.map(({ key, lane, m, carriers }) => <tr key={key}>
+            <td>{nm.loc(lane.origin)}</td><td>{nm.loc(lane.destination)}</td><td>{MODE[m.mode ?? ""] ?? m.mode}</td>
+            <td className="num">{m.transit_days ?? 0} d</td><td className="num">{tariff(m, cur)}</td>
+            {co2 && <td className="num">{m.co2_kg_per_unit ? `${m.co2_kg_per_unit.toFixed(2)} kg` : "not set"}</td>}
+            <td>{carriers.join(", ") || <span className="faint">none, the lane's tariff applies</span>}</td>
+          </tr>)}</tbody>
         </table>
       </div>
     </Panel>

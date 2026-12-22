@@ -1,7 +1,7 @@
 import type {
   Cycle, CycleFigures, CycleSummary, StrategyAdvisor, ValueAdd,
   ProductionUsageInput,
-  AskAnswer, Comparison, FinanceResult, FixResult, KeepResult, TowerResult, WorkItem, WorkItemEntry, VersionDoc, VersionMeta, ActualsView, FirmResponse, RollResponse, Dataset, DemandRecord, ExampleInfo, ForecastModels, ForecastResult, InventoryResult, PlacementResponse, PromiseCommitResponse, PromiseResult, ScheduleResult, SopReleaseResponse, SopResult, NetworkView, PlanResult, ReleaseResponse, RuleInfo,
+  AskAnswer, Comparison, FinanceResult, FixComparison, FixResult, KeepResult, TowerResult, WorkItem, WorkItemEntry, VersionDoc, VersionMeta, ActualsView, FirmResponse, RollResponse, Dataset, DemandRecord, ExampleInfo, ForecastModels, ForecastResult, InventoryResult, PlacementResponse, PromiseCommitResponse, PromiseResult, ScheduleResult, SopReleaseResponse, SopResult, NetworkView, PlanResult, ReleaseResponse, RuleInfo,
   PlanTrace, ScenarioInfo, ScenarioReport, SchemaError, ValidationResult, ScheduleApplyResponse, LevelPreview, ScheduleCatalogue, ScheduleComparison,
   PurchasingView, CreatePoResponse, PoActionResponse, PoAction, PoActionInput, RequisitionPick, PostAction, CountInput, UsageInput, StockType, SalesOrderChange, SalesOrderResponse,
   SalesView, SalesAction, SalesActionInput, SalesActionResponse,
@@ -279,6 +279,8 @@ async function cookieSignIn(path: string, body: unknown): Promise<Session> {
   setCsrf((s as Session & { csrf?: string | null }).csrf);
   return s;
 }
+
+export interface FrontierPoint { service_level: number; single_ss_value: number; meio_ss_value: number; meio_cost: number }
 
 export const api = {
   productionUsage: (dataset: Dataset, order: string, qty: number) =>
@@ -687,13 +689,15 @@ export const api = {
   tower: (ds: Dataset) => planPost<TowerResult>("/api/tower", ds),
   /** Try an inbox item's action on a copy of the company: money at risk before and after, and the edits (nothing kept). */
   towerFix: (ds: Dataset, key: string) => withDataset<FixResult>("/api/tower/fix", ds, { key }),
-  towerPlaybooks: (ds: Dataset, options?: { maxExceptions?: number }) =>
-    withDataset<unknown>("/api/tower/playbooks", ds, { options }),
+  /** Safety stock needed at each service level, calculated by the engine for each one. */
+  inventoryFrontier: (ds: Dataset) => withDataset<{ points: FrontierPoint[]; currency: string }>("/api/inventory/frontier", ds),
+  /** The most costly problems with every fix that can be tried, each planned again on a copy. */
+  towerCompare: (ds: Dataset) => withDataset<FixComparison>("/api/tower/compare", ds),
   /** Ask the plan (enterprise plan 5.2): a question in plain words, answered from the plan with the records cited. */
   ask: (ds: Dataset, question: string) => withDataset<AskAnswer>("/api/ask", ds, { question }),
   /** Assign (owner "" = back to the rules), acknowledge / resolve / reopen, or annotate a worklist item. */
-  towerItem: (id: string, patch: { owner?: string; status?: "open" | "acknowledged" | "resolved"; note?: string; sla_days?: Record<string, number> }) =>
-    call<WorkItem>(`/api/tower/items/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify(patch) }),
+  towerItem: (id: string, patch: { owner?: string; status?: "open" | "acknowledged" | "resolved"; note?: string }) =>
+    call<Pick<WorkItem, "id" | "status" | "note" | "resolved_on" | "owner" | "owner_source">>(`/api/tower/items/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify(patch) }),
   towerHistory: (id: string) => call<WorkItemEntry[]>(`/api/tower/items/${encodeURIComponent(id)}/history`),
   forecastModels: () => call<ForecastModels>("/api/forecast/models"),
   forecast: (ds: Dataset) => planPost<ForecastResult>("/api/forecast", ds),

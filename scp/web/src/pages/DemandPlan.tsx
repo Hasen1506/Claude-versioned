@@ -10,7 +10,7 @@ import { cell, fillKey, parseGrid, pasteNote, placeBlock } from "../lib/gridpast
 import { href } from "../lib/router";
 import { validateDemandInput } from "../lib/safeMath";
 import { download, toCsv } from "../lib/tabular";
-import { store } from "../state/store";
+import { isStale, store, useStore } from "../state/store";
 
 const DAY = 86400000;
 /** Rows of the grid drawn at once: each has an input per week. */
@@ -117,6 +117,7 @@ export function DemandPlan({ ds }: { ds: Dataset }) {
   const shown = useMemo(() => (q ? series.filter((s) => `${s.product} ${names.prod[s.product] ?? ""} ${s.location} ${names.loc[s.location] ?? ""}`
     .toLowerCase().includes(q.toLowerCase())) : series), [series, q, names]);
   const total = series.reduce((a, s) => a + s.fc.reduce((x, y) => x + y, 0) + s.so.reduce((x, y) => x + y, 0), 0);
+  const planned = useStore((s) => (s.runs.plan.data?.ok && !isStale(s, "plan") ? s.runs.plan.data.kpis.independent_demand : null));
   const orders = series.reduce((a, s) => a + s.so.reduce((x, y) => x + y, 0), 0);
   const places = (ds.locations ?? []).filter((l) => l.type !== "supplier");
 
@@ -202,12 +203,13 @@ export function DemandPlan({ ds }: { ds: Dataset }) {
 
   return (
     <div className="stack">
-      <Panel title={<h3>What the supply plan works to</h3>} actions={<>
+      <Panel title={<h3>Forecast and customer orders</h3>} actions={<>
         <button type="button" className="btn sm" onClick={exportCsv} disabled={shown.length === 0} data-testid="demand-export-csv">Export CSV (Excel)</button>
         <Edits><button className="btn sm" onClick={() => setUpload(!upload)} aria-expanded={upload}>Upload CSV / Excel</button></Edits>
         <a className="btn sm ghost" href={href("data", "demand")}>Every demand record</a></>}>
         <p className="muted" style={{ marginTop: 0 }}>
           {total > 0 ? <>{qty(Math.round(total))} units over the next {cols.length} weeks, {qty(Math.round(orders))} of them on customer orders.{" "}
+            {planned !== null && planned < total - 1 && <>Orders use up the forecast for the same weeks, so the supply plan works to <b>{qty(Math.round(planned))}</b> units.{" "}</>}
             </> : <>No demand yet. </>}
           Type a week's forecast into the grid, upload a spreadsheet, or <a href={href("demand", "overview")}>forecast it from past sales</a> and use that.
           Customer orders show under each row and are changed on the <a href={href("promise")}>Orders</a> page.</p>

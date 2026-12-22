@@ -69,7 +69,7 @@ export function buildPlanActionQueue(
   const shortageEx = plan.exceptions.filter(
     (e) =>
       e.severity === "error" &&
-      (e.code === "SHORTAGE" || e.code === "LATE_DEMAND" || e.code === "UNCOVERED_DEMAND" || e.code === "NO_SOURCE"),
+      (e.code === "STOCKOUT" || e.code === "NO_VALID_SOURCE"),
   );
 
   if (shortUnits > 0 || nodeRisk.length > 0 || shortageEx.length > 0) {
