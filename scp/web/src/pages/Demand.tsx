@@ -12,8 +12,7 @@ import { DemandIntelligence } from "./DemandIntelligence";
 import { ValueAddView } from "./DemandValueAdd";
 import {
   Badge, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term,
-  MoreRows, ROW_LIMIT,
-} from "../components/ui";
+  MoreRows, ROW_LIMIT, PickRow } from "../components/ui";
 import { auditHistoryQuality } from "../lib/dataClean";
 import { day, pct, plural, qty } from "../lib/format";
 import { highEnd, overEvery } from "../lib/safe";
@@ -106,30 +105,30 @@ export function Demand({ route }: { route: string[] }) {
 
   const head = (
     <StageHeader title="Demand forecast" kicker={view === "plan" ? "What customers will order, week by week: the demand the supply plan works to. Type it in, upload it, or forecast it from past sales."
-      : "A forecast of what customers will order, from past sales. Review the numbers, then release them as PIRs when ready."}
+      : "A forecast of what customers will order, from past sales. Review the numbers, then release them to the plan."}
       how={<>For each location and product the engine backtests a set of forecasting models on past sales and keeps the best
         (lowest <Term t="WAPE" />). History is first cleansed of promotions and outliers, and weeks out of stock are read as the demand they turned away; demand events lift the forecast, new products
         borrow a similar product's history, and consensus overrides adjust it. Releasing the forecast writes it into
-        your demand data as PIR records (undoable with Ctrl+Z).</>}
+        your demand plan (Ctrl+Z undoes it).</>}
       answer={view !== "plan" && fc?.ok && fc.series.length > 0 && fc.summary && <>Customers are expected to order {qty(Math.round(fc.summary.total_final))} units over the next {plural(fc.periods.length, fc.period)},
         across {plural(fc.summary.series, "product and place", "products and places")}{fc.summary.total_high > fc.summary.total_final + 0.5
           ? <>, up to {qty(Math.round(fc.summary.total_high))} at the high end ({highEnd(ds)}, which about one period in {overEvery(ds)} goes over)</> : null}.{fc.summary.wape !== null && <> Tested on past sales it misses by about {pct(fc.summary.wape, 0)}
         {fc.summary.bias !== null && Math.abs(fc.summary.bias) >= 0.05 ? <> and runs {fc.summary.bias > 0 ? "high" : "low"} by {pct(Math.abs(fc.summary.bias), 0)}</> : null}.</>}</>}
       right={view === "plan" ? (
         <button type="button" className="btn primary" onClick={() => go("demand", "overview")} data-testid="demand-goto-forecast-btn">
-          Review Forecast &amp; Release PIRs →
+          Review the forecast and release it →
         </button>
       ) : <>
       {fc && <Provenance kind="solved" at={run.at} stale={stale} />}
       <RunButton running={run.running} has={!!fc} onClick={() => store.run("forecast")} disabled={blocking} />
       <Edits><button className="btn primary" onClick={() => { setReleaseCancelled(false); setPreviewOpen(true); }} disabled={!fc || !fc.ok || !fc.series.length || stale || releasing || run.running}
         data-testid="release-pirs-btn"
-        title={stale ? "Recalculate first: the data changed" : "Preview the volume change and release this consensus forecast as PIRs for MRP netting."}>
-        {releasing ? "Releasing PIRs…" : "Release consensus as PIRs"}
+        title={stale ? "Recalculate first: the data changed" : "See what changes, then make this forecast the demand the plan works from."}>
+        {releasing ? "Releasing…" : "Release forecast to the plan"}
       </button></Edits></>} />
   );
   const tabs = <Tabs<View> value={view} onChange={(v) => go("demand", v)} tabs={[
-    { id: "plan", label: "Demand plan (PIRs & SO)" },
+    { id: "plan", label: "Demand plan" },
     { id: "overview", label: "Forecast" },
     { id: "intelligence", label: "Demand intelligence" },
     // REFRESH-01: the tabs stay while the forecast is being calculated (after a reload it is calculated again)
@@ -141,14 +140,14 @@ export function Demand({ route }: { route: string[] }) {
   const notYet = <>
     {releaseCancelled && (
       <div className="banner info" role="status" data-testid="pir-cancel-notice">
-        <span><b>PIR release cancelled</b> — your existing demand plan ({qty(releasePreview.currentPir)} forecast units) was kept unchanged.</span>
+        <span><b>Nothing was released.</b> Your existing demand plan ({qty(releasePreview.currentPir)} forecast units) was kept unchanged.</span>
         <span className="spacer" />
         <button type="button" className="btn sm ghost" onClick={() => setReleaseCancelled(false)} aria-label="Dismiss">✕</button>
       </div>
     )}
     {outdated && !released && <div className="banner warning" role="status">
-      <span><b>Not released as PIRs yet:</b> a demand event, new-product rule, override or forecast setting changed after the forecast was
-        last released. Recalculate the forecast and press <i>Release consensus as PIRs</i>.</span>
+      <span><b>Not released to the plan yet:</b> a demand event, new-product rule, override or forecast setting changed after the forecast was
+        last released. Recalculate the forecast and press <i>Release forecast to the plan</i>.</span>
       {view === "plan" && <><span className="spacer" /><button className="btn sm" onClick={() => go("demand", "overview")}>Open the forecast</button></>}
     </div>}
   </>;
@@ -225,29 +224,29 @@ export function Demand({ route }: { route: string[] }) {
         <div className="pir-modal-head">
           <div>
             <div className="small faint">Stage 2 → Stage 6 Handoff</div>
-            <h3 id="pir-modal-title" style={{ margin: "2px 0 0" }}>Release Consensus Forecast as PIRs?</h3>
+            <h3 id="pir-modal-title" style={{ margin: "2px 0 0" }}>Release this forecast to the plan?</h3>
           </div>
           <button
             type="button"
             className="btn sm ghost"
             disabled={releasing}
-            onClick={() => { setPreviewOpen(false); setReleaseCancelled(true); }}
+            data-close onClick={() => { setPreviewOpen(false); setReleaseCancelled(true); }}
             aria-label="Close dialog"
           >
             ✕
           </button>
         </div>
         <p className="small muted" style={{ margin: "0 0 12px" }}>
-          This replaces the <b>forecast (PIR)</b> records of <b>{releasePreview.seriesCount}</b> series with your consensus forecast. Forecast
+          This replaces the <b>forecast</b> of <b>{releasePreview.seriesCount}</b> series with the new one. Forecast
           typed for other products and places stays. Existing firm customer sales orders ({qty(releasePreview.currentSo)} units) stay untouched. You can undo anytime with <kbd>Ctrl+Z</kbd>.
         </p>
         <div className="pir-delta-grid">
           <div className="pir-delta-cell">
-            <span className="faint small">Current PIR plan</span>
+            <span className="faint small">Forecast in the plan now</span>
             <strong className="num">{qty(releasePreview.currentPir)} units</strong>
           </div>
           <div className="pir-delta-cell">
-            <span className="faint small">New consensus PIRs</span>
+            <span className="faint small">New forecast</span>
             <strong className="num">{qty(releasePreview.nextPir)} units</strong>
           </div>
           <div className={`pir-delta-cell ${Math.abs(releasePreview.deltaPct ?? 0) >= 0.2 ? "is-warn" : ""}`}>
@@ -306,7 +305,7 @@ export function Demand({ route }: { route: string[] }) {
             data-testid="pir-confirm-btn"
             onClick={confirmRelease}
           >
-            {releasing ? "Releasing…" : autoRecalc ? "Release & Recalculate Plan" : "Release PIRs Only"}
+            {releasing ? "Releasing…" : autoRecalc ? "Release and recalculate" : "Release only"}
           </button>
         </div>
       </div>
@@ -323,7 +322,7 @@ export function Demand({ route }: { route: string[] }) {
     return body(<div className="stack">
       <SolverIO answers="How much each customer or location will want, per week or month, with a range and a reason for every number."
         from="Sales history, demand events, NPI rules, consensus overrides, forecast settings."
-        feeds="Forecast demand (PIRs) for supply planning, and forecast-error σ for safety stock." />
+        feeds="Forecast demand for supply planning, and forecast-error σ for safety stock." />
       <Panel><Empty title={blocking ? "Fix blocking readiness issues first" : (ds.history?.length ?? 0) === 0 ? "No sales history yet" : "No forecast yet"}>
         {blocking ? <a className="btn" href={href("readiness")}>Open readiness</a>
           : (ds.history?.length ?? 0) === 0 ? <><p>A forecast needs past sales: one row per place, product, date and quantity sold. Upload a CSV or Excel sheet right here, or skip the forecast and <a href={href("demand", "plan")}>enter the demand plan directly</a>.</p>
@@ -368,7 +367,7 @@ function ReleaseBanner({ info, ds, onClose }: { info: ReleaseInfo; ds: Dataset; 
   return (
     <div className="banner ok" data-testid="pir-released-banner">
       <Badge sev="ok">Released</Badge>
-      <span>{info.records} forecast PIR records for {info.series} series written at {info.at} (replaced {info.replaced}).
+      <span>{info.records} forecast rows for {info.series} series written at {info.at} (replaced {info.replaced}).
         {gone.length > 0 && <> Removed older forecast for {gone.map((g) => `${nm.prod(g.product)} at ${nm.loc(g.location)}`).join(", ")}.</>}
         {typed.length > 0 && <> Replaced typed forecast: {typed.map((t) => `${qty(t.qty)} of ${nm.prod(t.product)} at ${nm.loc(t.location)}`).join(", ")}.</>}
         {mto.length > 0 && <> Skipped MTO: {mto.map((g) => `${nm.prod(g.product)} at ${nm.loc(g.location)}`).join(", ")}.</>}
@@ -514,7 +513,7 @@ function SeriesTable({ series }: { series: ForecastSeries[] }) {
             const champ = s.leaderboard.find((m) => m.model === s.champion);
             const next = s.forecast.slice(0, 4).reduce((a, p) => a + p.final, 0);
             return (
-              <tr key={s.key} className="clickable" onClick={() => go("demand", "series", s.key)}>
+              <PickRow key={s.key} onPick={() => go("demand", "series", s.key)} cell={1}>
                 <td><Loc id={s.location} /></td><td><b><Prod id={s.product} /></b></td>
                 <td><Badge>{s.segment.abc}</Badge></td><td><Badge>{s.segment.xyz}</Badge></td>
                 <td title={PATTERN_HELP[s.segment.pattern]}>{s.segment.pattern}{s.segment.lifecycle !== "mature" && <> · <span className="faint">{s.segment.lifecycle}</span></>}</td>
@@ -523,7 +522,7 @@ function SeriesTable({ series }: { series: ForecastSeries[] }) {
                 <td className="num">{pct(champ?.bias)}</td>
                 <td className="num">{s.fva === null ? "—" : `${(s.fva * 100).toFixed(1)} pts`}</td>
                 <td className="num">{qty(next)}</td>
-              </tr>
+              </PickRow>
             );
           })}
         </tbody>
@@ -547,10 +546,10 @@ function Workbench({ fc, sel }: { fc: ForecastResult; sel?: string }) {
             <table className="t">
               <tbody>
                 {list.slice(0, ROW_LIMIT).map((s) => (
-                  <tr key={s.key} className={`clickable ${s.key === current.key ? "selected" : ""}`} onClick={() => go("demand", "series", s.key)}>
+                  <PickRow key={s.key} selected={s.key === current.key} onPick={() => go("demand", "series", s.key)}>
                     <td><b><Prod id={s.product} /></b><div className="faint small"><Loc id={s.location} /></div></td>
                     <td className="num"><Badge>{s.segment.abc}{s.segment.xyz}</Badge></td>
-                  </tr>
+                  </PickRow>
                 ))}
               </tbody>
             </table>
@@ -558,7 +557,7 @@ function Workbench({ fc, sel }: { fc: ForecastResult; sel?: string }) {
           </div>
         </Panel>
       </div>
-      <SeriesDetail s={current} fc={fc} />
+      <div data-detail><SeriesDetail s={current} fc={fc} /></div>
     </div>
   );
 }
@@ -750,12 +749,12 @@ function SeriesDetail({ s, fc: _fc }: { s: ForecastSeries; fc: ForecastResult })
                 <div className="ml-vs-card">
                   <div className="faint small">Best Machine Learning</div>
                   <div style={{ fontWeight: 650, marginTop: 2 }}>{s.ml_summary.best_ml_label ?? "—"}</div>
-                  <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>{pct(s.ml_summary.best_ml_wape)} WAPE</div>
+                  <div className="num" style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{pct(s.ml_summary.best_ml_wape)} WAPE</div>
                 </div>
                 <div className="ml-vs-card">
                   <div className="faint small">Best Statistical Model</div>
                   <div style={{ fontWeight: 650, marginTop: 2 }}>{s.ml_summary.best_stat_label ?? "—"}</div>
-                  <div className="num" style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>{pct(s.ml_summary.best_stat_wape)} WAPE</div>
+                  <div className="num" style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{pct(s.ml_summary.best_stat_wape)} WAPE</div>
                 </div>
               </div>
             )}

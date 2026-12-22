@@ -4,7 +4,7 @@
 import { useMemo, useState } from "react";
 import type { Dataset, LocationProduct, PlanResult, Product, ProductionSource, PurchasingSource } from "../api/types";
 import { StockGrid } from "../components/StockGrid";
-import { Badge, Edits, Empty, Panel, StageHeader, Tabs, useTooltip } from "../components/ui";
+import { Badge, Edits, Empty, Panel, StageHeader, Tabs, useTooltip, PickRow } from "../components/ui";
 import { closestFromTarget } from "../lib/domGuards";
 import { day, qty, TYPE_LABEL } from "../lib/format";
 import { useNames } from "../lib/names";
@@ -22,14 +22,14 @@ import {
 
 type Tab = "stock" | "basic" | "purchasing" | "mrp1" | "mrp2" | "mrp3" | "mrp4" | "work" | "costing";
 const TABS: { id: Tab; label: string }[] = [
-  { id: "stock", label: "Stock & requirements (MD04)" },
-  { id: "basic", label: "Basic Data (MM01)" },
-  { id: "purchasing", label: "Purchasing (ME11 / ME01)" },
-  { id: "mrp1", label: "Ordering & PP/DS (MRP 1)" },
-  { id: "mrp2", label: "Supply & lead times (MRP 2)" },
-  { id: "mrp3", label: "Strategy & buffers (MRP 3)" },
-  { id: "mrp4", label: "BOM & PDS (MRP 4)" },
-  { id: "work", label: "Work Scheduling (PP/DS)" },
+  { id: "stock", label: "Stock and needs" },
+  { id: "basic", label: "Basics" },
+  { id: "purchasing", label: "Suppliers" },
+  { id: "mrp1", label: "Ordering" },
+  { id: "mrp2", label: "Lead times and stock" },
+  { id: "mrp3", label: "Strategy and safety stock" },
+  { id: "mrp4", label: "Bill of materials" },
+  { id: "work", label: "Work scheduling" },
   { id: "costing", label: "Accounting & Costing" },
 ];
 const BASIC_FIELDS = ["name", "type", "division", "family", "material_group", "base_uom", "setup_group", "purchasing_group", "hsn_code", "storage_condition", "shelf_life_days", "weight_kg", "volume_m3"];
@@ -267,8 +267,8 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
   return (
     <div>
       <StageHeader title="Products at places" kicker={<>Every product at every place it is kept, and how it is planned there:
-        ordering (MRP 1), supply &amp; lead times (MRP 2), strategy &amp; safety buffers (MRP 3), and BOM structure (MRP 4). Toggle <b>Edit inline</b> to adjust settings right here, or click any row for full detail &amp; live impact preview.</>}
-        how={<>This is SAP's material master at plant level (MRP views 1–4) with the stock/requirements list (MD04) on the
+        ordering, lead times, strategy, safety stock and bill of materials. Toggle <b>Edit inline</b> to adjust settings right here, or click any row for full detail &amp; live impact preview.</>}
+        how={<>This is each product's planning record at one place, with its stock and needs day by day on the
           same page. <b>Safety stock</b> supports five rules: No buffer, Fixed units, Days of cover, Cycle service level (%), and Unit fill rate (%).</>} />
       <div className="content stack">
         {plan && planFresh === "stale" && (
@@ -301,9 +301,9 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
             onClick={() => setPpdsOnly((v) => !v)}
             aria-pressed={ppdsOnly}
             data-testid="material-ppds-filter-btn"
-            title="Show only materials marked for SAP S/4HANA Advanced Planning (PP/DS finite scheduling)"
+            title="Only products marked for detailed scheduling"
           >
-            PP/DS only ({explicitPpdsCount})
+            Scheduled only ({explicitPpdsCount})
           </button>
           <span className="small muted">{shown.length} of {rows.length}</span>
           <span className="spacer" />
@@ -322,7 +322,7 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
         </div>
         {inlineEdit && (
           <div className="banner info" role="status">
-            <span><b>Inline edit active:</b> change Strategy (10/40/20/50), PP/DS Advanced Planning flag, Ordering rule, Safety stock, or On-hand right in the table. Click any row to open full MRP 1–4 views &amp; MD04.</span>
+            <span><b>Inline edit active:</b> change strategy, scheduling, ordering rule, safety stock or stock on hand in the table. Open a row for everything else.</span>
           </div>
         )}
         {grid && <StockGrid ds={ds} onClose={() => setGrid(false)} />}
@@ -331,7 +331,7 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
           <Panel flush>
             <div className="table-wrap">
               <table className="t" data-testid="material-index-table">
-                <thead><tr><th>Product</th><th>Place</th><th>Strategy (MRP 3)</th><th>PP/DS</th><th>Ordering (MRP 1)</th><th>Safety stock</th><th className="num">On hand</th><th>Plan</th></tr></thead>
+                <thead><tr><th>Product</th><th>Place</th><th>Strategy</th><th>Scheduling</th><th>Ordering</th><th>Safety stock</th><th className="num">On hand</th><th>Plan</th></tr></thead>
                 <tbody>{shown.map((r) => {
                   const w = supplyWays(ds, r.loc, r.prod);
                   const isMade = w.makes.length > 0;
@@ -382,7 +382,7 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
                         ) : strat ? (
                           <span>{STRATEGY_SHORT[strat] ?? strat}</span>
                         ) : (
-                          <span className="faint" title="Planned from parent BOM dependent requirements (MRP 4 Individual/Collective indicator)">
+                          <span className="faint" title="Planned from what the products it goes into need">
                             Dep. Req · Coll (2)
                           </span>
                         )}
@@ -393,22 +393,22 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
                             <input
                               type="checkbox"
                               checked={isPpds}
-                              aria-label={`Advanced Planning PP/DS for ${nm.prod(r.prod)} at ${nm.loc(r.loc)}`}
+                              aria-label={`Detailed scheduling for ${nm.prod(r.prod)} at ${nm.loc(r.loc)}`}
                               onChange={(e) => {
                                 const checked = e.target.checked;
                                 upsertLocationProduct(r.loc, r.prod, (obj) => { obj.advanced_planning = checked; });
                               }}
                             />
-                            <span>{isPpds ? "PP/DS" : "MRP"}</span>
+                            <span>{isPpds ? "Detailed" : "Plan only"}</span>
                           </label>
                         ) : isPpds ? (
                           <div className="row nowrap" style={{ gap: 6 }}>
-                            <Badge sev="ok">PP/DS</Badge>
+                            <Badge sev="ok">Detailed</Badge>
                             <a
                               className="small nowrap"
                               href={href("schedule", "board")}
                               onClick={(e) => e.stopPropagation()}
-                              title="Open Detailed Scheduling (PP/DS) finite planning board"
+                              title="Open the shop-floor schedule"
                             >
                               Gantt →
                             </a>
@@ -499,8 +499,8 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
                       <td>
                         <div className="row" style={{ gap: 6 }}>
                           {!plan ? <span className="faint small">not planned</span> : x ? <Badge sev={x.error ? "error" : "warning"}>{x.n}</Badge> : <Badge sev="ok">OK</Badge>}
-                          <a className="btn sm ghost" href={href("material", r.prod, r.loc, "mrp3")} onClick={(e) => e.stopPropagation()} title="Open MRP 1–4 material master (Strategy, Safety Stock, BOM/PDS)">
-                            MRP 1–4
+                          <a className="btn sm ghost" href={href("material", r.prod, r.loc, "mrp3")} onClick={(e) => e.stopPropagation()} title="Open all planning settings">
+                            Settings
                           </a>
                         </div>
                       </td>
@@ -612,14 +612,14 @@ function SafetyStockEditor({
             Est. buffer: <b>{qty(breakdown.units)} u</b>{avgDailyDemand > 0 ? ` (~${breakdown.coverDays}d cover)` : ""}
             {plannedSs !== null && Math.abs(breakdown.units - plannedSs) >= 1 ? ` · last plan: ${qty(plannedSs)} u` : ""}
           </span>
-          <a className="btn sm ghost" href={href("inventory")} title="Run Graves-Willems Multi-Echelon Inventory Optimization (MEIO) across the full plant & warehouse network">
-            Network MEIO →
+          <a className="btn sm ghost" href={href("inventory")} title="Work out where safety stock protects most across the network">
+            Best placement →
           </a>
         </div>
       }
     >
       <p className="muted small" style={{ marginTop: 0, marginBottom: 12 }}>
-        Choose <b>Static</b> (fixed units), <b>Dynamic</b> (days of cover), or <b>Statistical</b> (Cycle Service Level Z-score or Fill Rate β). Safety stock is added on top of consensus PIRs during MRP netting—for network-wide multi-echelon placement, run <a href={href("inventory")}>Inventory &amp; MEIO</a>.
+        Choose <b>Static</b> (fixed units), <b>Dynamic</b> (days of cover), or <b>Statistical</b> (Cycle Service Level Z-score or Fill Rate β). The plan keeps this much on top of demand. To see where in the network it protects most, open <a href={href("inventory")}>Stock policy</a>.
         {mtoHint && <> Note: this SKU uses <b>{STRATEGY_SHORT[strat]}</b>, where finished-good safety stock is typically <b>0</b> (buffer raw components/assemblies instead).</>}
       </p>
       <Edits>
@@ -636,7 +636,7 @@ function SafetyStockEditor({
             >
               <div className="row" style={{ justifyContent: "space-between", width: "100%" }}>
                 <b>{m.title}</b>
-                <span className="faint mono" style={{ fontSize: 10.5 }}>{m.modeTag}</span>
+                <span className="faint mono" style={{ fontSize: 12 }}>{m.modeTag}</span>
               </div>
               <span>{m.explain}</span>
             </button>
@@ -1031,7 +1031,7 @@ function MaterialPage({ ds, prod, loc, tab }: { ds: Dataset; prod: string; loc: 
     <div>
       <StageHeader title={`${nm.prod(prod)} at ${nm.loc(loc)}`}
         kicker={<>{p ? TYPE_LABEL[p.type] ?? p.type : "Unknown product"} · <b>{stratSpec.sapCode}</b>
-          {isPpds ? <> · <Badge sev="ok">PP/DS Advanced Planning</Badge></> : <> · MRP infinite capacity</>}
+          {isPpds ? <> · <Badge sev="ok">Scheduled in detail</Badge></> : <> · Planned without a machine limit</>}
           {lp?.mrp_controller ? <> · planned by <b>{lp.mrp_controller}</b></> : null}
           {lp?.phantom ? <> · phantom assembly</> : null}{lp?.withdraw_from ? <> · taken from <b>{nm.loc(lp.withdraw_from)}</b>'s stock</> : null}
           {lp?.direct_production ? <> · made for each order</> : null}
@@ -1039,7 +1039,7 @@ function MaterialPage({ ds, prod, loc, tab }: { ds: Dataset; prod: string; loc: 
         right={<div className="row wrap" style={{ gap: 8 }}>
           {isPpds && (
             <a className="btn sm primary" href={href("schedule", "board")} data-testid="material-jump-ppds-btn">
-              Open PP/DS Gantt →
+              Open schedule →
             </a>
           )}
           {places.length > 1 && <select className="select" style={{ width: "auto" }} value={loc} onChange={(e) => go("material", prod, e.target.value, tab)} aria-label="Place">
@@ -1060,8 +1060,8 @@ function MaterialPage({ ds, prod, loc, tab }: { ds: Dataset; prod: string; loc: 
         {tab === "basic" && <BasicDataView ds={ds} prod={prod} loc={loc} />}
         {tab === "purchasing" && <PurchasingView ds={ds} prod={prod} loc={loc} />}
         {tab === "mrp1" && <Panel
-          title="Ordering, firming & Advanced Planning (MRP 1)"
-          actions={isPpds ? <a className="btn sm" href={href("schedule", "board")}>Jump to PP/DS Planning Board →</a> : undefined}
+          title="Ordering, confirming and scheduling"
+          actions={isPpds ? <a className="btn sm" href={href("schedule", "board")}>Open schedule →</a> : undefined}
         >
           {(() => {
             const g = (ds.mrp_groups ?? []).find((x) => x.id === lp?.mrp_group);
@@ -1073,12 +1073,12 @@ function MaterialPage({ ds, prod, loc, tab }: { ds: Dataset; prod: string; loc: 
               instead of the values below: {set.length ? set.map(([k, v]) => `${k} ${v}`).join(", ") : "it sets none yet"}.</div> : null;
           })()}
           <div className="banner info small" style={{ marginBottom: 12 }}>
-            <span><b>MRP vs PP/DS Advanced Planning:</b> Standard MRP plans materials on infinite capacity. Check <b>Advanced Planning (PP/DS)</b> below to route this material&apos;s production orders into finite-capacity Detailed Scheduling (DS Heuristics &amp; DS Optimizer).</span>
+            <span>The supply plan does not limit orders to what a machine can do. Tick <b>detailed scheduling</b> below to put this product&apos;s orders in sequence on the shop-floor schedule.</span>
           </div>
           {form(MRP1)}</Panel>}
         {tab === "mrp2" && <>
           <Sources ds={ds} prod={prod} loc={loc} plan={plan} />
-          <Panel title="Procurement, lead times and stock (MRP 2)">{form(MRP2)}</Panel>
+          <Panel title="Procurement, lead times and stock">{form(MRP2)}</Panel>
         </>}
         {tab === "mrp3" && (
           <div className="stack">
@@ -1091,10 +1091,10 @@ function MaterialPage({ ds, prod, loc, tab }: { ds: Dataset; prod: string; loc: 
               leadTimeDays={leadTimeDays}
               plannedSs={plannedSs}
             />
-            <Panel title={`Planning strategy & runtime demand behavior (MRP 3 · ${stratSpec.sapCode})`}>
+            <Panel title="Strategy: what the plan reacts to">
               <div className="strategy-runtime-grid" data-testid="strategy-runtime-matrix">
                 <div className="strategy-runtime-cell">
-                  <b>PIRs (Forecast)</b>
+                  <b>Forecast</b>
                   {stratSpec.pirRole}
                 </div>
                 <div className="strategy-runtime-cell">
@@ -1182,7 +1182,7 @@ function Md04SawtoothChart({
       <div className="md04-chart-head">
         <div>
           <span className="md04-chart-title">Projected available stock profile</span>
-          <span className="faint small"> · End-of-day balance across every MD04 date</span>
+          <span className="faint small"> · End-of-day balance</span>
         </div>
         <div className="md04-chart-legend small muted">
           <span className="md04-leg-item"><i className="md04-leg-line stock" /> Available stock</span>
@@ -1204,7 +1204,7 @@ function Md04SawtoothChart({
                 strokeOpacity={tv === 0 ? 0.45 : 0.7}
                 strokeDasharray={tv === 0 ? undefined : "2 3"}
               />
-              <text x={PL - 8} y={y + 4} textAnchor="end" fontSize="10" fill="var(--muted)" className="mono">
+              <text x={PL - 8} y={y + 4} textAnchor="end" fontSize="12" fill="var(--muted)" className="mono">
                 {qty(tv)}
               </text>
             </g>
@@ -1238,7 +1238,7 @@ function Md04SawtoothChart({
         {ssY !== null && (
           <g>
             <line x1={PL} x2={W - PR} y1={ssY} y2={ssY} stroke="var(--warn)" strokeWidth={1.5} strokeDasharray="5 4" />
-            <text x={W - PR - 4} y={ssY - 4} textAnchor="end" fontSize="10" fontWeight="600" fill="var(--warn)">
+            <text x={W - PR - 4} y={ssY - 4} textAnchor="end" fontSize="12" fontWeight="600" fill="var(--warn)">
               Safety {qty(safetyStock)}
             </text>
           </g>
@@ -1280,7 +1280,7 @@ function Md04SawtoothChart({
                 onMouseLeave={tip.hide}
               />
               {(i % xStep === 0 || i === points.length - 1) && (
-                <text x={x} y={H - 8} textAnchor="middle" fontSize="10" fill="var(--muted)">
+                <text x={x} y={H - 8} textAnchor="middle" fontSize="12" fill="var(--muted)">
                   {day(pt.date)}
                 </text>
               )}
@@ -1309,7 +1309,7 @@ function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResult | nu
 
   if (!plan) return (
     <Panel><Empty title="Not planned yet">
-      <p>The SAP MD04 Stock &amp; Requirements List shows every opening balance, firm receipt, planned order, PIR, sales order, and dependent requirement day by day. Run Supply &amp; MRP to populate it.</p>
+      <p>This lists stock, orders on their way, planned orders and every need, day by day. Calculate the supply plan to see it.</p>
       <button className="btn primary" disabled={running} onClick={() => store.run("plan")}>{running ? "Running MRP…" : "Run Supply & MRP"}</button>
     </Empty></Panel>
   );
@@ -1319,18 +1319,18 @@ function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResult | nu
 
   if (!node) {
     return (
-      <Panel title="Stock & Requirements List (MD04)">
+      <Panel title="Stock and needs">
         <p className="muted">The current MRP plan does not reach {nm.prod(prod)} at {nm.loc(loc)} — no independent or dependent demand touches this site.</p>
       </Panel>
     );
   }
 
   if (tr.error) {
-    return <div className="banner error">The MD04 requirements trace could not be read: {tr.error}</div>;
+    return <div className="banner error">The list could not be read: {tr.error}</div>;
   }
 
   if (!tr.data || !summary) {
-    return <Panel title="Stock & Requirements List (MD04)"><p className="faint" role="status">Loading MD04 requirements &amp; receipts…</p></Panel>;
+    return <Panel title="Stock and needs"><p className="faint" role="status">Loading…</p></Panel>;
   }
 
   const visibleRows = summary.rows.filter((r) => {
@@ -1405,7 +1405,7 @@ function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResult | nu
 
       {/* 2. Projected Available Stock Sawtooth Chart */}
       <Panel
-        title="MD04 Stock Projection & Safety Buffer Profile"
+        title="Projected stock against safety stock"
         actions={<a className="btn sm ghost" href={href("plan", "node", loc, prod)}>Weekly MRP buckets →</a>}
       >
         <Md04SawtoothChart points={summary.chartPoints} safetyStock={summary.safetyStock} />
@@ -1428,7 +1428,7 @@ function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResult | nu
         flush
         title={`Stock / Requirements Ledger (${visibleRows.length} of ${summary.rows.length} elements)`}
         actions={
-          <div className="md04-filter-bar" role="group" aria-label="Filter MD04 rows">
+          <div className="md04-filter-bar" role="group" aria-label="Filter the list">
             {(
               [
                 ["all", `All (${summary.rows.length})`],
@@ -1572,7 +1572,7 @@ function BasicDataView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: stri
 
   if (!product) {
     return (
-      <Panel title="Basic Data (MM01)">
+      <Panel title="Basics">
         <p className="muted">No Material Master product record found for {prod}.</p>
       </Panel>
     );
@@ -1591,7 +1591,7 @@ function BasicDataView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: stri
         </div>
         <div className="md04-kpi">
           <span className="md04-kpi-lbl">Hierarchy Path</span>
-          <span className="md04-kpi-val" style={{ fontSize: 15 }}>{product.family || "Unassigned family"}</span>
+          <span className="md04-kpi-val" style={{ fontSize: 16 }}>{product.family || "Unassigned family"}</span>
           <span className="md04-kpi-sub">{product.division || "Default division"} · {product.material_group || "General group"}</span>
         </div>
         <div className="md04-kpi">
@@ -1607,7 +1607,7 @@ function BasicDataView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: stri
       </div>
 
       <Panel
-        title={`Material Master — Basic Data 1 & 2 (MM01 / MM02)`}
+        title="Basics"
         actions={<a className="btn sm ghost" href={href("data", "products", prod)}>Open in Master Data table →</a>}
       >
         <div className="banner info small" style={{ marginBottom: 12 }}>
@@ -1673,13 +1673,13 @@ function PurchasingView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: str
   return (
     <div className="stack" data-testid="material-purchasing-view">
       <Panel
-        title={`Purchasing Info Records (ME11) & Source List (ME01) for ${nm.prod(prod)} at ${nm.loc(loc)}`}
+        title={`Suppliers of ${nm.prod(prod)} at ${nm.loc(loc)}`}
         actions={
           <div className="row" style={{ gap: 6 }}>
             <a className="btn sm ghost" href={href("data", "purchasing_sources")}>All Info Records →</a>
             <Edits>
               <button type="button" className="btn sm primary" onClick={addInfoRecord} data-testid="material-add-pir-btn">
-                + Add Info Record (ME11)
+                + Add supplier
               </button>
             </Edits>
           </div>
@@ -1687,12 +1687,12 @@ function PurchasingView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: str
       >
         {pirs.length > 1 && Math.abs(totalQuotaPct - 100) > 0.5 && (
           <div className="banner warning small" style={{ marginBottom: 10 }}>
-            Active quota shares across {pirs.length} approved suppliers sum to <b>{Math.round(totalQuotaPct)}%</b> (SAP MEQ1 expects 100%).
+            Active quota shares across {pirs.length} approved suppliers sum to <b>{Math.round(totalQuotaPct)}%</b> (they should add up to 100%).
           </div>
         )}
         {pirs.length === 0 ? (
           <Empty title="No Purchasing Info Records at this site">
-            <p>This material has no external vendor Info Record (ME11) or Source List (ME01) entry at {nm.loc(loc)}. If it is manufactured in-house or transferred from another plant, see MRP 2 or MRP 4.</p>
+            <p>No supplier sells this to {nm.loc(loc)}. If it is made here or comes from another place, see Lead times and stock.</p>
             <Edits>
               <button type="button" className="btn sm primary" onClick={addInfoRecord}>+ Create Info Record</button>
             </Edits>
@@ -1703,12 +1703,12 @@ function PurchasingView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: str
               <thead>
                 <tr>
                   <th>Info Record</th>
-                  <th>Supplier (BP)</th>
+                  <th>Supplier</th>
                   <th>Category</th>
                   <th className="num">Net Price</th>
                   <th className="num">Lead Time</th>
                   <th className="num">MOQ / Pack</th>
-                  <th>Source List (ME01) · Quota</th>
+                  <th>Rules and share</th>
                   <th>Validity</th>
                   <th />
                 </tr>
@@ -1771,7 +1771,7 @@ function PurchasingView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: str
         </Panel>
       )}
 
-      <Panel title={`Active Outline Agreements / Contracts (ME31K · ${contracts.length})`}>
+      <Panel title={`Contracts (${contracts.length})`}>
         {contracts.length === 0 ? (
           <p className="muted small">No purchase contracts cover {nm.prod(prod)} at {nm.loc(loc)}.</p>
         ) : (
@@ -1816,8 +1816,8 @@ function WorkSchedulingView({ ds, prod, loc, lp }: { ds: Dataset; prod: string; 
       <div className="md04-kpi-bar">
         <div className={`md04-kpi ${isPpds ? "ok" : ""}`}>
           <span className="md04-kpi-lbl">Scheduling Mode</span>
-          <span className="md04-kpi-val" style={{ fontSize: 16 }}>{isPpds ? "PP/DS Finite" : "MRP Infinite"}</span>
-          <span className="md04-kpi-sub">{isPpds ? "Active on DS Planning Board" : "Enable in MRP 1 for finite DS"}</span>
+          <span className="md04-kpi-val" style={{ fontSize: 16 }}>{isPpds ? "In detail" : "In the plan only"}</span>
+          <span className="md04-kpi-sub">{isPpds ? "On the shop-floor schedule" : "Turn on under Ordering"}</span>
         </div>
         <div className="md04-kpi">
           <span className="md04-kpi-lbl">Setup Group</span>
@@ -1837,8 +1837,8 @@ function WorkSchedulingView({ ds, prod, loc, lp }: { ds: Dataset; prod: string; 
       </div>
 
       <Panel
-        title="Work Center Routing Operations (CR01 / CA01 / PDS)"
-        actions={<a className="btn sm primary" href={href("schedule", "board")}>Open PP/DS Planning Board →</a>}
+        title="Routing steps"
+        actions={<a className="btn sm primary" href={href("schedule", "board")}>Open schedule →</a>}
       >
         {versions.length === 0 ? (
           <p className="muted">No in-house routing steps at {nm.loc(loc)} — this material is purchased or transferred.</p>
@@ -1847,9 +1847,9 @@ function WorkSchedulingView({ ds, prod, loc, lp }: { ds: Dataset; prod: string; 
             <table className="t">
               <thead>
                 <tr>
-                  <th>Version / PDS</th>
+                  <th>Version</th>
                   <th className="num">Seq</th>
-                  <th>Work Center</th>
+                  <th>Machine</th>
                   <th className="num">Setup (h)</th>
                   <th className="num">Run (h/unit)</th>
                   <th>Overlap / Outside</th>
@@ -1887,12 +1887,12 @@ function WorkSchedulingView({ ds, prod, loc, lp }: { ds: Dataset; prod: string; 
           <p className="muted small">
             {setupGroup
               ? `No changeover matrix rows mention setup group "${setupGroup}".`
-              : "Assign a Setup Group in Basic Data (MM01) to activate sequence-dependent setup optimization in PP/DS."}
+              : "Give it a setup group under Basics to plan changeovers in the schedule."}
           </p>
         ) : (
           <div className="table-wrap">
             <table className="t">
-              <thead><tr><th>Work Center</th><th>From Setup Group</th><th>To Setup Group</th><th className="num">Changeover (h)</th></tr></thead>
+              <thead><tr><th>Machine</th><th>From Setup Group</th><th>To Setup Group</th><th className="num">Changeover (h)</th></tr></thead>
               <tbody>
                 {changeovers.map((c, idx) => (
                   <tr key={idx}>
@@ -1975,7 +1975,7 @@ function CostingView({
       </div>
 
       {product && (
-        <Panel title="Global Accounting 1 & Standard Costing (MM02)">
+        <Panel title="Costing">
           <SchemaForm
             defName="Product"
             value={product as unknown as Record<string, unknown>}
@@ -2084,13 +2084,13 @@ function Structure({ ds, prod, loc }: { ds: Dataset; prod: string; loc: string }
   return (
     <div className="stack">
       <Panel title="Production Versions & PDS (BOM + Routing)" actions={<a className="btn sm" href={href("setup", "product", prod, loc)}>Add or change</a>}>
-        {!versions.length ? <p className="muted">It is not made here (no Production Version / PDS defined).</p> : (
+        {!versions.length ? <p className="muted">It is not made here (no Production Version defined).</p> : (
           <div className="table-wrap">
             <table className="t">
-              <thead><tr><th>Production Version / PDS</th><th>Makes per run</th><th>BOM parts · Routing steps</th><th>Also yields</th><th>Priority · share</th><th>Lot range</th><th>Valid</th></tr></thead>
+              <thead><tr><th>Production Version</th><th>Makes per run</th><th>BOM parts · Routing steps</th><th>Also yields</th><th>Priority · share</th><th>Lot range</th><th>Valid</th></tr></thead>
               <tbody>{versions.map((v) => (
-                <tr key={v.id} className={`clickable ${ps?.id === v.id ? "selected" : ""}`} onClick={() => setVid(v.id)}>
-                  <td><a href={href("data", "production_sources", v.id)} onClick={(e) => e.stopPropagation()}>{v.id}</a></td>
+                <PickRow key={v.id} selected={ps?.id === v.id} onPick={() => setVid(v.id)}>
+                  <td>{v.id} <a className="small" href={href("data", "production_sources", v.id)} onClick={(e) => e.stopPropagation()}>edit</a></td>
                   <td className="num">{qty(v.output_qty ?? 1)}</td>
                   <td className="small">{v.components?.length ?? 0} · {v.operations?.length ?? 0}
                     {v.operations?.some((o) => o.subcontract) && <div className="faint">a step done outside</div>}
@@ -2099,7 +2099,7 @@ function Structure({ ds, prod, loc }: { ds: Dataset; prod: string; loc: string }
                   <td className="small">{v.priority ?? 1}{v.quota != null ? ` · ${qty(v.quota * 100)}%` : ""}</td>
                   <td className="small">{v.min_lot ? `min ${qty(v.min_lot)}` : ""}{v.max_lot ? ` max ${qty(v.max_lot)}` : ""}{!v.min_lot && !v.max_lot ? "any size" : ""}</td>
                   <td className="small">{validity(v.valid_from, v.valid_to)}</td>
-                </tr>))}</tbody>
+                </PickRow>))}</tbody>
             </table>
           </div>
         )}

@@ -45,7 +45,7 @@ export function MasterDataCompletenessStrip({
           >
             <div className="md-comp-top">
               <span className="md-comp-lbl">{it.label}</span>
-              <span className="md-comp-code mono">{it.sapRef}</span>
+              
             </div>
             <div className="md-comp-val num">
               <b>{it.count}</b>
@@ -97,7 +97,7 @@ export function HierarchyExplorerView({
       <StageHeader
         n="MD"
         title="Master Data Hierarchies (Product & Org)"
-        kicker="Explore your Material Hierarchy (Division → Family → SKU) and Location / Organizational Hierarchy (Company Code → Region → Echelon Tier → Site). Click any item to edit master fields or jump into MD04 / MRP views."
+        kicker="Products by division and family, and places by region and type. Open one to edit it or see its plan."
         right={
           <div className="row" style={{ gap: 6 }}>
             <button type="button" className="btn sm ghost nowrap" onClick={onToggleNav}>
@@ -136,7 +136,7 @@ export function HierarchyExplorerView({
           />
           <span className="spacer" />
           <a className="btn sm" href={href("data", treeKind === "product" ? "products" : "locations")}>
-            Open flat {treeKind === "product" ? "Products (MM01)" : "Locations (OX09)"} table →
+            Open all {treeKind === "product" ? "products" : "places"} table →
           </a>
         </div>
 
@@ -227,8 +227,8 @@ export function HierarchyExplorerView({
                                       <td className="small muted">
                                         {s.siteCount} site{s.siteCount === 1 ? "" : "s"}
                                         {s.bomCount > 0 ? ` · ${s.bomCount} PDS` : ""}
-                                        {s.pirCount > 0 ? ` · ${s.pirCount} PIR` : ""}
-                                        {s.ppdsCount > 0 ? " · PP/DS" : ""}
+                                        {s.pirCount > 0 ? ` · ${s.pirCount} source${s.pirCount === 1 ? "" : "s"}` : ""}
+                                        {s.ppdsCount > 0 ? " · scheduled" : ""}
                                       </td>
                                       <td className="nowrap">
                                         {site && (
@@ -297,7 +297,7 @@ export function HierarchyExplorerView({
                               <tr>
                                 <th>Site / Partner</th>
                                 <th>Role</th>
-                                <th>Echelon Tier</th>
+                                <th>Tier</th>
                                 <th>Purchasing / Sales Org</th>
                                 <th>Calendar</th>
                                 <th className="num">SKUs</th>
@@ -422,7 +422,7 @@ export function BusinessPartnerDirectoryView({
       <StageHeader
         n="BP"
         title="Business Partners (Unified Suppliers & Customers)"
-        kicker="SAP S/4HANA unified Business Partner hub (transaction BP): inspect Supplier Purchasing Data (FLVN01 / XK01) and Customer Sales Data (FLCU01 / XD01), Tax IDs, Incoterms, payment terms, credit limits, and blocks in one place."
+        kicker="Suppliers and customers in one place: tax numbers, delivery and payment terms, credit limits and blocks."
         right={
           <div className="row" style={{ gap: 6 }}>
             <button type="button" className="btn sm ghost nowrap" onClick={onToggleNav}>
@@ -442,7 +442,7 @@ export function BusinessPartnerDirectoryView({
             className="input md-search"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search BP #, name, site ID, GSTIN/Tax ID, region…"
+            placeholder="Search number, name, site ID, GSTIN/Tax ID, region…"
             aria-label="Search business partners"
           />
           <div className="row wrap" style={{ gap: 4 }} role="group" aria-label="Filter Business Partners">
@@ -478,7 +478,7 @@ export function BusinessPartnerDirectoryView({
                 <thead>
                   <tr>
                     <th>Business Partner</th>
-                    <th>SAP Role · Group</th>
+                    <th>Role and group</th>
                     <th>Region · Org</th>
                     <th>Tax ID · Incoterms</th>
                     <th>Payment · Credit</th>
@@ -514,7 +514,7 @@ export function BusinessPartnerDirectoryView({
                       </td>
                       <td className="small muted">
                         {p.role === "supplier"
-                          ? `${p.infoRecordOrPriceCount} PIR · ${p.contractCount} contract · ${p.openOrderCount} PO`
+                          ? `${p.infoRecordOrPriceCount} prices · ${p.contractCount} contract · ${p.openOrderCount} PO`
                           : `${p.infoRecordOrPriceCount} price · ${p.openOrderCount} SO`}
                       </td>
                       <td className="small">
@@ -533,7 +533,7 @@ export function BusinessPartnerDirectoryView({
                             className={`btn sm ${p.hasCommercialRecord ? "ghost" : "primary"}`}
                             onClick={() => ensureCommercialRecord(p)}
                           >
-                            {p.hasCommercialRecord ? "Edit BP →" : "+ Maintain BP"}
+                            {p.hasCommercialRecord ? "Edit →" : "+ Add details"}
                           </button>
                         </Edits>
                       </td>
@@ -610,16 +610,16 @@ export function SourceListMatrixView({
   return (
     <div className="md-studio-body" data-testid="md-sourcelist-view">
       <StageHeader
-        n="ME01"
+        
         title="Source List, Purchasing Info Records & Quota Arrangements"
-        kicker="SAP MM sourcing control (ME11 Info Records · ME01 Source List · MEQ1 Quota Arrangements): audit every material–plant's approved suppliers, validity dates, fixed vendors, and quota splits."
+        kicker="Which suppliers may supply each product to each place, for how long, and in what share."
         right={
           <div className="row" style={{ gap: 6 }}>
             <button type="button" className="btn sm ghost nowrap" onClick={onToggleNav}>
               {navCollapsed ? "☰ Show tables" : "« Hide tables"}
             </button>
             <a className="btn sm primary" href={href("data", "purchasing_sources")}>
-              Open Info Records table (ME11) →
+              Open all purchase prices →
             </a>
           </div>
         }
@@ -641,7 +641,7 @@ export function SourceListMatrixView({
                     <tr key={`${u.product}-${u.location}`}>
                       <td><b>{u.productName}</b> <span className="faint small mono">{u.product}</span></td>
                       <td>{u.locationName} <span className="faint small mono">{u.location}</span></td>
-                      <td className="small"><Badge sev="error">No valid Purchasing Info Record (ME11) or inbound lane</Badge></td>
+                      <td className="small"><Badge sev="error">No valid supplier or inbound lane</Badge></td>
                       <td className="nowrap">
                         <Edits>
                           <button
@@ -681,7 +681,7 @@ export function SourceListMatrixView({
         {visibleGroups.length === 0 ? (
           <Panel>
             <Empty title="No Source List groups match this filter">
-              <p>Maintain approved vendors under Info Records &amp; Source List (ME11 / ME01).</p>
+              <p>Add approved suppliers under purchase prices.</p>
             </Empty>
           </Panel>
         ) : (
@@ -723,14 +723,14 @@ export function SourceListMatrixView({
                   <table className="t">
                     <thead>
                       <tr>
-                        <th>Info Record (ME11)</th>
-                        <th>Supplier (BP)</th>
+                        <th>Price record</th>
+                        <th>Supplier</th>
                         <th>Category</th>
                         <th className="num">Net Price</th>
                         <th className="num">Lead Time</th>
                         <th className="num">MOQ / Pack</th>
                         <th>Priority · Quota</th>
-                        <th>Source List Flags (ME01)</th>
+                        <th>Rules</th>
                         <th>Validity</th>
                       </tr>
                     </thead>

@@ -3,8 +3,7 @@ import { api } from "../api/client";
 import type { AccuracySeries, ActualsView, Dataset, GoodsMovement, OpenOrderRow, PostAction, ProductionUsageInput, RollReport, ShortOrder, StockRow, YieldRow } from "../api/types";
 import { BucketChart } from "../components/charts";
 import {
-  Badge, Edits, Empty, MoreRows, Panel, Provenance, Reading, ROW_LIMIT, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term,
-} from "../components/ui";
+  Badge, Edits, Empty, MoreRows, Panel, Provenance, Reading, ROW_LIMIT, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, PickRow } from "../components/ui";
 import { day, pct, plural, qty } from "../lib/format";
 import { Loc, Msg, namesOf, Prod, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
@@ -829,12 +828,12 @@ function Accuracy({ res, sel }: { res: ActualsView; sel?: string }) {
               <th className="num">WMAPE</th><th className="num">Bias</th><th>Accuracy</th></tr></thead>
             <tbody>
               {a.series.map((s) => (
-                <tr key={key(s)} className={`clickable ${cur && key(cur) === key(s) ? "selected" : ""}`} onClick={() => go("execution", "accuracy", key(s))}>
+                <PickRow key={key(s)} selected={cur && key(cur) === key(s)} onPick={() => go("execution", "accuracy", key(s))} cell={1}>
                   <td><Loc id={s.location} /></td><td><Prod id={s.product} /></td><td className="num">{qty(s.forecast)}</td><td className="num">{qty(s.actual)}</td>
                   <td className="num">{qty(s.abs_error)}</td><td className="num">{pct(s.wmape, 1)}</td>
                   <td className="num">{s.bias === null ? "—" : `${s.bias > 0 ? "+" : ""}${pct(s.bias, 1)}`}</td>
                   <td>{s.accuracy === null ? <span className="faint">no sales</span> : <Badge sev={sevOf(s.accuracy)}>{pct(s.accuracy, 0)}</Badge>}</td>
-                </tr>
+                </PickRow>
               ))}
             </tbody>
           </table>

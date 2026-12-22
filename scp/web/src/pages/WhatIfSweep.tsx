@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, SweepPoint, SweepResult, VersionMeta, WhatIfChip, WhatIfResult } from "../api/types";
 import { BucketChart } from "../components/charts";
-import { Badge, Empty, Panel } from "../components/ui";
+import { Badge, Empty, Panel, PickRow } from "../components/ui";
 import { money, pct } from "../lib/format";
 import { href } from "../lib/router";
 import { store, useReadOnly } from "../state/store";
@@ -140,7 +140,7 @@ function SweepOut({ r, cur, chip }: { r: SweepResult; cur: string; chip: WhatIfC
                 {r.lever && <td className="num">{pct(r.baseline.service, 1)}</td>}{r.lever && <td />}
                 <td className="num">{m(r.baseline.late_revenue)}</td><td className="num">{m(r.baseline.inventory_value_avg)}</td><td />{!ro && <td />}</tr>
               {r.points.map((x, i) => (
-                <tr key={x.value} className={i === sel ? "hl" : undefined} onClick={() => setSel(i)} style={{ cursor: "pointer" }}>
+                <PickRow key={x.value} selected={i === sel} onPick={() => setSel(i)}>
                   <td>{x.label}{x.note && <div className="small faint" style={{ whiteSpace: "normal", maxWidth: 260 }}>{x.note}</div>}</td>
                   <td className="num">{x.ok ? m(x.total_cost) : "—"}{x.cost_delta != null && <div className="small faint">{x.cost_delta >= 0 ? "+" : "−"}{m(Math.abs(x.cost_delta))}</div>}</td>
                   <td className="num">{x.ok ? pct(svcOf(r, x), 1) : "—"}</td>
@@ -153,7 +153,7 @@ function SweepOut({ r, cur, chip }: { r: SweepResult; cur: string; chip: WhatIfC
                   {!ro && <td className="num">{!x.ok ? null : kept[x.value]
                     ? <span className="small">Kept as <b>{kept[x.value].id}</b> · <a href={href("versions")}>Versions</a></span>
                     : <button className="btn sm" aria-label={`Keep ${x.label} as a version`} onClick={(e) => { e.stopPropagation(); void keep(x); }}>Keep as a version</button>}</td>}
-                </tr>
+                </PickRow>
               ))}
             </tbody>
           </table>

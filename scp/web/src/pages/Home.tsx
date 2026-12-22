@@ -48,25 +48,14 @@ function Guide({ planned, onHide }: { planned: boolean; onHide: () => void }) {
     { done: did.has("check"), title: "Check a new customer order", body: <>When can you deliver it, and from which site?</>, to: href("promise", "simulate") },
     { done: did.has("whatif"), title: "Try a what-if scenario", body: <>Save a version, adjust a lever, and compare side by side.</>, to: href("versions") },
   ];
-  const next = steps.findIndex((s) => !s.done);
+  const next = steps.find((s) => !s.done);
+  if (!next) return null;
+  const n = steps.indexOf(next);
   return (
-    <section className="guide" aria-label="Getting started" data-testid="home-guide">
-      <div className="guide-title">
-        <b>New here?</b>
-        <span>Four steps to try</span>
-        <button type="button" className="linkish small" onClick={onHide} data-testid="home-guide-hide">Hide guide</button>
-      </div>
-      <ol>
-        {steps.map((s, i) => {
-          const inner = <>
-            <span className="k" aria-hidden>{s.done ? "✓" : i + 1}</span>
-            <span><b>{s.title}</b><span className="muted">{s.body}</span></span>
-          </>;
-          const cls = `${s.done ? "done" : ""} ${i === next ? "now" : ""}`;
-          return <li key={s.title} className={cls}>{s.to ? <a href={s.to}>{inner}</a> : <div>{inner}</div>}
-            <span className="sr">{s.done ? "(done)" : ""}</span></li>;
-        })}
-      </ol>
+    <section className="guide-strip" aria-label="Getting started" data-testid="home-guide">
+      <span className="faint">Step {n + 1} of {steps.length}</span>
+      <span className="guide-step"><b>{next.to ? <a href={next.to}>{next.title}</a> : next.title}</b> <span className="muted">{next.body}</span></span>
+      <button type="button" className="linkish small" onClick={onHide} data-testid="home-guide-hide">Hide guide</button>
     </section>
   );
 }
@@ -79,7 +68,7 @@ function Card({ q, attn, loading, children, links, wide }: {
   return (
     <section className={`hcard ${attn ? "attn" : ""} ${wide ? "wide" : ""}`} aria-label={q}>
       <h2 className="q">{q}</h2>
-      {loading ? <div className="skeleton" aria-label="Not calculated yet"><span /><span /><span /></div> : children}
+      {loading ? <div className="skeleton" role="img" aria-label="Not calculated yet"><span /><span /><span /></div> : children}
       {!loading && links && links.length > 0 && (
         <div className="links">{links.map((l) => <a key={l.to + l.label} href={l.to}>{l.label}</a>)}</div>
       )}
@@ -341,25 +330,6 @@ export function Home({ ds }: { ds: Dataset }) {
       </header>
 
       <Status />
-      {locations.length > 0 && !settingUp && (
-        <section className="industry-focus-bar" aria-label="Active industry workflow" data-testid="home-industry-focus">
-          <div className="industry-focus-head">
-            <div>
-              <div className="industry-focus-kicker">{profile.sapSolution}</div>
-              <p className="small muted" style={{ margin: "2px 0 0" }}>{profile.summary}</p>
-            </div>
-            <a className="btn sm ghost" href={href("setup", "company")}>Change industry</a>
-          </div>
-          <div className="industry-focus-flows">
-            {profile.quickFlows.map((f) => (
-              <a key={f.label} className="industry-flow-link" href={href(f.route)}>
-                <strong>{f.label} →</strong>
-                <span className="faint small">{f.detail}</span>
-              </a>
-            ))}
-          </div>
-        </section>
-      )}
       {!!s.company?.pending && <div className="banner info" role="status">
         <span><b>{plural(s.company.pending, "master data change")} {s.company.pending === 1 ? "waits" : "wait"} for approval.</b>{" "}
           {s.company.role === "viewer" ? "A planner or owner approves them." : "Someone other than who made each one approves it."}</span>
@@ -387,12 +357,13 @@ export function Home({ ds }: { ds: Dataset }) {
         </div>
       ) : (
         <div className="hgrid">
-          <Card q="Work waiting, by job" wide loading={loading("purchasing") || loading("sales") || loading("actuals")}>
-            {staleNote(["plan", "purchasing", "sales", "actuals"])}<WorkList ds={ds} />
-          </Card>
           <Card q="Will customers get what they need?" attn={serveAttn} loading={loading("plan")}
             links={[{ to: href("plan"), label: serveAttn ? "See which, and why" : "Open the supply plan" }]}>
             {staleNote(["plan"])}{serve}
+          </Card>
+          <Card q="What to do this week" attn={weekAttn} loading={loading("plan")}
+            links={[{ to: href("plan", "orders"), label: "Review this week's orders" }]}>
+            {staleNote(["plan"])}{week}
           </Card>
           <Card q="Customer orders" loading={loading("promise")}
             links={[{ to: href("promise"), label: "Open orders" },
@@ -400,13 +371,12 @@ export function Home({ ds }: { ds: Dataset }) {
               { to: href("promise", "simulate"), label: "Check a new order" }]}>
             {staleNote(["promise"])}{orders}
           </Card>
-          <Card q="What to do this week" attn={weekAttn} loading={loading("plan")}
-            links={[{ to: href("plan", "orders"), label: "Review this week's orders" }]}>
-            {staleNote(["plan"])}{week}
-          </Card>
           <Card q="Money" loading={loading("plan")}
             links={[{ to: href("finance"), label: "Cost and margin" }, ...(inv?.totals && inv.totals.saving_vs_current > 0.5 ? [{ to: href("inventory"), label: "Where safety stock should sit" }] : [])]}>
             {staleNote(["plan", "finance", "inventory"])}{moneyBody}
+          </Card>
+          <Card q="Work waiting, by job" wide loading={loading("purchasing") || loading("sales") || loading("actuals")}>
+            {staleNote(["plan", "purchasing", "sales", "actuals"])}<WorkList ds={ds} />
           </Card>
           <Card q="What's off track?" loading={loading("tower")}
             links={[{ to: href("tower"), label: "All measures and the follow-up list" }]}>

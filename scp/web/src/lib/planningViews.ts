@@ -197,7 +197,7 @@ export function buildMd04Timeline(
     const parent = r.parent_order ? byId.get(r.parent_order) : undefined;
     const so = r.kind === "sales_order" ? r.id.replace(/^D:/, "").split("~")[0] : undefined;
     let code: Md04ElementCode = "PIR";
-    let label = "Planned Indep. Req (PIR)";
+    let label = "Forecast";
     let dataText = r.id;
     if (r.kind === "sales_order") {
       code = "CustOrd";
@@ -217,7 +217,7 @@ export function buildMd04Timeline(
       dataText = `Batch ${r.id.split(":").pop()} expires`;
     } else {
       code = "PIR";
-      label = "Planned Indep. Req (PIR)";
+      label = "Forecast";
       dataText = r.id.replace(/^D:/, "");
     }
     raw.push({

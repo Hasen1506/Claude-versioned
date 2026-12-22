@@ -69,7 +69,7 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "products", label: "Products (Material Master)", singular: "product", defName: "Product", issueType: "product", sapCode: "MM01",
+    key: "products", label: "Products", singular: "product", defName: "Product", issueType: "product", sapCode: "MM01",
     group: "Make & buy", keyOf: (o) => s(o.id),
     blurb: "Material Master catalog (FG / SFG / RM / PKG) — hierarchy, UoM, valuation class, setup group, shelf life, and costing.",
     columns: [
@@ -94,7 +94,7 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "changeovers", label: "Setup matrix (Changeovers)", singular: "changeover", defName: "Changeover", issueType: "changeover", sapCode: "PP/DS",
+    key: "changeovers", label: "Changeovers", singular: "changeover", defName: "Changeover", issueType: "changeover", sapCode: "PP/DS",
     group: "Make & buy", keyOf: (_o, i) => `#${i}`,
     blurb: "Sequence-dependent setup transition matrix — hours required to switch a machine from one product setup group to another.",
     columns: [
@@ -103,9 +103,9 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "production_sources", label: "BOMs & PDS (Production Versions)", singular: "production source",
-    defName: "ProductionSource", issueType: "production_source", sapCode: "CS01 / C223", group: "Make & buy", keyOf: (o) => s(o.id),
-    blurb: "Production Versions & PDS — links each plant-material to its Bill of Materials (BOM) and work-center routing steps.",
+    key: "production_sources", label: "Recipes and routings", singular: "production source",
+    defName: "ProductionSource", issueType: "production_source", sapCode: "CS01 / C223 / BOM / PDS / production version", group: "Make & buy", keyOf: (o) => s(o.id),
+    blurb: "How each product is made: its parts (BOM) and the steps on each machine.",
     columns: [
       { label: "Id", get: (o) => s(o.id) }, { label: "Plant", get: (o) => s(o.location) },
       { label: "Output product", get: (o) => s(o.product) },
@@ -116,7 +116,7 @@ export const COLLECTIONS: CollectionDef[] = [
   {
     key: "purchasing_sources", label: "Info Records & Source List", singular: "purchasing info record",
     defName: "PurchasingSource", issueType: "purchasing_source", sapCode: "ME11 / ME01", group: "Make & buy", keyOf: (o) => s(o.id),
-    blurb: "Purchasing Info Records (ME11), Source Lists (ME01), and Quota Arrangements (MEQ1) — approved vendors, net price, MOQ, validity, fixed vendor, and quota splits.",
+    blurb: "Who sells each product to each place: price, minimum order, lead time, validity, and how to split between suppliers.",
     columns: [
       { label: "Id", get: (o) => s(o.id) }, { label: "Supplier", get: (o) => s(o.supplier) },
       { label: "Product", get: (o) => s(o.product) }, { label: "Receiving site", get: (o) => s(o.location) },
@@ -134,7 +134,7 @@ export const COLLECTIONS: CollectionDef[] = [
   {
     key: "vendors", label: "Supplier BPs (Vendor Master)", singular: "supplier partner", defName: "Vendor", issueType: "vendor", sapCode: "BP / FLVN01",
     group: "Make & buy", keyOf: (o) => s(o.supplier),
-    blurb: "Supplier Business Partner commercial master — BP number, purchasing org, Tax ID/GSTIN, Incoterms, payment days, confirmations, and purchasing blocks.",
+    blurb: "Commercial details of each supplier: number, purchasing org, Tax ID/GSTIN, Incoterms, payment days, confirmations, and purchasing blocks.",
     columns: [
       { label: "Supplier", get: (o) => s(o.supplier) },
       { label: "Account group", get: (o) => s(o.account_group || "LIEF-DOM") },
@@ -145,9 +145,9 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "location_products", label: "Plant Planning (MRP 1–4)", singular: "planning policy", defName: "LocationProduct", sapCode: "MM02 / MRP",
+    key: "location_products", label: "Planning policies", singular: "planning policy", defName: "LocationProduct", sapCode: "MM02 / MRP / plant planning data / PIR",
     issueType: "location_product", group: "Planning data", keyOf: (o) => `${s(o.location)}|${s(o.product)}`,
-    blurb: "Per-site Material Master MRP 1–4 rules — on-hand stock, MRP type, Advanced Planning (PP/DS), safety stock, lot sizing, and MTS/MTO strategy.",
+    blurb: "How each product is planned at each place: stock on hand, safety stock, order size, and made to stock or to order.",
     columns: [
       { label: "Location", get: (o) => s(o.location) }, { label: "Product", get: (o) => s(o.product) },
       { label: "Strategy", get: (o) => s(o.strategy ?? "MTS_CONSUME") },
@@ -248,7 +248,7 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "contracts", label: "Outline Agreements (Contracts)", singular: "contract", defName: "PurchaseContract", issueType: "contract", sapCode: "ME31K",
+    key: "contracts", label: "Supplier contracts", singular: "contract", defName: "PurchaseContract", issueType: "contract", sapCode: "ME31K",
     group: "Make & buy", keyOf: (o) => s(o.id),
     blurb: "Prices agreed with a supplier for a period, per product, with the quantity or value agreed. Purchase orders made while a contract is valid take its price and count against it.",
     columns: [
@@ -280,7 +280,7 @@ export const COLLECTIONS: CollectionDef[] = [
   {
     key: "customers", label: "Customer BPs (Sales Master)", singular: "customer partner", defName: "Customer", issueType: "customer", sapCode: "BP / FLCU01",
     group: "Demand inputs", keyOf: (o) => s(o.customer),
-    blurb: "Customer Business Partner commercial master — BP number, sales org, channel, Tax ID/GSTIN, payment terms, credit limit, discount, and sales blocks.",
+    blurb: "Commercial details of each customer: number, sales org, channel, Tax ID/GSTIN, payment terms, credit limit, discount, and sales blocks.",
     columns: [
       { label: "Customer", get: (o) => s(o.customer) },
       { label: "Sales org", get: (o) => s(o.sales_org || "SORG-01") },

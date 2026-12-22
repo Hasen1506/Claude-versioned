@@ -4,12 +4,13 @@
  */
 import type {
   Dataset,
-  FinanceResult,
+  TowerResult,
   InvoiceView,
   PlanResult,
   PurchasingView,
   SalesView,
 } from "../api/types";
+import { addDays } from "./firm";
 
 export interface MsmeBuyItem {
   id: string;
@@ -19,9 +20,10 @@ export interface MsmeBuyItem {
   supplierName: string;
   qty: number;
   uom: string;
+  orderDate: string;
   dueDate: string;
-  estValue: number;
-  urgent: boolean;
+  value: number;
+  late: boolean;
 }
 
 export interface MsmeMakeItem {
@@ -48,29 +50,21 @@ export interface MsmeBillingItem {
 }
 
 export interface MsmeExcessItem {
-  productId: string;
-  productName: string;
-  locationName: string;
-  onHand: number;
-  weeklyDemand: number;
-  weeksOfCover: number;
-  tiedUpCash: number;
+  label: string;
+  value: number;
 }
 
 export interface MsmeDigest {
   currency: string;
   companyName: string;
   ordersOnTimePct: number | null;
-  lateOrdersCount: number;
   openOrdersCount: number;
   cashReceivable: number;
   cashOverdue: number;
-  urgentBuysCount: number;
-  urgentBuysValue: number;
-  makesThisWeekCount: number;
-  cashTrappedInExcess: number;
-  peakMachineLoadPct: number | null;
-  bottleneckMachine: string | null;
+  /** Null until Buying has been calculated. */
+  buysCount: number | null;
+  buysValue: number | null;
+  slowStockValue: number | null;
   buysThisWeek: MsmeBuyItem[];
   makesThisWeek: MsmeMakeItem[];
   billingQueue: MsmeBillingItem[];
@@ -114,26 +108,18 @@ export function saveBankDetails(companyName: string, details: CompanyBankDetails
   }
 }
 
-function addDaysIso(iso: string, days: number): string {
-  const d = new Date(`${iso}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return iso;
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-
 /** Compute the complete plain-English MSME daily action digest from live plan, sales, buying & finance results. */
 export function buildMsmeDigest(
   ds: Dataset,
   plan: PlanResult | null,
   sales: SalesView | null,
   buying: PurchasingView | null,
-  _finance: FinanceResult | null,
+  tower: TowerResult | null,
 ): MsmeDigest {
   const currency = ds.settings?.currency || "INR";
   const companyName = ds.settings?.company_name || "Your Company";
   const start = ds.settings?.planning_start || new Date().toISOString().slice(0, 10);
-  const weekCutoff = addDaysIso(start, 10);
-  const twoWeekCutoff = addDaysIso(start, 14);
+  const weekCutoff = addDays(start, 10);
 
   const locMap = new Map((ds.locations ?? []).map((l) => [l.id, l.name || l.id]));
   const prodMap = new Map((ds.products ?? []).map((p) => [p.id, p]));
@@ -144,72 +130,36 @@ export function buildMsmeDigest(
     return Number(p.standard_cost ?? 0) || Number(p.price ?? 0) || 0;
   };
 
-  // 1. Urgent purchases from planned purchase orders + purchasing requisitions
-  const buysThisWeek: MsmeBuyItem[] = [];
-  const seenBuy = new Set<string>();
-  if (buying?.requisitions?.length) {
-    for (const r of buying.requisitions) {
-      if (r.due_date > twoWeekCutoff && buysThisWeek.length >= 10) continue;
-      const key = `${r.product}|${r.location}|${r.due_date}`;
-      if (seenBuy.has(key)) continue;
-      seenBuy.add(key);
-      const prod = prodMap.get(r.product);
-      const unitPrice = r.price ?? priceOf(r.product);
-      buysThisWeek.push({
-        id: r.id,
-        productId: r.product,
-        productName: prod?.name || r.product,
-        locationName: locMap.get(r.location) || r.location,
-        supplierName: r.supplier ? (locMap.get(r.supplier) || r.supplier) : "Pick supplier",
-        qty: r.qty,
-        uom: prod?.base_uom || "EA",
-        dueDate: r.due_date,
-        estValue: Math.round(r.qty * unitPrice * 100) / 100,
-        urgent: r.due_date <= weekCutoff,
-      });
-    }
-  } else if (plan?.ok) {
-    for (const o of plan.orders) {
-      if (o.kind !== "buy") continue;
-      if (o.due_date > twoWeekCutoff && buysThisWeek.length >= 10) continue;
-      const prod = prodMap.get(o.product);
-      const unitPrice = priceOf(o.product);
-      buysThisWeek.push({
-        id: o.id,
-        productId: o.product,
-        productName: prod?.name || o.product,
-        locationName: locMap.get(o.location) || o.location,
-        supplierName: o.origin ? (locMap.get(o.origin) || o.origin) : "Pick supplier",
-        qty: o.qty,
-        uom: prod?.base_uom || "EA",
-        dueDate: o.due_date,
-        estValue: Math.round(o.qty * unitPrice * 100) / 100,
-        urgent: o.due_date <= weekCutoff,
-      });
-    }
-  }
-  buysThisWeek.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || b.estValue - a.estValue);
+  // 1. Purchases to place this week: Buying's own list, count and value, so the two screens always agree
+  const buysThisWeek: MsmeBuyItem[] = (buying?.requisitions ?? []).filter((r) => r.due_now).map((r) => ({
+    id: r.id,
+    productId: r.product,
+    productName: prodMap.get(r.product)?.name || r.product,
+    locationName: locMap.get(r.location) || r.location,
+    supplierName: r.supplier ? (locMap.get(r.supplier) || r.supplier) : "Pick supplier",
+    qty: r.qty,
+    uom: prodMap.get(r.product)?.base_uom || "EA",
+    orderDate: r.order_date,
+    dueDate: r.due_date,
+    value: r.value,
+    late: r.order_date < start,
+  }));
+  buysThisWeek.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || b.value - a.value);
 
-  // 2. Production runs to make
-  const makesThisWeek: MsmeMakeItem[] = [];
-  if (plan?.ok) {
-    for (const o of plan.orders) {
-      if (o.kind !== "make") continue;
-      if (o.due_date > twoWeekCutoff && makesThisWeek.length >= 10) continue;
-      const prod = prodMap.get(o.product);
-      makesThisWeek.push({
-        id: o.id,
-        productId: o.product,
-        productName: prod?.name || o.product,
-        plantName: locMap.get(o.location) || o.location,
-        qty: o.qty,
-        uom: prod?.base_uom || "EA",
-        startDate: o.start_date,
-        dueDate: o.due_date,
-        late: o.due_date < start || o.start_date < start,
-      });
-    }
-  }
+  // 2. Production runs that start this week
+  const makesThisWeek: MsmeMakeItem[] = (plan?.ok ? plan.orders : [])
+    .filter((o) => o.kind === "make" && o.start_date < addDays(start, 7))
+    .map((o) => ({
+      id: o.id,
+      productId: o.product,
+      productName: prodMap.get(o.product)?.name || o.product,
+      plantName: locMap.get(o.location) || o.location,
+      qty: o.qty,
+      uom: prodMap.get(o.product)?.base_uom || "EA",
+      startDate: o.start_date,
+      dueDate: o.due_date,
+      late: o.start_in_past,
+    }));
   makesThisWeek.sort((a, b) => a.startDate.localeCompare(b.startDate));
 
   // 3. Customer Orders & Billing Queue
@@ -271,79 +221,23 @@ export function buildMsmeDigest(
 
   billingQueue.sort((a, b) => Number(b.urgent) - Number(a.urgent) || b.amount - a.amount);
 
-  // 4. Slow / Excess Stock tying up cash (> 8 weeks of cover)
-  const weeklyDemandByKey = new Map<string, number>();
-  const horizonWeeks = Math.max(1, (ds.settings?.horizon_days ?? 84) / 7);
-  for (const d of ds.demand ?? []) {
-    const key = `${d.location}|${d.product}`;
-    weeklyDemandByKey.set(key, (weeklyDemandByKey.get(key) ?? 0) + (d.qty || 0) / horizonWeeks);
-  }
-  const prodWeeklyDemand = new Map<string, number>();
-  for (const [k, v] of weeklyDemandByKey.entries()) {
-    const pid = k.split("|")[1];
-    prodWeeklyDemand.set(pid, (prodWeeklyDemand.get(pid) ?? 0) + v);
-  }
+  // 4. Stock nothing needs, or far more than is needed: the engine's measure, under Performance
+  const excess = tower?.kpis?.find((k) => k.id === "excess_obsolete");
+  const excessStock: MsmeExcessItem[] = (excess?.breakdown ?? []).map((r) => ({ label: r.label, value: r.value ?? 0 })).filter((r) => r.value > 0);
 
-  const excessStock: MsmeExcessItem[] = [];
-  for (const lp of ds.location_products ?? []) {
-    const onHand = lp.on_hand ?? 0;
-    if (onHand <= 0) continue;
-    const wk = weeklyDemandByKey.get(`${lp.location}|${lp.product}`) || prodWeeklyDemand.get(lp.product) || 0;
-    const woc = wk > 0.01 ? onHand / wk : 52;
-    if (woc >= 8) {
-      const unitCost = lp.unit_cost ?? priceOf(lp.product);
-      const excessQty = Math.max(0, onHand - wk * 6);
-      const cash = Math.round(excessQty * unitCost * 100) / 100;
-      if (cash > 0) {
-        excessStock.push({
-          productId: lp.product,
-          productName: prodMap.get(lp.product)?.name || lp.product,
-          locationName: locMap.get(lp.location) || lp.location,
-          onHand,
-          weeklyDemand: Math.round(wk * 10) / 10,
-          weeksOfCover: Math.min(99, Math.round(woc * 10) / 10),
-          tiedUpCash: cash,
-        });
-      }
-    }
-  }
-  excessStock.sort((a, b) => b.tiedUpCash - a.tiedUpCash);
-
-  // 5. Machine load bottleneck
-  let peakMachineLoadPct: number | null = null;
-  let bottleneckMachine: string | null = null;
-  if (plan?.ok && plan.resources?.length) {
-    for (const r of plan.resources) {
-      const peak = Math.max(0, ...(r.buckets ?? []).map((b) => b.utilization ?? 0));
-      const pctVal = Math.round(peak * 100);
-      if (peakMachineLoadPct === null || pctVal > peakMachineLoadPct) {
-        peakMachineLoadPct = pctVal;
-        bottleneckMachine = r.resource;
-      }
-    }
-  }
-
-  const ordersOnTimePct = plan?.ok ? Math.round((plan.kpis.on_time_fill_rate ?? 1) * 1000) / 10 : null;
-  const lateOrdersCount = plan?.ok
-    ? plan.exceptions.filter((e) => e.severity === "error" || /LATE|SHORT|DELAY/i.test(e.code)).length
-    : 0;
-
+  const ordersOnTimePct = plan?.ok ? plan.kpis.on_time_fill_rate === null || plan.kpis.on_time_fill_rate === undefined ? null : Math.round(plan.kpis.on_time_fill_rate * 1000) / 10 : null;
   return {
     currency,
     companyName,
     ordersOnTimePct,
-    lateOrdersCount,
     openOrdersCount,
     cashReceivable: Math.round(cashReceivable * 100) / 100,
     cashOverdue: Math.round(cashOverdue * 100) / 100,
-    urgentBuysCount: buysThisWeek.filter((b) => b.urgent).length || buysThisWeek.length,
-    urgentBuysValue: Math.round(buysThisWeek.reduce((s, b) => s + b.estValue, 0) * 100) / 100,
-    makesThisWeekCount: makesThisWeek.length,
-    cashTrappedInExcess: Math.round(excessStock.reduce((s, e) => s + e.tiedUpCash, 0) * 100) / 100,
-    peakMachineLoadPct,
-    bottleneckMachine,
-    buysThisWeek: buysThisWeek.slice(0, 12),
-    makesThisWeek: makesThisWeek.slice(0, 12),
+    buysCount: buying ? buying.totals.due_now : null,
+    buysValue: buying ? buying.totals.due_now_value : null,
+    slowStockValue: excess ? excess.numerator ?? null : null,
+    buysThisWeek,
+    makesThisWeek,
     billingQueue: billingQueue.slice(0, 12),
     excessStock: excessStock.slice(0, 8),
   };

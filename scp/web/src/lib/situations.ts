@@ -1,6 +1,7 @@
 // The supply plan's exceptions, grouped into situations a person can act on: what is happening, why, and what
 // can be done, in plain words and one date style. The engine's own messages stay available for analysts.
 import type { Dataset, PlanException, PlanResult } from "../api/types";
+import { addDays, firmCandidates } from "./firm";
 import { dayName, plural, qty } from "./format";
 import { href } from "./router";
 
@@ -313,6 +314,21 @@ export function situations(plan: PlanResult, ds: Dataset): Situation[] {
     }
     out.push({ code, severity: sev, ...s });
   }
+  // Work that is due even when nothing is wrong: the purchases to place this week (the same rule as Buying: an order
+  // date within 7 days of the plan's start) and the orders close enough to confirm.
+  const week = addDays(ds.settings.planning_start, 7);
+  const buys = plan.orders.filter((o) => o.kind === "buy" && o.start_date < week);
+  if (buys.length) {
+    const past = buys.filter((o) => o.start_in_past).length;
+    out.push({ code: "BUY_THIS_WEEK", severity: "warning", title: `${plural(buys.length, "purchase")} to order this week`,
+      why: past ? `${past === buys.length ? "All" : past} of them should already have been ordered, so they will arrive late.` : "Ordered this week, they arrive in time.",
+      items: buys.map((o) => ({ label: `${n(o.qty)} ${prod[o.product] ?? o.product} at ${loc[o.location] ?? o.location}`, detail: `order by ${d(o.wanted_start ?? o.start_date)}`, to: href("plan", "orders", o.id) })),
+      actions: [{ label: "Create the purchase orders", to: href("buying") }] });
+  }
+  const firm = firmCandidates(ds, plan.orders);
+  if (firm.length) out.push({ code: "CONFIRM_ORDERS", severity: "info", title: `${plural(firm.length, "planned order")} close enough to confirm`,
+    why: "A confirmed order keeps its quantity and date when the plan is calculated again.", items: [],
+    actions: [{ label: "Review and confirm them", to: href("plan", "firm") }] });
   const rank = { error: 0, warning: 1, info: 2 };
   return out.sort((a, b) => rank[a.severity] - rank[b.severity]);
 }

@@ -250,7 +250,6 @@ function MachineView({ ds, m, plan, stale }: { ds: Dataset; m: MachineLoad; plan
                     type="button"
                     data-testid={`cap-day-${d.from}`}
                     className={`cap-day-tile ${isSelected ? "is-sel" : ""} ${isOver ? "is-over" : ""} ${isDropTarget ? "is-drop" : ""} ${draggingId && !past ? "is-drop-ready" : ""}`}
-                    aria-label={`${day(d.from)}: ${qty(d.load)} of ${qty(d.cap)} h`}
                     aria-pressed={isSelected}
                     title={`${day(d.from)}: ${qty(d.load)} of ${qty(d.cap)} h${past ? "" : " · drop a planned run here to move it"}`}
                     onClick={() => setPick(d.idx)}

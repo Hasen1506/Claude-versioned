@@ -2,8 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, FixEdit, FixResult, Kpi, TowerResult, WorkItem, WorkItemEntry } from "../api/types";
 import {
-  Badge, Edits, Empty, Panel, Provenance, Reading, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, type Severity, RunButton,
-} from "../components/ui";
+  Badge, Edits, Empty, Panel, Provenance, Reading, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, type Severity, RunButton, PickRow } from "../components/ui";
 import { BucketChart } from "../components/charts";
 import { codeLabel } from "../lib/situations";
 import { day, money, pct, plural, qty, unitMoney } from "../lib/format";
@@ -72,7 +71,7 @@ export function Tower({ route }: { route: string[] }) {
 
   const head = (
     <StageHeader title="Performance" kicker="Are you hitting your targets? And a follow-up list of every problem, with who owns it and how long it has been open."
-      how={<>A standard set of supply-chain measures (as in SAP's S/4HANA planning guide, §18.2), each with its definition, where
+      how={<>A standard set of supply-chain measures, each with its definition, where
         its numbers come from and its target. The follow-up list gathers exceptions from every page, gives each an owner by rule,
         and ages it on the planning clock against a time limit; it is kept across recalculations. Data problems have their own view.</>}
       answer={res && towerAnswer(res)}
@@ -171,7 +170,7 @@ function Kpis({ res, cur, sel }: { res: TowerResult; cur: string; sel?: string }
               const k = by[id];
               return (
                 <button key={id} className={`kpi-card ${k.status} ${cur_?.id === id ? "on" : ""}`} onClick={() => pickKpi(id)}
-                  aria-pressed={cur_?.id === id} aria-label={`${k.name}: ${fmtKpi(k, k.value, cur)}, ${gradeLabel(k)}`}>
+                  aria-pressed={cur_?.id === id}>
                   <span className="kpi-name">{k.name}</span>
                   <span className="kpi-value">{fmtKpi(k, k.value, cur)}</span>
                   <Spark k={k} />
@@ -504,9 +503,9 @@ function Worklist({ res, ds, rev }: { res: TowerResult; ds: Dataset; rev: number
               <thead><tr><th>Owner</th><th className="num">Open</th><th className="num">Past SLA</th></tr></thead>
               <tbody>
                 {byOwner.map(([o, x]) => (
-                  <tr key={o} className="clickable" onClick={() => setOwner(o)}>
+                  <PickRow key={o} onPick={() => setOwner(o)}>
                     <td>{o}</td><td className="num">{x.n}</td><td className={`num ${x.late ? "neg" : ""}`}>{x.late}</td>
-                  </tr>
+                  </PickRow>
                 ))}
                 {byOwner.length === 0 && <tr><td colSpan={3} className="faint">Nothing open.</td></tr>}
               </tbody>
@@ -629,7 +628,7 @@ function Quality({ res }: { res: TowerResult }) {
     <div className="stack">
       <div className="banner info">
         <Badge sev="info">Kept apart</Badge>
-        <span>Master-data defects go to data owners, not into planner worklists (S/4 guide §8.6).</span>
+        <span>Master-data defects go to data owners, not into planner worklists.</span>
         <a className="btn sm primary" href={href("setup", "hygiene")} style={{ marginLeft: "auto" }}>
           Open Master Data Hygiene & Auto-Repair
         </a>

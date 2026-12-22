@@ -43,7 +43,7 @@ export function MasterHygiene({ ds }: { ds: Dataset }) {
     <div data-testid="master-hygiene-view">
       <StageHeader
         title="Full-Network Master Data Hygiene"
-        kicker="Automated audit and one-click atomic repair across stock balances, prices & costs, lead times, BOMs, MOQs, orphan keys, unsourced demand, and sales history."
+        kicker="Checks and repairs stock balances, prices & costs, lead times, BOMs, MOQs, orphan keys, unsourced demand, and sales history."
         right={
           <div className="row" style={{ gap: 8 }}>
             <a className="btn" href={href("setup", "erp-import")}>

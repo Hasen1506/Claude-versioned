@@ -259,7 +259,7 @@ function Bins({ v }: { v: WarehouseView }) {
     <Panel
       title={<h3>2D Rack &amp; Bin Occupancy Map · <Loc id={v.location} /></h3>}
       actions={
-        <div className="row" style={{ gap: 10, fontSize: 11.5 }}>
+        <div className="row" style={{ gap: 10, fontSize: 12 }}>
           <span><span className="wms-swatch sw-empty" /> Empty</span>
           <span><span className="wms-swatch sw-ok" /> 1–65%</span>
           <span><span className="wms-swatch sw-warn" /> 66–89%</span>
@@ -295,8 +295,8 @@ function Bins({ v }: { v: WarehouseView }) {
                       data-testid={`wms-bin-${slot.bin}`}
                     >
                       <div className="row" style={{ justifyContent: "space-between", width: "100%" }}>
-                        <code style={{ fontWeight: 700, fontSize: 11.5 }}>{slot.bin}</code>
-                        <span className="num" style={{ fontSize: 11 }}>{slot.items.length ? `${pctNum}%` : "0%"}</span>
+                        <code style={{ fontWeight: 700, fontSize: 12 }}>{slot.bin}</code>
+                        <span className="num" style={{ fontSize: 12 }}>{slot.items.length ? `${pctNum}%` : "0%"}</span>
                       </div>
                       <div className="wms-bin-sku">
                         {slot.items.length > 0 ? slot.items[0].product : slot.fixedFor ? `fixed: ${slot.fixedFor}` : "empty"}
@@ -315,7 +315,7 @@ function Bins({ v }: { v: WarehouseView }) {
         {activeSlot && (
           <div className="wms-bin-inspector">
             <div className="faint small">Selected Bin</div>
-            <div style={{ fontSize: 18, fontWeight: 700, fontFamily: "var(--mono)", marginTop: 2 }}>{activeSlot.bin}</div>
+            <div style={{ fontSize: 20, fontWeight: 700, fontFamily: "var(--mono)", marginTop: 2 }}>{activeSlot.bin}</div>
             <div className="small muted" style={{ marginBottom: 10 }}>
               Zone <code>{activeSlot.area}</code> · Walk #{activeSlot.walk}
               {activeSlot.fixedFor && <> · Fixed for <b>{activeSlot.fixedFor}</b></>}

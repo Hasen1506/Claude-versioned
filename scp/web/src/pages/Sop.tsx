@@ -3,8 +3,7 @@ import { api } from "../api/client";
 import type { Dataset, SopResult } from "../api/types";
 import { BucketChart } from "../components/charts";
 import {
-  Badge, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term,
-} from "../components/ui";
+  Badge, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, PickRow } from "../components/ui";
 import { bucketWords, money, pct, qty } from "../lib/format";
 import { Loc, Prod, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
@@ -52,8 +51,8 @@ export function Sop({ route }: { route: string[] }) {
   };
 
   const head = (
-    <StageHeader title="Capacity plan" kicker={<>Predictive MRP (pMRP) rough-cut capacity &amp; material simulation + HiGHS LP/MILP supply optimizer, {ds.sop?.bucket ?? "month"} by {ds.sop?.bucket ?? "month"}. Spot overloads, pre-build ahead, and release constrained PIRs to MRP.</>}
-      how={<>Combines <b>pMRP simulation</b> (rough-cut machine &amp; supplier feasibility pre-check before releasing PIRs) with a full network <b>HiGHS LP/MILP Supply Optimizer</b> (same mixed-integer linear programming formulation used by commercial Gurobi/CPLEX optimizers). <Term t="Shadow price">Shadow prices</Term> show the marginal value of adding one more hour of bottleneck capacity or supplier allocation.</>}
+    <StageHeader title="Capacity plan" kicker={<>The lowest-cost way to meet demand within what machines and suppliers can do, {ds.sop?.bucket ?? "month"} by {ds.sop?.bucket ?? "month"}: what to build early, what to leave out.</>}
+      how={<>A linear program over the whole network (solved with the open-source HiGHS solver) weighs making, buying, moving, storing and overtime against the penalty for unmet demand, and keeps every machine and supplier within its limit. <Term t="Shadow price">Shadow prices</Term> show the marginal value of adding one more hour of bottleneck capacity or supplier allocation.</>}
       answer={res?.ok && res.kpis && <>{(ds.sop?.bucket ?? "month") === "month" ? "Month by month, the" : "Week by week, the"} network can supply {res.kpis.fill_rate >= 0.9995 ? "all" : pct(res.kpis.fill_rate)} of demand
         {res.kpis.lost > 0.5 ? <>, losing {qty(Math.round(res.kpis.lost))} units</> : null}.{" "}
         {res.binding[0] ? <>The tightest limit is {res.binding[0].label}{res.binding.length > 1 ? <>, one of {res.binding.length}</> : null}.</>
@@ -64,8 +63,8 @@ export function Sop({ route }: { route: string[] }) {
       {res && <Provenance kind="solved" at={run.at} stale={stale} />}
       {res?.ok && <Edits><button className="btn" onClick={() => { setReleaseCancelled(false); setPreviewOpen(true); }} disabled={releasing || stale}
         data-testid="sop-release-pirs-btn"
-        title={stale ? "Recalculate first: the data changed" : "Preview and replace open PIRs with this capacity-feasible S&OP plan. Undo reverts it."}>
-        {releasing ? "Releasing…" : "Release feasible PIRs to MRP"}</button></Edits>}
+        title={stale ? "Recalculate first: the data changed" : "See what changes, then replace the forecast in the plan with quantities that fit capacity. Undo reverts it."}>
+        {releasing ? "Releasing…" : "Release to the supply plan"}</button></Edits>}
       <RunButton running={run.running} has={!!res} onClick={() => store.run("sop")} disabled={blocking} /></>} />
   );
   const sopPreviewModal = previewOpen && res?.ok && res.kpis && (
@@ -81,20 +80,20 @@ export function Sop({ route }: { route: string[] }) {
         <div className="pir-modal-head">
           <div>
             <div className="small faint">Stage 4 → Stage 6 Handoff</div>
-            <h3 id="sop-modal-title" style={{ margin: "2px 0 0" }}>Release Capacity-Feasible PIRs to MRP?</h3>
+            <h3 id="sop-modal-title" style={{ margin: "2px 0 0" }}>Release these quantities to the supply plan?</h3>
           </div>
           <button
             type="button"
             className="btn sm ghost"
             disabled={releasing}
-            onClick={() => { setPreviewOpen(false); setReleaseCancelled(true); }}
+            data-close onClick={() => { setPreviewOpen(false); setReleaseCancelled(true); }}
             aria-label="Close dialog"
           >
             ✕
           </button>
         </div>
         <p className="small muted" style={{ margin: "0 0 12px" }}>
-          Replaces open forecast PIRs with the capacity-feasible plan and pre-build targets computed by pMRP/S&amp;OP. Firm customer orders are preserved, and <kbd>Ctrl+Z</kbd> reverts anytime.
+          Replaces the open forecast with the quantities that fit capacity, including what to build early. Firm customer orders are preserved, and <kbd>Ctrl+Z</kbd> reverts anytime.
         </p>
         <div className="pir-delta-grid">
           <div className="pir-delta-cell">
@@ -125,7 +124,7 @@ export function Sop({ route }: { route: string[] }) {
             disabled={releasing}
             onClick={() => { setPreviewOpen(false); setReleaseCancelled(true); }}
           >
-            Cancel (keep current PIRs)
+            Cancel
           </button>
           <button
             type="button"
@@ -133,7 +132,7 @@ export function Sop({ route }: { route: string[] }) {
             disabled={releasing}
             onClick={confirmRelease}
           >
-            {releasing ? "Releasing…" : autoRecalc ? "Release & Recalculate Plan" : "Release Feasible PIRs"}
+            {releasing ? "Releasing…" : autoRecalc ? "Release and recalculate" : "Release only"}
           </button>
         </div>
       </div>
@@ -143,7 +142,7 @@ export function Sop({ route }: { route: string[] }) {
   const banners = <>
     {releaseCancelled && (
       <div className="banner info" role="status">
-        <span><b>Release cancelled</b> — your existing PIRs were kept unchanged.</span>
+        <span><b>Nothing was released.</b> Your forecast is unchanged.</span>
         <span className="spacer" />
         <button type="button" className="btn sm ghost" aria-label="Dismiss" onClick={() => setReleaseCancelled(false)}>✕</button>
       </div>
@@ -283,7 +282,7 @@ function Overview({ res, ds }: { res: SopResult; ds: Dataset }) {
       <div className="milp-bar" data-testid="sop-milp-bar">
         <div className="row wrap" style={{ gap: 12, alignItems: "center" }}>
           <Badge sev={milp?.enabled ? "ok" : "info"}>
-            {milp?.enabled ? "HiGHS MILP (Discrete)" : "HiGHS LP (Continuous)"}
+            {milp?.enabled ? "Whole lots and trucks" : "Any quantity"}
           </Badge>
           <Edits>
             <label className="row small" style={{ gap: 5, cursor: "pointer" }}>
@@ -293,7 +292,7 @@ function Overview({ res, ds }: { res: SopResult; ds: Dataset }) {
                 onChange={(ev) => setMilpOn(ev.target.checked)}
                 data-testid="sop-milp-toggle"
               />
-              <b>Discrete MILP</b>
+              <b>Whole lots only</b>
             </label>
             {milpOn && (
               <>
@@ -359,14 +358,14 @@ function Overview({ res, ds }: { res: SopResult; ds: Dataset }) {
       <details className="panel fold" data-testid="sop-milp-inspector">
         <summary className="panel-head">
           <div className="row wrap" style={{ gap: 10 }}>
-            <h3>Optimizer Mathematical Model &amp; Variables (HiGHS LP/MILP · pMRP Engine)</h3>
-            <Badge sev="info">{milp?.enabled ? "MILP active" : "LP relaxation"}</Badge>
+            <h3>The mathematical model</h3>
+            <Badge sev="info">{milp?.enabled ? "Whole lots" : "Any quantity"}</Badge>
             <span className="faint small">Open to inspect decision variables, constraints &amp; penalty weights</span>
           </div>
         </summary>
         <div className="panel-body stack" style={{ gap: 12 }}>
           <p className="small muted" style={{ margin: 0 }}>
-            SAPINAXIS 67 solves the exact network mixed-integer linear program using <b>HiGHS</b> (the leading open-source industrial LP/MILP solver—mathematically equivalent to SAP IBP&apos;s Gurobi/CPLEX supply optimizer, without proprietary license fees). Edit penalty weights anytime in <a href={href("sop", "settings")}>Scenario levers</a>.
+            The plan is a linear program over the network, or a mixed-integer one when whole lots are switched on, solved with the open-source solver <b>HiGHS</b>. The penalties it weighs are in <a href={href("sop", "settings")}>Scenario levers</a>.
           </p>
           <div className="milp-inspector-grid">
             <div className="milp-var-card">
@@ -376,13 +375,13 @@ function Overview({ res, ds }: { res: SopResult; ds: Dataset }) {
               </div>
             </div>
             <div className="milp-var-card">
-              <code>Discrete MILP Variables {milp?.enabled ? `(${milp.binary_vars} bin · ${milp.integer_vars} int)` : "(toggle Discrete MILP)"}</code>
+              <code>Whole-number variables {milp?.enabled ? `(${milp.binary_vars} bin · ${milp.integer_vars} int)` : "(off)"}</code>
               <div className="muted" style={{ marginTop: 4 }}>
                 Binary setup &amp; min-lot <b>y ∈ &#123;0,1&#125;</b>, supplier MOQ activation <b>z ∈ &#123;0,1&#125;</b>, integer Full-Truckload trips <b>k ∈ ℤ≥0</b>, plus optional Scope-3 CO₂ global cap.
               </div>
             </div>
             <div className="milp-var-card">
-              <code>Active Constraints (pMRP &amp; Finite)</code>
+              <code>Limits</code>
               <div className="muted" style={{ marginTop: 4 }}>
                 BOM conservation (multi-level), <b>{res.resources.filter((r) => r.finite).length}</b> finite work-center hour caps + overtime bounds, supplier capacity caps, lane throughput caps, and safety-stock target soft floors.
               </div>
@@ -482,10 +481,10 @@ function DemandView({ res, sel }: { res: SopResult; sel?: string }) {
                 const dem = d.demand.reduce((a, v) => a + v, 0);
                 const got = d.sales.reduce((a, v) => a + v, 0);
                 return (
-                  <tr key={key(d)} className={`clickable ${key(d) === key(cur) ? "selected" : ""}`} onClick={() => go("sop", "demand", key(d))}>
+                  <PickRow key={key(d)} selected={key(d) === key(cur)} onPick={() => go("sop", "demand", key(d))}>
                     <td><b><Prod id={d.product} /></b><div className="faint small">{d.location}</div></td>
                     <td className="num">{got < dem - 0.5 ? <Badge sev="warning">{pct(got / dem, 0)}</Badge> : pct(dem ? got / dem : 1, 0)}</td>
-                  </tr>
+                  </PickRow>
                 );
               })}
             </tbody>

@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, PolicyApplyInput, PolicyRow, PolicyView } from "../api/types";
-import { Badge, Edits, MoreRows, Panel, ROW_LIMIT, StageHeader, StatTile } from "../components/ui";
+import { Badge, Edits, MoreRows, Panel, ROW_LIMIT, StageHeader, StatTile, PickRow } from "../components/ui";
 import { day, money, pct, plural, qty } from "../lib/format";
 import { namesOf, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
@@ -98,12 +98,12 @@ export function InventoryPolicy({ route }: { route: string[] }) {
           <thead><tr><th>Class</th><th className="num">Products</th><th className="num">Safety stock</th>
             <th className="num">Suggested target</th><th>Targets set</th><th className="num">Orders on time</th></tr></thead>
           <tbody>{visibleCells.map((c) => (
-            <tr key={c.cell} className={`clickable${cell === c.cell ? " selected" : ""}`} onClick={() => go("policy", cell === c.cell ? "" : c.cell)}>
+            <PickRow key={c.cell} selected={cell === c.cell} onPick={() => go("policy", cell === c.cell ? "" : c.cell)}>
               <td><b>{c.cell}</b></td><td className="num">{c.rows}</td><td className="num">{money(c.safety_stock_value, cur)}</td>
               <td className="num">{c.suggested != null ? pct(c.suggested, 0) : "—"}</td>
               <td className="small">{c.targets.length ? c.targets.map((t) => pct(t, 0)).join(", ") : <span className="faint">none</span>}</td>
               <td className="num">{c.achieved != null ? <>{pct(c.achieved, 0)} <span className="faint small">of {c.orders}</span></> : <span className="faint">no orders</span>}</td>
-            </tr>))}</tbody>
+            </PickRow>))}</tbody>
         </table></div>
       </Panel>
       <Apply v={v} ds={ds} keys={[...sel]} cell={cell} shown={shown} onDone={(m) => { setDone(m); setSel(new Set()); }} />

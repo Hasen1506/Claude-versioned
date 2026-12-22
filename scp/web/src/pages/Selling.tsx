@@ -7,8 +7,7 @@ import type {
   Dataset, DeliveryView, DemandRecord, InvoiceView, OrderView, PromiseResult, SalesAction, SalesActionInput, SalesActionResponse, SalesView,
 } from "../api/types";
 import {
-  Badge, Edits, Empty, Panel, Provenance, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term,
-} from "../components/ui";
+  Badge, Edits, Empty, Panel, Provenance, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, PickRow } from "../components/ui";
 import { addDays, day, exactMoney, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { Loc, Msg, Prod, namesOf, useNames } from "../lib/names";
 import { highEnd, safeWords } from "../lib/safe";
@@ -182,19 +181,19 @@ function Orders({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: string })
       availability first on <a href={href("promise", "simulate")}>Orders → New order</a>.</Empty></Panel>;
   }
   return <div className="stack">
-    {open && <OrderDetail o={open} ds={ds} res={res} />}
+    {open && <div data-detail><OrderDetail o={open} ds={ds} res={res} /></div>}
     <Panel flush title="Sales orders" actions={<>
       <input className="search" placeholder="Find an order or customer" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find an order" />
       <label className="row small"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />Show invoiced and cancelled</label></>}>
       <div className="table-wrap"><table className="t">
         <thead><tr><th>Order</th><th>Customer</th><th>Ordered</th><th>Their number</th><th className="num">Lines</th><th className="num">Value</th><th>Status</th></tr></thead>
         <tbody>{rows.map((o) => (
-          <tr key={o.id} className={`clickable ${sel === o.id ? "selected" : ""}`} onClick={() => go("selling", "orders", sel === o.id ? undefined : o.id)}>
+          <PickRow key={o.id} selected={sel === o.id} onPick={() => go("selling", "orders", sel === o.id ? undefined : o.id)}>
             <td><b>{o.id}</b>{o.quotation && <div className="faint small">from {o.quotation}</div>}</td>
             <td><Loc id={o.customer} /></td><td>{day(o.order_date)}</td><td>{o.customer_ref || "—"}</td>
             <td className="num">{o.lines.length}</td><td className="num">{o.value != null ? exactMoney(o.value, res.currency) : "no price"}</td>
             <td><Badge sev={ORDER_SEV[o.status] ?? "info"}>{o.status}</Badge></td>
-          </tr>))}
+          </PickRow>))}
           {rows.length === 0 && <tr><td colSpan={7} className="faint">Nothing matches.</td></tr>}
         </tbody>
       </table></div>
@@ -461,7 +460,7 @@ function Deliveries({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: strin
   const toggle = (id: string) => { const n = new Set(chosen); if (n.has(id)) n.delete(id); else n.add(id); setPick(n); };
   return <div className="stack">
     {banners}
-    {open && <DeliveryDetail d={open} ds={ds} />}
+    {open && <div data-detail><DeliveryDetail d={open} ds={ds} /></div>}
     <Panel flush title={<h3 className="row" style={{ gap: 6 }}>Due to ship in the next
       <Edits><input className="input" type="number" min={0} max={60} style={{ width: 64 }} aria-label="Days ahead to ship"
         value={ds.sales?.delivery_days ?? 3} onChange={(e) => {
@@ -495,12 +494,12 @@ function Deliveries({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: strin
         <div className="table-wrap"><table className="t">
           <thead><tr><th>Delivery</th><th>Customer</th><th>From</th><th>Planned</th><th className="num">Quantity</th><th>Packed</th><th>Status</th></tr></thead>
           <tbody>{res.deliveries.map((d) => (
-            <tr key={d.id} className={`clickable ${sel === d.id ? "selected" : ""}`} onClick={() => go("selling", "deliver", sel === d.id ? undefined : d.id)}>
+            <PickRow key={d.id} selected={sel === d.id} onPick={() => go("selling", "deliver", sel === d.id ? undefined : d.id)}>
               <td><b>{d.id}</b></td><td><Loc id={d.customer} /></td><td><Loc id={d.ship_from} /></td><td>{day(d.planned_on)}</td>
               <td className="num">{qty(d.qty)}</td><td>{d.packages ? `${plural(d.packages, "package")}${d.gross_kg ? `, ${qty(d.gross_kg)} kg` : ""}` : "—"}</td>
               <td><Badge sev={DELIVERY_SEV[d.status] ?? "info"}>{d.status}</Badge>{d.short > 1e-9 && <> <Badge sev="warning">{qty(d.short)} short</Badge></>}
                 {d.invoiced && <span className="faint small"> invoiced</span>}</td>
-            </tr>))}
+            </PickRow>))}
           </tbody>
         </table></div>}
     </Panel>
@@ -569,7 +568,7 @@ function Invoices({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: string 
   const open = res.invoices.find((i) => i.id === sel);
   return <div className="stack">
     {banners}
-    {open && <InvoiceDetail key={open.id} i={open} ds={ds} res={res} />}
+    {open && <div data-detail><InvoiceDetail key={open.id} i={open} ds={ds} res={res} /></div>}
     <Panel flush title="Shipped, not invoiced" actions={<Edits><span className="row" style={{ gap: 6 }}>
       <input type="date" value={on} onChange={(e) => setOn(e.target.value)} aria-label="Invoice date" />
       <button className="btn sm accent" disabled={busy || res.to_bill.length === 0} onClick={() => run("create_invoices", { date: on })}>
@@ -591,14 +590,14 @@ function Invoices({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: string 
         <div className="table-wrap"><table className="t">
           <thead><tr><th>Number</th><th>Customer</th><th>Date</th><th>Due</th><th className="num">Total</th><th className="num">Open</th><th>Status</th></tr></thead>
           <tbody>{rows.map((i) => (
-            <tr key={i.id} className={`clickable ${sel === i.id ? "selected" : ""}`} onClick={() => go("selling", "bill", sel === i.id ? undefined : i.id)}>
+            <PickRow key={i.id} selected={sel === i.id} onPick={() => go("selling", "bill", sel === i.id ? undefined : i.id)}>
               <td><b>{i.id}</b>{i.kind === "credit_note" && <div className="faint small">credit note</div>}</td><td><Loc id={i.customer} /></td>
               <td>{day(i.date)}</td><td>{day(i.due_date)}{i.discount_until && <div className="faint small">{exactMoney(i.discount_amount, res.currency)} off by {day(i.discount_until)}</div>}</td>
               <td className="num">{exactMoney(i.kind === "credit_note" ? -i.total : i.total, res.currency)}</td>
               <td className="num">{exactMoney(i.kind === "credit_note" ? -i.open : i.open, res.currency)}</td>
               <td><Badge sev={INVOICE_SEV[i.status] ?? "info"}>{i.status}{i.days_overdue ? ` ${i.days_overdue} d` : ""}</Badge>
                 {i.reminder_level > 0 && <div className="faint small">reminder {i.reminder_level} sent {i.reminded_on ? day(i.reminded_on) : ""}</div>}</td>
-            </tr>))}
+            </PickRow>))}
           </tbody>
         </table></div>}
     </Panel>

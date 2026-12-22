@@ -190,19 +190,17 @@ function DataIndex({ ds, current, issues, onCollapse }: { ds: Dataset; current: 
             <a className={`md-dir-item ${current === "hierarchies" ? "on" : ""}`} href={href("data", "hierarchies")} data-testid="md-nav-hierarchies">
               <span className="md-dir-label">
                 Hierarchies (Product &amp; Org)
-                <span className="md-dir-sap mono">MDG / IBP</span>
               </span>
             </a>
             <a className={`md-dir-item ${current === "partners" ? "on" : ""}`} href={href("data", "partners")} data-testid="md-nav-partners">
               <span className="md-dir-label">
                 Business Partners (All)
-                <span className="md-dir-sap mono">BP</span>
               </span>
             </a>
             <a className={`md-dir-item ${current === "sourcelist" ? "on" : ""}`} href={href("data", "sourcelist")} data-testid="md-nav-sourcelist">
               <span className="md-dir-label">
                 Source List &amp; Quotas
-                <span className="md-dir-sap mono">ME01 / MEQ1</span>
+                
               </span>
             </a>
           </div>
@@ -239,7 +237,7 @@ function DataIndex({ ds, current, issues, onCollapse }: { ds: Dataset; current: 
                   >
                     <span className="md-dir-label">
                       {c.label}
-                      {c.sapCode && <span className="md-dir-sap mono">{c.sapCode}</span>}
+                      
                     </span>
                     <span className="md-dir-meta">
                       {n > 0 && (

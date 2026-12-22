@@ -186,12 +186,12 @@ export function CompanyForm({ ds, initial, submit, submitLabel, cancel }: {
       <div className="qrow">
         <label className="qf"><span className="qf-l">Company name</span>
           <input className="input" value={v.name} onChange={(e) => set({ name: e.target.value })} placeholder="e.g. Acme Supply Systems" aria-label="Company name" /></label>
-        <label className="qf"><span className="qf-l">Industry blueprint</span>
+        <label className="qf"><span className="qf-l">Industry</span>
           <select
             className="select"
             value={v.industry ?? "discrete_mfg"}
             onChange={(e) => set({ industry: e.target.value as IndustryType })}
-            aria-label="Industry blueprint"
+            aria-label="Industry"
             data-testid="company-industry-select"
           >
             {INDUSTRY_LIST.map((ind) => (

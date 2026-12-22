@@ -1,5 +1,5 @@
 /**
- * Section 2 — Production-Grade Billing & Document Studio
+ * Section 2 — Production-Grade Billing
  * - 1-click Quick GST Invoice creator (auto CGST+SGST intra-state vs IGST inter-state)
  * - Live printable HTML / PDF document preview (Tax Invoices, Order Confirmations, Purchase Orders)
  * - Saved Company Bank / A/C / IFSC / UPI ID printed automatically on every Tax Invoice
@@ -288,7 +288,7 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
   return (
     <div data-testid="billing-studio">
       <StageHeader
-        title="Billing & Document Studio"
+        title="Billing"
         kicker="Issue GST invoices in one click, print PDFs with your Bank & UPI details, share via WhatsApp, and export Tally Prime XML, GSTR-1, or GST E-Invoice JSON."
         right={
           <div className="row wrap" style={{ gap: 8 }}>

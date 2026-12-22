@@ -328,7 +328,7 @@ export function Network({ route }: { route: string[] }) {
                       onMouseLeave={tip.hide}>
                       <rect width={NODE_W} height={NODE_H} rx={4} />
                       <circle cx={21} cy={NODE_H / 2} r={11.5} fill={TYPE_COLOR[loc.type]} />
-                      <text x={21} y={NODE_H / 2 + 4} textAnchor="middle" style={{ fill: "#fff", fontSize: 11, fontWeight: 700 }}>{TYPE_GLYPH[loc.type]}</text>
+                      <text x={21} y={NODE_H / 2 + 4} textAnchor="middle" style={{ fill: "#fff", fontSize: 12, fontWeight: 700 }}>{TYPE_GLYPH[loc.type]}</text>
                       <text x={40} y={21}>{trunc(loc.name || loc.id, titleChars)}</text>
                       <text className="sub" x={40} y={37}>
                         {isUpstream ? "↑ " : isDownstream ? "↓ " : ""}
@@ -337,7 +337,7 @@ export function Network({ route }: { route: string[] }) {
                       {hasAlert && h && (
                         <g transform={`translate(${NODE_W - 34}, 6)`}>
                           <rect x={0} y={0} width={28} height={16} rx={3} style={{ fill: h.errors ? "var(--critical)" : "var(--warning)", stroke: "none" }} />
-                          <text x={14} y={11.5} textAnchor="middle" style={{ fill: h.errors ? "#fff" : "#111", fontSize: 10, fontWeight: 700 }}>
+                          <text x={14} y={11.5} textAnchor="middle" style={{ fill: h.errors ? "#fff" : "#111", fontSize: 12, fontWeight: 700 }}>
                             {h.errors ? `!${h.errors}` : `▲${h.warnings}`}
                           </text>
                         </g>
@@ -345,7 +345,7 @@ export function Network({ route }: { route: string[] }) {
                       {isHotPlant && (
                         <g transform={`translate(${NODE_W - 46}, ${NODE_H - 20})`}>
                           <rect x={0} y={0} width={40} height={15} rx={3} style={{ fill: "var(--critical)", stroke: "none" }} />
-                          <text x={20} y={11} textAnchor="middle" style={{ fill: "#fff", fontSize: 9.5, fontWeight: 700 }}>
+                          <text x={20} y={11} textAnchor="middle" style={{ fill: "#fff", fontSize: 12, fontWeight: 700 }}>
                             {Math.round(pk * 100)}%
                           </text>
                         </g>

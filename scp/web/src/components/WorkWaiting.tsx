@@ -6,7 +6,7 @@ import { api } from "../api/client";
 import type { Dataset } from "../api/types";
 import { day, money, plural } from "../lib/format";
 import { href } from "../lib/router";
-import { firmCandidates } from "../pages/Firming";
+import { firmCandidates } from "../lib/firm";
 import { namesOf } from "../lib/names";
 import { useStore } from "../state/store";
 

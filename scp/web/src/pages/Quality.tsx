@@ -379,11 +379,11 @@ export function Quality({ ds, embedded = false }: { ds: Dataset; embedded?: bool
                       >
                         <td className="mono">
                           <strong>{lot.id}</strong>
-                          <div className="faint" style={{ fontSize: 11 }}>{day(lot.created_on)}</div>
+                          <div className="faint" style={{ fontSize: 12 }}>{day(lot.created_on)}</div>
                         </td>
                         <td>
                           <div><strong>{lot.product_name}</strong></div>
-                          <div className="faint" style={{ fontSize: 11 }}>{lot.location_name}{lot.order_ref ? ` · ${lot.order_ref}` : ""}</div>
+                          <div className="faint" style={{ fontSize: 12 }}>{lot.location_name}{lot.order_ref ? ` · ${lot.order_ref}` : ""}</div>
                         </td>
                         <td style={{ fontSize: 12 }}>{ORIGIN_LABEL[lot.origin]}</td>
                         <td className="num mono">{qty(lot.lot_qty)}</td>
@@ -419,12 +419,12 @@ export function Quality({ ds, embedded = false }: { ds: Dataset; embedded?: bool
             <div className="stack" style={{ gap: 14 }}>
               <div className="qm-lot-summary">
                 <div>
-                  <div className="faint" style={{ fontSize: 11, textTransform: "uppercase" }}>Material</div>
+                  <div className="faint" style={{ fontSize: 12, textTransform: "uppercase" }}>Material</div>
                   <strong>{selectedLot.product_name}</strong>
                   <div className="faint" style={{ fontSize: 12 }}>{selectedLot.location_name} · Batch {selectedLot.batch || "—"}</div>
                 </div>
                 <div style={{ textAlign: "right" }}>
-                  <div className="faint" style={{ fontSize: 11, textTransform: "uppercase" }}>QA Exposure</div>
+                  <div className="faint" style={{ fontSize: 12, textTransform: "uppercase" }}>QA Exposure</div>
                   <strong className="mono">{money(selectedLot.qa_value, cur)}</strong>
                   <div className="faint" style={{ fontSize: 12 }}>
                     Pass {qty(selectedLot.passed_qty)} · Rwk {qty(selectedLot.rework_qty)} · Scrap {qty(selectedLot.scrapped_qty)}
@@ -434,7 +434,7 @@ export function Quality({ ds, embedded = false }: { ds: Dataset; embedded?: bool
 
               {/* Structured Inspection Characteristics */}
               <div>
-                <div className="faint" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 6 }}>
+                <div className="faint" style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 6 }}>
                   Inspection Characteristics
                 </div>
                 <div className="qm-char-list">
@@ -442,7 +442,7 @@ export function Quality({ ds, embedded = false }: { ds: Dataset; embedded?: bool
                     <div key={c.code} className="qm-char-row">
                       <div>
                         <div style={{ fontSize: 13, fontWeight: 500 }}>{c.name}</div>
-                        <div className="faint" style={{ fontSize: 11 }}>{c.spec}</div>
+                        <div className="faint" style={{ fontSize: 12 }}>{c.spec}</div>
                       </div>
                       <div className="row" style={{ gap: 4 }}>
                         {(["pass", "fail"] as const).map((st) => (
@@ -575,7 +575,7 @@ export function Quality({ ds, embedded = false }: { ds: Dataset; embedded?: bool
               {/* Decision Audit Trail */}
               {selectedLot.decisions.length > 0 && (
                 <div>
-                  <div className="faint" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 6 }}>
+                  <div className="faint" style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 6 }}>
                     Usage Decision History
                   </div>
                   <div className="table-wrap">
@@ -635,7 +635,7 @@ export function Quality({ ds, embedded = false }: { ds: Dataset; embedded?: bool
                     <tr key={p.id}>
                       <td>
                         <strong>{p.name || p.id}</strong>
-                        <span className="faint mono" style={{ fontSize: 11, marginLeft: 6 }}>{p.id}</span>
+                        <span className="faint mono" style={{ fontSize: 12, marginLeft: 6 }}>{p.id}</span>
                       </td>
                       <td className="faint" style={{ fontSize: 12 }}>{p.type}</td>
                       <td style={{ textAlign: "right" }}>

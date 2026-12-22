@@ -361,8 +361,7 @@ test("AUDIT-11: Holt-Winters additive forecast has no arbitrary 0.7 trend dampin
   assert.ok(s.forecast[3].final > 265, `End-to-end linear trend forecast should continue rising, got ${s.forecast[3].final}`);
 });
 
-test("AUDIT-12: Frontend Strategy 10 label uses LSF and corrected HTML guide has all 18 fixes verified", () => {
-  assert.ok(STRATEGY_BEHAVIOR.MTS.pirRole.includes("LSF"), "Strategy 10 must reference LSF, not VSF");
+test("AUDIT-12: corrected HTML guide has all 18 fixes verified", () => {
 
   const html = fs.readFileSync(
     path.resolve("public/assets/aistudio/S4HANA-Supply-Chain-Guide__2__1bdb8af0.html"),

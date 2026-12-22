@@ -39,7 +39,7 @@ export const MODE_META: Record<WorkspaceMode, { label: string; short: string; au
     label: "Expert Planner",
     short: "Expert",
     audience: "Supply Chain & S&OP Planners",
-    summary: "Full multi-echelon workbench: MILP S&OP, PP/DS scheduling, WLS-MinT, DDMRP, and Master Data Studio.",
+    summary: "Every page: capacity plan, shop-floor schedule, buffers, forecasting and all master data.",
   },
 };
 
@@ -345,7 +345,7 @@ export function buildCommandItems(ds: Dataset | null, mode: WorkspaceMode): Comm
       id: "act-expert",
       group: "Quick Actions",
       title: "Switch to Expert Planner mode",
-      subtitle: mode === "expert" ? "Currently active" : "Full multi-echelon workbench with all engines",
+      subtitle: mode === "expert" ? "Currently active" : "Every planning screen",
       keywords: "expert planner full advanced ibp sap kinaxis mode",
       action: "mode_expert",
     },
@@ -360,7 +360,7 @@ export function buildCommandItems(ds: Dataset | null, mode: WorkspaceMode): Comm
     {
       id: "nav-msme-billing",
       group: "Workbenches",
-      title: "Billing & Document Studio (GST, PDF, Tally XML, GSTR-1)",
+      title: "Billing (GST, PDF, Tally XML, GSTR-1)",
       subtitle: "1-click GST invoice creator, live print/PDF preview, UPI details, WhatsApp share, Tally & GSTR-1",
       keywords: "billing invoice gst pdf print tally xml gstr1 whatsapp upi studio",
       route: "msme/billing",
@@ -448,7 +448,7 @@ export function buildCommandItems(ds: Dataset | null, mode: WorkspaceMode): Comm
     {
       id: "nav-schedule",
       group: "Workbenches",
-      title: "PP/DS Metaheuristic Factory Schedule",
+      title: "Shop-floor schedule",
       subtitle: "Simulated Annealing finite-capacity shop floor Gantt",
       keywords: "schedule ppds gantt factory simulated annealing changeover",
       route: "schedule",
@@ -457,14 +457,14 @@ export function buildCommandItems(ds: Dataset | null, mode: WorkspaceMode): Comm
       id: "nav-hygiene",
       group: "Workbenches",
       title: "Full-Network Master Data Hygiene",
-      subtitle: "Audit 8 master domains and 1-click atomic repair",
+      subtitle: "Check and repair master data",
       keywords: "hygiene clean data audit repair health score setup",
       route: "setup/hygiene",
     },
     {
       id: "nav-erp",
       group: "Workbenches",
-      title: "Universal Multi-Sheet ERP Onboarding",
+      title: "Bring in a workbook",
       subtitle: "Upload Excel (.xlsx) or CSV batch with auto-mapping & auto-heal",
       keywords: "erp import onboarding excel xlsx csv upload wizard",
       route: "setup/erp-import",
@@ -511,7 +511,7 @@ export function buildCommandItems(ds: Dataset | null, mode: WorkspaceMode): Comm
       group: "Master Data",
       title: `Master Data · ${col.label}`,
       subtitle: `${count} records — ${col.blurb.slice(0, 72)}`,
-      keywords: `master data table ${col.key} ${col.label} ${col.group}`,
+      keywords: `master data table ${col.key} ${col.label} ${col.group} ${col.sapCode ?? ""}`,
       route: `data/${col.key}`,
     });
   }

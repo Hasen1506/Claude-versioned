@@ -1,3 +1,4 @@
+import { BackToList, forgetList } from "./components/detail";
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ErrorInfo, type ReactNode } from "react";
 import { api } from "./api/client";
 import type { Dataset } from "./api/types";
@@ -169,6 +170,16 @@ export function App() {
     ? (adaptedBase?.groups.flatMap((g) => g.items).find((it) => it.id === page || it.tabs?.some((t) => t.id === page)) ?? navItemFor(page))
     : undefined;
   const [navOpen, setNavOpen] = useState(false);   // phones: the rail opens over the page from the Menu button
+  useEffect(() => {
+    if (!navOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setNavOpen(false);
+      document.querySelector<HTMLElement>(".nav-toggle")?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [navOpen]);
   const [railCollapsed, setRailCollapsed] = useState<boolean>(() => {
     try { return localStorage.getItem("scp_rail_collapsed") === "1"; } catch { return false; }
   });
@@ -180,11 +191,31 @@ export function App() {
     });
   };
   const mainRef = useRef<HTMLElement>(null);
+  const firstPage = useRef(true);
   // Only reset scroll when switching top-level pages (NOT when clicking a row or sub-item on the same screen!)
   useEffect(() => {
     setNavOpen(false);
     setCmdOpen(false);
     if (mainRef.current) mainRef.current.scrollTop = 0;
+    forgetList();
+    // A new page starts at its heading, for a keyboard or a screen reader too. The first page keeps the browser's own start.
+    if (firstPage.current) { firstPage.current = false; return; }
+    // A page loads in steps and may draw its heading again, so the focus is kept there until the reader does something.
+    const main = mainRef.current;
+    if (!main) return;
+    const toHeading = () => {
+      const h1 = main.querySelector<HTMLElement>("h1");
+      if (h1 && (first || document.activeElement === document.body)) { first = false; h1.tabIndex = -1; h1.focus({ preventScroll: true }); }
+    };
+    let first = true;
+    const seen = new MutationObserver(toHeading);
+    const stop = () => { seen.disconnect(); clearTimeout(end); window.removeEventListener("pointerdown", stop, true); window.removeEventListener("keydown", stop, true); };
+    const end = setTimeout(stop, 15_000);
+    seen.observe(main, { childList: true, subtree: true });
+    window.addEventListener("pointerdown", stop, true);
+    window.addEventListener("keydown", stop, true);
+    toHeading();
+    return stop;
   }, [page, Boolean(ds)]);
   // Sync browser tab title, canonical URL, and og:url for SEO and multi-tab clarity
   useEffect(() => {
@@ -237,7 +268,7 @@ export function App() {
   }
   return (
     <div className={`app ${navOpen ? "nav-open" : ""} ${railCollapsed ? "rail-collapsed" : ""}`}>
-      <a className="skip-link" href="#main-content">Skip to main content</a>
+      <a className="skip-link" href="#main-content" onClick={(e) => { e.preventDefault(); mainRef.current?.focus(); }}>Skip to main content</a>
       <TopBar
         navOpen={navOpen}
         onNav={() => {
@@ -332,6 +363,7 @@ export function App() {
           : <div className="content"><Home ds={ds} /></div>}
         </Suspense>
         </PageErrorBoundary>
+        <BackToList />
       </main>
       <ConfirmDialogHost />
       <PrintPreviewHost />
@@ -433,7 +465,7 @@ function AppearanceMenu({ page }: { page: string }) {
       <button
         type="button"
         className="btn ghost sm"
-        aria-label="Appearance: color theme and font"
+        aria-label="Style: colours and font"
         aria-expanded={open}
         title="Switch color theme (Light, Yellow & Black, Noir, Sepia) and font (Modern Jakarta vs Classic Inter)"
         data-testid="appearance-btn"
@@ -530,7 +562,7 @@ function TwinSwitcher({ activeCompany }: { activeCompany: string }) {
         <div className="menu twin-switcher-menu" role="menu" aria-label="Switch workspace or sample industry twin" data-testid="twin-switcher-menu">
           <div className="twin-menu-head">
             <span>Sample Industry Blueprints (12)</span>
-            <a href="#/" onClick={() => setOpen(false)}>All blueprints →</a>
+            <a href="#/" onClick={() => setOpen(false)}>All examples →</a>
           </div>
           <div className="twin-menu-create-bar">
             <a
@@ -704,7 +736,7 @@ function TopBar({
       >
         {railCollapsed ? "☰" : "«"}
       </button>
-      <a className="brand" href="#/" aria-label="SAPINAXIS 67 Landing Page" data-testid="topbar-brand-logo">
+      <a className="brand" href="#/" data-testid="topbar-brand-logo">
         <SapinaxisLogo variant="lockup" theme={logoTheme} size={26} />
       </a>
       {ds && (
@@ -723,7 +755,6 @@ function TopBar({
           type="button"
           className="topbar-search"
           onClick={onOpenCmd}
-          aria-label="Search workspace and jump to any screen"
           data-testid="topbar-search-btn"
         >
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>

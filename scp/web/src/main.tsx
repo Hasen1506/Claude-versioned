@@ -9,11 +9,13 @@ import "@fontsource/jetbrains-mono/latin-400.css";
 import "@fontsource/jetbrains-mono/latin-700.css";
 import { App } from "./App";
 import { applyFont, applyTheme, readFont, readTheme } from "./components/ui";
+import { installKeyboard } from "./lib/keyboard";
 import "./styles.css";
 import { store } from "./state/store";
 
 applyTheme(readTheme());
 applyFont(readFont());
+installKeyboard();
 
 // Dynamic canonical & OpenGraph URL hydration for SEO
 try {

@@ -3,8 +3,7 @@ import { api } from "../api/client";
 import type { Dataset, PoLineInput, PoView, PurchasingView, Requisition, ShortOrder, VendorRow } from "../api/types";
 import {
   Badge, Edits, Empty, Panel, Provenance, Reading, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term,
-  MoreRows, ROW_LIMIT,
-} from "../components/ui";
+  MoreRows, ROW_LIMIT, PickRow } from "../components/ui";
 import { day, hasMoney, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { Loc, Prod, namesOf } from "../lib/names";
 import { poAddresses, poDocument, poEmail } from "../lib/podoc";
@@ -310,7 +309,7 @@ function Orders({ res, ds, sel }: { res: PurchasingView; ds: Dataset; sel?: stri
                 {list.map((p) => {
                   const next = p.lines.filter((x) => !x.closed && x.open > 1e-6).map((x) => x.expected_date).sort()[0];
                   return (
-                    <tr key={p.id} className={`clickable ${p.id === sel ? "selected" : ""}`} onClick={() => go("buying", "orders", p.id)}>
+                    <PickRow key={p.id} selected={p.id === sel} onPick={() => go("buying", "orders", p.id)}>
                       <td><b>{p.id}</b>{!p.header && <div className="faint small">no order document</div>}
                         {p.kind === "scheduling_agreement" && <div className="faint small">scheduling agreement for <Prod id={p.product ?? ""} /></div>}</td>
                       <td>{p.supplier ? <Loc id={p.supplier} /> : "—"}</td><td><Loc id={p.location} /></td>
@@ -318,7 +317,7 @@ function Orders({ res, ds, sel }: { res: PurchasingView; ds: Dataset; sel?: stri
                       <td className="num">{p.lines.length}</td><td className="num">{money(p.value, p.currency)}</td>
                       <td className="num">{money(p.open_value, p.currency)}</td><td>{next ? day(next) : "—"}</td>
                       <td className="small">{p.attention.join("; ")}</td>
-                    </tr>
+                    </PickRow>
                   );
                 })}
               </tbody>
@@ -326,7 +325,7 @@ function Orders({ res, ds, sel }: { res: PurchasingView; ds: Dataset; sel?: stri
           </div>
         )}
       </Panel>
-      {cur ? <OrderDetail key={cur.id} po={cur} ds={ds} /> : list.length > 0 && <p className="muted small">Pick an order to approve, send, confirm or receive it.</p>}
+      {cur ? <div data-detail><OrderDetail key={cur.id} po={cur} ds={ds} /></div> : list.length > 0 && <p className="muted small">Pick an order to approve, send, confirm or receive it.</p>}
     </div>
   );
 }
@@ -577,7 +576,7 @@ function Suppliers({ res, ds }: { res: PurchasingView; ds: Dataset }) {
               <th className="num">On time</th><th className="num">In full</th><th className="num">Avg late</th><th>Last delivery</th></tr></thead>
             <tbody>
               {res.vendors.map((v) => (
-                <tr key={v.supplier} className={`clickable ${open === v.supplier ? "selected" : ""}`} onClick={() => setOpen(open === v.supplier ? null : v.supplier)}>
+                <PickRow key={v.supplier} selected={open === v.supplier} onPick={() => setOpen(open === v.supplier ? null : v.supplier)}>
                   <td><b>{v.name}</b><div className="faint small">{v.supplier}</div></td>
                   <td>{v.blocked ? <Badge sev="error">blocked</Badge> : <Badge sev="ok">open</Badge>}
                     <span className="small"> {v.confirmation_required ? "confirms orders · " : ""}{v.terms || `${v.payment_terms_days} d terms`} · {v.info_records.length} source{v.info_records.length === 1 ? "" : "s"}</span></td>
@@ -586,13 +585,13 @@ function Suppliers({ res, ds }: { res: PurchasingView; ds: Dataset }) {
                   <td className="num">{v.on_time != null ? pct(v.on_time, 0) : "—"}</td><td className="num">{v.in_full != null ? pct(v.in_full, 0) : "—"}</td>
                   <td className="num">{v.avg_days_late != null ? `${v.avg_days_late.toFixed(1)} d` : "—"}</td>
                   <td>{v.last_delivery ? day(v.last_delivery) : "—"}</td>
-                </tr>
+                </PickRow>
               ))}
             </tbody>
           </table>
         </div>
       </Panel>
-      {open && <SupplierDetail v={res.vendors.find((x) => x.supplier === open)!} currency={res.currency} ds={ds} />}
+      {open && <div data-detail><SupplierDetail v={res.vendors.find((x) => x.supplier === open)!} currency={res.currency} ds={ds} /></div>}
       <Reading formula={<>On time: share of delivered lines fully in by their due date. In full: delivered within the tolerance
         ({pct(ds.execution?.delivery_tolerance ?? 0.02, 0)}, or the supplier's own). Spread measured (a supplier's sources): the standard
         deviation of goods receipt less due date over the last year, from the source's own receipts once it has three, else from all its supplier's.</>}

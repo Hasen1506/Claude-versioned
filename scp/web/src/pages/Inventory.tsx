@@ -153,7 +153,7 @@ function ServiceCost({ res, ds }: { res: InventoryResult; ds: Dataset }) {
           </svg>
         </div>
         <div className="frontier-inspector">
-          <div style={{ fontSize: 22, fontWeight: 700, fontFamily: "var(--display)" }}>{level(active.service_level)} service level</div>
+          <div style={{ fontSize: 24, fontWeight: 700, fontFamily: "var(--display)" }}>{level(active.service_level)} service level</div>
           <p className="small muted" style={{ margin: "2px 0 12px" }}>The chance of not running out while waiting for a replenishment. Your default is {level(target)}.</p>
           <div className="stack" style={{ gap: 8 }}>
             {row("Every place covers itself", money(active.single_ss_value, cur))}

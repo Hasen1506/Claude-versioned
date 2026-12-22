@@ -115,7 +115,7 @@ export function Variants({ ds }: { ds: Dataset }) {
     <div data-testid="variants-studio">
       <StageHeader
         title="Product variants"
-        kicker="Configure customer-specific product builds with live Super-BOM explosion, component stock ATP, exact margin pricing, and 1-click MTO sales order booking."
+        kicker="Choose the options a customer wants, check parts and margin, and book the order."
         right={
           <div className="row" style={{ gap: 8 }}>
             <button type="button" className="btn sm" onClick={() => go("plan")}>
@@ -147,23 +147,23 @@ export function Variants({ ds }: { ds: Dataset }) {
         {/* Top Live Pricing & Promise KPIs */}
         <div className="grid-auto">
           <StatTile
-            label="Configured SKU"
+            label="Product code"
             value={<span className="mono" style={{ fontSize: 16, letterSpacing: "-0.01em" }}>{cfg?.variant_sku || "—"}</span>}
             delta={cfg ? `${qty(cfg.qty)} units · ${cfg.plant_location}` : "Select options below"}
           />
           <StatTile
-            label="Quoted Unit Price"
+            label="Unit price"
             value={cfg ? exactMoney(cfg.unit_price, cur) : "—"}
             delta={cfg ? `Order value ${money(cfg.total_price, cur)}` : ""}
           />
           <StatTile
-            label="Gross Margin"
+            label="Gross margin"
             value={cfg ? `${cfg.gross_margin_pct.toFixed(1)}%` : "—"}
             delta={cfg ? `Unit cost ${exactMoney(cfg.unit_cost, cur)}` : ""}
             deltaTone={cfg && cfg.gross_margin_pct >= 25 ? "good" : "warn"}
           />
           <StatTile
-            label="Earliest Promise"
+            label="Earliest date"
             value={cfg ? day(cfg.promised_date) : "—"}
             delta={
               cfg
@@ -186,13 +186,13 @@ export function Variants({ ds }: { ds: Dataset }) {
           <div className="var-split">
             {/* Left: Option Configurator & Order Booking */}
             <Panel
-              title="1. Configure Product Options"
+              title="Options"
               actions={
                 <select
                   className="input sm"
                   value={activeModel.id}
                   onChange={(e) => handleModelChange(e.target.value)}
-                  data-testid="variants-model-select"
+                  aria-label="Product model" data-testid="variants-model-select"
                 >
                   {(view?.models ?? []).map((m) => (
                     <option key={m.id} value={m.id}>
@@ -207,7 +207,7 @@ export function Variants({ ds }: { ds: Dataset }) {
 
                 {activeModel.option_groups.map((grp) => (
                   <div key={grp.id}>
-                    <div className="faint" style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 8 }}>
+                    <div className="faint" style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 8 }}>
                       {grp.label}
                     </div>
                     <div className="var-choice-grid">
@@ -279,7 +279,7 @@ export function Variants({ ds }: { ds: Dataset }) {
                   <div className="row" style={{ marginTop: 12, gap: 10, alignItems: "center" }}>
                     <input
                       className="input sm"
-                      style={{ flex: 1 }}
+                      style={{ flex: "1 1 160px", minWidth: 0 }}
                       placeholder="Customer PO reference or special spec note"
                       value={note}
                       onChange={(e) => setNote(e.target.value)}
@@ -291,7 +291,7 @@ export function Variants({ ds }: { ds: Dataset }) {
                       onClick={() => void handleBookOrder()}
                       data-testid="variants-book-btn"
                     >
-                      {busy ? "Booking…" : "Book Configured MTO Sales Order"}
+                      {busy ? "Booking…" : "Book this order"}
                     </button>
                   </div>
                 </div>
@@ -330,7 +330,7 @@ export function Variants({ ds }: { ds: Dataset }) {
                           <tr key={ln.product}>
                             <td>
                               <strong>{ln.product_name}</strong>
-                              <div className="faint" style={{ fontSize: 11 }}>
+                              <div className="faint" style={{ fontSize: 12 }}>
                                 {ln.product} · {ln.source === "variant_option" ? "Option add-on" : "Base BOM"}
                               </div>
                             </td>
@@ -351,10 +351,10 @@ export function Variants({ ds }: { ds: Dataset }) {
                 )}
               </Panel>
 
-              <Panel title="Booked Configured Variant Orders (MTO)" actions={<span className="faint" style={{ fontSize: 12 }}>{view?.booked_variants.length ?? 0} order(s)</span>}>
+              <Panel title="Orders booked" actions={<span className="faint" style={{ fontSize: 12 }}>{view?.booked_variants.length ?? 0} order(s)</span>}>
                 {!view || view.booked_variants.length === 0 ? (
-                  <Empty title="No configured MTO orders booked yet">
-                    <p className="muted">Select options on the left and click <b>Book Configured MTO Sales Order</b> to materialize the variant SKU, Super-BOM, and sales order.</p>
+                  <Empty title="No orders booked yet">
+                    <p className="muted">Select options on the left and click <b>Book this order</b> to create the product, its parts list and the sales order.</p>
                   </Empty>
                 ) : (
                   <div className="table-wrap">
@@ -374,7 +374,7 @@ export function Variants({ ds }: { ds: Dataset }) {
                             <td className="mono"><strong>{o.order_id}</strong></td>
                             <td>
                               <div><strong>{o.product_name}</strong></div>
-                              <div className="faint mono" style={{ fontSize: 11 }}>{o.product}</div>
+                              <div className="faint mono" style={{ fontSize: 12 }}>{o.product}</div>
                             </td>
                             <td className="num mono">{qty(o.qty)}</td>
                             <td className="num mono">{exactMoney(o.price, cur)}</td>

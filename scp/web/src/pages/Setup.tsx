@@ -118,13 +118,13 @@ function SetupHome({ ds }: { ds: Dataset }) {
   const n = (k: keyof Dataset) => ((ds[k] as unknown[] | undefined) ?? []).length;
   return (
     <div>
-      <StageHeader title="Set up" kicker={<>Describe your business the way you'd explain it to a new colleague: your industry blueprint, the places goods move
+      <StageHeader title="Set up" kicker={<>Describe your business the way you'd explain it to a new colleague: your industry, the places goods move
         between, the products, and for each product how it is supplied. Everything here writes ordinary master
         data, so you can refine any record later in Master data.</>} />
       <div className="content stack">
         <div className="setup-cards">
           <a className="setup-card" href={href("setup", "company")}><b>Your company &amp; industry</b>
-            <span>Name, SAP industry blueprint ({profile.shortLabel}), currency, planning horizon, working week, and exchange rates.</span>
+            <span>Name, industry ({profile.shortLabel}), currency, planning horizon, working week, and exchange rates.</span>
             <span className="faint small">{profile.shortLabel} · {ds.settings.currency} · orders cover {coverLabel(ds.settings as never)}</span></a>
           <a className="setup-card" href={href("setup", "network")}><b>1. Places and routes</b>
             <span>Plants, warehouses, suppliers and customers, and which routes goods take between them.</span>
@@ -138,12 +138,12 @@ function SetupHome({ ds }: { ds: Dataset }) {
           <a className="setup-card" href={href("demand")}><b>4. Demand</b>
             <span>What customers will buy: type it in, paste it from a spreadsheet, or forecast it from sales history.</span>
             <span className="faint small">{n("demand")} demand rows · {n("history")} history rows</span></a>
-          <a className="setup-card" href={href("setup", "erp-import")} data-testid="setup-erp-card"><b>5. Universal Multi-Sheet ERP Onboarding</b>
-            <span>Drop one multi-sheet Excel workbook (.xlsx) or CSV batch — auto-maps entities, bootstraps missing nodes, and runs a live plan.</span>
-            <span className="faint small">Multi-tab .xlsx · fuzzy headers · auto-bootstrap</span></a>
-          <a className="setup-card" href={href("setup", "hygiene")} data-testid="setup-hygiene-card"><b>6. Full-Network Master Data Hygiene</b>
-            <span>Audit & one-click repair across stock balances, missing prices/costs, lead times, BOMs, MOQs, orphans, and unsourced nodes.</span>
-            <span className="faint small">8 master domains · 1-click atomic repair</span></a>
+          <a className="setup-card" href={href("setup", "erp-import")} data-testid="setup-erp-card"><b>Bring in a workbook</b>
+            <span>Bring everything in at once from one Excel workbook or several CSV files.</span>
+            <span className="faint small">You see what will change before it is saved</span></a>
+          <a className="setup-card" href={href("setup", "hygiene")} data-testid="setup-hygiene-card"><b>Check and repair data</b>
+            <span>Missing prices, lead times, parts lists and suppliers, with a fix for each.</span>
+            <span className="faint small">Finds what is missing or contradicts itself</span></a>
         </div>
         <Panel title={setup.length && setup.every((i) => i.status === "done" || i.status === "info") ? "Setup checklist — ready to plan" : "Setup checklist"}>
           {setup.length ? <Checklist items={setup} /> : <p className="muted">Checking…</p>}
