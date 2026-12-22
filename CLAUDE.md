@@ -2,7 +2,7 @@
 
 Supply chain planning app. One Node process (`server.ts`) serves the API, the live channel and the built React client.
 
-- `server/engine/`: the planning maths, pure functions over a `Dataset`. `server/state.ts`: accounts, companies, storage. `server.ts`: routes.
+- `server/engine/`: the planning maths, pure functions over a `Dataset`. `server/company/`: rights, approval, saves, imports. `server/accounts.ts`: sign-in. `server/api/`: routes.
 - `scp/web/src/`: the client. `scp/examples/`, `server/industryPacks.ts`: example companies.
 - `npm run dev` serves on :3000 (run `npm run build:web` first). `npm run lint`, `npm test`, `npm run test:e2e`.
 

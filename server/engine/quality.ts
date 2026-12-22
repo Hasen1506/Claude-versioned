@@ -439,6 +439,18 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
     };
   }
 
+  const stock = next.location_products?.find((x) => x.location === lot.location && x.product === lot.product)?.on_hand;
+  if (stock != null && round3(scrapQty + returnQty) > stock + 1e-6) {
+    return {
+      ok: false,
+      message: `Only ${stock} of ${lot.product} are in stock at ${lot.location}, and this takes ${round3(scrapQty + returnQty)} out. Nothing was posted: count the stock first, or enter less.`,
+      lot,
+      movements: [],
+      dataset: ds,
+      view: buildQmView(ds),
+    };
+  }
+
   const asOf = input.date || next.settings?.planning_start || new Date().toISOString().slice(0, 10);
   if (!next.movements) next.movements = [];
   if (!next.location_products) next.location_products = [];

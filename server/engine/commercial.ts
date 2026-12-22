@@ -5,6 +5,7 @@ import {
   toCompanyCurrency,
   unitValueOf,
 } from "./core.ts";
+import { Refused } from "../refused.ts";
 import { postActual } from "./execution.ts";
 import type {
   AccountingView,
@@ -502,6 +503,71 @@ export function buildPayablesAndSpend(
   };
 }
 
+export type LineInput = Partial<S["PoLineInput"]>;
+type Receipt = NonNullable<Dataset["receipts"]>[number];
+const isDay = (d: unknown): d is string => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d));
+
+/** The open lines of an order that were named, or all of them. One that is not on the order is refused, not skipped. */
+function pickLines(ds: Dataset, poId: string, lines: LineInput[] | null | undefined): [Receipt, LineInput][] {
+  const open = (ds.receipts ?? []).filter((r) => r.kind === "purchase" && (r.po ? r.po === poId : r.id === poId));
+  if (!open.length) throw new Refused(`${poId || "No order"} has no open lines.`, 422);
+  if (!lines?.length) return open.map((r) => [r, {}]);
+  const seen = new Set<string>();
+  return lines.map((l) => {
+    const id = l.id || l.order || "", r = open.find((x) => x.id === id);
+    if (!r) throw new Refused(`${id || "A line with no number"} is not an open line of ${poId}.`, 422);
+    if (seen.has(id)) throw new Refused(`${id} is named twice.`, 422);
+    seen.add(id);
+    return [r, l];
+  });
+}
+
+/** The supplier's confirmation: per line a date (default: as asked) and quantity (default: all of it), or several
+ *  deliveries. All the lines, or none. */
+export function confirmLines(ds: Dataset, poId: string, lines: LineInput[] | null | undefined, reference = ""): { dataset: Dataset; message: string } {
+  const next = structuredClone(ds), picked = pickLines(next, poId, lines);
+  let late = 0, short = 0;
+  for (const [r, l] of picked) {
+    const ordered = r.ordered_qty ?? r.qty, got = Math.max(0, ordered - r.qty);
+    const parts = (l.parts ?? []).map((p) => ({ date: p.date, qty: Number(p.qty) })).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    if (parts.some((p) => !isDay(p.date) || !(p.qty > 0))) throw new Refused(`${r.id}: each delivery needs a date and a quantity above zero.`, 422);
+    const date = parts.at(-1)?.date ?? l.date ?? r.due_date;
+    const qty = parts.length ? parts.reduce((t, p) => t + p.qty, 0) : l.qty == null ? ordered : Number(l.qty);
+    if (!isDay(date)) throw new Refused(`${r.id}: “${date}” is not a date.`, 422);
+    if (!(qty >= 0) || qty > ordered + 1e-6) throw new Refused(`${r.id}: a confirmation is between 0 and the ${ordered} ordered.`, 422);
+    if (qty < got - 1e-6) throw new Refused(`${r.id}: ${got} are received already, more than ${qty}.`, 422);
+    if (l.price != null && !(Number(l.price) >= 0)) throw new Refused(`${r.id}: a price can't be below zero.`, 422);
+    r.confirmed_date = date;
+    r.confirmed_qty = qty;
+    r.confirmations = parts.length > 1 ? parts : [];
+    if (l.price != null) r.price = Number(l.price);
+    late += Number(date > r.due_date);
+    short += Number(qty < ordered - 1e-6);
+  }
+  const po = next.purchase_orders?.find((p) => p.id === poId);
+  if (po && reference) po.vendor_reference = reference;
+  return { dataset: next, message: `${picked.length} line${picked.length === 1 ? "" : "s"} of ${poId} confirmed${late ? `, ${late} later than asked` : ""}${short ? `, ${short} for less than ordered: the plan counts only what is confirmed` : ""}.` };
+}
+
+/** Goods in against an order: every line posted, or none. More than ordered only within the supplier's tolerance. */
+export function receiveLines(ds: Dataset, poId: string, lines: LineInput[] | null | undefined, day: string): { dataset: Dataset; message: string; movements: string[] } {
+  let next = ds;
+  const movements: string[] = [], said: string[] = [];
+  const supplier = ds.purchase_orders?.find((p) => p.id === poId)?.supplier;
+  const over = ds.vendors?.find((v) => v.supplier === supplier)?.over_delivery_tolerance;
+  for (const [r, l] of pickLines(ds, poId, lines)) {
+    const qty = l.qty == null ? r.qty : Number(l.qty), ordered = r.ordered_qty ?? r.qty, total = ordered - r.qty + qty;
+    if (!(qty > 0)) throw new Refused(`${r.id}: the quantity received must be above zero.`, 422);
+    if (over != null && total > ordered * (1 + over) + 1e-6) throw new Refused(`${r.id}: receiving ${qty} makes ${total} of ${ordered} ordered, more than the supplier's over-delivery tolerance of ${Math.round(over * 100)}%.`, 422);
+    const res = postActual(next, { action: "receive", order: r.id, qty, date: l.date ?? day, final: l.final, note: l.batch ? `Batch ${l.batch}` : undefined });
+    if (!res.report.ok || !res.dataset) throw new Refused(`${r.id}: ${res.report.message}`, 422);
+    next = res.dataset;
+    movements.push(...res.report.movements);
+    said.push(res.report.message);
+  }
+  return { dataset: next, message: said.join(" "), movements };
+}
+
 export function purchasingAction(
   ds: Dataset,
   req: Partial<S["PoActionRequest"]>,
@@ -513,6 +579,7 @@ export function purchasingAction(
   const start = req.date || next.settings?.planning_start || new Date().toISOString().slice(0, 10);
   const action = req.action;
   const poId = req.po || "";
+  const refused = (message: string): S["PoActionResponse"] => ({ dataset: null, patch: null, report: { ok: false, message, movements: [], doc: null, id: poId || null, sent: [], short_orders: [] } });
 
   if (action === "approve") {
     const po = next.purchase_orders.find((p) => p.id === poId);
@@ -527,56 +594,28 @@ export function purchasingAction(
     const targets = action === "send_all"
       ? next.purchase_orders.filter((p) => p.approved && !p.sent_on)
       : next.purchase_orders.filter((p) => p.id === poId);
-    const sentIds: string[] = [];
+    if (!targets.length) return refused(action === "send_all" ? "No approved order is waiting to be sent." : `There is no purchase order ${poId}.`);
+    if (action === "send" && targets[0].sent_on) return refused(`${poId} was sent on ${targets[0].sent_on}.`);
     for (const po of targets) {
       po.approved = true;
       po.sent_on = start;
-      sentIds.push(po.id);
     }
+    const sent = targets.map((p) => p.id);
     return {
       dataset: next,
       patch: null,
-      report: { ok: true, message: `Sent ${sentIds.length} purchase order(s).`, movements: [], doc: null, id: poId || null, sent: sentIds, short_orders: [] },
+      report: { ok: true, message: `Marked ${sent.length === 1 ? sent[0] : `${sent.length} purchase orders`} as sent on ${start}.`, movements: [], doc: null, id: poId || null, sent, short_orders: [] },
     };
   }
 
-  if (action === "confirm") {
-    const po = next.purchase_orders.find((p) => p.id === poId);
-    if (po && req.reference) po.vendor_reference = req.reference;
-    let updated = 0;
-    for (const ln of req.lines ?? []) {
-      const rec = next.receipts.find((r) => r.id === ln.id || (ln.order && r.id === ln.order));
-      if (rec) {
-        if (ln.date) rec.confirmed_date = ln.date;
-        if (ln.qty != null) rec.confirmed_qty = ln.qty;
-        if (ln.price != null) rec.price = ln.price;
-        updated += 1;
-      }
+  if (action === "confirm" || action === "receive") {
+    try {
+      const r = action === "confirm" ? { ...confirmLines(next, poId, req.lines, req.reference), movements: [] } : receiveLines(next, poId, req.lines, start);
+      return { dataset: r.dataset, patch: null, report: { ok: true, message: r.message, movements: r.movements, doc: null, id: poId || null, sent: [], short_orders: [] } };
+    } catch (e) {
+      if (e instanceof Refused) return refused(e.message);
+      throw e;
     }
-    return {
-      dataset: next,
-      patch: null,
-      report: { ok: true, message: `Confirmed ${updated} PO line(s).`, movements: [], doc: null, id: poId || null, sent: [], short_orders: [] },
-    };
-  }
-
-  if (action === "receive") {
-    let curDs = next;
-    const allMovs: string[] = [];
-    for (const ln of req.lines ?? []) {
-      const targetId = ln.id || ln.order;
-      if (!targetId) continue;
-      const res = postActual(curDs, { action: "receive", order: targetId, qty: ln.qty ?? undefined, date: ln.date ?? start, final: ln.final });
-      if (res.dataset) {
-        curDs = res.dataset;
-        allMovs.push(...res.report.movements);
-      }
-    }
-    return {
-      dataset: curDs,
-      patch: null,
-      report: { ok: true, message: `Received PO goods (${allMovs.length} movement(s)).`, movements: allMovs, doc: null, id: poId || null, sent: [], short_orders: [] },
-    };
   }
 
   if (action === "enter_invoice") {
@@ -683,6 +722,11 @@ export function purchasingAction(
   }
 
   if (action === "cancel") {
+    const lines = next.receipts.filter((r) => r.po === poId || (!r.po && r.id === poId));
+    if (!lines.length && !next.purchase_orders.some((p) => p.id === poId)) return refused(`There is no purchase order ${poId}.`);
+    const came = lines.find((r) => r.ordered_qty != null && r.qty < r.ordered_qty - 1e-6);
+    if (came) return refused(`${came.id} was partly received, so ${poId} can't be cancelled. Receive the last of it as final to close it.`);
+    if ((next.closed_orders ?? []).some((c) => (c.source_order as { po?: string } | null)?.po === poId)) return refused(`Part of ${poId} was received already, so it can't be cancelled.`);
     next.receipts = next.receipts.filter((r) => r.po !== poId && r.id !== poId);
     next.purchase_orders = next.purchase_orders.filter((p) => p.id !== poId);
     return { dataset: next, patch: null, report: { ok: true, message: `Cancelled purchase order ${poId}.`, movements: [], doc: null, id: poId, sent: [], short_orders: [] } };
@@ -1692,13 +1736,15 @@ ${messages.join("\n")}
   };
 }
 
+/** A name as a CSV cell: quoted, and never read by a spreadsheet as a formula. */
+const csvText = (v: unknown) => `"${String(v ?? "").replace(/^(?=[=+\-@\t\r])/, "'").replaceAll('"', '""')}"`;
+
 /** Indian GST GSTR-1 B2B Sales Invoice Register CSV with CGST/SGST vs IGST split. */
 export function exportGstr1Csv(ds: Dataset, start?: string, end?: string): S["AccountingExport"] {
   const sv = buildSalesView(ds);
   const locMap = new Map((ds.locations ?? []).map((l) => [l.id, l]));
   const ourPlace = (ds.settings?.company_region || "").trim().toLowerCase()
     || (/^\d\d/.test(ds.settings?.company_tax_id || "") ? (ds.settings?.company_tax_id || "").trim().slice(0, 2) : "");
-  const esc = (s: string) => `"${String(s ?? "").replaceAll('"', '""')}"`;
   const rows = [
     "gstin,customer_name,invoice_no,invoice_date,invoice_type,place_of_supply,tax_split,taxable_value,cgst,sgst,igst,invoice_total,status",
   ];
@@ -1719,12 +1765,12 @@ export function exportGstr1Csv(ds: Dataset, start?: string, end?: string): S["Ac
     const viewRow = sv.invoices.find((x) => x.id === inv.id);
     rows.push(
       [
-        esc(loc?.tax_id || ""),
-        esc(loc?.name || inv.customer),
-        esc(inv.id),
+        csvText(loc?.tax_id || ""),
+        csvText(loc?.name || inv.customer),
+        csvText(inv.id),
         inv.date,
         inv.kind === "credit_note" ? "CDNR" : loc?.tax_id ? "B2B" : "B2C",
-        esc(loc?.region || ds.settings?.company_region || ""),
+        csvText(loc?.region || (/^\d\d/.test(loc?.tax_id ?? "") ? loc!.tax_id!.slice(0, 2) : "")),   // unknown stays blank: never our own by guess
         split === "cgst_sgst" ? "Intra-state (CGST+SGST)" : "Inter-state (IGST)",
         (sign * taxable).toFixed(2),
         (sign * cgst).toFixed(2),
@@ -1745,7 +1791,6 @@ export function exportGstr1Csv(ds: Dataset, start?: string, end?: string): S["Ac
 export function exportAccountingCsv(ds: Dataset, start?: string, end?: string): S["AccountingExport"] {
   const view = buildAccountingView(ds);
   const rows = ["date,voucher,type,document,account,party,debit,credit,narration"];
-  const esc = (s: string) => `"${String(s ?? "").replaceAll('"', '""')}"`;
   for (const v of view.vouchers) {
     if ((start && v.date < start) || (end && v.date > end)) continue;
     for (const ln of v.lines) {
@@ -1754,12 +1799,12 @@ export function exportAccountingCsv(ds: Dataset, start?: string, end?: string): 
           v.date,
           v.number,
           v.type,
-          esc(v.document),
+          csvText(v.document),
           ln.account,
-          esc(ln.party),
+          csvText(ln.party),
           ln.debit.toFixed(2),
           ln.credit.toFixed(2),
-          esc(v.narration),
+          csvText(v.narration),
         ].join(","),
       );
     }

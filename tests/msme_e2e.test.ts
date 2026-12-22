@@ -16,11 +16,9 @@ import {
 } from "../server/engine/commercial";
 import { runSales } from "../server/engine/planning";
 import {
-  getMailSetup,
-  isSmtpConfigured,
   normalizeShopifyOrders,
   parseTallyXmlImport,
-} from "../server/engine/connectors";
+} from "../server/company/reading.ts";
 import { validateDataset, runPlan } from "../server/engine/core";
 
 describe("Sections 1-4 End-to-End MSME & Billing Suite", () => {
@@ -147,7 +145,7 @@ describe("Sections 1-4 End-to-End MSME & Billing Suite", () => {
     assert.equal(dispatched.name, gstr1.name);
   });
 
-  it("Section 4: Tally XML parser, Shopify order normalizer, and honest SMTP preview mode", () => {
+  it("Section 4: Tally XML parser and Shopify order normalizer", () => {
     const stockXml = `
       <ENVELOPE>
         <STOCKITEM NAME="500W Copper Motor">
@@ -158,7 +156,7 @@ describe("Sections 1-4 End-to-End MSME & Billing Suite", () => {
     assert.equal(stockParsed.kind, "stock");
     assert.equal(stockParsed.rows.length, 1);
     assert.equal(stockParsed.rows[0].product, "500W Copper Motor");
-    assert.equal(stockParsed.rows[0].on_hand, 120);
+    assert.equal(stockParsed.rows[0].qty, 120);
 
     const voucherXml = `
       <ENVELOPE>
@@ -196,11 +194,5 @@ describe("Sections 1-4 End-to-End MSME & Billing Suite", () => {
     assert.equal(shopifyRows[0].product, "FG-KETTLE-15");
     assert.equal(shopifyRows[0].qty, 4);
     assert.equal(shopifyRows[0].price, 1290);
-
-    // Honest SMTP status when SMTP_HOST is not configured
-    if (!process.env.SMTP_HOST) {
-      assert.equal(isSmtpConfigured(), false);
-      assert.equal(getMailSetup("nonexistent-company-id"), null);
-    }
   });
 });

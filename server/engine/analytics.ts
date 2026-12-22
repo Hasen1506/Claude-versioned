@@ -23,7 +23,6 @@ import {
 import { runTransportEngine } from "./transport.ts";
 import { costToServe } from "./ledger.ts";
 import { getExample, SCENARIO_EXAMPLES, SCENARIOS } from "../examples.ts";
-import { getVersion } from "../state.ts";
 import { runTower } from "./tower.ts";
 export { runTower, runTowerFix } from "./tower.ts";
 import type {
@@ -674,13 +673,13 @@ function evaluateScenarioRow(
 
 export function runWhatIf(
   base: Dataset,
-  scenarios: { label: string; chips: unknown[]; version?: string | null; dataset?: Dataset | null }[],
+  scenarios: { label: string; chips: unknown[]; dataset?: Dataset | null }[],
 ): WhatIfResult {
   const list = scenarios && scenarios.length > 0 ? scenarios : [{ label: "Base", chips: [] }];
 
   // Evaluate first scenario as baseline reference
   const first = list[0];
-  const firstBase = first.version ? (getVersion(first.version)?.dataset ?? base) : (first.dataset ?? base);
+  const firstBase = first.dataset ?? base;
   const firstMod = applyWhatIfChips(firstBase, first.chips ?? []);
   const firstEval = evaluateScenarioRow(firstMod, first.label, first.chips ?? [], null);
   const ref = {
@@ -694,7 +693,7 @@ export function runWhatIf(
   const out: WhatIfResult["scenarios"] = [firstEval.row];
   for (let i = 1; i < list.length; i++) {
     const sc = list[i];
-    const srcDs = sc.version ? (getVersion(sc.version)?.dataset ?? base) : (sc.dataset ?? base);
+    const srcDs = sc.dataset ?? base;
     const modified = applyWhatIfChips(srcDs, sc.chips ?? []);
     out.push(evaluateScenarioRow(modified, sc.label, sc.chips ?? [], ref).row);
   }
