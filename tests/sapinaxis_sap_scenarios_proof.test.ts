@@ -40,7 +40,7 @@ function buildMinimalPlantDataset(strategy: "MTS" | "MTS_CONSUME" | "MTO" | "ATO
         location: "PLT-1",
         product: "PUMP-X",
         strategy,
-        on_hand: 200, // Large unrestricted warehouse stock to verify Strategy 20 MTO ignores it!
+        on_hand: 200,
         safety_stock: { method: "fixed", qty: 50 },
         lot_sizing: { policy: "FIXED", fixed_qty: 100 }, // Fixed lot 100 to verify Strategy 20 MTO uses exact L4L!
         consumption_backward_days: 14,
@@ -73,11 +73,11 @@ function buildMinimalPlantDataset(strategy: "MTS" | "MTS_CONSUME" | "MTO" | "ATO
         location: "PLT-1",
         product: "MOTOR-X",
         lead_time_days: 7,
-        unit_cost: 8000,
+        price: 8000,
       },
     ],
     lanes: [
-      { id: "LN-DEL", origin: "PLT-1", destination: "CUS-1", products: ["PUMP-X"], transit_days: 2, unit_cost: 500 },
+      { id: "LN-DEL", origin: "PLT-1", destination: "CUS-1", products: ["PUMP-X"], modes: [{ mode: "truck_ftl", transit_days: 2, cost_per_unit: 500 }] },
     ],
     demand: [],
   });
@@ -86,6 +86,8 @@ function buildMinimalPlantDataset(strategy: "MTS" | "MTS_CONSUME" | "MTO" | "ATO
 describe("SAP End-to-End Strategy, Valuation & Reconciliation Proof", () => {
   it("Scenario 1: Pure MTO (SAP Strategy 20) end-to-end from SO arrival to ATP/CTP, MRP, BOM explosion & PP/DS", () => {
     const plantDs = buildMinimalPlantDataset("MTO");
+    // 200 held for another customer's order: none of it may serve this one
+    Object.assign(plantDs.location_products![0], { on_hand: 0, order_stock: [{ order: "SO-OTHER", qty: 200 }] });
     plantDs.demand = [
       // Even if a forecast exists, Strategy 20 Pure MTO ignores PIRs completely
       { id: "FC-IGN", location: "PLT-1", product: "PUMP-X", date: "2026-10-19", qty: 120, kind: "forecast" },
@@ -104,10 +106,10 @@ describe("SAP End-to-End Strategy, Valuation & Reconciliation Proof", () => {
     // 2. Safety stock forced to 0 under Pure MTO
     assert.equal(fgNode.buckets[0].safety_stock, 0, "Strategy 20 enforces zero safety stock");
 
-    // 3. Unrestricted stock (200u) ignored & exact L4L planned order created with sales_order pegging
+    // 3. Stock held for SO-OTHER (200) left alone & exact L4L planned order created with sales_order pegging
     const fgOrders = plan.orders.filter((o) => o.product === "PUMP-X" && o.kind === "make");
     assert.equal(fgOrders.length, 1, "Single dedicated MTO planned order created");
-    assert.equal(fgOrders[0].qty, 40, "Exact L4L qty = 40 (not rounded to fixed lot 100 and did not consume 200 unrestricted stock)");
+    assert.equal(fgOrders[0].qty, 40, "Exact L4L qty = 40 (not rounded to fixed lot 100 and did not take the 200 held for SO-OTHER)");
     assert.equal(fgOrders[0].sales_order, "SO-MTO-1001", "Planned order pegged directly to customer Sales Order (Special Stock E)");
 
     // 4. BOM explosion to MOTOR-X (40 needed - 10 on hand = 30 purchased from SUP-MTR)
@@ -127,7 +129,7 @@ describe("SAP End-to-End Strategy, Valuation & Reconciliation Proof", () => {
       sales_order: "SO-MTO-1001",
       req_date: "2026-10-26",
       req_qty: 40,
-      unrestricted_warehouse_stock_ignored: 200,
+      stock_held_for_another_order: 200,
       forecast_pir_ignored: 120,
       safety_stock_applied: fgNode.buckets[0].safety_stock,
       planned_order: {

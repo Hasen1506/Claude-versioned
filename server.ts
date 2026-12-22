@@ -11,12 +11,14 @@ import {
   getJsonSchema,
   listExamples,
   normalizeDataset,
-  RULES,
   SCENARIO_EXAMPLES,
   SCENARIOS,
   SCHEDULE_CATALOGUE,
 } from "./server/examples.ts";
 import { addDays, buildNetworkView, diffDays, runLevelPreview, runPlan, runPlanTrace, validateDataset } from "./server/engine/core.ts";
+import { readDataset, RULES } from "./server/engine/validate.ts";
+import { Refused } from "./server/refused.ts";
+import { refusalOf } from "./server/checkShape.ts";
 import { buildVerticalsHub, computeExpiryAndRma, computeSupplierScorecard } from "./server/engine/verticals.ts";
 import {
   applySchedule,
@@ -27,6 +29,9 @@ import {
   runForecast,
   runInventory,
   runInventoryPolicy,
+  applyInventoryPolicy,
+  applyPlacement,
+  serviceFrontier,
   runPromise,
   runPurchasing,
   runSales,
@@ -61,7 +66,6 @@ import {
   runWhatIfSweep,
 } from "./server/engine/analytics.ts";
 import {
-  applyInventoryPolicy,
   exportAccounting,
   purchasingAction,
   salesAction,
@@ -73,15 +77,15 @@ import {
   buildPickList,
   executeIntercompanyAction,
   executeOutsideAction,
-  executeTransportAction,
   executeWarehouseAction,
   getOutsideParts,
   proposePutaway,
   proposeRefill,
 } from "./server/engine/operations.ts";
+import { executeTransportAction } from "./server/engine/transport.ts";
 import { computeCycleFigures } from "./server/engine/cycle.ts";
 import { runMonteCarloRisk, type RiskSimConfig } from "./server/engine/risk.ts";
-import { solveControlTowerPlaybooks } from "./server/engine/playbooks.ts";
+import { changeItem, compareFixes, ItemRefused } from "./server/engine/tower.ts";
 import { buildQmView, createQmLot, recordQmDecision, toggleProductInspection } from "./server/engine/quality.ts";
 import { buildVariantsView, commitVariantOrder, configureVariant } from "./server/engine/variants.ts";
 import {
@@ -167,7 +171,8 @@ import {
   getMe,
   getUserFromToken,
   getVersion,
-  getWorkItemHistory,
+  saveTowerRecords,
+  towerRecords,
   listCompanies,
   listCycles,
   listVersions,
@@ -177,7 +182,6 @@ import {
   saveCompany,
   setCycleStepOwner,
   setUserTwoStep,
-  setWorkItemOverride,
   signCycleStep,
   signIn,
   signOut,
@@ -207,10 +211,9 @@ function sessionTokenOf(req: Request): string | null {
   return readCookie(req, "scp_session");
 }
 
-function extractDataset(body: unknown): Dataset {
-  const b = (body ?? {}) as Record<string, unknown>;
-  const raw = (b.dataset && typeof b.dataset === "object" ? b.dataset : b) as Partial<Dataset>;
-  return normalizeDataset(raw);
+function extractDataset(body: unknown, unfinished: "refuse" | "keep" | "drop" = "refuse"): Dataset {
+  const raw = readDataset(body, unfinished);
+  return unfinished === "keep" ? (raw as Dataset) : normalizeDataset(raw);
 }
 
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -350,8 +353,8 @@ export function createApp() {
   app.get("/api/schema", (_req, res) => res.json(getJsonSchema()));
 
   // ---- Validation & Network ----
-  app.post("/api/validate", (req, res) => res.json(validateDataset(extractDataset(req.body))));
-  app.post("/api/network", (req, res) => res.json(buildNetworkView(extractDataset(req.body))));
+  app.post("/api/validate", (req, res) => res.json(validateDataset(extractDataset(req.body, "keep"))));
+  app.post("/api/network", (req, res) => res.json(buildNetworkView(extractDataset(req.body, "drop"))));
 
   // ---- Supply Plan & Capacity ----
   app.post("/api/plan", async (req, res) => {
@@ -397,29 +400,12 @@ export function createApp() {
 
   // ---- Inventory & Policy ----
   app.post("/api/inventory", (req, res) => res.json(runInventory(extractDataset(req.body))));
-  app.post("/api/inventory/apply", (req, res) => {
-    const ds = extractDataset(req.body);
-    const inv = runInventory(ds);
-    const next = JSON.parse(JSON.stringify(ds)) as Dataset;
-    const keys = (req.body as { keys?: string[] | null })?.keys ?? null;
-    let updated = 0;
-    for (const n of inv.nodes) {
-      if (n.role !== "stocking") continue;
-      if (keys && !keys.includes(`${n.location}|${n.product}`)) continue;
-      const lp = (next.location_products ?? []).find((x) => x.location === n.location && x.product === n.product);
-      if (lp) {
-        lp.safety_stock = { method: "fixed", qty: n.meio_ss } as typeof lp.safety_stock;
-        updated += 1;
-      }
-    }
-    res.json({ dataset: next, patch: null, applied: { updated, total_meio_ss_value: inv.totals?.meio_ss_value ?? 0 } });
-  });
+  app.post("/api/inventory/frontier", (req, res) => res.json(serviceFrontier(extractDataset(req.body))));
+  app.post("/api/inventory/apply", (req, res) =>
+    res.json({ patch: null, ...applyPlacement(extractDataset(req.body), (req.body as { keys?: string[] | null }).keys ?? null) }));
   app.post("/api/inventory/policy", (req, res) => res.json(runInventoryPolicy(extractDataset(req.body))));
-  app.post("/api/inventory/policy/apply", (req, res) => {
-    const ds = extractDataset(req.body);
-    const pol = runInventoryPolicy(ds);
-    res.json(applyInventoryPolicy(ds, pol, (req.body ?? {}) as Parameters<typeof applyInventoryPolicy>[2]));
-  });
+  app.post("/api/inventory/policy/apply", (req, res) =>
+    res.json({ patch: null, ...applyInventoryPolicy(extractDataset(req.body), req.body as Parameters<typeof applyInventoryPolicy>[1]) }));
 
   // ---- S&OP & Cycles ----
   app.post("/api/sop", (req, res) => res.json(runSop(extractDataset(req.body))));
@@ -814,29 +800,54 @@ export function createApp() {
 
   // ---- Finance, Control Tower & Ask ----
   app.post("/api/finance", (req, res) => res.json(runFinance(extractDataset(req.body))));
-  app.post("/api/tower", (req, res) => res.json(runTower(extractDataset(req.body))));
-  app.post("/api/tower/fix", (req, res) => {
-    const b = (req.body ?? {}) as { dataset?: Dataset; key?: string };
-    const result = runTowerFix(extractDataset(b), String(b.key ?? ""));
-    res.json(result);
-  });
-  app.post("/api/tower/playbooks", (req, res) => {
-    const b = (req.body ?? {}) as { dataset?: Dataset; options?: { maxExceptions?: number } };
-    res.json(solveControlTowerPlaybooks(extractDataset(b), b.options));
-  });
-  const handleTowerItemPatch = (req: Request, res: Response) => {
-    const id = String(req.params.id);
-    const user = getUserFromToken(sessionTokenOf(req));
-    const ov = setWorkItemOverride(
-      id,
-      (req.body ?? {}) as { owner?: string; status?: "open" | "acknowledged" | "resolved"; note?: string },
-      user?.name || "Planner",
-    );
-    res.json({ id, ...ov });
+  /** Whose problem list this is: a company's for its members, else this browser's own. Null: nothing to keep it under. */
+  const towerScope = (req: Request): { scope: string; write: boolean } | null => {
+    const company = String(req.headers["x-company"] ?? "");
+    if (company) {
+      const user = getUserFromToken(sessionTokenOf(req));
+      const role = user ? getCompanyRecord(company)?.members.get(user.email)?.role : undefined;
+      return role ? { scope: `company:${company}`, write: ROLE_RANK[role] >= ROLE_RANK.planner } : null;
+    }
+    const key = String(req.headers["x-browser-key"] ?? "");
+    return key.length >= 16 ? { scope: `browser:${crypto.createHash("sha256").update(key).digest("hex")}`, write: true } : null;
   };
-  app.patch("/api/tower/items/:id", handleTowerItemPatch);
-  app.post("/api/tower/items/:id", handleTowerItemPatch);
-  app.get("/api/tower/items/:id/history", (req, res) => res.json(getWorkItemHistory(String(req.params.id))));
+  app.post("/api/tower", (req, res) => {
+    const who = towerScope(req);
+    const ds = extractDataset(req.body);
+    const out = runTower(ds, who ? { records: towerRecords(who.scope), record: who.write } : {});
+    if (who?.write) saveTowerRecords();
+    res.json(out);
+  });
+  app.post("/api/tower/fix", (req, res) => {
+    const who = towerScope(req);
+    res.json(runTowerFix(extractDataset(req.body), String(req.body?.key ?? ""), who ? towerRecords(who.scope) : undefined));
+  });
+  app.post("/api/tower/compare", (req, res) => {
+    const who = towerScope(req);
+    res.json(compareFixes(extractDataset(req.body), 4, who ? towerRecords(who.scope) : undefined));
+  });
+  app.post("/api/tower/items/:id", (req, res) => {
+    const who = towerScope(req);
+    const record = who ? towerRecords(who.scope).get(String(req.params.id)) : undefined;
+    if (!record) return res.status(404).json({ detail: "This problem is not on your list. Refresh the page." });
+    if (!who!.write) return res.status(403).json({ detail: "Only planners and owners can change the problem list." });
+    const b = (req.body ?? {}) as { owner?: string; status?: string; note?: string };
+    try {
+      changeItem(record, b, getUserFromToken(sessionTokenOf(req))?.name ?? "");
+    } catch (e) {
+      if (e instanceof ItemRefused) return res.status(400).json({ detail: e.message });
+      throw e;
+    }
+    saveTowerRecords();
+    return res.json({ id: record.id, status: record.status, note: record.note, resolved_on: record.resolved_on,
+      ...(record.owner ? { owner: record.owner, owner_source: "manual" } : record.rule) });
+  });
+  app.get("/api/tower/items/:id/history", (req, res) => {
+    const who = towerScope(req);
+    const record = who ? towerRecords(who.scope).get(String(req.params.id)) : undefined;
+    if (!record) return res.status(404).json({ detail: "This problem is not on your list." });
+    return res.json(record.log.map((l) => ({ at: l.at, action: l.action, detail: l.by ? `${l.detail}${l.detail ? " · " : ""}${l.by}` : l.detail })));
+  });
   app.post("/api/ask", (req, res) => {
     const b = (req.body ?? {}) as { dataset?: Dataset; question?: string };
     res.json(runAsk(extractDataset(b), String(b.question ?? "")));
@@ -1650,6 +1661,9 @@ export function createApp() {
 
   // Safe error handler: catches malformed JSON / unexpected runtime errors without exposing internal stack traces
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    const detail = refusalOf(err);
+    if (detail) return res.status(422).json({ detail });
+    if (err instanceof Refused) return res.status(err.status).json({ detail: err.message, ...err.extra });
     const status = typeof (err as { status?: unknown })?.status === "number" ? (err as { status: number }).status : 500;
     if (status >= 400 && status < 500) {
       return res.status(status).json({ detail: "Invalid request payload." });

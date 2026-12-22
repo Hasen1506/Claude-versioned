@@ -7,8 +7,8 @@
  *       ỹ = S (S' W⁻¹ S)⁻¹ S' W⁻¹ ŷ across arbitrary N levels (Total → Region → Channel → Location → Family → SKU)
  */
 import { addDays, sellingPriceOf, unitValueOf } from "./core.ts";
-import { runForecast } from "./forecast.ts";
-import type { Dataset } from "../types.ts";
+import { forecastTotal, runForecast } from "./forecast.ts";
+import type { Dataset, ForecastSeries } from "../types.ts";
 
 // ---------------------------------------------------------------------------
 // Shared linear algebra helper (Gaussian elimination with partial pivoting)
@@ -98,7 +98,6 @@ export interface DemandSensingResult {
     delta_pct: number;
     surging_series: number;
     softening_series: number;
-    estimated_wape_gain_pp: number;
   };
   weekly_totals: SensedBucket[];
   series: SensedSeriesRow[];
@@ -132,15 +131,6 @@ export function runDemandSensing(ds: Dataset, cfg?: DemandSensingConfig): Demand
     openOrdersByKey.set(key, arr);
   }
 
-  // Recent actual velocity from last 3 history points vs prior history mean
-  const histByKey = new Map<string, { date: string; qty: number }[]>();
-  for (const h of ds.history ?? []) {
-    const key = `${h.location}|${h.product}`;
-    const list = histByKey.get(key) ?? [];
-    list.push({ date: h.date, qty: Math.max(0, h.qty ?? 0) });
-    histByKey.set(key, list);
-  }
-
   const seriesRows: SensedSeriesRow[] = [];
   const overridesPayload: DemandSensingResult["overrides_payload"] = [];
   const weeklyTotals: SensedBucket[] = Array.from({ length: horizonWeeks }, (_, i) => ({
@@ -159,13 +149,13 @@ export function runDemandSensing(ds: Dataset, cfg?: DemandSensingConfig): Demand
   for (const s of fcSeries) {
     const key = `${s.location}|${s.product}`;
     const openArr = openOrdersByKey.get(key) ?? new Array<number>(horizonWeeks).fill(0);
-    const hist = (histByKey.get(key) ?? []).sort((a, b) => a.date.localeCompare(b.date));
+    const hist = s.history;
 
-    // Compute recent velocity ratio (last 3 observations vs long-run median/mean)
+    // Recent velocity: the last 3 periods against those before
     let velocityRatio = 1.0;
     if (hist.length >= 6) {
-      const recent = hist.slice(-3).reduce((a, b) => a + b.qty, 0) / 3;
-      const prior = hist.slice(0, -3).reduce((a, b) => a + b.qty, 0) / Math.max(1, hist.length - 3);
+      const recent = hist.slice(-3).reduce((a, b) => a + b.raw, 0) / 3;
+      const prior = hist.slice(0, -3).reduce((a, b) => a + b.raw, 0) / Math.max(1, hist.length - 3);
       if (prior > 1e-6) {
         velocityRatio = Math.max(0.65, Math.min(1.55, recent / prior));
       }
@@ -257,12 +247,6 @@ export function runDemandSensing(ds: Dataset, cfg?: DemandSensingConfig): Demand
   const totalDelta = totalSensed - totalBase;
   const totalDeltaPct = totalBase > 0 ? Math.round((totalDelta / totalBase) * 1000) / 10 : 0;
 
-  // Estimate short-term WAPE improvement from sensing momentum capture
-  const avgAbsShift = seriesRows.length
-    ? seriesRows.reduce((a, r) => a + Math.abs(r.delta_pct), 0) / seriesRows.length
-    : 0;
-  const estWapeGainPp = Math.round(Math.min(7.5, Math.max(0.8, avgAbsShift * 0.35)) * 10) / 10;
-
   seriesRows.sort((a, b) => Math.abs(b.delta_qty) - Math.abs(a.delta_qty));
 
   return {
@@ -280,7 +264,6 @@ export function runDemandSensing(ds: Dataset, cfg?: DemandSensingConfig): Demand
       delta_pct: totalDeltaPct,
       surging_series: seriesRows.filter((r) => r.signal === "surge").length,
       softening_series: seriesRows.filter((r) => r.signal === "softening").length,
-      estimated_wape_gain_pp: estWapeGainPp,
     },
     weekly_totals: weeklyTotals,
     series: seriesRows,
@@ -313,8 +296,8 @@ export interface SkuElasticityRow {
   unit_cost: number;
   baseline_qty: number;
   price_elasticity: number; // negative e.g. -1.35
-  r_squared: number;
-  estimation_method: "ols_log_log" | "category_prior";
+  r_squared: number | null;
+  estimation_method: "ols_log_log" | "assumed";
   cross_effect_type: "promo_target" | "cannibalized" | "halo" | "neutral";
   cross_effect_rate: number; // e.g. -0.14 for cannibalization, +0.06 for halo
   simulated_qty: number;
@@ -328,7 +311,8 @@ export interface SkuElasticityRow {
 export interface ExternalDriverFit {
   name: string;
   beta_elasticity: number;
-  r_squared: number;
+  r_squared: number | null;
+  fitted: boolean;
   shock_pct: number;
   estimated_volume_impact_pct: number;
 }
@@ -399,7 +383,7 @@ export function runCausalIntelligence(ds: Dataset, cfg?: CausalConfig): CausalIn
   const locByProd = new Map<string, string>();
   if (fc.ok && fc.series.length > 0) {
     for (const s of fc.series) {
-      const tot = (s.forecast ?? []).reduce((a, p) => a + Math.max(0, p.final ?? p.statistical ?? 0), 0);
+      const tot = (s.forecast ?? []).reduce((a, p) => a + Math.max(0, p.released_qty), 0);
       baseQtyByProd.set(s.product, (baseQtyByProd.get(s.product) ?? 0) + tot);
       if (!locByProd.has(s.product)) locByProd.set(s.product, s.location);
     }
@@ -422,9 +406,9 @@ export function runCausalIntelligence(ds: Dataset, cfg?: CausalConfig): CausalIn
     totalHistByDate.set(h.date, (totalHistByDate.get(h.date) ?? 0) + Math.max(0, h.qty ?? 0));
   }
 
-  // Fit external causal driver beta if user supplied a series; otherwise calibrate from seasonal/macro covariance
+  // The driver's effect is fitted only from a series the user gives; without one it is an assumption
   let extBeta = 0.55;
-  let extR2 = 0.42;
+  let extR2: number | null = null;
   if (cfg?.external_series && cfg.external_series.length >= 4) {
     const pairs: { x: number; y: number }[] = [];
     for (const pt of cfg.external_series) {
@@ -485,10 +469,9 @@ export function runCausalIntelligence(ds: Dataset, cfg?: CausalConfig): CausalIn
 
     const hist = histByProd.get(pid) ?? [];
     const fit = fitLogLogElasticity(hist);
-    const priorElasticity = -1.15 - ((idx % 4) * 0.16);
-    const elasticity = fit ? fit.beta : Math.round(priorElasticity * 100) / 100;
-    const r2 = fit ? fit.r2 : 0.64;
-    const method: SkuElasticityRow["estimation_method"] = fit ? "ols_log_log" : "category_prior";
+    const elasticity = fit ? fit.beta : -1.15;
+    const r2 = fit ? fit.r2 : null;
+    const method: SkuElasticityRow["estimation_method"] = fit ? "ols_log_log" : "assumed";
 
     const isPromoTarget = pid === promoProduct;
     const sameFamily = !isPromoTarget && family === promoFamily;
@@ -596,6 +579,7 @@ export function runCausalIntelligence(ds: Dataset, cfg?: CausalConfig): CausalIn
       name: externalDriverName,
       beta_elasticity: extBeta,
       r_squared: extR2,
+      fitted: extR2 !== null,
       shock_pct: externalShockPct,
       estimated_volume_impact_pct: Math.round(externalShockPct * extBeta * 10) / 10,
     },
@@ -639,7 +623,6 @@ export interface HierarchicalForecastResult {
     base_total: number;
     bottom_up_total: number;
     mint_total: number;
-    estimated_wape_reduction_pp: number;
   };
   nodes: HierarchyNodeRow[];
 }
@@ -664,22 +647,16 @@ export function runHierarchicalForecast(
     path: string[];
     labels: string[];
     qty: number;
-    wape: number;
+    sigma: number; // forecast error over the horizon, 0 when there is no backtest
+    members: ForecastSeries[];
   }
 
   const leaves: LeafRec[] = [];
-  const sourceRows: { location: string; product: string; qty: number; wape: number }[] = [];
+  const sourceRows: { location: string; product: string; qty: number; series: ForecastSeries | null }[] = [];
 
   if (fc.ok && fc.series.length > 0) {
     for (const s of fc.series) {
-      const q = (s.forecast ?? []).reduce((a, p) => a + Math.max(0, p.final ?? p.statistical ?? 0), 0);
-      const champWape = s.leaderboard?.find((m) => m.model === s.champion)?.wape ?? 0.18;
-      sourceRows.push({
-        location: s.location,
-        product: s.product,
-        qty: Math.max(1, q),
-        wape: Math.max(0.05, Math.min(0.85, champWape)),
-      });
+      sourceRows.push({ location: s.location, product: s.product, qty: s.forecast.reduce((a, p) => a + p.released_qty, 0), series: s });
     }
   } else {
     const byPair = new Map<string, number>();
@@ -689,9 +666,10 @@ export function runHierarchicalForecast(
     }
     for (const [k, q] of byPair.entries()) {
       const [location, product] = k.split("|");
-      sourceRows.push({ location, product, qty: Math.max(1, q), wape: 0.2 });
+      sourceRows.push({ location, product, qty: q, series: null });
     }
   }
+  const horizonSigma = (sigmaOne: number | null) => (sigmaOne ?? 0) * Math.sqrt(Math.max(1, fc.periods.length));
 
   const attrVal = (lvl: HierarchyLevelKey, locId: string, prodId: string): { code: string; label: string } => {
     const loc = locById.get(locId);
@@ -728,7 +706,8 @@ export function runHierarchicalForecast(
       path,
       labels,
       qty: r.qty,
-      wape: r.wape,
+      sigma: horizonSigma(r.series?.sigma_one_step ?? null),
+      members: r.series ? [r.series] : [],
     });
   }
 
@@ -738,7 +717,8 @@ export function runHierarchicalForecast(
     const prev = leafByKey.get(lf.key);
     if (prev) {
       prev.qty += lf.qty;
-      prev.wape = (prev.wape + lf.wape) / 2;
+      prev.sigma = Math.hypot(prev.sigma, lf.sigma);
+      prev.members.push(...lf.members);
     } else {
       leafByKey.set(lf.key, { ...lf });
     }
@@ -755,7 +735,7 @@ export function runHierarchicalForecast(
       leaf_count: 0,
       max_coherence_error: 0,
       reconciliation_shift_pct: 0,
-      summary: { base_total: 0, bottom_up_total: 0, mint_total: 0, estimated_wape_reduction_pp: 0 },
+      summary: { base_total: 0, bottom_up_total: 0, mint_total: 0 },
       nodes: [],
     };
   }
@@ -793,29 +773,21 @@ export function runHierarchicalForecast(
   const allNodes = [...nodeMap.values()].sort((a, b) => a.depth - b.depth || a.id.localeCompare(b.id));
   const m = allNodes.length;
 
-  // Compute bottom-up sums, independent level base forecasts yHat (with realistic aggregate pooling effect),
-  // and WLS-MinT variance weights W = diag(sigma^2).
-  // Aggregate series naturally have lower CV (sqrt pooling) and mild independent trend divergence vs noisy SKU leaves.
+  // A node above the series is forecast from its own summed history; a node with one series is that series.
+  // W = diag(error variance of each node's forecast over the horizon).
   const bottomUpQty: number[] = new Array(m).fill(0);
   const yHat: number[] = new Array(m).fill(0);
   const invVar: number[] = new Array(m).fill(1);
 
   for (let i = 0; i < m; i++) {
     const nd = allNodes[i];
-    const buSum = nd.leafIndices.reduce((s, li) => s + uniqueLeaves[li].qty, 0);
-    bottomUpQty[i] = buSum;
-
-    // Independent aggregate forecast (deterministic subtle level-specific bias reflecting real independent models)
-    const depthRatio = nd.depth / Math.max(1, levels.length - 1);
-    const hash = nd.id.split("").reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) % 997, 7);
-    const indepBias = nd.depth === levels.length - 1 ? 1.0 : 1.0 + ((hash % 13) - 6) * 0.008 * (1 - depthRatio * 0.5);
-    yHat[i] = Math.max(0.1, buSum * indepBias);
-
-    // Variance sigma^2 scales with (sum of leaf WAPE^2 * qty^2) * pooling reduction at upper levels
-    const avgWape = nd.leafIndices.reduce((s, li) => s + uniqueLeaves[li].wape, 0) / Math.max(1, nd.leafIndices.length);
-    const poolingFactor = 1 / Math.sqrt(Math.max(1, nd.leafIndices.length));
-    const sigma = Math.max(1, buSum * avgWape * poolingFactor);
-    invVar[i] = 1 / (sigma * sigma);
+    const under = nd.leafIndices.map((li) => uniqueLeaves[li]);
+    bottomUpQty[i] = under.reduce((s, lf) => s + lf.qty, 0);
+    const members = under.flatMap((lf) => lf.members);
+    const own = members.length > 1 ? forecastTotal(ds, members) : null;
+    yHat[i] = own ? own.qty : bottomUpQty[i];
+    const sigma = own ? horizonSigma(own.sigma) : Math.sqrt(under.reduce((s, lf) => s + lf.sigma ** 2, 0));
+    invVar[i] = 1 / Math.max(1, sigma) ** 2;
   }
 
   // Exact WLS-MinT Normal Equations:
@@ -903,7 +875,6 @@ export function runHierarchicalForecast(
       base_total: Math.round(yHat[0]),
       bottom_up_total: Math.round(bottomUpQty[0]),
       mint_total: Math.round(mintQty[0]),
-      estimated_wape_reduction_pp: Math.round(Math.min(4.8, 1.2 + levels.length * 0.45) * 10) / 10,
     },
     nodes: rows,
   };

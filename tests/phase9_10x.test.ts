@@ -128,7 +128,7 @@ test("9.1 Wide-format monthly unpivot respects autoBootstrap opt-out vs ON", () 
   assert.equal(onRes.created.createdLocationProducts, 1);
 
   const val = validateDataset(dsOn as never);
-  assert.equal(val.issues.filter((i) => i.severity === "error").length, 0);
+  assert.deepEqual(val.issues.filter((i) => i.severity === "error"), []);
 });
 
 test("9.4 Supplier Quality/OTIF/CAPA/ESG Scorecard & FEFO Expiry/RMA verticals compute accurately", () => {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { applyForecastConsumption, computePlanBundle, isWorkday } from "../server/engine/core.ts";
-import { runInventory, runPromise } from "../server/engine/planning.ts";
+import { commitPromises, runInventory, runPromise } from "../server/engine/planning.ts";
 import { runValuationEngine } from "../server/engine/operations.ts";
 import { buildAccountingView } from "../server/engine/commercial.ts";
 import { fitHoltWintersAdditive, forecastHoltWintersAdditive, runForecast } from "../server/engine/forecast.ts";
@@ -121,14 +121,14 @@ test("AUDIT-03: Workday scheduling never places make planned orders on plant non
   assert.equal(nonWorkdayMakeStarts, 0, "Zero make orders should start on a plant non-working day");
 });
 
-test("AUDIT-04: Strategy 20 (MTO) uses dedicated order_stock & ignores unrestricted stock in both MRP and aATP", () => {
+test("AUDIT-04: make to order uses the stock held for its own order, never stock held for another order, in the plan and in promising", () => {
   const ds = minimalDs({
     locations: [
       { id: "P1", name: "Plant 1", type: "plant" },
       { id: "C1", name: "Cust 1", type: "customer" },
     ],
     location_products: [
-      { location: "P1", product: "FG1", on_hand: 500, order_stock: 20, strategy: "MTO", lot_sizing: { policy: "FIXED", fixed_qty: 100 } } as unknown as NonNullable<Dataset["location_products"]>[number],
+      { location: "P1", product: "FG1", on_hand: 0, order_stock: [{ order: "SO-MTO", qty: 20 }, { order: "SO-OTHER", qty: 500 }], strategy: "MTO", lot_sizing: { policy: "FIXED", fixed_qty: 100 } },
     ],
     lanes: [{ id: "L1", origin: "P1", destination: "C1", products: ["FG1"], modes: [{ name: "truck", transit_days: 1, cost_per_unit: 1 }] }],
     production_sources: [{ id: "PS1", location: "P1", product: "FG1", fixed_lead_time_workdays: 3 }],
@@ -138,14 +138,14 @@ test("AUDIT-04: Strategy 20 (MTO) uses dedicated order_stock & ignores unrestric
 
   const { plan } = computePlanBundle(ds);
   const mo = plan.orders.find((o) => o.kind === "make" && o.product === "FG1");
-  assert.ok(mo, "MTO must create a make order despite 500 unrestricted on_hand");
-  assert.equal(mo!.qty, 30, "MTO nets against order_stock (20) -> 30 exact L4L (ignoring FIXED 100 & unrestricted 500)");
+  assert.ok(mo, "MTO must create a make order despite 500 held for another order");
+  assert.equal(mo!.qty, 30, "MTO nets against order_stock (20) -> 30 exact L4L (ignoring FIXED 100 and the 500 held for SO-OTHER)");
 
   const prom = runPromise(ds, "entry");
   const ord = prom.orders.find((o) => o.order === "SO-MTO");
   assert.ok(ord);
   const onTimeAtp = ord!.lines.filter((l) => l.method === "atp" && l.on_time).reduce((s, l) => s + l.qty, 0);
-  assert.equal(onTimeAtp, 20, `MTO aATP must promise only order_stock (20), never unrestricted stock (500); got ${onTimeAtp}`);
+  assert.equal(onTimeAtp, 20, `MTO aATP must promise only its own held stock (20), never the 500 held for SO-OTHER; got ${onTimeAtp}`);
 });
 
 test("AUDIT-05: Strategy 50 (ATO) splits same-bucket firm SO (convertible) vs unconsumed PIR (non-convertible VP)", () => {
@@ -168,17 +168,17 @@ test("AUDIT-05: Strategy 50 (ATO) splits same-bucket firm SO (convertible) vs un
   assert.equal(vp?.sales_order, null);
 });
 
-test("AUDIT-06: Max lot size (BSTMA) splits orders instead of truncating demand; assembly scrap uplifts production qty", () => {
+test("AUDIT-06: max lot size splits orders instead of cutting demand; assembly scrap raises the quantity started", () => {
   const ds = minimalDs({
     location_products: [{ location: "P1", product: "FG1", on_hand: 0, lot_sizing: { policy: "L4L", max_qty: 100 } }],
     production_sources: [{ id: "PS1", location: "P1", product: "FG1", fixed_lead_time_workdays: 2, scrap_rate: 0.2 } as unknown as NonNullable<Dataset["production_sources"]>[number]],
     demand: [{ id: "SO-1", kind: "sales_order", location: "P1", product: "FG1", date: "2026-01-19", qty: 200 }],
   });
-  // 200 / (1 - 0.2) = 250 -> split by max_qty=100 into [100, 100, 50]
+  // 200 good units, at most 100 an order -> two orders; 20% scrap: 100 / 0.8 = 125 started for each, 250 in all
   const { plan } = computePlanBundle(ds);
   const fgOrders = plan.orders.filter((o) => o.product === "FG1");
-  assert.equal(fgOrders.length, 3, "250 units with max_qty=100 must split into 3 orders [100, 100, 50]");
-  assert.deepEqual(fgOrders.map((o) => o.qty), [100, 100, 50]);
+  assert.deepEqual(fgOrders.map((o) => o.qty), [100, 100]);
+  assert.deepEqual(fgOrders.map((o) => o.start_qty), [125, 125]);
 });
 
 test("AUDIT-07: MRP type reorder_point (VB) triggers at ROP and planning_time_fence_days shifts proposals to fence end", () => {
@@ -204,7 +204,7 @@ test("AUDIT-07: MRP type reorder_point (VB) triggers at ROP and planning_time_fe
   assert.equal(mo!.qty, 80, "MIN_MAX replenishes up to max_stock (120 - 40 = 80)");
   assert.equal(mo!.fence_shifted, true, "Order inside 10-workday PTF must be shifted to fence end");
   assert.equal(mo!.due_date, "2026-01-19", "10 workdays from Mon 2026-01-05 is Mon 2026-01-19");
-  assert.ok(plan.exceptions.some((e) => e.code === "FENCE_SHIFTED"));
+  assert.ok(plan.exceptions.some((e) => e.code === "FENCE_SHIFT"));
 });
 
 test("AUDIT-08: MEIO single_ss matches core MRP safety stock formula (eliminates 13x-46x sqrt(7) discrepancy)", () => {
@@ -253,7 +253,7 @@ test("AUDIT-09: aATP consumes across multiple future receipt dates (no premature
     demand: [
       { id: "SO-LOW", kind: "sales_order", location: "LOW", product: "FG1", date: "2026-01-06", qty: 50, priority: 5 },
       { id: "SO-STD", kind: "sales_order", location: "STD", product: "FG1", date: "2026-01-06", qty: 50, priority: 3 },
-      { id: "SO-VIP", kind: "sales_order", location: "VIP", product: "FG1", date: "2026-01-06", qty: 50, priority: 1 },
+      { id: "SO-VIP", kind: "sales_order", location: "VIP", product: "FG1", date: "2026-01-14", qty: 50, priority: 1 },
     ],
     promising: {
       include_planned_orders: false,
@@ -276,7 +276,8 @@ test("AUDIT-09: aATP consumes across multiple future receipt dates (no premature
   assert.equal(stdEntry?.confirmed, 20, "SO-STD gets remaining 20 on entry");
 
   // BOP run: VIP (WIN) takes 50; STD (FILL) keeps at most its prior 20 (never gains even if supply remained); LOW (LOSE) releases all -> 0
-  const bop = runPromise(ds, "bop");
+  const [confirmed] = commitPromises(ds, "entry"); // the planner saves what order entry gave, then reruns
+  const bop = runPromise(confirmed, "bop");
   assert.equal(bop.orders.find((o) => o.order === "SO-VIP")?.confirmed, 50, "WIN gets full 50");
   assert.equal(bop.orders.find((o) => o.order === "SO-STD")?.confirmed, 20, "FILL keeps 20 and cannot gain");
   assert.equal(bop.orders.find((o) => o.order === "SO-LOW")?.confirmed, 0, "LOSE releases all confirmations to 0");

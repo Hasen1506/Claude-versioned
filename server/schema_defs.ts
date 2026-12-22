@@ -5,7 +5,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   Settings: {
     title: "Settings",
     type: "object",
-    required: ["company_name", "currency", "planning_start"],
+    required: ["planning_start"],
     properties: {
       company_name: { type: "string", title: "Company name", default: "My Company", description: "Display name used on dashboards, reports, and GST/commercial invoices." },
       industry: {
@@ -23,7 +23,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
       bucket: { type: "string", enum: ["day", "week", "month"], default: "week", title: "Planning bucket", description: "Time granularity of the supply plan: daily, weekly (standard), or monthly." },
       default_calendar: { type: "string", "x-ref": "calendar", title: "Default calendar", default: "CAL-5D", description: "Factory working-day calendar used when a site does not set its own calendar." },
       wacc: { type: "number", "x-unit": "fraction", title: "WACC (cost of capital)", default: 0.12, minimum: 0, maximum: 1, description: "Annual cost of cash tied up in inventory (typically 10–15%). Drives holding cost and EOQ." },
-      holding_spread: { type: "number", "x-unit": "fraction", title: "Storage & holding spread", default: 0.06, minimum: 0, maximum: 1, description: "Additional annual warehousing, insurance, and shrinkage rate added on top of WACC." },
+      holding_spread: { type: "number", "x-unit": "fraction", title: "Storage & holding spread", default: 0.08, minimum: 0, maximum: 1, description: "Additional annual warehousing, insurance, and shrinkage rate added on top of WACC." },
       default_service_level: { type: "number", "x-unit": "fraction", title: "Default target service level", default: 0.95, minimum: 0.5, maximum: 0.999, description: "Default cycle service level used when an SKU uses statistical safety stock without its own target." },
       default_lot_policy: { type: "string", enum: ["L4L", "FIXED", "POQ", "EOQ", "MIN_MAX"], default: "POQ", title: "Default lot-sizing rule", description: "Fallback order sizing rule for items that do not specify their own lot-sizing policy." },
       capacity_constrained: { type: "boolean", title: "Plan within machine capacity", default: false, description: "When enabled, MRP automatically levels overloaded machines instead of assuming infinite capacity." },
@@ -64,7 +64,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   Location: {
     title: "Location",
     type: "object",
-    required: ["id", "name", "type"],
+    required: ["id", "type"],
     properties: {
       id: { type: "string", title: "ID", description: "Short unique code (e.g. PLT-PUNE, DC-MUM, SUP-01, CUST-01)." },
       name: { type: "string", title: "Name", description: "Plain-English site or partner name shown across all screens." },
@@ -84,7 +84,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   Product: {
     title: "Product",
     type: "object",
-    required: ["id", "name", "type"],
+    required: ["id"],
     properties: {
       id: { type: "string", title: "SKU ID", description: "Unique material / SKU code (e.g. FG-KET-15, RM-COPPER)." },
       name: { type: "string", title: "Product name", description: "Human-readable item name shown on plans, orders, and invoices." },
@@ -120,7 +120,6 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   SafetyStockPolicy: {
     title: "SafetyStockPolicy",
     type: "object",
-    required: ["method"],
     properties: {
       method: {
         type: "string",
@@ -228,7 +227,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   MrpGroup: {
     title: "MrpGroup",
     type: "object",
-    required: ["id", "name"],
+    required: ["id"],
     properties: {
       id: { type: "string", title: "Group ID", description: "Short template code (e.g. GRP-MTS, GRP-MTO)." },
       name: { type: "string", title: "Group name", description: "Descriptive name of this shared MRP planning profile." },
@@ -247,11 +246,11 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
       id: { type: "string", title: "Resource ID", description: "Unique machine, line, crew, or tooling ID (e.g. PRESS-1, LINE-A)." },
       name: { type: "string", title: "Name", description: "Plain-English name shown on capacity charts and PP/DS Gantt schedules." },
       location: { type: "string", "x-ref": "location", title: "Plant", description: "Factory where this machine or labour pool operates." },
-      kind: { type: "string", enum: ["machine", "line", "labour", "tool"], default: "machine", title: "Kind", description: "Machine/Line = primary work center; Labour = shared crew pool; Tool = exclusive die/mould constraint." },
+      kind: { type: "string", enum: ["machine", "line", "labor", "tool"], default: "machine", title: "Kind", description: "Machine/Line = primary work center; Labour = shared crew pool; Tool = exclusive die/mould constraint." },
       units: { type: "integer", minimum: 1, maximum: 500, default: 1, title: "Parallel units", description: "Number of identical parallel machines or crew teams available simultaneously." },
       hours_per_shift: { type: "number", minimum: 0.5, maximum: 24, default: 8, title: "Hours per shift", description: "Scheduled productive hours per shift (0.5–24h)." },
       shifts_per_day: { type: "integer", enum: [1, 2, 3], minimum: 1, maximum: 3, default: 1, title: "Shifts per day (1–3)", description: "Number of daily operating shifts: 1 = single shift, 2 = double shift, 3 = round-the-clock." },
-      efficiency: { type: "number", "x-unit": "fraction", minimum: 0.1, maximum: 1.5, default: 0.85, title: "OEE / efficiency", description: "Effective output ratio (e.g. 85% accounts for minor stops and speed losses)." },
+      efficiency: { type: "number", "x-unit": "fraction", minimum: 0.1, maximum: 1.5, default: 1, title: "OEE / efficiency", description: "Effective output ratio (e.g. 85% accounts for minor stops and speed losses)." },
       finite: { type: "boolean", default: true, title: "Finite capacity", description: "When checked, capacity levelling and PP/DS never overload this resource beyond available shift hours." },
       overtime_hours_per_day: { type: "number", minimum: 0, maximum: 16, default: 0, title: "Max overtime h/day", description: "Extra overtime hours available per working day during demand peaks." },
       overtime_cost_per_hour: { type: "number", minimum: 0, default: 0, title: "Overtime cost/h", description: "Hourly overtime cost used by the S&OP optimizer to weigh overtime vs building ahead." },
@@ -260,23 +259,23 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   BomComponent: {
     title: "BomComponent",
     type: "object",
-    required: ["product", "qty_per"],
+    required: ["product", "qty"],
     properties: {
       product: { type: "string", "x-ref": "product", title: "Component SKU", description: "Raw material or sub-assembly consumed to build the parent item." },
-      qty_per: { type: "number", minimum: 0.0001, default: 1, title: "Quantity per unit", description: "Units of this component required per 1 unit of output product." },
-      scrap_rate: { type: "number", "x-unit": "fraction", minimum: 0, maximum: 0.95, default: 0, title: "Scrap rate", description: "Expected process scrap percentage — MRP grosses up component needs automatically." },
+      qty: { type: "number", exclusiveMinimum: 0, default: 1, title: "Quantity per unit", description: "Units of this component required per 1 unit of output product." },
+      scrap: { type: "number", "x-unit": "fraction", minimum: 0, exclusiveMaximum: 1, default: 0, title: "Scrap rate", description: "Expected process scrap percentage — MRP grosses up component needs automatically." },
     },
   },
   RoutingOp: {
     title: "RoutingOp",
     type: "object",
-    required: ["seq", "resource", "run_hours_per_unit"],
+    required: ["seq"],
     properties: {
       seq: { type: "integer", minimum: 1, maximum: 9990, default: 10, title: "Step #", description: "Operation sequence number (e.g. 10, 20, 30) executed in ascending order." },
       name: { type: "string", default: "Assembly", title: "Operation name", description: "Work center step label shown on the shop-floor Gantt chart." },
       resource: { type: "string", "x-ref": "resource", title: "Resource / machine", description: "Primary machine or assembly line performing this operation." },
       setup_hours: { type: "number", minimum: 0, maximum: 240, default: 0.5, title: "Setup hours", description: "Fixed changeover/setup time per production order before run begins." },
-      run_hours_per_unit: { type: "number", minimum: 0.0001, maximum: 1000, default: 0.05, title: "Run hours per unit", description: "Machine hours consumed per unit produced (total run = qty × run hours/unit)." },
+      run_hours_per_unit: { type: "number", minimum: 0, maximum: 1000, default: 0.05, title: "Run hours per unit", description: "Machine hours consumed per unit produced (total run = qty × run hours/unit)." },
     },
   },
   ProductionSource: {
@@ -343,13 +342,19 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   LaneMode: {
     title: "LaneMode",
     type: "object",
-    required: ["mode", "transit_days"],
+    required: ["transit_days"],
     properties: {
-      mode: { type: "string", enum: ["truck_ftl", "truck_ltl", "rail", "sea", "air", "reefer"], default: "truck_ftl", title: "Transport mode", description: "Vehicle or freight mode used on this shipping lane (reefer is required for chilled/cold-chain items)." },
+      mode: { type: "string", enum: ["truck_ftl", "truck_ltl", "rail", "sea", "air", "reefer", "courier", "pipeline"], default: "truck_ftl", title: "Transport mode", description: "Vehicle or freight mode used on this shipping lane (reefer is required for chilled/cold-chain items)." },
       transit_days: { type: "number", minimum: 0, maximum: 180, default: 2, title: "Transit days", description: "Calendar transit time from dispatch at origin to arrival at destination." },
-      cost_per_unit: { type: "number", minimum: 0, default: 0, title: "Cost per unit", description: "Variable freight cost per shipped unit." },
-      fixed_cost: { type: "number", minimum: 0, default: 0, title: "Fixed trip cost", description: "Fixed dispatch or vehicle cost charged per shipment." },
-      co2_per_unit: { type: "number", minimum: 0, default: 0, title: "CO2 kg/unit", description: "Estimated Scope-3 transport carbon emissions (kg CO2e) per unit shipped." },
+      transit_std_days: { type: "number", minimum: 0, maximum: 90, default: 0, title: "Transit variation (days)", description: "How much the transit time varies (standard deviation). It raises the safety stock." },
+      cost_per_unit: { type: "number", minimum: 0, default: 0, title: "Cost per unit", description: "Freight cost for each unit shipped." },
+      cost_per_kg: { type: "number", minimum: 0, default: 0, title: "Cost per kg", description: "Freight cost for each kilogram, from the products' weights." },
+      cost_per_m3: { type: "number", minimum: 0, default: 0, title: "Cost per m³", description: "Freight cost for each cubic metre, from the products' volumes." },
+      cost_per_shipment: { type: "number", minimum: 0, default: 0, title: "Cost per vehicle", description: "Charged once for every vehicle that leaves." },
+      vehicle_capacity_kg: { anyOf: [{ type: "number", minimum: 0 }, { type: "null" }], title: "Vehicle limit (kg)", description: "What one vehicle carries. More than this needs another vehicle. Empty: no limit." },
+      vehicle_capacity_m3: { anyOf: [{ type: "number", minimum: 0 }, { type: "null" }], title: "Vehicle limit (m³)", description: "What fits in one vehicle. Empty: no limit." },
+      capacity_units_per_week: { anyOf: [{ type: "number", minimum: 0 }, { type: "null" }], title: "Lane limit (units a week)", description: "The most this lane moves in a week. Empty: no limit." },
+      co2_kg_per_unit: { type: "number", minimum: 0, default: 0, title: "CO2 kg/unit", description: "Estimated Scope-3 transport carbon emissions (kg CO2e) per unit shipped." },
     },
   },
   TransportLane: {
@@ -497,7 +502,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
     required: ["id", "supplier", "date", "due_date"],
     properties: {
       id: { type: "string", title: "Invoice ID", description: "Internal accounts payable voucher ID." },
-      kind: { type: "string", enum: ["invoice", "credit_memo"], default: "invoice", title: "Kind", description: "Vendor bill (invoice) or supplier deduction (credit memo)." },
+      kind: { type: "string", enum: ["invoice", "credit_memo", "subsequent_debit", "subsequent_credit"], default: "invoice", title: "Kind", description: "Vendor bill (invoice) or supplier deduction (credit memo)." },
       supplier: { type: "string", "x-ref": "location", title: "Supplier", description: "Billed vendor." },
       reference: { type: "string", default: "", title: "Supplier's invoice number", description: "Vendor's printed invoice number for 3-way matching." },
       date: { type: "string", format: "date", title: "Invoice date", description: "Vendor invoice date." },
@@ -521,7 +526,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   PaymentTerms: {
     title: "PaymentTerms",
     type: "object",
-    required: ["id", "name", "net_days"],
+    required: ["id"],
     properties: {
       id: { type: "string", title: "Terms ID", description: "Short code such as NET30 or 2-10-N30." },
       name: { type: "string", title: "Description", description: "Human-readable payment terms description." },
@@ -544,7 +549,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   Allocation: {
     title: "Allocation",
     type: "object",
-    required: ["id", "product", "start", "end", "qty"],
+    required: ["id", "start", "end", "qty"],
     properties: {
       id: { type: "string", title: "Allocation ID", description: "Unique Product Allocation (PAL) quota rule ID." },
       product: { type: "string", "x-ref": "product", title: "Product", description: "Constrained SKU governed by this allocation cap." },
@@ -583,7 +588,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   Batch: {
     title: "Batch",
     type: "object",
-    required: ["product", "id", "expires_on"],
+    required: ["product", "id"],
     properties: {
       product: { type: "string", "x-ref": "product", title: "Product", description: "SKU belonging to this traceable lot." },
       id: { type: "string", title: "Batch / lot code", description: "Unique lot number used for FEFO picking and recall tracing." },
@@ -595,12 +600,12 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   StorageType: {
     title: "StorageType",
     type: "object",
-    required: ["location", "id", "name"],
+    required: ["location", "id"],
     properties: {
       location: { type: "string", "x-ref": "location", title: "Warehouse / plant", description: "Facility containing this storage zone." },
       id: { type: "string", title: "Zone code", description: "Short storage type code (e.g. PICK, BULK, COLD)." },
       name: { type: "string", title: "Zone name", description: "Human-readable warehouse zone name." },
-      putaway: { type: "string", enum: ["next_empty", "fixed_bin", "open_bulk", "cold_fefo"], default: "next_empty", title: "Put-away strategy", description: "Rule deciding which bin receives inbound pallets (Next empty, Fixed bin, Open bulk, or Cold FEFO)." },
+      putaway: { type: "string", enum: ["next_empty", "fixed_bin", "open_bulk", "cold_fefo", "fixed", "add_to_stock"], default: "next_empty", title: "Put-away strategy", description: "Rule deciding which bin receives inbound pallets (Next empty, Fixed bin, Open bulk, or Cold FEFO)." },
       picking: { type: "boolean", default: true, title: "Pickable zone", description: "Allow outbound customer pick lists to draw directly from this zone." },
       bins_per_product: { type: "integer", minimum: 1, maximum: 500, default: 1, title: "Max bins per product", description: "Maximum number of bins one SKU may spread across in this zone." },
     },
@@ -634,10 +639,10 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   CarrierRate: {
     title: "CarrierRate",
     type: "object",
-    required: ["mode", "per_shipment"],
+    required: ["mode"],
     properties: {
       lane: { anyOf: [{ type: "string", "x-ref": "lane" }, { type: "null" }], title: "Specific lane (optional)", description: "Specific transport lane or blank for general mode rate." },
-      mode: { type: "string", enum: ["truck_ftl", "truck_ltl", "rail", "sea", "air", "reefer"], default: "truck_ftl", title: "Transport mode", description: "Freight mode covered by this tariff line." },
+      mode: { type: "string", enum: ["truck_ftl", "truck_ltl", "rail", "sea", "air", "reefer", "courier", "pipeline"], default: "truck_ftl", title: "Transport mode", description: "Freight mode covered by this tariff line." },
       per_shipment: { type: "number", minimum: 0, default: 5000, title: "Cost per trip / vehicle", description: "Flat freight charge per dispatched truck or shipment." },
       per_kg: { type: "number", minimum: 0, default: 0, title: "Cost per kg", description: "Weight-based freight charge per kilogram." },
       min_charge: { type: "number", minimum: 0, default: 0, title: "Minimum charge", description: "Floor billing amount per consignment." },
@@ -646,7 +651,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   Carrier: {
     title: "Carrier",
     type: "object",
-    required: ["id", "name"],
+    required: ["id"],
     properties: {
       id: { type: "string", title: "Carrier ID", description: "Unique transporter / 3PL carrier code." },
       name: { type: "string", title: "Carrier name", description: "Freight partner company name." },
@@ -658,7 +663,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   LegalEntity: {
     title: "LegalEntity",
     type: "object",
-    required: ["id", "name"],
+    required: ["id"],
     properties: {
       id: { type: "string", title: "Entity ID", description: "Company code for multi-entity / inter-company accounting." },
       name: { type: "string", title: "Legal company name", description: "Registered corporate name printed on tax invoices." },
@@ -670,7 +675,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   TransferPrice: {
     title: "TransferPrice",
     type: "object",
-    required: ["id", "method"],
+    required: ["id"],
     properties: {
       id: { type: "string", title: "Rule ID", description: "Inter-company transfer pricing rule code." },
       seller: { anyOf: [{ type: "string", "x-ref": "entity" }, { type: "null" }], title: "Selling entity (blank = any)", description: "Group company selling stock." },
@@ -685,7 +690,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   ClosedOrder: {
     title: "ClosedOrder",
     type: "object",
-    required: ["kind", "id", "product", "due_date", "last_delivery", "ordered_qty", "delivered_qty"],
+    required: ["kind", "id", "product", "due_date", "ordered_qty", "delivered_qty"],
     properties: {
       kind: { type: "string", enum: ["sales", "purchase", "production"], default: "sales", title: "Order kind", description: "Whether this historical order was Sales (OTIF), Purchase (vendor OTIF), or Production." },
       id: { type: "string", title: "Order ID", description: "Completed order number." },
@@ -699,7 +704,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   ForecastSnapshot: {
     title: "ForecastSnapshot",
     type: "object",
-    required: ["location", "product", "start", "made", "statistical", "final"],
+    required: ["location", "product", "start", "made"],
     properties: {
       location: { type: "string", "x-ref": "location", title: "Location", description: "Demand location." },
       product: { type: "string", "x-ref": "product", title: "Product", description: "Forecasted SKU." },
@@ -734,11 +739,11 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   DemandEvent: {
     title: "DemandEvent",
     type: "object",
-    required: ["id", "name", "start", "end"],
+    required: ["id", "start", "end"],
     properties: {
       id: { type: "string", title: "Event ID", description: "Unique promotion or calendar event code." },
       name: { type: "string", title: "Event name", description: "Campaign or holiday name (e.g. Diwali Flash Sale)." },
-      kind: { type: "string", enum: ["promotion", "holiday", "launch", "price", "other"], default: "promotion", title: "Kind", description: "Category of demand driver (Promotion, Holiday, Launch, Price change, or Other)." },
+      kind: { type: "string", enum: ["promotion", "holiday", "launch", "price", "other", "promo", "price_change", "competitor", "store_opening", "disruption"], default: "promotion", title: "Kind", description: "Category of demand driver (Promotion, Holiday, Launch, Price change, or Other)." },
       start: { type: "string", format: "date", title: "Start date", description: "First day the demand lift applies." },
       end: { type: "string", format: "date", title: "End date", description: "Last day the demand lift applies." },
       lift: { anyOf: [{ type: "number", "x-unit": "fraction", minimum: -1, maximum: 10 }, { type: "null" }], title: "Expected lift (%)", description: "Percentage volume uplift (e.g. +30%) or dip (-20%) over baseline." },
@@ -799,7 +804,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   Calendar: {
     title: "Calendar",
     type: "object",
-    required: ["id", "name"],
+    required: ["id"],
     properties: {
       id: { type: "string", title: "Calendar ID", description: "Unique factory or shipping calendar code." },
       name: { type: "string", title: "Name", description: "Descriptive name (e.g. 5-Day Plant Calendar)." },
@@ -896,7 +901,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
     properties: {
       id: { type: "string", title: "Document ID", description: "Material movement document number (MIGO equivalent)." },
       date: { type: "string", format: "date", title: "Posting date", description: "Accounting and inventory posting date." },
-      type: { type: "string", enum: ["opening", "receipt", "issue", "production", "sale", "transfer_in", "transfer_out", "scrap", "adjustment"], default: "receipt", title: "Movement type", description: "Transaction type (Receipt, Production, Sale, Transfer, Issue, Scrap, or Stock Adjustment)." },
+      type: { type: "string", enum: ["opening", "receipt", "issue", "production", "sale", "transfer_in", "transfer_out", "scrap", "adjustment", "return", "status"], default: "receipt", title: "Movement type", description: "Transaction type (Receipt, Production, Sale, Transfer, Issue, Scrap, or Stock Adjustment)." },
       location: { type: "string", "x-ref": "location", title: "Location", description: "Plant or warehouse whose inventory changes." },
       product: { type: "string", "x-ref": "product", title: "Product", description: "SKU moved." },
       qty: { type: "number", default: 0, title: "Quantity", description: "Quantity posted (positive adds stock; negative issues/reduces stock)." },
@@ -908,7 +913,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   CapacityOption: {
     title: "CapacityOption",
     type: "object",
-    required: ["id", "name", "resource", "added_hours_per_week", "capex"],
+    required: ["id", "resource", "added_hours_per_week"],
     properties: {
       id: { type: "string", title: "Option code", description: "Unique short ID for this capital investment option (e.g. CAP-SHIFT-2)." },
       name: { type: "string", title: "Investment name", description: "Plain-English name (e.g. Add 2nd shift on CNC Line or Buy 2nd Assembly Press)." },
@@ -964,7 +969,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
     type: "object",
     properties: {
       mode: { type: "string", enum: ["cost", "profit"], default: "cost", title: "Optimization objective", description: "Minimize total supply chain cost (Cost mode) or maximize gross contribution profit (Profit mode) in HiGHS LP." },
-      bucket: { type: "string", enum: ["week", "month"], default: "month", title: "S&OP planning bucket", description: "Rough-cut capacity planning time granularity (Monthly or Weekly)." },
+      bucket: { type: "string", enum: ["week", "month", "day"], default: "month", title: "S&OP planning bucket", description: "Rough-cut capacity planning time granularity (Monthly or Weekly)." },
       horizon_months: { anyOf: [{ type: "integer", minimum: 1, maximum: 36 }, { type: "null" }], title: "S&OP horizon (months)", description: "Optional override for S&OP length in months (blank = use company horizon)." },
       allow_overtime: { type: "boolean", default: true, title: "Allow overtime hours", description: "Permit the LP optimizer to schedule paid overtime when regular machine shifts hit 100%." },
       demand_factor: { type: "number", "x-unit": "fraction", minimum: 0.1, maximum: 3, default: 1, title: "Demand scenario multiplier", description: "Scale all S&OP demand up or down (e.g. 120% = +20% growth stress test)." },
@@ -1019,7 +1024,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   BopSegment: {
     title: "BopSegment",
     type: "object",
-    required: ["name", "strategy"],
+    required: ["name"],
     properties: {
       name: { type: "string", title: "Segment name", description: "Customer priority tier (e.g. Key Accounts, Export, Standard Retail)." },
       strategy: { type: "string", enum: ["win", "gain", "redistribute", "fill", "lose"], default: "redistribute", title: "BOP strategy", description: "SAP aATP Backorder Processing role: Win (confirm fully), Gain (improve only), Redistribute (fair share), Fill (keep qty), Lose (yield stock)." },
@@ -1042,7 +1047,6 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   ReleaseLevel: {
     title: "ReleaseLevel",
     type: "object",
-    required: ["up_to", "approver"],
     properties: {
       up_to: { type: "number", "x-unit": "money", minimum: 0, default: 100000, title: "PO value threshold", description: "Purchase order value above which this approval level is required." },
       approver: { type: "string", title: "Approver role / title", description: "Role responsible for releasing POs in this tier (e.g. Plant Head, CFO)." },
@@ -1089,7 +1093,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
     properties: {
       firm_zone_days: { type: "integer", "x-unit": "days", minimum: 0, maximum: 180, default: 7, title: "Firming horizon", description: "Days from today in which planned orders are surfaced for conversion into firm shop-floor / purchase orders." },
       delivery_tolerance: { type: "number", "x-unit": "fraction", minimum: 0, maximum: 1, default: 0.05, title: "Short/over-delivery tolerance", description: "Acceptable receipt quantity variance before automatically closing an order." },
-      negative_stock: { type: "string", enum: ["forbid", "warn", "allow"], default: "forbid", title: "Negative stock policy", description: "Forbid blocks goods issues below zero; Warn allows with alert; Allow permits negative balances." },
+      negative_stock: { type: "string", enum: ["forbid", "warn", "allow", "refuse", "found"], default: "forbid", title: "Negative stock policy", description: "Forbid blocks goods issues below zero; Warn allows with alert; Allow permits negative balances." },
       quality_in_planning: { type: "boolean", default: false, title: "Count QC stock in MRP", description: "Treat stock currently awaiting quality inspection as available supply during MRP netting." },
       promise_firms: { type: "boolean", default: false, title: "Auto-firm promised orders", description: "Automatically firm planned supply when ATP commits it to a customer order." },
       price_control: { type: "string", enum: ["moving_average", "standard"], default: "moving_average", title: "Inventory valuation method", description: "SAP Price Control: Moving Average (V) updates unit value on every receipt; Standard (S) posts price variances separately." },
@@ -1117,7 +1121,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
   OwnerRule: {
     title: "OwnerRule",
     type: "object",
-    required: ["code", "owner"],
+    required: ["owner"],
     properties: {
       code: { type: "string", title: "Exception / KPI code", description: "Alert category code routed to this owner." },
       owner: { type: "string", title: "Assigned owner", description: "Planner or manager responsible for resolving this exception class." },

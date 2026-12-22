@@ -339,8 +339,15 @@ export function createQmLot(ds: Dataset, input: QmCreateInput): QmActionResult {
   }
 
   const movements: string[] = [];
-  if (input.add_stock || (lp.on_hand ?? 0) < qty) {
-    const add = input.add_stock ? qty : round3(qty - (lp.on_hand ?? 0));
+  if (!input.add_stock && (lp.on_hand ?? 0) < qty) {
+    return {
+      ok: false,
+      message: `Only ${lp.on_hand ?? 0} of ${input.product} are in stock at ${input.location}. Inspect that many, or say the goods have just arrived.`,
+      lot: null, movements: [], dataset: ds, view: buildQmView(ds),
+    };
+  }
+  if (input.add_stock) {
+    const add = qty;
     lp.on_hand = round3((lp.on_hand ?? 0) + add);
     if (!next.movements) next.movements = [];
     const movId = nextMovementId(next);

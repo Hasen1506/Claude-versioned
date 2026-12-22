@@ -260,8 +260,9 @@ export function runMonteCarloRisk(ds: Dataset, rawCfg?: RiskSimConfig): RiskSimR
 
   // Group baseline demand & coverage by (location, product)
   const demByKey = new Map<string, { loc: string; prod: string; demand: number; covered: number }>();
-  for (const d of ds.demand ?? []) {
-    if ((d.qty ?? 0) <= 0) continue;
+  // the plan's own demand: orders have used up their part of the forecast
+  for (const d of bundle.requirements) {
+    if (d.kind !== "sales_order" && d.kind !== "forecast") continue;
     const key = `${d.location}|${d.product}`;
     const entry = demByKey.get(key) ?? { loc: d.location, prod: d.product, demand: 0, covered: 0 };
     entry.demand += d.qty;

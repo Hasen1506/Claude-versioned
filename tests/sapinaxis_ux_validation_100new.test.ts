@@ -17,6 +17,7 @@ type SchemaProp = {
   enum?: (string | number)[];
   minimum?: number;
   maximum?: number;
+  exclusiveMaximum?: number;
   anyOf?: SchemaProp[];
   items?: SchemaProp;
   $ref?: string;
@@ -41,6 +42,7 @@ function isAllowedBySchema(raw: SchemaProp, val: unknown): boolean {
     if (prop.type === "integer" && !Number.isInteger(val)) return false;
     if (prop.minimum !== undefined && val < prop.minimum) return false;
     if (prop.maximum !== undefined && val > prop.maximum) return false;
+    if (prop.exclusiveMaximum !== undefined && val >= prop.exclusiveMaximum) return false;
     return true;
   }
   return true;
@@ -113,7 +115,7 @@ const ENUM_CHECKS: [string, SchemaProp, unknown[], unknown[]][] = [
   ["UX-012: LotSizing.policy", LS_PROPS.policy, ["L4L", "FIXED", "EOQ", "POQ", "MIN_MAX"], ["RANDOM", "BATCH99"]],
   ["UX-013: Product.type", PROD_PROPS.type, ["FG", "SFG", "RM", "PKG"], ["UNKNOWN", "PART"]],
   ["UX-014: Location.type", LOC_PROPS.type, ["plant", "dc", "warehouse", "store", "supplier", "customer", "subcontractor"], ["kiosk"]],
-  ["UX-015: Resource.kind", RES_PROPS.kind, ["machine", "line", "labour", "tool"], ["robot"]],
+  ["UX-015: Resource.kind", RES_PROPS.kind, ["machine", "line", "labor", "tool"], ["robot"]],
   ["UX-016: DemandRecord.kind", DEMAND_PROPS.kind, ["sales_order", "forecast"], ["wish"]],
   ["UX-017: Settings.bucket", SET_PROPS.bucket, ["day", "week", "month"], ["yearly"]],
   ["UX-018: ScheduledReceipt.kind", (DATASET_SCHEMA_DEFS.ScheduledReceipt as { properties: Record<string, SchemaProp> }).properties.kind, ["purchase", "production", "transfer"], ["gift"]],
@@ -155,11 +157,11 @@ test("UX-027: LocationProduct numeric fields forbid negative stock, lead times, 
   }
 });
 
-test("UX-028: BomComponent.scrap_rate enforces [0 .. 0.95] and ProductionSource.yield_rate [0.01 .. 1]", () => {
+test("UX-028: BomComponent.scrap enforces [0 .. 1) and ProductionSource.yield_rate [0.01 .. 1]", () => {
   const bomProps = (DATASET_SCHEMA_DEFS.BomComponent as { properties: Record<string, SchemaProp> }).properties;
-  assert.equal(isAllowedBySchema(bomProps.scrap_rate, 0.1), true);
-  assert.equal(isAllowedBySchema(bomProps.scrap_rate, -0.1), false);
-  assert.equal(isAllowedBySchema(bomProps.scrap_rate, 1.2), false);
+  assert.equal(isAllowedBySchema(bomProps.scrap, 0.1), true);
+  assert.equal(isAllowedBySchema(bomProps.scrap, -0.1), false);
+  assert.equal(isAllowedBySchema(bomProps.scrap, 1.2), false);
   assert.equal(isAllowedBySchema(PS_PROPS.yield_rate, 0.95), true);
   assert.equal(isAllowedBySchema(PS_PROPS.yield_rate, 0), false);
   assert.equal(isAllowedBySchema(PS_PROPS.yield_rate, 1.1), false);

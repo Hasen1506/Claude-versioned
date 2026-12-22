@@ -1,16 +1,17 @@
 /**
  * Demand Planning Engine:
- *  - Event, promotion, stockout & MAD outlier cleansing
+ *  - History on calendar periods (periods.ts), then event, promotion, stock-out & outlier cleansing
  *  - Causal event lift estimation (measured from past events, applied to future events)
- *  - 11-model rolling-origin statistical & causal regression competition
- *    (Naive, Seasonal Naive, MA-4, SES, Damped Holt, Holt-Winters, Croston, SBA, TSB,
- *     OLS Causal Regression, Inverse-WAPE Combination Ensemble)
+ *  - 19-model rolling-origin competition, scored several periods ahead as the forecast is used
+ *    (baselines, smoothing, regression, intermittent, ML and two ensembles)
  *  - WLS-MinT (Variance-Scaled Minimum Trace) Optimal Hierarchical Reconciliation
  *    across Product Families + Top-Down Locked-Override Disaggregation
  *  - Forecast Value Added (FVA) & Tracking Signals
  */
-import { addDays, sellingPriceOf, validateDataset } from "./core.ts";
+import { suggestedService } from "./inventoryPolicy.ts";
+import { sellingPriceOf, validateDataset } from "./core.ts";
 import { memoizeEngine } from "./cache.ts";
+import { buildHistory, dayNum, grid, isoOf, spread, type Cadence, type Grid, type SeriesHistory } from "./periods.ts";
 import {
   fitGbdt,
   fitHoltWintersMultiplicative,
@@ -27,7 +28,6 @@ import {
   forecastSarima,
   forecastStlEts,
   forecastTheta,
-  type MlFeatureImportance,
 } from "./mlForecast.ts";
 import type {
   Dataset,
@@ -39,23 +39,7 @@ import type {
 
 type ForecastModelId = ForecastSeries["leaderboard"][number]["model"];
 type FamilyPlan = NonNullable<ForecastResult["families"]>[number];
-
-interface ModelEval {
-  model: ForecastModelId;
-  label: string;
-  family: string;
-  eligible: boolean;
-  reason: string;
-  mae: number | null;
-  rmse: number | null;
-  mase: number | null;
-  wape: number | null;
-  bias: number | null;
-  absErr: number;
-  signedErr: number;
-  backtestPreds: number[];
-  forecastFuture: (steps: number) => number[];
-}
+type Pattern = ForecastSeries["segment"]["pattern"];
 
 function medianOf(arr: number[]): number {
   if (arr.length === 0) return 0;
@@ -160,52 +144,36 @@ export function forecastHoltWintersAdditive(
   return out;
 }
 
+// ---- intermittent demand: Croston, SBA (bias removed) and TSB (a dying item decays) ----
+const ALPHA_I = 0.1;
+
 function fitCroston(train: number[], sba: boolean): number {
-  const alpha = 0.2;
-  let z = 0;
-  let p = 1;
+  const hits = train.flatMap((x, i) => (x > 0 ? [i] : []));
+  if (!hits.length) return 0;
+  let size = train[hits[0]];
+  let interval = hits.length > 1 ? (hits[hits.length - 1] - hits[0]) / (hits.length - 1) : train.length;
   let q = 1;
-  let initialized = false;
-  for (const x of train) {
+  for (const x of train.slice(hits[0] + 1)) {
     if (x > 0) {
-      if (!initialized) {
-        z = x;
-        p = q;
-        initialized = true;
-      } else {
-        z = alpha * x + (1 - alpha) * z;
-        p = alpha * q + (1 - alpha) * p;
-      }
+      size += ALPHA_I * (x - size);
+      interval += ALPHA_I * (q - interval);
       q = 1;
-    } else {
-      q += 1;
-    }
+    } else q += 1;
   }
-  if (!initialized || p <= 0) return 0;
-  return Math.max(0, (sba ? 1 - alpha / 2 : 1) * (z / p));
+  return ((sba ? 1 - ALPHA_I / 2 : 1) * size) / interval;
 }
 
-/** Teunter-Syntetos-Babai (TSB) intermittent demand model (tracks demand probability directly). */
+/** Teunter-Syntetos-Babai: smooths the chance of a sale every period. */
 function fitTsb(train: number[]): number {
-  const alphaD = 0.2;
-  const alphaP = 0.2;
-  let z = 0;
-  let p = 0;
-  let init = false;
+  const nz = train.filter((x) => x > 0);
+  if (!nz.length) return 0;
+  let prob = nz.length / train.length;
+  let size = nz.reduce((a, b) => a + b, 0) / nz.length;
   for (const x of train) {
-    const occ = x > 0 ? 1 : 0;
-    if (!init) {
-      if (x > 0) {
-        z = x;
-        p = 0.5;
-        init = true;
-      }
-    } else {
-      p = alphaP * occ + (1 - alphaP) * p;
-      if (x > 0) z = alphaD * x + (1 - alphaD) * z;
-    }
+    prob += ALPHA_I * ((x > 0 ? 1 : 0) - prob);
+    if (x > 0) size += ALPHA_I * (x - size);
   }
-  return Math.max(0, p * z);
+  return prob * size;
 }
 
 /**
@@ -275,573 +243,363 @@ function fitCausalHarmonicRegression(
   };
 }
 
-function evaluateCandidateModel(
-  model: ForecastModelId,
-  label: string,
-  family: string,
-  vals: number[],
-  holdoutStart: number,
-  inSampleNaiveMae: number,
-  eligible: boolean,
-  reason: string,
-  predictOneStep: (train: number[], stepIdx: number) => number,
-  predictFuture: (allVals: number[], steps: number) => number[],
-): ModelEval {
-  if (!eligible) {
+// ---- competition -------------------------------------------------------------------------------
+
+interface Model {
+  id: ForecastModelId;
+  label: string;
+  family: string;
+  /** Periods of history the model needs before it can forecast. */
+  min: number;
+  only?: "smooth" | "intermittent";
+  fit: (train: number[], steps: number, promo: number[]) => number[];
+}
+
+const flat = (v: number, steps: number) => new Array<number>(steps).fill(v);
+const mean = (a: number[]) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
+const sd = (a: number[]) => Math.sqrt(mean(a.map((x) => (x - mean(a)) ** 2)));
+
+/** The candidates, simplest first (an exact tie goes to the simpler one). `season` is periods per year
+ *  (or the company's setting); seasonal models need one full season and two periods more. */
+function baseModels(season: number): Model[] {
+  const s = season;
+  const seasonal = s + 2;
+  // models that only use a season where the history shows one
+  const cycle = (train: number[]) => (train.length >= seasonal ? s : 4);
+  const ml = <T>(fit: (v: number[], p: number[], s: number) => T, run: (m: T, v: number[], h: number) => number[]) =>
+    (train: number[], h: number, promo: number[]) => run(fit(train, promo, cycle(train)), train, h);
+  return [
+    { id: "naive", label: "Naive (last period)", family: "baseline", min: 1, fit: (t, h) => flat(t[t.length - 1], h) },
+    { id: "moving_average", label: "Moving average (4-period)", family: "smoothing", min: 4, fit: (t, h) => flat(mean(t.slice(-4)), h) },
+    {
+      id: "seasonal_naive", label: `Seasonal naive (lag ${s})`, family: "baseline", min: s, only: "smooth",
+      fit: (t, h) => Array.from({ length: h }, (_, i) => t[t.length - s + (i % s)]),
+    },
+    { id: "ses", label: "Simple exponential smoothing", family: "smoothing", min: 3, fit: (t, h) => flat(fitSesAlpha(t).level, h) },
+    { id: "croston", label: "Croston (intermittent)", family: "intermittent", min: 4, only: "intermittent", fit: (t, h) => flat(fitCroston(t, false), h) },
+    { id: "sba", label: "Croston-SBA (unbiased intermittent)", family: "intermittent", min: 4, only: "intermittent", fit: (t, h) => flat(fitCroston(t, true), h) },
+    { id: "tsb", label: "TSB (intermittent obsolescence)", family: "intermittent", min: 4, only: "intermittent", fit: (t, h) => flat(fitTsb(t), h) },
+    { id: "holt_damped", label: "Holt damped trend", family: "trend", min: 5, only: "smooth", fit: (t, h) => forecastHoltDamped(fitHoltDamped(t), h) },
+    { id: "theta", label: "Theta method (M3/M4)", family: "statistical", min: 5, only: "smooth", fit: (t, h) => forecastTheta(fitTheta(t), h) },
+    {
+      id: "regression", label: "Causal trend + harmonic regression", family: "causal", min: 6, only: "smooth",
+      fit: (t, h) => {
+        const fn = fitCausalHarmonicRegression(t, [], t.length >= seasonal ? s : 0);
+        return Array.from({ length: h }, (_, i) => fn(t.length + i, 0));
+      },
+    },
+    {
+      id: "holt_winters", label: `Holt-Winters additive (s=${s})`, family: "seasonal", min: Math.max(seasonal, 8), only: "smooth",
+      fit: (t, h) => forecastHoltWintersAdditive(fitHoltWintersAdditive(t, s), t.length, h),
+    },
+    {
+      id: "hw_mult", label: `Holt-Winters multiplicative (s=${s})`, family: "seasonal", min: Math.max(seasonal, 8), only: "smooth",
+      fit: (t, h) => forecastHoltWintersMultiplicative(fitHoltWintersMultiplicative(t, s), t.length, h),
+    },
+    {
+      id: "stl_ets", label: `STL decomposition + ETS (s=${s})`, family: "seasonal", min: Math.max(seasonal, 8), only: "smooth",
+      fit: (t, h) => forecastStlEts(fitStlEts(t, s), t.length, h),
+    },
+    { id: "sarima", label: "Seasonal AR / SARIMA", family: "statistical", min: 8, only: "smooth", fit: (t, h) => forecastSarima(fitSarima(t, cycle(t)), t, h) },
+    { id: "ridge_lag_ml", label: "Ridge Lag Autoregressive (ML)", family: "ml", min: 8, only: "smooth", fit: ml(fitRidgeLagMl, forecastRidgeLagRecursive) },
+    { id: "gbdt_ml", label: "Gradient Boosted Trees (GBDT ML)", family: "ml", min: 10, only: "smooth", fit: ml(fitGbdt, forecastGbdtRecursive) },
+    { id: "rf_ml", label: "Random Forest Regressor (ML)", family: "ml", min: 10, only: "smooth", fit: ml(fitRandomForest, forecastRfRecursive) },
+  ];
+}
+
+const COMPARED_ONLY: ForecastModelId[] = ["gbdt_ml", "rf_ml"];
+const COMBINED: ForecastModelId[] = ["ses", "holt_damped", "holt_winters"];
+const STACKED: ForecastModelId[] = ["moving_average", "seasonal_naive", "ses", "holt_damped", "theta", "holt_winters", "ridge_lag_ml", "gbdt_ml"];
+
+interface Score {
+  model: ForecastModelId;
+  label: string;
+  family: string;
+  complexity: number;
+  eligible: boolean;
+  reason: string;
+  mae: number | null;
+  rmse: number | null;
+  mase: number | null;
+  wape: number | null;
+  bias: number | null;
+  preds: number[][]; // one forecast per backtest origin
+}
+
+interface Competition {
+  scores: Score[]; // eligible best first, then the others
+  champion: Score | null;
+  forecast: number[];
+  sigma: number[];
+  sigmaOneStep: number | null;
+  origins: number[];
+  stackWeights: { model: string; label: string; weight: number }[];
+}
+
+/** Training lengths of the backtest origins (spread over the last season) and the steps each one forecasts. */
+function originsFor(n: number, season: number, k: number, horizon: number): { origins: number[]; h: number } {
+  const h = Math.min(horizon, Math.max(1, Math.floor(n / 3)));
+  const last = n - h;
+  if (last < 2) return { origins: [], h: 0 };
+  // the earliest origin leaves enough history for the seasonal (or else the ML) models where it can
+  const lo = Math.min(last, last >= season + 2 ? season + 2 : 10);
+  const stride = Math.max(1, Math.floor(Math.min(season, last - lo + 1) / k));
+  const out = Array.from({ length: k }, (_, i) => last - i * stride).filter((o) => o >= lo);
+  return { origins: out.reverse(), h };
+}
+
+const r2 = (x: number) => Math.round(x * 100) / 100;
+const r3 = (x: number) => Math.round(x * 1000) / 1000;
+
+function compete(
+  y: number[],
+  promo: number[],
+  steps: number,
+  season: number,
+  pattern: Pattern,
+  settings: { origins: number; horizon: number; minHistory: number; metric: string },
+): Competition {
+  const n = y.length;
+  const models = baseModels(season);
+  const sporadic = pattern === "intermittent" || pattern === "lumpy";
+  const { origins, h } = n >= settings.minHistory ? originsFor(n, season, settings.origins, settings.horizon) : { origins: [], h: 0 };
+  const actual = origins.map((o) => y.slice(o, o + h));
+  const diffs = y.slice(1).map((v, i) => Math.abs(v - y[i]));
+  const scale = mean(diffs) || mean(y) || 1;
+
+  const scored = (m: { id: ForecastModelId; label: string; family: string }, complexity: number, preds: number[][], reason: string): Score => {
+    const base = { model: m.id, label: m.label, family: m.family, complexity, preds };
+    if (reason) return { ...base, eligible: false, reason, mae: null, rmse: null, mase: null, wape: null, bias: null };
+    const a = actual.flat();
+    const err = preds.flat().map((p, i) => p - a[i]);
+    const total = a.reduce((s, x) => s + x, 0);
+    const abs = err.reduce((s, x) => s + Math.abs(x), 0);
+    const mae = abs / err.length;
     return {
-      model,
-      label,
-      family,
-      eligible: false,
-      reason,
-      mae: null,
-      rmse: null,
-      mase: null,
-      wape: null,
-      bias: null,
-      absErr: Infinity,
-      signedErr: 0,
-      backtestPreds: [],
-      forecastFuture: () => [],
+      ...base, eligible: true, reason: "",
+      mae: r2(mae),
+      rmse: r2(Math.sqrt(mean(err.map((e) => e * e)))),
+      mase: r2(mae / scale),
+      wape: total > 0 ? r3(abs / total) : mae > 0 ? 1 : 0,
+      bias: total > 0 ? r3(err.reduce((s, x) => s + x, 0) / total) : 0,
     };
+  };
+
+  const clip = (f: number[]) => f.map((v) => (Number.isFinite(v) ? Math.max(0, v) : 0));
+  const run = (m: Model, train: number[], k: number) => clip(m.fit(train, k, promo.slice(0, train.length)));
+
+  const scores = models.map((m, i) => {
+    let reason = "";
+    if (m.only === "smooth" && sporadic) reason = "Intermittent series";
+    else if (m.only === "intermittent" && !sporadic) reason = "For intermittent series only";
+    else if (!origins.length) reason = `Needs at least ${settings.minHistory} periods`;
+    else if (origins[0] < m.min) reason = `Needs at least ${m.min + h} periods`;
+    return scored(m, i, reason ? [] : origins.map((o) => run(m, y.slice(0, o), h)), reason);
+  });
+  const byId = new Map(scores.map((s) => [s.model, s]));
+
+  const blend = (members: Score[], weights: number[], o: number): number[] =>
+    Array.from({ length: h }, (_, t) => members.reduce((s, m, i) => s + weights[i] * m.preds[o][t], 0));
+  const combMembers = COMBINED.map((id) => byId.get(id)!).filter((s) => s.eligible);
+  const comb = { id: "combination" as const, label: "Average of the smoothing models", family: "ensemble" };
+  scores.push(
+    combMembers.length >= 2
+      ? scored(comb, 100, origins.map((_, o) => blend(combMembers, flat(1 / combMembers.length, combMembers.length), o)), "")
+      : scored(comb, 100, [], "Needs two of SES, damped trend and Holt-Winters"),
+  );
+
+  // Stacked weights are fitted on the other origins' errors, so the score is not marked on its own answers.
+  const stackMembers = STACKED.map((id) => byId.get(id)!).filter((s) => s.eligible);
+  const stack = { id: "stack_meta" as const, label: "CV-Stacked Meta-Ensemble (ML + Stat)", family: "ensemble" };
+  const weightsWithout = (skip: number) =>
+    fitStackedMetaWeights(
+      stackMembers.map((m) => m.preds.filter((_, o) => o !== skip).flat()),
+      actual.filter((_, o) => o !== skip).flat(),
+    );
+  const canStack = stackMembers.length >= 3 && origins.length >= 2;
+  scores.push(
+    canStack
+      ? scored(stack, 101, origins.map((_, o) => blend(stackMembers, weightsWithout(o), o)), "")
+      : scored(stack, 101, [], "Needs 3 eligible models and 2 backtest origins"),
+  );
+  const finalWeights = canStack ? weightsWithout(-1) : [];
+
+  // On mostly-empty series the absolute error rewards forecasting nothing: rank those by squared error.
+  const metric = (s: Score) => (sporadic || settings.metric === "rmse" ? s.rmse! : settings.metric === "mase" ? s.mase! : s.wape!);
+  const eligible = scores.filter((s) => s.eligible).sort((a, b) => metric(a) - metric(b) || a.complexity - b.complexity);
+  // Two guards against a lucky backtest. Trees cannot go beyond levels they have seen, so they are only
+  // compared. And on regular series a model must miss a tenth less than repeating the last period to replace it.
+  const naive = eligible.find((s) => s.model === "naive");
+  let champion = eligible.find((s) => !COMPARED_ONLY.includes(s.model)) ?? null;
+  if (!sporadic && naive && champion && metric(champion) > 0.9 * metric(naive)) champion = naive;
+
+  const refit = (id: ForecastModelId): number[] => run(models.find((m) => m.id === id)!, y, steps);
+  const mix = (members: Score[], weights: number[]) => {
+    const fc = members.map((m) => refit(m.model));
+    return Array.from({ length: steps }, (_, t) => fc.reduce((s, f, i) => s + weights[i] * f[t], 0));
+  };
+  const forecast = !champion
+    ? flat(mean(y), steps)
+    : champion.model === "combination"
+      ? mix(combMembers, flat(1 / combMembers.length, combMembers.length))
+      : champion.model === "stack_meta"
+        ? mix(stackMembers, finalWeights)
+        : refit(champion.model);
+
+  let sigma = flat(n > 1 ? sd(y) : mean(y) * 0.5, steps);
+  let sigmaOneStep: number | null = null;
+  if (champion) {
+    const byStep = Array.from({ length: h }, (_, t) => Math.sqrt(mean(champion.preds.map((p, o) => (p[t] - actual[o][t]) ** 2))));
+    sigmaOneStep = byStep[0];
+    sigma = Array.from({ length: steps }, (_, t) => (t < h ? byStep[t] : byStep[h - 1] * Math.sqrt((t + 1) / h)));
   }
-  const backtestPreds: number[] = [];
-  let absErr = 0;
-  let sqErr = 0;
-  let signedErr = 0;
-  let actualSum = 0;
-  const count = Math.max(1, vals.length - holdoutStart);
-  for (let i = holdoutStart; i < vals.length; i++) {
-    const train = vals.slice(0, i);
-    const pred = Math.max(0, predictOneStep(train, i));
-    backtestPreds.push(pred);
-    const act = vals[i];
-    const diff = pred - act;
-    absErr += Math.abs(diff);
-    sqErr += diff * diff;
-    signedErr += diff;
-    actualSum += act;
-  }
-  const mae = absErr / count;
-  const rmse = Math.sqrt(sqErr / count);
-  const wape = actualSum > 0 ? absErr / actualSum : mae > 0 ? 1 : 0;
-  const bias = actualSum > 0 ? signedErr / actualSum : 0;
-  const mase = inSampleNaiveMae > 1e-6 ? mae / inSampleNaiveMae : 1;
+
   return {
-    model,
-    label,
-    family,
-    eligible: true,
-    reason: "",
-    mae: Math.round(mae * 100) / 100,
-    rmse: Math.round(rmse * 100) / 100,
-    mase: Math.round(mase * 100) / 100,
-    wape: Math.round(wape * 1000) / 1000,
-    bias: Math.round(bias * 1000) / 1000,
-    absErr,
-    signedErr,
-    backtestPreds,
-    forecastFuture: (steps: number) => predictFuture(vals, steps),
+    // the model in use first, then the rest by their error
+    scores: [...eligible.filter((s) => s === champion), ...eligible.filter((s) => s !== champion), ...scores.filter((s) => !s.eligible)],
+    champion,
+    forecast,
+    sigma,
+    sigmaOneStep,
+    origins,
+    stackWeights: stackMembers
+      .map((m, i) => ({ model: m.model, label: m.label, weight: r3(finalWeights[i] ?? 0) }))
+      .filter((x) => x.weight > 0.01)
+      .sort((a, b) => b.weight - a.weight),
   };
 }
 
-/** Compete all eligible models on a cleaned numeric series and return leaderboard + champion + future stats. */
-function runModelCompetition(
-  vals: number[],
-  promoFlags: number[],
-  period: "week" | "month",
-  seasonLength: number,
-  horizonSteps: number,
-) {
-  const n = vals.length;
-  const mean = n > 0 ? vals.reduce((s, x) => s + x, 0) / n : 0;
-  const variance = n > 1 ? vals.reduce((s, x) => s + (x - mean) ** 2, 0) / n : 0;
-  const sd = Math.sqrt(variance);
-  const zeros = vals.filter((v) => v <= 0).length;
-  const zeroRate = n > 0 ? zeros / n : 0;
-  const adi = zeroRate < 1 ? 1 / Math.max(0.01, 1 - zeroRate) : 99;
-  const intermittent = adi >= 1.32 && zeros > 0;
+// ---- cleansing -----------------------------------------------------------------------------------
 
-  const holdoutLen = n >= 6 ? Math.min(8, Math.max(2, Math.floor(n / 3))) : Math.max(1, n - 1);
-  const holdoutStart = Math.max(1, n - holdoutLen);
-  let naiveScaleSum = 0;
-  for (let i = 1; i < holdoutStart; i++) naiveScaleSum += Math.abs(vals[i] - vals[i - 1]);
-  const inSampleNaiveMae = holdoutStart > 1 ? naiveScaleSum / (holdoutStart - 1) : Math.max(1, sd);
+/** Syntetos, Boylan & Croston (2005) demand patterns. */
+function classify(y: number[]) {
+  const nz = y.filter((v) => v > 0);
+  if (!nz.length) return { pattern: "none" as Pattern, adi: 0, cv2: 0 };
+  const adi = y.length / nz.length;
+  const cv2 = nz.length > 1 ? (sd(nz) / mean(nz)) ** 2 : 0;
+  const pattern: Pattern = adi < 1.32 ? (cv2 < 0.49 ? "smooth" : "erratic") : cv2 < 0.49 ? "intermittent" : "lumpy";
+  return { pattern, adi, cv2 };
+}
 
-  const hwSeason =
-    n >= 2 * seasonLength + holdoutLen
-      ? seasonLength
-      : period === "week" && n >= 26
-        ? 13
-        : n >= 10
-          ? 4
-          : 0;
-  const sNaiveLag = n >= seasonLength + holdoutLen ? seasonLength : hwSeason;
-
-  const baseCandidates: ModelEval[] = [
-    evaluateCandidateModel(
-      "naive",
-      "Naive (last period)",
-      "baseline",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      n >= 2,
-      n >= 2 ? "" : "Needs at least 2 periods",
-      (tr) => tr[tr.length - 1] ?? 0,
-      (all, steps) => new Array(steps).fill(all[all.length - 1] ?? 0),
-    ),
-    evaluateCandidateModel(
-      "seasonal_naive",
-      `Seasonal naive (lag ${sNaiveLag || seasonLength})`,
-      "baseline",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      sNaiveLag > 0 && holdoutStart >= sNaiveLag,
-      sNaiveLag > 0 && holdoutStart >= sNaiveLag ? "" : `Needs at least ${sNaiveLag || seasonLength} training periods`,
-      (tr) => tr[tr.length - sNaiveLag] ?? tr[tr.length - 1] ?? 0,
-      (all, steps) =>
-        Array.from({ length: steps }, (_, h) => all[all.length - sNaiveLag + (h % sNaiveLag)] ?? all[all.length - 1] ?? 0),
-    ),
-    evaluateCandidateModel(
-      "moving_average",
-      "Moving average (4-period)",
-      "smoothing",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      n >= 4,
-      n >= 4 ? "" : "Needs at least 4 periods",
-      (tr) => {
-        const w = tr.slice(-Math.min(4, tr.length));
-        return w.reduce((s, x) => s + x, 0) / Math.max(1, w.length);
-      },
-      (all, steps) => {
-        const w = all.slice(-Math.min(4, all.length));
-        const avg = w.reduce((s, x) => s + x, 0) / Math.max(1, w.length);
-        return new Array(steps).fill(avg);
-      },
-    ),
-    evaluateCandidateModel(
-      "ses",
-      "Simple exponential smoothing",
-      "smoothing",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      n >= 3,
-      n >= 3 ? "" : "Needs at least 3 periods",
-      (tr) => fitSesAlpha(tr).level,
-      (all, steps) => new Array(steps).fill(fitSesAlpha(all).level),
-    ),
-    evaluateCandidateModel(
-      "holt_damped",
-      "Holt damped trend",
-      "trend",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      n >= 5 && !intermittent,
-      intermittent ? "Intermittent series" : n >= 5 ? "" : "Needs at least 5 periods",
-      (tr) => forecastHoltDamped(fitHoltDamped(tr), 1)[0],
-      (all, steps) => forecastHoltDamped(fitHoltDamped(all), steps),
-    ),
-    evaluateCandidateModel(
-      "holt_winters",
-      `Holt-Winters additive (s=${hwSeason || seasonLength})`,
-      "seasonal",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      hwSeason > 0 && holdoutStart >= 2 * hwSeason && !intermittent,
-      intermittent
-        ? "Intermittent series"
-        : hwSeason > 0 && holdoutStart >= 2 * hwSeason
-          ? ""
-          : `Needs at least ${2 * (hwSeason || seasonLength)} training periods`,
-      (tr) => forecastHoltWintersAdditive(fitHoltWintersAdditive(tr, hwSeason), tr.length, 1)[0],
-      (all, steps) => forecastHoltWintersAdditive(fitHoltWintersAdditive(all, hwSeason), all.length, steps),
-    ),
-    evaluateCandidateModel(
-      "regression",
-      "Causal trend + harmonic regression",
-      "causal",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      n >= 6 && !intermittent,
-      intermittent ? "Intermittent series" : n >= 6 ? "" : "Needs at least 6 periods",
-      (tr, idx) => {
-        const fn = fitCausalHarmonicRegression(tr, promoFlags.slice(0, tr.length), hwSeason || 4);
-        return fn(idx, promoFlags[idx] ?? 0);
-      },
-      (all, steps) => {
-        const fn = fitCausalHarmonicRegression(all, promoFlags.slice(0, all.length), hwSeason || 4);
-        return Array.from({ length: steps }, (_, h) => fn(all.length + h, 0));
-      },
-    ),
-    evaluateCandidateModel(
-      "croston",
-      "Croston (intermittent)",
-      "intermittent",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      n >= 4 && zeros > 0,
-      zeros > 0 ? (n >= 4 ? "" : "Needs at least 4 periods") : "No zero-demand periods",
-      (tr) => fitCroston(tr, false),
-      (all, steps) => new Array(steps).fill(fitCroston(all, false)),
-    ),
-    evaluateCandidateModel(
-      "sba",
-      "Croston-SBA (unbiased intermittent)",
-      "intermittent",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      n >= 4 && zeros > 0,
-      zeros > 0 ? (n >= 4 ? "" : "Needs at least 4 periods") : "No zero-demand periods",
-      (tr) => fitCroston(tr, true),
-      (all, steps) => new Array(steps).fill(fitCroston(all, true)),
-    ),
-    evaluateCandidateModel(
-      "theta",
-      "Theta method (M3/M4)",
-      "statistical",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      n >= 5 && !intermittent,
-      intermittent ? "Intermittent series" : n >= 5 ? "" : "Needs at least 5 periods",
-      (tr) => forecastTheta(fitTheta(tr), 1)[0],
-      (all, steps) => forecastTheta(fitTheta(all), steps),
-    ),
-    evaluateCandidateModel(
-      "sarima",
-      `Seasonal AR / SARIMA (s=${hwSeason || 4})`,
-      "statistical",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      n >= 8 && !intermittent,
-      intermittent ? "Intermittent series" : n >= 8 ? "" : "Needs at least 8 periods",
-      (tr) => forecastSarima(fitSarima(tr, hwSeason || 4), tr, 1)[0],
-      (all, steps) => forecastSarima(fitSarima(all, hwSeason || 4), all, steps),
-    ),
-    evaluateCandidateModel(
-      "stl_ets",
-      `STL decomposition + ETS (s=${hwSeason || 4})`,
-      "seasonal",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      hwSeason > 0 && holdoutStart >= 2 * hwSeason && !intermittent,
-      intermittent
-        ? "Intermittent series"
-        : hwSeason > 0 && holdoutStart >= 2 * hwSeason
-          ? ""
-          : `Needs at least ${2 * (hwSeason || seasonLength)} training periods`,
-      (tr) => forecastStlEts(fitStlEts(tr, hwSeason), tr.length, 1)[0],
-      (all, steps) => forecastStlEts(fitStlEts(all, hwSeason), all.length, steps),
-    ),
-    evaluateCandidateModel(
-      "hw_mult",
-      `Holt-Winters multiplicative (s=${hwSeason || seasonLength})`,
-      "seasonal",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      hwSeason > 0 && holdoutStart >= 2 * hwSeason && !intermittent && vals.every((v) => v > 0),
-      intermittent
-        ? "Intermittent series"
-        : !vals.every((v) => v > 0)
-          ? "Requires strictly positive demand"
-          : hwSeason > 0 && holdoutStart >= 2 * hwSeason
-            ? ""
-            : `Needs at least ${2 * (hwSeason || seasonLength)} training periods`,
-      (tr) => forecastHoltWintersMultiplicative(fitHoltWintersMultiplicative(tr, hwSeason), tr.length, 1)[0],
-      (all, steps) => forecastHoltWintersMultiplicative(fitHoltWintersMultiplicative(all, hwSeason), all.length, steps),
-    ),
-    evaluateCandidateModel(
-      "gbdt_ml",
-      "Gradient Boosted Trees (GBDT ML)",
-      "ml",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      n >= 10,
-      n >= 10 ? "" : "Needs at least 10 periods for lag tree features",
-      (tr, idx) => {
-        const m = fitGbdt(tr, promoFlags.slice(0, tr.length), hwSeason || 4);
-        return forecastGbdtRecursive(m, tr, 1, [promoFlags[idx] ?? 0])[0];
-      },
-      (all, steps) => {
-        const m = fitGbdt(all, promoFlags.slice(0, all.length), hwSeason || 4);
-        return forecastGbdtRecursive(m, all, steps);
-      },
-    ),
-    evaluateCandidateModel(
-      "rf_ml",
-      "Random Forest Regressor (ML)",
-      "ml",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      n >= 10,
-      n >= 10 ? "" : "Needs at least 10 periods for bootstrap forest",
-      (tr, idx) => {
-        const m = fitRandomForest(tr, promoFlags.slice(0, tr.length), hwSeason || 4);
-        return forecastRfRecursive(m, tr, 1, [promoFlags[idx] ?? 0])[0];
-      },
-      (all, steps) => {
-        const m = fitRandomForest(all, promoFlags.slice(0, all.length), hwSeason || 4);
-        return forecastRfRecursive(m, all, steps);
-      },
-    ),
-    evaluateCandidateModel(
-      "ridge_lag_ml",
-      "Ridge Lag Autoregressive (ML)",
-      "ml",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      n >= 8,
-      n >= 8 ? "" : "Needs at least 8 periods for lag regression",
-      (tr, idx) => {
-        const m = fitRidgeLagMl(tr, promoFlags.slice(0, tr.length), hwSeason || 4);
-        return forecastRidgeLagRecursive(m, tr, 1, [promoFlags[idx] ?? 0])[0];
-      },
-      (all, steps) => {
-        const m = fitRidgeLagMl(all, promoFlags.slice(0, all.length), hwSeason || 4);
-        return forecastRidgeLagRecursive(m, all, steps);
-      },
-    ),
-    evaluateCandidateModel(
-      "tsb",
-      "TSB (intermittent obsolescence)",
-      "intermittent",
-      vals,
-      holdoutStart,
-      inSampleNaiveMae,
-      n >= 4 && zeros > 0,
-      zeros > 0 ? (n >= 4 ? "" : "Needs at least 4 periods") : "No zero-demand periods",
-      (tr) => fitTsb(tr),
-      (all, steps) => new Array(steps).fill(fitTsb(all)),
-    ),
-  ];
-
-  // Add Inverse-WAPE Combination Ensemble of top-3 eligible base models
-  const topBase = baseCandidates
-    .filter((c) => c.eligible && c.wape !== null)
-    .sort((a, b) => (a.wape ?? Infinity) - (b.wape ?? Infinity))
-    .slice(0, 3);
-
-  let combEval: ModelEval;
-  if (topBase.length >= 2) {
-    const rawW = topBase.map((m) => 1 / Math.max(0.01, m.wape ?? 1));
-    const sumW = rawW.reduce((s, x) => s + x, 0);
-    const weights = rawW.map((w) => w / sumW);
-    const btLen = topBase[0].backtestPreds.length;
-    const btPreds: number[] = [];
-    let absErr = 0;
-    let sqErr = 0;
-    let signedErr = 0;
-    let actualSum = 0;
-    for (let k = 0; k < btLen; k++) {
-      let pred = 0;
-      for (let m = 0; m < topBase.length; m++) pred += weights[m] * (topBase[m].backtestPreds[k] ?? 0);
-      btPreds.push(pred);
-      const act = vals[holdoutStart + k] ?? 0;
-      const diff = pred - act;
-      absErr += Math.abs(diff);
-      sqErr += diff * diff;
-      signedErr += diff;
-      actualSum += act;
+/** Demand, not sales: stock-outs put back, event weeks read at the baseline around them, outliers clipped. */
+function cleanse(ds: Dataset, h: SeriesHistory, season: number) {
+  const n = h.raw.length;
+  const events = (ds.events ?? []).filter(
+    (ev) => (!ev.products?.length || ev.products.includes(h.product)) && (!ev.locations?.length || ev.locations.includes(h.location)),
+  );
+  const names: string[][] = [];
+  const kinds: string[][] = [];
+  const flags: ForecastSeries["history"][number]["flag"][] = [];
+  for (let i = 0; i < n; i++) {
+    const from = isoOf(h.grid.start(h.first + i));
+    const to = isoOf(h.grid.end(h.first + i) - 1);
+    const evs = events.filter((ev) => ev.start <= to && ev.end >= from);
+    names.push(evs.length ? evs.map((e) => e.name || e.id) : h.promo[i] ? ["promo"] : []);
+    kinds.push(evs.length ? [...new Set(evs.map((e) => e.kind ?? "promo"))] : h.promo[i] ? ["promo"] : []);
+    flags.push(h.stockout[i] || h.lost[i] > 0 ? "stockout" : names[i].length ? "event" : null);
+  }
+  const demand = h.raw.map((v, i) => v + h.lost[i]);
+  const shape = classify(demand);
+  const normal = flags.map((f) => f === null);
+  const neighbours = (i: number): number | null => {
+    const near: number[] = [];
+    for (let d = 1; d < n && near.length < 4; d++) {
+      for (const j of [i - d, i + d]) if (normal[j]) near.push(demand[j]);
     }
-    const count = Math.max(1, btLen);
-    const mae = absErr / count;
-    const rmse = Math.sqrt(sqErr / count);
-    const wape = actualSum > 0 ? absErr / actualSum : mae > 0 ? 1 : 0;
-    const bias = actualSum > 0 ? signedErr / actualSum : 0;
-    const mase = inSampleNaiveMae > 1e-6 ? mae / inSampleNaiveMae : 1;
-    combEval = {
-      model: "combination",
-      label: "Inverse-WAPE ensemble (top 3)",
-      family: "ensemble",
-      eligible: true,
-      reason: "",
-      mae: Math.round(mae * 100) / 100,
-      rmse: Math.round(rmse * 100) / 100,
-      mase: Math.round(mase * 100) / 100,
-      wape: Math.round(wape * 1000) / 1000,
-      bias: Math.round(bias * 1000) / 1000,
-      absErr,
-      signedErr,
-      backtestPreds: btPreds,
-      forecastFuture: (steps: number) => {
-        const mats = topBase.map((m) => m.forecastFuture(steps));
-        return Array.from({ length: steps }, (_, h) => {
-          let v = 0;
-          for (let m = 0; m < topBase.length; m++) v += weights[m] * (mats[m][h] ?? 0);
-          return Math.max(0, v);
-        });
-      },
-    };
-  } else {
-    combEval = {
-      model: "combination",
-      label: "Inverse-WAPE ensemble (top 3)",
-      family: "ensemble",
-      eligible: false,
-      reason: "Needs at least 2 eligible base models",
-      mae: null,
-      rmse: null,
-      mase: null,
-      wape: null,
-      bias: null,
-      absErr: Infinity,
-      signedErr: 0,
-      backtestPreds: [],
-      forecastFuture: () => [],
-    };
-  }
-
-  // Add Dynamic CV-Stacked Meta-Ensemble (non-negative simplex projection blending diverse ML + Statistical leaders)
-  const sortedBase = baseCandidates
-    .filter((c) => c.eligible && c.wape !== null)
-    .sort((a, b) => (a.wape ?? Infinity) - (b.wape ?? Infinity));
-  const diversePool: ModelEval[] = [];
-  const seenFamilies = new Set<string>();
-  for (const cand of sortedBase) {
-    if (diversePool.length >= 5) break;
-    if (!seenFamilies.has(cand.family) || diversePool.length < 3) {
-      diversePool.push(cand);
-      seenFamilies.add(cand.family);
-    }
-  }
-
-  let stackEval: ModelEval;
-  let stackWeightsOut: { model: string; label: string; weight: number }[] = [];
-  if (diversePool.length >= 3 && diversePool[0].backtestPreds.length >= 2) {
-    const btActuals = vals.slice(holdoutStart);
-    const btMat = diversePool.map((m) => m.backtestPreds);
-    const sWeights = fitStackedMetaWeights(btMat, btActuals);
-    stackWeightsOut = diversePool
-      .map((m, idx) => ({ model: m.model, label: m.label, weight: Math.round(sWeights[idx] * 1000) / 1000 }))
-      .filter((x) => x.weight > 0.01)
-      .sort((a, b) => b.weight - a.weight);
-
-    const btLen = btActuals.length;
-    const btPreds: number[] = [];
-    let absErr = 0;
-    let sqErr = 0;
-    let signedErr = 0;
-    let actualSum = 0;
-    for (let k = 0; k < btLen; k++) {
-      let pred = 0;
-      for (let m = 0; m < diversePool.length; m++) pred += sWeights[m] * (btMat[m][k] ?? 0);
-      btPreds.push(pred);
-      const act = btActuals[k] ?? 0;
-      const diff = pred - act;
-      absErr += Math.abs(diff);
-      sqErr += diff * diff;
-      signedErr += diff;
-      actualSum += act;
-    }
-    const count = Math.max(1, btLen);
-    const mae = absErr / count;
-    const rmse = Math.sqrt(sqErr / count);
-    const wape = actualSum > 0 ? absErr / actualSum : mae > 0 ? 1 : 0;
-    const bias = actualSum > 0 ? signedErr / actualSum : 0;
-    const mase = inSampleNaiveMae > 1e-6 ? mae / inSampleNaiveMae : 1;
-    stackEval = {
-      model: "stack_meta",
-      label: "CV-Stacked Meta-Ensemble (ML + Stat)",
-      family: "ensemble",
-      eligible: true,
-      reason: "",
-      mae: Math.round(mae * 100) / 100,
-      rmse: Math.round(rmse * 100) / 100,
-      mase: Math.round(mase * 100) / 100,
-      wape: Math.round(wape * 1000) / 1000,
-      bias: Math.round(bias * 1000) / 1000,
-      absErr,
-      signedErr,
-      backtestPreds: btPreds,
-      forecastFuture: (steps: number) => {
-        const mats = diversePool.map((m) => m.forecastFuture(steps));
-        return Array.from({ length: steps }, (_, h) => {
-          let v = 0;
-          for (let m = 0; m < diversePool.length; m++) v += sWeights[m] * (mats[m][h] ?? 0);
-          return Math.max(0, v);
-        });
-      },
-    };
-  } else {
-    stackEval = {
-      model: "stack_meta",
-      label: "CV-Stacked Meta-Ensemble (ML + Stat)",
-      family: "ensemble",
-      eligible: false,
-      reason: "Needs at least 3 eligible models & 2+ holdout periods",
-      mae: null,
-      rmse: null,
-      mase: null,
-      wape: null,
-      bias: null,
-      absErr: Infinity,
-      signedErr: 0,
-      backtestPreds: [],
-      forecastFuture: () => [],
-    };
-  }
-
-  const candidates = [...baseCandidates, combEval, stackEval];
-  const eligible = candidates
-    .filter((c) => c.eligible)
-    .sort((a, b) => (a.wape ?? Infinity) - (b.wape ?? Infinity) || (a.rmse ?? Infinity) - (b.rmse ?? Infinity));
-
-  const winner = eligible[0] ?? candidates[0];
-  const naiveEval = candidates.find((c) => c.model === "naive")!;
-  const sigmaOneStep = winner.rmse !== null && winner.rmse > 0 ? winner.rmse : sd;
-  const futureRaw = winner.eligible ? winner.forecastFuture(horizonSteps) : new Array(horizonSteps).fill(mean);
-
-  // Extract real GBDT split-gain feature importance & ML vs Statistical benchmark
-  let featureImportance: MlFeatureImportance[] = [];
-  if (n >= 10) {
-    const fullGbdt = fitGbdt(vals, promoFlags.slice(0, vals.length), hwSeason || 4);
-    featureImportance = fullGbdt.featureImportances.slice(0, 8);
-  }
-  const bestMl = eligible.find((c) => c.family === "ml") ?? null;
-  const bestStat = eligible.find((c) => c.family !== "ml" && c.family !== "ensemble") ?? null;
-  const mlSummary = {
-    best_ml_model: bestMl?.model ?? null,
-    best_ml_label: bestMl?.label ?? null,
-    best_ml_wape: bestMl?.wape ?? null,
-    best_stat_model: bestStat?.model ?? null,
-    best_stat_label: bestStat?.label ?? null,
-    best_stat_wape: bestStat?.wape ?? null,
-    ml_lift_pts:
-      bestMl?.wape != null && bestStat?.wape != null
-        ? Math.round((bestStat.wape - bestMl.wape) * 1000) / 10
-        : null,
-    stack_weights: stackWeightsOut,
+    return near.length ? medianOf(near) : null;
   };
 
+  const cleaned = [...demand];
+  const liftSamples = new Map<string, number[]>();
+  for (let i = 0; i < n; i++) {
+    const base = flags[i] ? neighbours(i) : null;
+    if (base === null) continue;
+    if (flags[i] === "stockout") {
+      if (!(h.lost[i] > 0)) cleaned[i] = Math.max(demand[i], base);
+    } else {
+      if (base > 1e-6) for (const k of kinds[i]) liftSamples.set(k, [...(liftSamples.get(k) ?? []), (h.raw[i] - base) / base]);
+      cleaned[i] = base;
+    }
+  }
+
+  const method = ds.forecasting?.outlier_method ?? "mad";
+  if (method === "mad" && (shape.pattern === "smooth" || shape.pattern === "erratic") && n >= 8) {
+    const idx = flags.flatMap((f, i) => (f === null ? [i] : []));
+    // the period itself is left out of its own baseline, or most misses would read as exactly nothing
+    const local = idx.map((i) => medianOf(idx.slice(Math.max(0, idx.indexOf(i) - 3), idx.indexOf(i) + 4).filter((k) => k !== i).map((k) => demand[k])));
+    const resid = idx.map((i, j) => demand[i] - local[j]);
+    const mid = medianOf(resid);
+    const sigma = 1.4826 * medianOf(resid.map((r) => Math.abs(r - mid)));
+    const limit = ds.forecasting?.outlier_threshold ?? 3.5;
+    if (sigma > 0) {
+      idx.forEach((i, j) => {
+        const z = resid[j] / sigma;
+        // a peak that was also there a season earlier or later is the season, not an outlier
+        const yearly = [demand[i - season], demand[i + season]].some((v) => v !== undefined && Math.abs(v - demand[i]) <= 0.25 * demand[i]);
+        // the last two periods may be a new level, not a one-off
+        if (Math.abs(z) > limit && !yearly && i < n - 2) {
+          cleaned[i] = Math.max(0, local[j] + Math.sign(z) * limit * sigma);
+          flags[i] = "outlier";
+        }
+      });
+    }
+  }
+
+  const lifts: Record<string, number> = {};
+  for (const [kind, samples] of liftSamples) lifts[kind] = r3(medianOf(samples));
+  return { events, names, flags, cleaned, lifts, ...shape };
+}
+
+// ---- series ---------------------------------------------------------------------------------------
+
+/** Re-read values held per model period on another calendar (months shared out into weeks by day). */
+function onGrid(values: number[], from: Grid, firstIdx: number, to: Grid): Map<number, number> {
+  if (from.grain === to.grain) return new Map(values.map((v, i) => [firstIdx + i, v]));
+  const out = new Map<number, number>();
+  values.forEach((v, i) => {
+    for (const [j, q] of spread(to, from.start(firstIdx + i), from.end(firstIdx + i), v)) out.set(j, (out.get(j) ?? 0) + q);
+  });
+  return out;
+}
+
+const plural = (n: number, word: string) => `${n.toLocaleString("en-GB")} ${word}${n === 1 ? "" : "s"}`;
+
+/** What the forecast took the history to mean, in words a planner can check. */
+function basisOf(h: SeriesHistory, out: Grid, planStart: number): string {
+  const unit = h.grid.grain;
+  const said: Record<Cadence, string> = {
+    daily: `Daily sales, added up into ${unit}s.`,
+    weekly: unit === "week" && out.grain === "week" ? "Weekly sales." : "Weekly sales, each week shared over its 7 days.",
+    monthly: out.grain === "month" ? "Monthly sales." : "Monthly sales, spread over each month's days.",
+  };
+  const parts = [said[h.cadence]];
+  if (h.empty) parts.push(`${plural(h.empty, unit)} with no rows counted as zero sales.`);
+  if (h.trimmed) parts.push(`A part ${unit} at the edge of the history is left out.`);
+  if (h.grid.end(h.first + h.raw.length - 1) < h.grid.start(h.grid.index(planStart))) {
+    parts.push(`Sales on record end ${isoOf(h.dataEnd - 1)}; the plan starts ${isoOf(planStart)}.`);
+  }
+  if (h.unused) parts.push(`${plural(h.unused, "row")} dated on or after the plan start not used.`);
+  return parts.join(" ");
+}
+
+interface Draft {
+  series: ForecastSeries;
+  familyName: string;
+  h: SeriesHistory | null;
+  events: NonNullable<Dataset["events"]>;
+  stat: number[]; // statistical forecast per output period, not rounded
+  sigma: number[];
+  cannibalised: number[];
+  cleanedByStart: Map<number, number>;
+}
+
+function settingsOf(ds: Dataset) {
+  const fs = ds.forecasting;
   return {
-    candidates,
-    eligible,
-    winner,
-    naiveEval,
-    holdoutStart,
-    sigmaOneStep,
-    futureRaw,
-    mean,
-    sd,
-    adi,
-    featureImportance,
-    mlSummary,
+    origins: fs?.backtest_origins ?? 6,
+    horizon: fs?.backtest_horizon ?? (fs?.period === "month" ? 3 : 8),
+    minHistory: fs?.min_history_periods ?? 6,
+    metric: fs?.selection_metric ?? "wape",
   };
 }
 
@@ -852,16 +610,21 @@ export function runForecast(ds: Dataset): ForecastResult {
 function runForecastUncached(ds: Dataset): ForecastResult {
   const val = validateDataset(ds);
   const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
+  const planStart = dayNum(start);
   const horizonDays = ds.settings?.horizon_days ?? 84;
   const period = ds.forecasting?.period ?? "week";
-  const stepDays = period === "month" ? 30 : 7;
-  const horizonPeriods = Math.max(4, Math.ceil(horizonDays / stepDays));
+  const out = grid(period, planStart);
   const seasonLength = ds.forecasting?.season_length ?? (period === "month" ? 12 : 52);
-
-  const periods: string[] = [];
-  for (let i = 0; i < horizonPeriods; i++) {
-    periods.push(addDays(start, i * stepDays));
-  }
+  const nPeriods = Math.max(1, out.index(planStart + horizonDays - 1) + 1);
+  const horizonEnd = planStart + horizonDays;
+  const slots = Array.from({ length: nPeriods }, (_, i) => {
+    const s = out.start(i);
+    const e = out.end(i);
+    // weeks count whole; a month the plan starts or ends inside counts for its days in the plan
+    const share = period === "week" ? 1 : (Math.min(e, horizonEnd) - Math.max(s, planStart)) / (e - s);
+    return { s, e, share, start: isoOf(s), end: isoOf(e - 1), label: period === "month" ? isoOf(s).slice(0, 7) : `W${i + 1} (${isoOf(s).slice(5)})` };
+  });
+  const periods = slots.map((p) => p.start);
 
   const foundation = {
     enabled: false,
@@ -885,460 +648,370 @@ function runForecastUncached(ds: Dataset): ForecastResult {
     };
   }
 
+  const fs = ds.forecasting;
+  const z = normalQuantile(0.5 + (fs?.interval ?? 0.8) / 2);
+  const settings = settingsOf(ds);
   const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
-  const allEvents = ds.events ?? [];
+  const familyOf = (id: string) => prodById.get(id)?.family || prodById.get(id)?.type || "General";
 
-  type HistRow = { date: string; qty: number; lost_qty: number; stockout: boolean; promo: boolean };
-  const byKey = new Map<string, { location: string; product: string; rows: HistRow[] }>();
-  for (const h of ds.history ?? []) {
-    const k = `${h.location}|${h.product}`;
-    let entry = byKey.get(k);
-    if (!entry) {
-      entry = { location: h.location, product: h.product, rows: [] };
-      byKey.set(k, entry);
-    }
-    entry.rows.push({
-      date: h.date,
-      qty: h.qty ?? 0,
-      lost_qty: h.lost_qty ?? 0,
-      stockout: Boolean(h.stockout),
-      promo: Boolean(h.promo),
-    });
-  }
+  // ---- ABC by revenue (by units when nothing is priced) ----
+  const histories = buildHistory(ds, period, planStart);
+  const revenueOf = new Map(
+    histories.map((h) => {
+      const price = sellingPriceOf(ds, h.location, h.product) ?? prodById.get(h.product)?.price ?? 0;
+      return [h.key, h.raw.reduce((a, b) => a + b, 0) * price];
+    }),
+  );
+  const priced = [...revenueOf.values()].some((v) => v > 0);
+  const weight = (h: SeriesHistory) => (priced ? revenueOf.get(h.key)! : h.raw.reduce((a, b) => a + b, 0));
+  histories.sort((a, b) => weight(b) - weight(a) || a.key.localeCompare(b.key));
+  const grand = histories.reduce((s, h) => s + weight(h), 0) || 1;
+  const abcA = fs?.abc_a ?? 0.8;
+  const abcB = fs?.abc_b ?? 0.95;
 
-  const seriesEntries = [...byKey.entries()].map(([key, entry]) => {
-    entry.rows.sort((a, b) => a.date.localeCompare(b.date));
-    const totalQty = entry.rows.reduce((s, r) => s + r.qty, 0);
-    const price = sellingPriceOf(ds, entry.location, entry.product) ?? 100;
-    const revenue = totalQty * price;
-    return { key, ...entry, totalQty, revenue };
-  });
-  seriesEntries.sort((a, b) => b.revenue - a.revenue);
-  const grandRev = Math.max(1, seriesEntries.reduce((s, x) => s + x.revenue, 0));
+  let absErr = 0;
+  let naiveErr = 0;
+  let signedErr = 0;
+  let actSum = 0;
+  let cum = 0;
 
-  let cumRev = 0;
-  let wapeNum = 0;
-  let naiveWapeNum = 0;
-  let wapeDen = 0;
-  let biasNum = 0;
-  const champions: Record<string, number> = {};
-  const abcCounts: Record<string, number> = {};
-  const patCounts: Record<string, number> = {};
+  const drafts: Draft[] = histories.map((h) => {
+    // the class is set by where a series starts in the ranking, so the biggest one is always A
+    const before = cum / grand;
+    cum += weight(h);
+    const abc: "A" | "B" | "C" = before < abcA ? "A" : before < abcB ? "B" : "C";
 
-  interface IntermediateSeries {
-    series: ForecastSeries;
-    familyName: string;
-    bucketDates: string[];
-    cleanedVals: number[];
-    sigmaOneStep: number;
-    overrides: NonNullable<Dataset["overrides"]>;
-  }
+    const g = h.grid;
+    const season = fs?.season_length ?? (g.grain === "month" ? 12 : 52);
+    const c = cleanse(ds, h, season);
+    const y = c.cleaned;
+    const n = y.length;
+    const endIdx = h.first + n; // first model period after the history
+    const lastSlot = slots[nPeriods - 1].e;
+    const steps = Math.max(1, g.index(lastSlot - 1) - endIdx + 1);
+    const promo = c.names.map((e) => (e.length ? 1 : 0));
+    // daily or weekly sales added up into months are compared per day, so a short February is not a fall in demand
+    const length = (i: number) => (g.grain === "month" && h.cadence !== "monthly" ? (g.end(i) - g.start(i)) / (365.25 / 12) : 1);
+    const comp = compete(y.map((v, i) => v / length(h.first + i)), promo, steps, season, c.pattern, settings);
+    const ch = comp.champion;
+    comp.forecast = comp.forecast.map((v, t) => v * length(endIdx + t));
+    for (const s of comp.scores) s.preds = s.preds.map((p, o) => p.map((v, t) => v * length(h.first + comp.origins[o] + t)));
 
-  const intermediate: IntermediateSeries[] = seriesEntries.map((entry) => {
-    cumRev += entry.revenue;
-    const share = cumRev / grandRev;
-    const abc: "A" | "B" | "C" = share <= 0.8 ? "A" : share <= 0.95 ? "B" : "C";
-    abcCounts[abc] = (abcCounts[abc] ?? 0) + 1;
-
-    // Events touching this (location, product)
-    const matchingEvents = allEvents.filter(
-      (ev) =>
-        (!ev.products || ev.products.length === 0 || ev.products.includes(entry.product)) &&
-        (!ev.locations || ev.locations.length === 0 || ev.locations.includes(entry.location)),
-    );
-
-    const bucketMap = new Map<string, { raw: number; lost: number; stockout: boolean; promo: boolean }>();
-    for (const r of entry.rows) {
-      const pKey = period === "month" ? `${r.date.slice(0, 7)}-01` : r.date;
-      const cur = bucketMap.get(pKey) ?? { raw: 0, lost: 0, stockout: false, promo: false };
-      cur.raw += r.qty;
-      cur.lost += r.lost_qty;
-      cur.stockout = cur.stockout || r.stockout;
-      cur.promo = cur.promo || r.promo;
-      bucketMap.set(pKey, cur);
-    }
-    const rawEntries = [...bucketMap.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-
-    // Tag historical buckets with overlapping demand events
-    const bucketEvents = rawEntries.map(([d, agg]) => {
-      const pEnd = addDays(d, stepDays - 1);
-      const evs = matchingEvents.filter((ev) => ev.start <= pEnd && ev.end >= d);
-      return { date: d, agg, evs };
+    // Model periods (which may be months) shared out into the forecast periods
+    const future = onGrid(comp.forecast, g, endIdx, out);
+    const stat = slots.map((_, i) => future.get(i) ?? 0);
+    const spreadSigma = slots.map((p) => {
+      let v = 0;
+      for (let t = g.index(p.s); t <= g.index(p.e - 1); t++) {
+        const share = Math.max(0, Math.min(p.e, g.end(t)) - Math.max(p.s, g.start(t))) / (g.end(t) - g.start(t));
+        // errors of separate days taken as independent: a slice of a period carries the root of its share
+        v += (comp.sigma[Math.max(0, t - endIdx)] ?? 0) ** 2 * (g.grain === out.grain ? share ** 2 : share);
+      }
+      return Math.sqrt(v);
     });
 
-    // Identify clean non-event, non-stockout indices for neighbor baseline estimation
-    const normalVals = bucketEvents
-      .filter((b) => b.evs.length === 0 && !b.agg.promo && !b.agg.stockout)
-      .map((b) => b.agg.raw + b.agg.lost);
-    const med = medianOf(normalVals.length > 0 ? normalVals : bucketEvents.map((b) => b.agg.raw));
-    const mad = medianOf((normalVals.length > 0 ? normalVals : bucketEvents.map((b) => b.agg.raw)).map((v) => Math.abs(v - med)));
-    const sigmaRob = mad > 0 ? 1.4826 * mad : 0;
+    const rawOut = onGrid(h.raw, g, h.first, out);
+    const cleanOut = onGrid(y, g, h.first, out);
+    // only periods the sales cover in full: a part week would look like a fall in sales
+    const covered = (i: number) => out.start(i) >= g.start(h.first) && out.end(i) <= g.end(h.first + n - 1);
+    const historyPts = [...cleanOut.keys()]
+      .sort((a, b) => a - b)
+      .filter((i) => g.grain === out.grain || covered(i))
+      .map((i) => {
+        const j = Math.max(0, Math.min(n - 1, g.index(out.start(i)) - h.first));
+        const s = isoOf(out.start(i));
+        return { start: s, label: period === "month" ? s.slice(0, 7) : s, raw: r2(rawOut.get(i)!), cleaned: r2(cleanOut.get(i)!), flag: c.flags[j], events: c.names[j] };
+      });
 
-    // Neighbor baseline helper (median of nearest ±3 non-event, non-stockout periods)
-    const neighborBaseline = (idx: number): number => {
-      const neigh: number[] = [];
-      for (let d = 1; d <= 4 && neigh.length < 4; d++) {
-        for (const j of [idx - d, idx + d]) {
-          if (j >= 0 && j < bucketEvents.length) {
-            const b = bucketEvents[j];
-            if (b.evs.length === 0 && !b.agg.promo && !b.agg.stockout) {
-              neigh.push(b.agg.raw + b.agg.lost);
-            }
-          }
+    const backtest: ForecastSeries["backtest"] = [];
+    if (ch) {
+      for (let t = 0; t < ch.preds[0].length; t++) {
+        const at = new Map(comp.origins.map((o, k) => [h.first + o + t, { f: ch.preds[k][t], origin: o }]));
+        const values = new Map<number, number>();
+        for (const [idx, v] of at) for (const [i, q] of onGrid([v.f], g, idx, out)) values.set(i, (values.get(i) ?? 0) + q);
+        for (const [i, f] of values) {
+          // a forecast period counts once every model period in it was backtested
+          const from = g.index(out.start(i));
+          const to = g.index(out.end(i) - 1);
+          let whole = cleanOut.has(i);
+          for (let m = from; m <= to; m++) whole &&= at.has(m);
+          if (whole) backtest.push({ origin: at.get(from)!.origin, step: t + 1, start: isoOf(out.start(i)), actual: r2(cleanOut.get(i)!), forecast: r2(f) });
         }
       }
-      return neigh.length > 0 ? medianOf(neigh) : med;
-    };
-
-    // Measure causal event lifts per kind & cleanse history
-    const liftSamples = new Map<string, number[]>();
-    const promoFlags: number[] = [];
-    const histPts = bucketEvents.map((b, idx) => {
-      const raw = b.agg.raw;
-      const baseWithLost = raw + b.agg.lost;
-      let cleaned = baseWithLost;
-      let flag: "event" | "outlier" | "stockout" | null = null;
-      const evNames = b.evs.map((e) => e.name || e.id);
-      const isEvent = b.evs.length > 0 || b.agg.promo;
-      promoFlags.push(isEvent ? 1 : 0);
-
-      if (b.agg.stockout || b.agg.lost > 0) {
-        flag = "stockout";
-        const nb = neighborBaseline(idx);
-        cleaned = b.agg.lost > 0 ? baseWithLost : Math.max(raw, Math.round(nb));
-      } else if (isEvent) {
-        flag = "event";
-        const nb = neighborBaseline(idx);
-        if (nb > 1e-6) {
-          const observedLift = (raw - nb) / nb;
-          const kinds = b.evs.length > 0 ? [...new Set(b.evs.map((e) => e.kind ?? "promo"))] : ["promo"];
-          for (const k of kinds) {
-            if (!liftSamples.has(k)) liftSamples.set(k, []);
-            liftSamples.get(k)!.push(observedLift);
-          }
-        }
-        cleaned = Math.max(0, Math.round(nb));
-      } else if (sigmaRob > 0 && Math.abs(raw - med) > 3.5 * sigmaRob) {
-        flag = "outlier";
-        cleaned = Math.round(med + Math.sign(raw - med) * 2.5 * sigmaRob);
-      }
-
-      return {
-        start: b.date,
-        label: period === "month" ? b.date.slice(0, 7) : b.date,
-        raw,
-        cleaned: Math.max(0, cleaned),
-        flag,
-        events: evNames.length > 0 ? evNames : b.agg.promo ? ["promo"] : [],
-      };
-    });
-
-    const lifts: Record<string, number> = {};
-    for (const [kind, samples] of liftSamples.entries()) {
-      if (samples.length > 0) {
-        lifts[kind] = Math.round(medianOf(samples) * 1000) / 1000;
-      }
+      const actual = comp.origins.flatMap((o) => y.slice(o, o + ch.preds[0].length));
+      const sum = (a: number[]) => a.reduce((s, x) => s + x, 0);
+      const miss = (preds: number[][]) => sum(preds.flat().map((p, i) => Math.abs(p - actual[i])));
+      absErr += miss(ch.preds);
+      signedErr += sum(ch.preds.flat()) - sum(actual);
+      actSum += sum(actual);
+      naiveErr += miss(comp.scores.find((s) => s.model === "naive")!.preds);
     }
 
-    const vals = histPts.map((p) => p.cleaned);
-    const n = vals.length;
-    const comp = runModelCompetition(vals, promoFlags, period, seasonLength, periods.length);
-    const { candidates, eligible, winner, naiveEval, holdoutStart, sigmaOneStep, futureRaw, mean, sd, adi } = comp;
-    const cv = mean > 0 ? sd / mean : 0;
-    const cv2 = cv * cv;
-    const pattern: "smooth" | "erratic" | "intermittent" | "lumpy" | "none" =
-      n === 0 ? "none" : adi < 1.32 ? (cv2 < 0.49 ? "smooth" : "erratic") : cv2 < 0.49 ? "intermittent" : "lumpy";
-    const xyz: "X" | "Y" | "Z" = cv <= 0.5 ? "X" : cv <= 1.0 ? "Y" : "Z";
-    patCounts[pattern] = (patCounts[pattern] ?? 0) + 1;
+    const level = mean(y.slice(-season));
+    const errorCv = comp.sigmaOneStep !== null && level > 0 ? comp.sigmaOneStep / level : mean(y) > 0 && n > 1 ? sd(y) / mean(y) : 0;
+    const xyz: "X" | "Y" | "Z" = errorCv < (fs?.xyz_x ?? 0.5) ? "X" : errorCv < (fs?.xyz_y ?? 1) ? "Y" : "Z";
+    const naive = comp.scores.find((s) => s.model === "naive")!;
+    const modelDays = g.grain === "month" ? 365.25 / 12 : 7;
 
-    const holdoutActSum = vals.slice(holdoutStart).reduce((s, x) => s + x, 0);
-    champions[winner.model] = (champions[winner.model] ?? 0) + 1;
-    wapeNum += Number.isFinite(winner.absErr) ? winner.absErr : 0;
-    naiveWapeNum += Number.isFinite(naiveEval.absErr) ? naiveEval.absErr : 0;
-    wapeDen += holdoutActSum;
-    biasNum += winner.signedErr;
+    const notes: string[] = [];
+    if (!ch) notes.push(`Only ${plural(n, `${g.grain}`)} of history: no models compared, the forecast is the average. Add history or a new-product rule.`);
+    if (g.grain !== out.grain && ch) notes.push("Accuracy is measured on monthly totals.");
 
-    const leaderboard = [
-      ...eligible.map((c, idx) => ({
-        model: c.model,
-        label: c.label,
-        family: c.family,
-        eligible: true,
-        reason: "",
-        mae: c.mae,
-        rmse: c.rmse,
-        mase: c.mase,
-        wape: c.wape,
-        bias: c.bias,
-        rank: idx + 1,
-      })),
-      ...candidates
-        .filter((c) => !c.eligible)
-        .map((c) => ({
-          model: c.model,
-          label: c.label,
-          family: c.family,
-          eligible: false,
-          reason: c.reason,
-          mae: null,
-          rmse: null,
-          mase: null,
-          wape: null,
-          bias: null,
-          rank: null,
-        })),
-    ];
-
-    const backtest = winner.backtestPreds.map((pred, i) => {
-      const idx = holdoutStart + i;
-      return {
-        origin: idx - 1,
-        step: 1,
-        start: histPts[idx]?.start ?? start,
-        actual: vals[idx] ?? 0,
-        forecast: Math.round(pred * 100) / 100,
+    let mlSummary: ForecastSeries["ml_summary"];
+    if (ch) {
+      const elig = comp.scores.filter((s) => s.eligible);
+      const bestMl = elig.find((s) => s.family === "ml");
+      const bestStat = elig.find((s) => s.family !== "ml" && s.family !== "ensemble");
+      mlSummary = {
+        best_ml_model: bestMl?.model ?? null,
+        best_ml_label: bestMl?.label ?? null,
+        best_ml_wape: bestMl?.wape ?? null,
+        best_stat_model: bestStat?.model ?? null,
+        best_stat_label: bestStat?.label ?? null,
+        best_stat_wape: bestStat?.wape ?? null,
+        ml_lift_pts: bestMl?.wape != null && bestStat?.wape != null ? Math.round((bestStat.wape - bestMl.wape) * 1000) / 10 : null,
+        stack_weights: comp.stackWeights,
       };
-    });
+    }
 
-    const overrides = (ds.overrides ?? []).filter((o) => o.location === entry.location && o.product === entry.product);
-    const forecast: ForecastPoint[] = periods.map((pStart, idx) => {
-      const pEnd = addDays(pStart, stepDays - 1);
-      const stat = Math.max(0, Math.round(futureRaw[idx] ?? mean));
-
-      // Apply future overlapping demand events (explicit lift OR causally measured lift)
-      const futEvs = matchingEvents.filter((ev) => ev.start <= pEnd && ev.end >= pStart);
-      let eventFactor = 1;
-      const evLabels: string[] = [];
-      for (const ev of futEvs) {
-        const effLift = ev.lift != null ? ev.lift : (lifts[ev.kind ?? "promo"] ?? 0);
-        eventFactor *= Math.max(0, 1 + effLift);
-        evLabels.push(ev.name || ev.id);
-      }
-      eventFactor = Math.round(eventFactor * 1000) / 1000;
-      const liftedStat = Math.max(0, Math.round(stat * eventFactor));
-
-      const ov = overrides.find((o) => o.date >= pStart && o.date <= pEnd);
-      const ovVal = ov ? (ov.qty ?? (ov.change != null ? Math.round(liftedStat * (1 + ov.change)) : null)) : null;
-      const finalQty = Math.max(0, ovVal ?? liftedStat);
-      const band = Math.round(1.28 * sigmaOneStep * Math.sqrt(Math.min(idx + 1, 6)));
-      const lower = Math.max(0, finalQty - band);
-      const upper = finalQty + band;
-
-      return {
-        start: pStart,
-        end: pEnd,
-        label: period === "month" ? pStart.slice(0, 7) : `W${idx + 1} (${pStart.slice(5)})`,
-        share: 1,
-        statistical: stat,
-        event_factor: eventFactor,
-        events: evLabels,
-        cannibalised: 0,
-        override: ovVal,
-        override_reason: ov?.reason ?? "",
-        override_author: ov?.author ?? "",
-        final: finalQty,
-        lower,
-        upper,
-        released_qty: finalQty,
-      };
-    });
-
-    const fvaSeries =
-      naiveEval.wape !== null && winner.wape !== null
-        ? Math.round((naiveEval.wape - winner.wape) * 1000) / 1000
-        : null;
-
-    const prodObj = prodById.get(entry.product);
-    const familyName = prodObj?.family || prodObj?.type || "General";
-
-    const seriesObj: ForecastSeries = {
-      key: entry.key,
-      location: entry.location,
-      product: entry.product,
+    const series: ForecastSeries = {
+      key: h.key,
+      location: h.location,
+      product: h.product,
       segment: {
         abc,
         xyz,
-        pattern,
-        lifecycle: n >= 8 ? "mature" : "new",
-        revenue: Math.round(entry.revenue),
-        revenue_share: Math.round((entry.revenue / grandRev) * 10000) / 10000,
-        adi: Math.round(adi * 100) / 100,
-        cv2: Math.round(cv2 * 100) / 100,
-        error_cv: mean > 0 ? Math.round((sigmaOneStep / mean) * 100) / 100 : Math.round(cv * 100) / 100,
-        suggested_service_level: abc === "A" ? 0.98 : abc === "B" ? 0.95 : 0.9,
+        pattern: c.pattern,
+        lifecycle: n < settings.minHistory ? "new" : y.slice(-8).every((v) => v === 0) ? "inactive" : "mature",
+        revenue: Math.round(revenueOf.get(h.key)!),
+        revenue_share: Math.round((weight(h) / grand) * 10000) / 10000,
+        adi: r2(c.adi),
+        cv2: r2(c.cv2),
+        error_cv: r2(errorCv),
+        suggested_service_level: suggestedService(ds, abc, xyz),
       },
-      history: histPts,
-      leaderboard,
-      champion: winner.model,
-      champion_label: winner.label,
-      fva: fvaSeries,
+      history: historyPts,
+      leaderboard: comp.scores.map((s, i) => ({
+        model: s.model, label: s.label, family: s.family, eligible: s.eligible, reason: s.reason,
+        mae: s.mae, rmse: s.rmse, mase: s.mase, wape: s.wape, bias: s.bias, rank: s.eligible ? i + 1 : null,
+      })),
+      champion: ch?.model ?? null,
+      champion_label: ch?.label ?? `Average of ${plural(n, g.grain)}`,
+      fva: ch && naive.wape !== null ? r3(naive.wape - ch.wape!) : null,
       backtest,
-      forecast,
-      lifts,
-      sigma_one_step: Math.round(sigmaOneStep * 100) / 100,
-      demand_cv_weekly: Math.round(cv * 100) / 100,
-      notes: [],
-      feature_importance: comp.featureImportance,
-      ml_summary: comp.mlSummary,
+      forecast: [],
+      lifts: c.lifts,
+      sigma_one_step: comp.sigmaOneStep === null ? null : r2(comp.sigmaOneStep),
+      demand_cv_weekly: errorCv > 0 ? r2(errorCv * Math.sqrt(modelDays / 7)) : 0,
+      basis: basisOf(h, out, planStart) + yearBefore(h, planStart, horizonDays),
+      notes,
+      feature_importance: n >= 10 ? fitGbdt(y, promo, n >= season + 2 ? season : 4).featureImportances.slice(0, 8) : [],
+      ml_summary: mlSummary,
     };
 
-    return {
-      series: seriesObj,
-      familyName,
-      bucketDates: histPts.map((h) => h.start),
-      cleanedVals: vals,
-      sigmaOneStep,
-      overrides,
-    };
+    return { series, familyName: familyOf(h.product), h, events: c.events, stat, sigma: spreadSigma, cannibalised: flat(0, nPeriods), cleanedByStart: cleanOut };
   });
 
-  // ---- WLS-MinT Optimal Hierarchical Reconciliation + Family Top-Down Overrides ----
-  const byFamily = new Map<string, IntermediateSeries[]>();
-  for (const item of intermediate) {
-    if (!byFamily.has(item.familyName)) byFamily.set(item.familyName, []);
-    byFamily.get(item.familyName)!.push(item);
+  // ---- WLS-MinT reconciliation of each family's series with a forecast of the family's total ----
+  const byFamily = new Map<string, Draft[]>();
+  for (const d of drafts) byFamily.set(d.familyName, [...(byFamily.get(d.familyName) ?? []), d]);
+  for (const members of byFamily.values()) {
+    const hs = members.map((m) => m.h!);
+    // only series on one calendar with history to the same day add up to a family history
+    if (members.length < 2 || hs.some((h) => h.grid.grain !== out.grain || h.dataEnd !== hs[0].dataEnd)) continue;
+    const total = new Map<number, number>();
+    for (const m of members) for (const [i, v] of m.cleanedByStart) total.set(i, (total.get(i) ?? 0) + v);
+    const first = Math.min(...total.keys());
+    const endIdx = Math.max(...total.keys()) + 1;
+    const y = Array.from({ length: endIdx - first }, (_, i) => total.get(first + i) ?? 0);
+    if (y.length < settings.minHistory) continue;
+    const fam = compete(y, [], Math.max(1, nPeriods - endIdx), seasonLength, classify(y).pattern, settings);
+    if (!fam.champion) continue;
+    const wF = Math.max(1e-3, fam.sigmaOneStep! ** 2);
+    const childW = members.map((m) => Math.max(1e-3, (m.series.sigma_one_step ?? 0) ** 2));
+    const sumW = childW.reduce((s, w) => s + w, 0);
+    for (let t = 0; t < nPeriods; t++) {
+      const sumChild = members.reduce((s, m) => s + m.stat[t], 0);
+      const diff = (fam.forecast[t - endIdx] ?? 0) - sumChild;
+      const raw = members.map((m, i) => Math.max(0, m.stat[t] + (childW[i] / (wF + sumW)) * diff));
+      const rawSum = raw.reduce((s, x) => s + x, 0);
+      const target = Math.max(0, sumChild + (sumW / (wF + sumW)) * diff);
+      members.forEach((m, i) => (m.stat[t] = rawSum > 1e-6 ? (raw[i] * target) / rawSum : 0));
+    }
   }
 
-  const famOverrides = ds.family_overrides ?? [];
-  const familiesOut: FamilyPlan[] = [];
-
-  for (const [familyName, members] of [...byFamily.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    // 1. Direct aggregate family forecast on summed cleaned history -> WLS-MinT optimal reconciliation
-    if (members.length >= 2) {
-      const famHistMap = new Map<string, number>();
-      for (const m of members) {
-        for (let i = 0; i < m.bucketDates.length; i++) {
-          const d = m.bucketDates[i];
-          famHistMap.set(d, (famHistMap.get(d) ?? 0) + (m.cleanedVals[i] ?? 0));
-        }
-      }
-      const famHistVals = [...famHistMap.entries()]
-        .sort((a, b) => a[0].localeCompare(b[0]))
-        .map(([, q]) => q);
-
-      if (famHistVals.length >= 4) {
-        const famComp = runModelCompetition(
-          famHistVals,
-          new Array(famHistVals.length).fill(0),
-          period,
-          seasonLength,
-          periods.length,
-        );
-        const wF = Math.max(1e-3, famComp.sigmaOneStep * famComp.sigmaOneStep);
-        const childW = members.map((m) => Math.max(1e-3, m.sigmaOneStep * m.sigmaOneStep));
-        const sumChildW = childW.reduce((s, w) => s + w, 0);
-
-        for (let t = 0; t < periods.length; t++) {
-          const yHatFam = Math.max(0, famComp.futureRaw[t] ?? 0);
-          const sumChildStat = members.reduce((s, m) => s + m.series.forecast[t].statistical, 0);
-          const diff = yHatFam - sumChildStat;
-          // Exact WLS-MinT projection: y_tilde_i = y_hat_i + (w_i / (w_F + sum w_k)) * (y_hat_F - sum y_hat_k)
-          const denom = wF + sumChildW;
-          if (denom > 0 && Math.abs(diff) > 1e-6) {
-            const rawReconciled = members.map((m, idx) =>
-              Math.max(0, m.series.forecast[t].statistical + (childW[idx] / denom) * diff),
-            );
-            const targetCoherentSum = sumChildStat + (sumChildW / denom) * diff;
-            const rawSum = rawReconciled.reduce((s, x) => s + x, 0);
-            const scale = rawSum > 1e-6 ? Math.max(0, targetCoherentSum) / rawSum : 1;
-
-            for (let idx = 0; idx < members.length; idx++) {
-              const pt = members[idx].series.forecast[t];
-              const reconciledStat = Math.max(0, Math.round(rawReconciled[idx] * scale));
-              pt.statistical = reconciledStat;
-              if (pt.override === null) {
-                const lifted = Math.max(0, Math.round(reconciledStat * pt.event_factor));
-                const band = Math.round(1.28 * members[idx].sigmaOneStep * Math.sqrt(Math.min(t + 1, 6)));
-                pt.final = lifted;
-                pt.released_qty = lifted;
-                pt.lower = Math.max(0, lifted - band);
-                pt.upper = lifted + band;
-              }
-            }
-          }
-        }
-      }
+  // ---- New products: a like product's forecast, scaled and ramped up from the launch ----
+  for (const rule of ds.npi ?? []) {
+    const key = `${rule.location}|${rule.product}`;
+    const existing = drafts.find((d) => d.series.key === key);
+    if (existing && existing.series.history.length >= settings.minHistory) {
+      existing.series.notes.push("New-product rule ignored: there is enough history for a statistical forecast.");
+      continue;
     }
+    const likeKey = `${rule.like_location || rule.location}|${rule.like_product}`;
+    const like = drafts.find((d) => d.series.key === likeKey);
+    const notes: string[] = [];
+    const launch = dayNum(rule.launch_date);
+    const stat = flat(0, nPeriods);
+    const sigma = flat(0, nPeriods);
+    if (!like) notes.push(`${rule.like_product} has no sales history here: the new-product forecast is zero.`);
+    else {
+      let j = 0;
+      slots.forEach((p, i) => {
+        if (p.e <= launch) return;
+        j++;
+        const ramp = rule.ramp_periods > 0 ? Math.min(1, j / rule.ramp_periods) : 1;
+        const live = (p.e - Math.max(p.s, launch)) / (p.e - p.s);
+        stat[i] = like.stat[i] * rule.scale * ramp * live;
+        sigma[i] = like.sigma[i] * rule.scale * ramp * live;
+        if (like.series.location === rule.location) like.cannibalised[i] += (rule.cannibalisation ?? 0) * stat[i];
+      });
+    }
+    const series: ForecastSeries = {
+      key,
+      location: rule.location,
+      product: rule.product,
+      segment: {
+        abc: "C", xyz: "Z", pattern: "none", lifecycle: "npi", revenue: existing?.series.segment.revenue ?? 0,
+        revenue_share: 0, adi: 0, cv2: 0, error_cv: 0, suggested_service_level: suggestedService(ds, "C", "Z"),
+      },
+      history: existing?.series.history ?? [],
+      leaderboard: [],
+      champion: null,
+      champion_label: `New product: ${Math.round(rule.scale * 100)}% of ${rule.like_product}, from ${rule.launch_date}`,
+      fva: null,
+      backtest: [],
+      forecast: [],
+      lifts: existing?.series.lifts ?? {},
+      sigma_one_step: null,
+      demand_cv_weekly: null,
+      basis: `No sales history of its own: ${Math.round(rule.scale * 100)}% of ${rule.like_product}${rule.ramp_periods > 0 ? `, built up over ${plural(rule.ramp_periods, period)}` : ""}.`,
+      notes,
+      feature_importance: [],
+    };
+    const events = (ds.events ?? []).filter(
+      (ev) => (!ev.products?.length || ev.products.includes(rule.product)) && (!ev.locations?.length || ev.locations.includes(rule.location)),
+    );
+    const draft: Draft = { series, familyName: familyOf(rule.product), h: null, events, stat, sigma, cannibalised: flat(0, nPeriods), cleanedByStart: new Map() };
+    if (existing) drafts[drafts.indexOf(existing)] = draft;
+    else drafts.push(draft);
+  }
 
-    // 2. Apply top-down family overrides (preserving locked series overrides!)
-    const famPeriods: FamilyPlan["periods"] = periods.map((pStart, t) => {
-      const pEnd = addDays(pStart, stepDays - 1);
-      const statSum = members.reduce((s, m) => s + Math.round(m.series.forecast[t].statistical * m.series.forecast[t].event_factor), 0);
-      const fov = famOverrides.find(
-        (o) => o.family === familyName && !o.location && o.date >= pStart && o.date <= pEnd,
-      );
-      const fovTarget =
-        fov != null
-          ? fov.qty != null
-            ? Math.max(0, fov.qty)
-            : fov.change != null
-              ? Math.max(0, Math.round(statSum * (1 + fov.change)))
-              : null
-          : null;
-
-      if (fovTarget !== null) {
-        const locked = members.filter((m) => m.series.forecast[t].override !== null);
-        const unlocked = members.filter((m) => m.series.forecast[t].override === null);
-        const lockedSum = locked.reduce((s, m) => s + m.series.forecast[t].final, 0);
-        const remainingBudget = Math.max(0, fovTarget - lockedSum);
-
-        if (unlocked.length > 0) {
-          const unlockedBaseSum = unlocked.reduce((s, m) => s + Math.max(0, m.series.forecast[t].final), 0);
-          let allocated = 0;
-          unlocked.forEach((m, idx) => {
-            const pt = m.series.forecast[t];
-            const shareRatio = unlockedBaseSum > 0 ? pt.final / unlockedBaseSum : 1 / unlocked.length;
-            const valQty =
-              idx === unlocked.length - 1
-                ? Math.max(0, Math.round(remainingBudget - allocated))
-                : Math.max(0, Math.round(remainingBudget * shareRatio));
-            allocated += valQty;
-            const band = Math.round(1.28 * m.sigmaOneStep * Math.sqrt(Math.min(t + 1, 6)));
-            pt.final = valQty;
-            pt.released_qty = valQty;
-            pt.lower = Math.max(0, valQty - band);
-            pt.upper = valQty + band;
-            if (!pt.override_reason) pt.override_reason = `Reconciled from ${familyName} override`;
-          });
-        }
+  // ---- Events, overrides and whole units ----
+  for (const d of drafts) {
+    const overrides = (ds.overrides ?? []).filter((o) => o.location === d.series.location && o.product === d.series.product);
+    // whole units whose running total stays within half a unit of the exact one
+    const whole = () => {
+      let exact = 0;
+      let done = 0;
+      return (v: number) => {
+        exact += v;
+        const q = Math.max(0, Math.round(exact - done));
+        done += q;
+        return q;
+      };
+    };
+    const statUnits = whole();
+    const releaseUnits = whole();
+    d.series.forecast = slots.map((p, i): ForecastPoint => {
+      const futEvs = d.events.filter((ev) => ev.start <= p.end && ev.end >= p.start);
+      let factor = 1;
+      for (const ev of futEvs) {
+        const lift = ev.lift ?? d.series.lifts[ev.kind ?? "promo"] ?? 0;
+        // a week takes the whole lift; a month takes it for the days the event covers
+        const part = period === "week" ? 1 : (Math.min(p.e, dayNum(ev.end) + 1) - Math.max(p.s, dayNum(ev.start))) / (p.e - p.s);
+        factor *= Math.max(0, 1 + lift * part);
       }
-
-      const finalSum = members.reduce((s, m) => s + m.series.forecast[t].final, 0);
-      const anyOverridden = fovTarget !== null || members.some((m) => m.series.forecast[t].override !== null);
+      const base = Math.max(0, d.stat[i] * factor - d.cannibalised[i]);
+      const ov = overrides.find((o) => o.date >= p.start && o.date <= p.end);
+      const ovVal = ov ? (ov.qty ?? (ov.change != null ? Math.round(base * (1 + ov.change)) : null)) : null;
+      const exact = Math.max(0, ovVal ?? base);
+      const released = releaseUnits(exact * p.share);
+      const final = p.share >= 1 ? released : Math.round(exact);
+      const stat = statUnits(d.stat[i] * p.share);
+      const band = Math.round(z * d.sigma[i]);
       return {
-        start: pStart,
-        end: pEnd,
-        label: period === "month" ? pStart.slice(0, 7) : `W${t + 1} (${pStart.slice(5)})`,
-        statistical: Math.round(statSum),
-        final: Math.round(finalSum),
-        overridden: anyOverridden,
-        override: fovTarget !== null ? Math.round(fovTarget) : null,
+        start: p.start,
+        end: p.end,
+        label: p.label,
+        share: r3(p.share),
+        statistical: p.share >= 1 ? stat : Math.round(d.stat[i]),
+        event_factor: r3(factor),
+        events: futEvs.map((ev) => ev.name || ev.id),
+        cannibalised: Math.round(d.cannibalised[i]),
+        override: ovVal,
+        override_reason: ov?.reason ?? "",
+        override_author: ov?.author ?? "",
+        final,
+        lower: Math.max(0, final - band),
+        upper: final + band,
+        released_qty: released,
       };
     });
-
-    familiesOut.push({
-      family: familyName,
-      series: members.length,
-      periods: famPeriods,
-    });
   }
 
-  const series = intermediate.map((x) => x.series);
+  // ---- Family totals and top-down family overrides (series with their own override keep it) ----
+  const setFinal = (pt: ForecastPoint, qty: number) => {
+    const band = pt.upper - pt.final;
+    pt.final = qty;
+    pt.released_qty = Math.round(qty * pt.share);
+    pt.lower = Math.max(0, qty - band);
+    pt.upper = qty + band;
+  };
+  const families = new Map<string, ForecastSeries[]>();
+  for (const d of drafts) families.set(d.familyName, [...(families.get(d.familyName) ?? []), d.series]);
+  const familiesOut: FamilyPlan[] = [...families.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([family, members]) => ({
+      family,
+      series: members.length,
+      periods: slots.map((p, t) => {
+        const statSum = members.reduce((s, m) => s + Math.round(m.forecast[t].statistical * m.forecast[t].event_factor), 0);
+        const fov = (ds.family_overrides ?? []).find((o) => o.family === family && !o.location && o.date >= p.start && o.date <= p.end);
+        const target =
+          fov == null ? null : fov.qty != null ? Math.max(0, fov.qty) : fov.change != null ? Math.max(0, Math.round(statSum * (1 + fov.change))) : null;
+        const free = members.filter((m) => m.forecast[t].override === null);
+        if (target !== null && free.length) {
+          const locked = members.filter((m) => m.forecast[t].override !== null).reduce((s, m) => s + m.forecast[t].final, 0);
+          const budget = Math.max(0, target - locked);
+          const base = free.reduce((s, m) => s + m.forecast[t].final, 0);
+          let given = 0;
+          free.forEach((m, i) => {
+            const pt = m.forecast[t];
+            const q = Math.max(0, Math.round(i === free.length - 1 ? budget - given : budget * (base > 0 ? pt.final / base : 1 / free.length)));
+            given += q;
+            setFinal(pt, q);
+            if (!pt.override_reason) pt.override_reason = `Reconciled from ${family} override`;
+          });
+        }
+        return {
+          start: p.start,
+          end: p.end,
+          label: p.label,
+          statistical: Math.round(statSum),
+          final: Math.round(members.reduce((s, m) => s + m.forecast[t].final, 0)),
+          overridden: target !== null || members.some((m) => m.forecast[t].override !== null),
+          override: target === null ? null : Math.round(target),
+        };
+      }),
+    }));
+
+  const series = drafts.map((d) => d.series);
+  const champions: Record<string, number> = {};
+  const abcCounts: Record<string, number> = {};
+  const patCounts: Record<string, number> = {};
   let totalFinal = 0;
   let totalHigh = 0;
   for (const s of series) {
+    const champ = s.champion ?? (s.segment.lifecycle === "npi" ? "npi" : "average");
+    champions[champ] = (champions[champ] ?? 0) + 1;
+    abcCounts[s.segment.abc] = (abcCounts[s.segment.abc] ?? 0) + 1;
+    patCounts[s.segment.pattern] = (patCounts[s.segment.pattern] ?? 0) + 1;
     for (const pt of s.forecast) {
-      totalFinal += pt.final;
-      totalHigh += pt.upper;
+      totalFinal += pt.released_qty;
+      totalHigh += Math.max(pt.released_qty, pt.upper * pt.share);
     }
   }
-
-  const summaryWape = wapeDen > 0 ? Math.round((wapeNum / wapeDen) * 1000) / 1000 : null;
-  const summaryNaiveWape = wapeDen > 0 ? naiveWapeNum / wapeDen : null;
-  const summaryFva =
-    summaryNaiveWape !== null && summaryWape !== null
-      ? Math.round((summaryNaiveWape - summaryWape) * 1000) / 1000
-      : null;
 
   return {
     ok: true,
@@ -1349,9 +1022,9 @@ function runForecastUncached(ds: Dataset): ForecastResult {
     series,
     summary: {
       series: series.length,
-      wape: summaryWape,
-      bias: wapeDen > 0 ? Math.round((biasNum / wapeDen) * 1000) / 1000 : null,
-      fva: summaryFva,
+      wape: actSum > 0 ? r3(absErr / actSum) : null,
+      bias: actSum > 0 ? r3(signedErr / actSum) : null,
+      fva: actSum > 0 ? r3((naiveErr - absErr) / actSum) : null,
       champions,
       abc: abcCounts,
       patterns: patCounts,
@@ -1363,39 +1036,80 @@ function runForecastUncached(ds: Dataset): ForecastResult {
   };
 }
 
-export function releaseForecast(ds: Dataset) {
+/** The forecast of several series added together, made from their summed history (for hierarchy levels). */
+export function forecastTotal(ds: Dataset, members: ForecastSeries[]): { qty: number; sigma: number } | null {
+  const byStart = new Map<string, number>();
+  for (const m of members) for (const h of m.history) byStart.set(h.start, (byStart.get(h.start) ?? 0) + h.cleaned);
+  if (!byStart.size) return null;
+  const starts = [...byStart.keys()].sort();
+  const planStart = dayNum(ds.settings.planning_start);
+  const g = grid(ds.forecasting?.period ?? "week", planStart);
+  const first = g.index(dayNum(starts[0]));
+  const endIdx = g.index(dayNum(starts[starts.length - 1])) + 1;
+  const y = Array.from({ length: endIdx - first }, (_, i) => byStart.get(isoOf(g.start(first + i))) ?? 0);
+  const periods = g.index(planStart + ds.settings.horizon_days - 1) + 1;
+  const season = ds.forecasting?.season_length ?? (g.grain === "month" ? 12 : 52);
+  const comp = compete(y, [], Math.max(1, periods - endIdx), season, classify(y).pattern, settingsOf(ds));
+  const qty = comp.forecast.slice(Math.max(0, -endIdx)).reduce((a, b) => a + b, 0);
+  return { qty, sigma: comp.sigmaOneStep ?? 0 };
+}
+
+/** What sold on the same dates a year before the forecast, where the history covers them. */
+function yearBefore(h: SeriesHistory, planStart: number, days: number): string {
+  const g = h.grid;
+  const from = planStart - 364;
+  const to = from + Math.min(days, 364);
+  if (from < g.start(h.first) || to > g.end(h.first + h.raw.length - 1)) return "";
+  let sold = 0;
+  h.raw.forEach((q, i) => {
+    const s = g.start(h.first + i);
+    const e = g.end(h.first + i);
+    sold += (q * Math.max(0, Math.min(e, to) - Math.max(s, from))) / (e - s);
+  });
+  return ` A year earlier, the same ${days > 364 ? 364 : days} days sold ${Math.round(sold).toLocaleString("en-GB")}.`;
+}
+
+/** Inverse of the standard normal distribution (Abramowitz & Stegun 26.2.23), for the forecast range. */
+function normalQuantile(p: number): number {
+  const t = Math.sqrt(-2 * Math.log(1 - Math.min(0.999, Math.max(0.5, p))));
+  return t - (2.515517 + 0.802853 * t + 0.010328 * t * t) / (1 + 1.432788 * t + 0.189269 * t * t + 0.001308 * t * t * t);
+}
+
+/**
+ * Write the forecast into demand as forecast records. Records of the released series inside the forecast
+ * window are replaced, as are records an earlier release wrote for series that no longer have a forecast.
+ * Forecasts typed or uploaded for anything else, and sales orders, stay.
+ */
+export function releaseForecast(ds: Dataset, keys?: string[] | null) {
   const fc = runForecast(ds);
   const next = JSON.parse(JSON.stringify(ds)) as Dataset;
   const lpByKey = new Map((ds.location_products ?? []).map((lp) => [`${lp.location}|${lp.product}`, lp]));
-  const kept = (next.demand ?? []).filter((d) => d.kind !== "forecast");
-  const added: NonNullable<Dataset["demand"]> = [];
-  const madeToOrder: { location: string; product: string }[] = [];
-  const cvSuggestions: { location: string; product: string; current: number | null; suggested: number }[] = [];
+  const start = ds.settings?.planning_start ?? fc.periods[0];
+  const last = fc.series[0]?.forecast[fc.periods.length - 1]?.end ?? null;
+  const picked = fc.series.filter((s) => !keys || keys.includes(s.key));
+  const mto = new Set(picked.filter((s) => lpByKey.get(s.key)?.strategy === "MTO").map((s) => s.key));
+  const chosen = picked.filter((s) => !mto.has(s.key));
+  const releasedKeys = new Set(chosen.map((s) => s.key));
 
+  const added: NonNullable<Dataset["demand"]> = [];
+  const cvSuggestions: { location: string; product: string; current: number | null; suggested: number }[] = [];
   let idx = 1;
-  for (const s of fc.series) {
-    const lp = lpByKey.get(`${s.location}|${s.product}`);
-    if (lp?.strategy === "MTO") {
-      madeToOrder.push({ location: s.location, product: s.product });
-      continue;
-    }
+  for (const s of chosen) {
+    const lp = lpByKey.get(s.key);
     if (s.demand_cv_weekly != null && s.demand_cv_weekly > 0) {
-      cvSuggestions.push({
-        location: s.location,
-        product: s.product,
-        current: lp?.safety_stock?.demand_cv ?? null,
-        suggested: s.demand_cv_weekly,
-      });
+      cvSuggestions.push({ location: s.location, product: s.product, current: lp?.safety_stock?.demand_cv ?? null, suggested: s.demand_cv_weekly });
     }
     for (const pt of s.forecast) {
-      if (pt.final <= 0) continue;
+      if (pt.released_qty <= 0) continue;
+      const date = pt.start < start ? start : pt.start;
       added.push({
         id: `FC-${String(idx++).padStart(4, "0")}`,
         kind: "forecast",
         location: s.location,
         product: s.product,
-        date: pt.start,
-        qty: pt.final,
+        date,
+        qty: pt.released_qty,
+        period_days: Math.max(1, Math.round(pt.share * (dayNum(pt.end) + 1 - dayNum(pt.start)))),
         priority: 5,
         complete_delivery: false,
         customer_ref: "",
@@ -1405,21 +1119,42 @@ export function releaseForecast(ds: Dataset) {
     }
   }
 
-  const removed = (next.demand ?? []).length - kept.length;
+  const gone = new Map<string, { location: string; product: string }>();
+  const typed = new Map<string, { location: string; product: string; records: number; qty: number }>();
+  let replaced = 0;
+  const kept = (next.demand ?? []).filter((d) => {
+    if (d.kind !== "forecast") return true;
+    const key = `${d.location}|${d.product}`;
+    const inWindow = last !== null && d.date <= last && d.date >= start;
+    // what an earlier release wrote goes whatever its date; what a planner typed only inside the window
+    if (releasedKeys.has(key) || mto.has(key)) {
+      if (!d.released && !inWindow) return true;
+      if (!d.released) {
+        const t = typed.get(key) ?? { location: d.location, product: d.product, records: 0, qty: 0 };
+        typed.set(key, { ...t, records: t.records + 1, qty: t.qty + d.qty });
+      }
+    } else if (!keys && d.released) {
+      gone.set(key, { location: d.location, product: d.product });
+    } else return true;
+    replaced++;
+    return false;
+  });
+
   next.demand = [...kept, ...added];
   return {
     dataset: next,
     patch: null,
     release: {
-      replaced: removed,
+      replaced,
       records: added.length,
       written: added.length,
-      series: fc.series.length - madeToOrder.length,
+      series: chosen.length,
       total_qty: added.reduce((s, r) => s + r.qty, 0),
       from_date: fc.periods[0] ?? null,
       to_date: fc.periods[fc.periods.length - 1] ?? null,
-      dropped: [],
-      made_to_order: madeToOrder,
+      dropped: [...gone.values()],
+      typed_replaced: [...typed.values()],
+      made_to_order: picked.filter((s) => mto.has(s.key)).map((s) => ({ location: s.location, product: s.product })),
       cv_suggestions: cvSuggestions,
       notes: [],
     },
@@ -1431,13 +1166,20 @@ export function runValueAdd(ds: Dataset): ValueAdd {
   const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
   const sorted = [...recs].sort((a, b) => a.start.localeCompare(b.start));
 
+  // the naive forecast is what sold the period before: the previous record, else the sales history
   const prevActualBySeries = new Map<string, number>();
-  const enriched = sorted.map((r) => {
+  const salesBefore = (r: (typeof sorted)[number]) =>
+    (ds.history ?? [])
+      .filter((h) => h.location === r.location && h.product === r.product && h.date < r.start)
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .at(-1)?.qty;
+  const enriched = sorted.flatMap((r) => {
     const sk = `${r.location}|${r.product}`;
-    const naive = prevActualBySeries.get(sk) ?? r.actual;
+    const naive = prevActualBySeries.get(sk) ?? salesBefore(r);
     prevActualBySeries.set(sk, r.actual);
-    return { ...r, naive };
+    return naive === undefined ? [] : [{ ...r, naive }];
   });
+  const firsts = sorted.length - enriched.length;
 
   const buildGroup = (key: string, label: string, rows: typeof enriched) => {
     const actual = rows.reduce((s, r) => s + r.actual, 0);
@@ -1530,7 +1272,7 @@ export function runValueAdd(ds: Dataset): ValueAdd {
     period: ds.forecasting?.period ?? "week",
     lag: ds.forecasting?.fva_lag ?? 1,
     measured_to: sorted.length > 0 ? sorted[sorted.length - 1].end : (ds.settings?.planning_start ?? null),
-    measured: recs.length,
+    measured: enriched.length,
     waiting: 0,
     total: buildGroup("all", "All series", enriched),
     families,
@@ -1540,6 +1282,6 @@ export function runValueAdd(ds: Dataset): ValueAdd {
     tracking,
     tracking_limit: trackingLimit,
     biased: biasedCount,
-    notes: [],
+    notes: firsts > 0 ? [`${plural(firsts, "period")} with no earlier sales left out: there is no naive forecast to compare with.`] : [],
   };
 }

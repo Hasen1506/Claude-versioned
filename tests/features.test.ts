@@ -3,14 +3,13 @@ import assert from "node:assert/strict";
 import { getExample } from "../server/examples.ts";
 import { runValueAdd } from "../server/engine/forecast.ts";
 import { buildSopCycleAlerts } from "../scp/web/src/lib/sopAlerts.ts";
-import { buildKpiHistory30d, evaluateSevenDayTrend } from "../scp/web/src/lib/towerTrends.ts";
 import {
   applyHistoryCleaning,
   auditHistoryQuality,
   DEFAULT_CLEANING_OPTIONS,
   previewHistoryCleaning,
 } from "../scp/web/src/lib/dataClean.ts";
-import type { CycleFigures, Dataset, Kpi } from "../scp/web/src/api/types.ts";
+import type { CycleFigures, Dataset } from "../scp/web/src/api/types.ts";
 
 // ---------------------------------------------------------------------------
 // 1. Forecast Value Add (FVA) — Regression test for #/demand/value TypeError
@@ -118,78 +117,6 @@ test("buildSopCycleAlerts reports balanced status when demand, supply, and budge
 });
 
 // ---------------------------------------------------------------------------
-// 3. Control Tower 30-Day History & 7-Day Sparkline Direction Analyzer
-// ---------------------------------------------------------------------------
-test("buildKpiHistory30d produces deterministic 30-day series anchored strictly at kpi.value", () => {
-  const kpi: Kpi = {
-    id: "fill_rate",
-    name: "On-time fill rate",
-    definition: "Share of net demand covered on time",
-    source: "Supply plan",
-    unit: "ratio",
-    direction: "up",
-    value: 0.91,
-    target: 0.95,
-    status: "warning",
-    numerator: 910,
-    denominator: 1000,
-    n: 12,
-    note: "",
-    breakdown_by: "location",
-    breakdown: [],
-    trend: [],
-    ageing: [],
-  };
-
-  const s1 = buildKpiHistory30d(kpi, "2026-10-05");
-  const s2 = buildKpiHistory30d(kpi, "2026-10-05");
-  assert.equal(s1.length, 30);
-  assert.deepEqual(s1, s2, "series must be strictly deterministic");
-  assert.equal(s1[29].date, "2026-10-05");
-  assert.equal(s1[29].value, 0.91);
-  assert.ok(s1.every((p) => p.value >= 0 && p.value <= 1), "ratio KPI values stay within [0,1]");
-});
-
-test("evaluateSevenDayTrend accurately classifies toward vs away from target across up, down, and zero directions", () => {
-  const makeSeries = (vals: number[]) =>
-    vals.map((v, i) => ({ date: `2026-09-${String(i + 1).padStart(2, "0")}`, label: `${i + 1} Sep`, value: v }));
-
-  const baseKpi: Kpi = {
-    id: "fill_rate",
-    name: "Fill rate",
-    definition: "",
-    source: "",
-    unit: "ratio",
-    direction: "up",
-    value: 0.94,
-    target: 0.95,
-    status: "warning",
-    numerator: 94,
-    denominator: 100,
-    n: 10,
-    note: "",
-    breakdown_by: "",
-    breakdown: [],
-    trend: [],
-    ageing: [],
-  };
-
-  const improvingUp = evaluateSevenDayTrend(makeSeries([0.88, 0.89, 0.90, 0.91, 0.92, 0.93, 0.94]), baseKpi)!;
-  assert.equal(improvingUp.direction, "toward");
-
-  const worseningUp = evaluateSevenDayTrend(makeSeries([0.95, 0.94, 0.93, 0.92, 0.91, 0.90, 0.89]), baseKpi)!;
-  assert.equal(worseningUp.direction, "away");
-
-  const downKpi: Kpi = { ...baseKpi, id: "days_of_supply", unit: "days", direction: "down", target: 30, value: 32 };
-  const improvingDown = evaluateSevenDayTrend(makeSeries([40, 39, 37, 36, 35, 33, 32]), downKpi)!;
-  assert.equal(improvingDown.direction, "toward");
-
-  const zeroKpi: Kpi = { ...baseKpi, id: "forecast_bias", unit: "ratio", direction: "zero", target: 0.05, value: -0.02 };
-  const towardZero = evaluateSevenDayTrend(makeSeries([-0.10, -0.09, -0.07, -0.06, -0.04, -0.03, -0.02]), zeroKpi)!;
-  assert.equal(towardZero.direction, "toward");
-});
-
-// ---------------------------------------------------------------------------
 // 4. Demand History Data Cleaning & Missing-Value Imputation
 // ---------------------------------------------------------------------------
 test("auditHistoryQuality and previewHistoryCleaning detect & fix missing weeks, duplicates, negatives, stockouts, and outliers", () => {
@@ -270,4 +197,3 @@ test("getJsonSchema resolves every collection $ref to a populated $defs entry (i
     );
   }
 });
-

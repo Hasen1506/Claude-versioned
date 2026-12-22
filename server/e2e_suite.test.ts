@@ -24,6 +24,7 @@ import { applySchedule, compareSchedules, runSchedule } from "./engine/schedule.
 import {
   runActuals,
   runInventory,
+  applyInventoryPolicy,
   runInventoryPolicy,
   runPromise,
   runPurchasing,
@@ -36,7 +37,6 @@ import {
   rollForward,
 } from "./engine/execution.ts";
 import {
-  applyInventoryPolicy,
   exportAccountingCsv,
   purchasingAction,
   salesAction,
@@ -62,12 +62,12 @@ import {
   buildPickList,
   executeIntercompanyAction,
   executeOutsideAction,
-  executeTransportAction,
   executeWarehouseAction,
   getOutsideParts,
   proposePutaway,
   proposeRefill,
 } from "./engine/operations.ts";
+import { executeTransportAction } from "./engine/transport.ts";
 import { clearEngineCache, getEngineCacheStats } from "./engine/cache.ts";
 import {
   branchVersion,
@@ -346,7 +346,7 @@ test("Company 3 [single_product_plant]: Bottleneck PP/DS, Tooling, Overtime, DDM
   assert.ok(inv.ddmrp.length > 0, "C3-14: DDMRP Green/Yellow/Red buffers computed");
   const pol = runInventoryPolicy(base);
   assert.ok(pol.rows.length > 0, "C3-15: Inventory policy view generated");
-  const applied = applyInventoryPolicy(base, pol, { method: "service_level", keys: pol.rows.slice(0, 1).map((r) => `${r.location}|${r.product}`) });
+  const applied = applyInventoryPolicy(base, { method: "service_level", keys: pol.rows.slice(0, 1).map((r) => `${r.location}|${r.product}`) });
   assert.ok(applied.dataset, "C3-16: Policy Apply writes safety stock back into dataset");
   assert.ok(runPlan(applied.dataset!, false).ok, "C3-17: Dataset remains fully valid & plannable after Policy Apply");
 
@@ -508,6 +508,8 @@ test("Company 4 [Apex Precision Group]: Multi-Entity Intercompany + EWM + TMS + 
   assert.ok(refProp.bins.length === 1 && refProp.moves.length >= 1, "C4-19: Picking bin at min_qty=20 triggers automatic reserve refill from BULK-B1");
 
   // --- PART C: TRANSPORTATION MANAGEMENT (TMS: FFD Load Building, Carrier Reject Rotation, Settlement) (7 cases) ---
+  // TR-IC-001 has already left the plant (its 50 units are posted), so the next transfer is what waits for a vehicle
+  ds.receipts!.push({ id: "TR-IC-002", kind: "transfer", origin: "PLANT-MH", location: "DC-GJ", product: "VALVE-PRO", qty: 50, due_date: addDays(start, 4) } as never);
   const tm0 = runTransport(ds);
   assert.ok(tm0.groups.length >= 1, "C4-20: TMS groups open transfer/delivery into lane load groups");
   const mhGroup = tm0.groups.find((g) => g.lane === "L-MH-GJ")!;
