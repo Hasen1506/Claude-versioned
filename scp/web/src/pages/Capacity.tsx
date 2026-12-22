@@ -61,7 +61,7 @@ function CapacityPage({ ds, sel }: { ds: Dataset; sel?: string }) {
   const overDays = worst.reduce((a, m) => a + m.over.length, 0);
 
   const head = (
-    <StageHeader title="Capacity levelling" kicker="Day by day, where the supply plan asks a machine or crew for more hours than it has, which orders make up that load, and what planning within capacity would move."
+    <StageHeader title="Load levelling" kicker="Day by day, where the supply plan asks a machine or crew for more hours than it has, which orders make up that load, and what planning within capacity would move."
       how={<>Each step of an order puts its hours on its machine, spread evenly over the working days the plan gives it. A day is over when that load
         is more than the day's productive hours (shifts × units × efficiency, with any capacity change that day). Weekly totals can look fine while single days are not.</>}
       answer={plan?.ok ? (worst.length

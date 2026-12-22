@@ -217,7 +217,7 @@ export function Network({ route }: { route: string[] }) {
 
   return (
     <div data-testid="network-topology-page">
-      <StageHeader title="Network" kicker="Interactive live-flow supply chain topology. Click any node to trace its upstream supplier lineage and downstream customer blast radius." right={<>
+      <StageHeader title="Map" kicker="Interactive live-flow supply chain topology. Click any node to trace its upstream supplier lineage and downstream customer blast radius." right={<>
           <select className="select" value={product} onChange={(e) => setProduct(e.target.value)} style={{ width: 200 }} aria-label="Trace product">
             <option value="">All products</option>
             {products.map((p) => <option key={p} value={p}>{p}</option>)}

@@ -2,17 +2,16 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   adaptNavForIndustry,
-  adaptStagesForIndustry,
   buildAskPlaceholder,
   detectIndustryType,
   INDUSTRY_PROFILES,
   resolveIndustryProfile,
 } from "../scp/web/src/lib/industryProfile.ts";
 import { NAV } from "../scp/web/src/lib/nav.ts";
-import { SAP_PROCESS_STAGES } from "../scp/web/src/lib/processBlueprint.ts";
 import { companyIdFromRoom } from "../server/realtime.ts";
 import { createCompany, deleteCompany, signUp } from "../server/state.ts";
 import { buildVerticalsHub } from "../server/engine/verticals.ts";
+import { getExample, listExamples } from "../server/examples.ts";
 import type { Dataset } from "../server/types.ts";
 
 function miniDs(overrides: Record<string, unknown> = {}): Dataset {
@@ -88,12 +87,10 @@ describe("SAP Industry-Adaptive Blueprint Engine & Realtime RBAC", () => {
     assert.ok(!allIds.includes("variants"), "ATO/CTO variants hidden for Retail");
     assert.ok(allIds.includes("plan"), "DRP replenishment plan remains visible");
     const supplyItem = groups.flatMap((g) => g.items).find((it) => it.id === "plan");
-    assert.equal(supplyItem?.label, "DRP & Replenishment");
-    assert.equal(supplyItem?.tabs?.[0]?.label, "Inventory policy");
-    assert.equal(supplyItem?.tabs?.[3]?.label, "DRP Replenishment");
+    assert.equal(supplyItem?.label, "Supply plan");
     assert.ok(
       supplyItem?.tabs?.every((t) => !/^\d+\.\s/.test(t.label)),
-      "Section tabs should stay unnumbered so FlowRibbon is the single 1-7 numbering system",
+      "Section tabs stay unnumbered",
     );
 
     // Restoring all modules brings factory screens back
@@ -104,18 +101,6 @@ describe("SAP Industry-Adaptive Blueprint Engine & Realtime RBAC", () => {
     assert.ok(expandedIds.includes("machines"));
   });
 
-  it("adapts 7-stage FlowRibbon labels & targets per industry", () => {
-    const pharmaStages = adaptStagesForIndustry(SAP_PROCESS_STAGES, INDUSTRY_PROFILES.process_pharma);
-    assert.equal(pharmaStages[5].shortLabel, "Batch MRP Live");
-    assert.equal(pharmaStages[6].target, "quality");
-
-    const wholesaleStages = adaptStagesForIndustry(SAP_PROCESS_STAGES, INDUSTRY_PROFILES.wholesale_distribution);
-    assert.equal(wholesaleStages[5].shortLabel, "Hub-Spoke DRP");
-    assert.equal(wholesaleStages[6].target, "verticals");
-
-    const discreteStages = adaptStagesForIndustry(SAP_PROCESS_STAGES, INDUSTRY_PROFILES.discrete_mfg);
-    assert.equal(discreteStages[6].target, "schedule");
-  });
 
   it("builds dynamic Ask-the-Plan placeholder without hardcoded twin leaks", () => {
     const ds = miniDs({
@@ -144,6 +129,21 @@ describe("SAP Industry-Adaptive Blueprint Engine & Realtime RBAC", () => {
       assert.equal(companyIdFromRoom("co:nonexistent-id-999"), null);
     } finally {
       deleteCompany(meta.id, email);
+    }
+  });
+});
+
+describe("Industry of the example companies", () => {
+  // Kaveri makes mixer grinders and kettles: a discrete maker. One raw material with a 720-day shelf life is not a process plant.
+  it("a long shelf life on a part does not make a process plant", () => {
+    const ds = getExample("kitchenware_network")!;
+    delete (ds.settings as unknown as Record<string, unknown>).industry;
+    assert.equal(detectIndustryType(ds), "discrete_mfg");
+  });
+  it("every example says its industry", () => {
+    for (const e of listExamples()) {
+      const s = getExample(e.name)!.settings as unknown as { industry?: string };
+      assert.ok(s.industry && s.industry in INDUSTRY_PROFILES, e.name);
     }
   });
 });

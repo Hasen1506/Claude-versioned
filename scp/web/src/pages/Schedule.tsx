@@ -210,7 +210,7 @@ export function Schedule({ route }: { route: string[] }) {
   };
 
   const head = (
-    <StageHeader title="Detailed scheduling (PP/DS)" kicker="Finite-capacity shop-floor scheduling in clock time: run DS Heuristics or the DS Optimizer (Simulated Annealing) on shift calendars and setup matrices."
+    <StageHeader title="Shop-floor schedule" kicker="Finite-capacity shop-floor scheduling in clock time: run DS Heuristics or the DS Optimizer (Simulated Annealing) on shift calendars and setup matrices."
       how={<>Production orders from MRP (especially materials flagged <b>Advanced Planning (PP/DS)</b> in <a href={href("material")}>MRP 1</a>) are sequenced on each machine and line in finite clock time with sequence-dependent <Term t="Changeover">changeovers</Term>, parallel units, alternative work centers, and component availability checks. Pick a <b>DS Heuristic</b> (EDD, SPT, Least Slack, Critical Ratio, Campaign, Backward JIT) or run the <b>DS Optimizer</b> (Multi-Start Simulated Annealing + Local Search minimizing weighted tardiness, setups, earliness &amp; makespan).</>}
       answer={res && (res.kpis.orders ? <>{res.kpis.late_orders ? <>{res.kpis.late_orders} of {plural(res.kpis.orders, "production order")} finish late,
         the worst by {hours(res.kpis.max_lateness_hours)}.</> : <>All {plural(res.kpis.orders, "production order")} finish on time.</>}{" "}

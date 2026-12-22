@@ -98,7 +98,7 @@ export function Demand({ route }: { route: string[] }) {
   };
 
   const head = (
-    <StageHeader title="Demand" kicker={view === "plan" ? "What customers will order, week by week: the demand the supply plan works to. Type it in, upload it, or forecast it from past sales."
+    <StageHeader title="Demand forecast" kicker={view === "plan" ? "What customers will order, week by week: the demand the supply plan works to. Type it in, upload it, or forecast it from past sales."
       : "A forecast of what customers will order, from past sales. Review the numbers, then release them as PIRs when ready."}
       how={<>For each location and product the engine backtests a set of forecasting models on past sales and keeps the best
         (lowest <Term t="WAPE" />). History is first cleansed of promotions and outliers, and weeks out of stock are read as the demand they turned away; demand events lift the forecast, new products

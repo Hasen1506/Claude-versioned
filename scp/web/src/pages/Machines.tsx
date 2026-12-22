@@ -86,7 +86,7 @@ function MachinesPage({ ds, sel }: { ds: Dataset; sel?: string }) {
     : (x.shifts_per_day ?? 1) * (x.hours_per_shift ?? 8);
   return (
     <div>
-      <StageHeader title="Machines & shifts" kicker={<>When each machine, line or crew works, and how much it can do. The supply plan, the capacity plan
+      <StageHeader title="Machines and shifts" kicker={<>When each machine, line or crew works, and how much it can do. The supply plan, the capacity plan
         and the shop floor schedule all read these hours.</>}
         how={<>Like a work centre's capacity in SAP: named shifts with their clock times and breaks, the weekdays each runs,
           and <b>capacity changes</b> for a period (a second shift from November, a week of maintenance). Productive hours =

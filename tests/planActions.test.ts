@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildPlanActionQueue } from "../scp/web/src/lib/planActions.ts";
-import { stageForPage } from "../scp/web/src/lib/processBlueprint.ts";
 import type { Dataset, PlanResult } from "../scp/web/src/api/types.ts";
 
 function makeDataset(): Dataset {
@@ -90,7 +89,7 @@ function makePlan(overrides: Partial<PlanResult> = {}): PlanResult {
   } as unknown as PlanResult;
 }
 
-describe("Supply Plan Next-Steps Action Queue & FlowRibbon Scope", () => {
+describe("Supply Plan Next-Steps Action Queue", () => {
   it("prioritizes shortages, capacity overload, firm-zone orders, and urgent POs in order", () => {
     const actions = buildPlanActionQueue(makePlan(), makeDataset(), { hasManufacturing: true });
     assert.deepEqual(
@@ -144,18 +143,5 @@ describe("Supply Plan Next-Steps Action Queue & FlowRibbon Scope", () => {
     assert.equal(actions.length, 1);
     assert.equal(actions[0].id, "healthy");
     assert.equal(actions[0].severity, "ok");
-  });
-
-  it("keeps FlowRibbon strictly scoped to the 7 planning spine pages and never falsely highlights Stage 7 on Home, Buying, or Tower", () => {
-    assert.equal(stageForPage("demand")?.step, 2);
-    assert.equal(stageForPage("policy")?.step, 3);
-    assert.equal(stageForPage("sop")?.step, 4);
-    assert.equal(stageForPage("promise")?.step, 5);
-    assert.equal(stageForPage("plan")?.step, 6);
-    assert.equal(stageForPage("schedule")?.step, 7);
-    assert.equal(stageForPage("home"), null);
-    assert.equal(stageForPage("buying"), null);
-    assert.equal(stageForPage("tower"), null);
-    assert.equal(stageForPage("finance"), null);
   });
 });

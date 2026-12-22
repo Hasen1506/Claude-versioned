@@ -1,17 +1,10 @@
 /**
  * SAP S/4HANA Industry Solutions Adaptive Blueprint Engine.
  *
- * Just like SAP Industry Solutions (IS-Mill/Discrete, IS-Pharma/Process, IS-Retail,
- * IS-Wholesale, IS-HighTech/A&D, IS-CPG), choosing an Industry Type adapts:
- *   1. The end-to-end Planning Spine (FlowRibbon stage labels, targets & relevance)
- *   2. Navigation Rail & Section Tabs (authentic industry terminology + hiding irrelevant shop-floor steps for pure retail/wholesale)
- *   3. Verticals Hub default lens & Home page Industry Focus strip
- *   4. Onboarding & Setup defaults (plants vs DCs/dark stores, BOM vs trade goods)
- *   5. Ask-the-Plan dynamic prompts grounded in the active dataset (zero hardcoded twin leaks)
+ * The industry decides which pages the rail hides and what the setup and Home examples say.
  */
 import type { Dataset } from "../api/types";
 import type { NavGroup, NavItem, NavPage } from "./nav";
-import type { ProcessStage } from "./processBlueprint";
 
 export type IndustryType =
   | "discrete_mfg"
@@ -29,14 +22,6 @@ export type VerticalLensId =
   | "batch_carbon"
   | "supplier_scorecard";
 
-export interface IndustryStageOverride {
-  shortLabel?: string;
-  title?: string;
-  sapEquivalent?: string;
-  target?: string;
-  emphasis?: "core" | "standard" | "optional";
-}
-
 export interface IndustryProfile {
   id: IndustryType;
   label: string;
@@ -47,16 +32,10 @@ export interface IndustryProfile {
   hasManufacturing: boolean;
   /** Default Verticals Hub lens surfaced first for this industry. */
   primaryVertical: VerticalLensId;
-  /** Friendly name shown in the rail for the Verticals Hub entry. */
-  verticalNavLabel: string;
   /** Pages hidden from streamlined nav & section tabs (still accessible via Search or "Show all modules"). */
   hiddenPages: ReadonlySet<string>;
   /** Pages highlighted as core differentiators for this industry. */
   corePages: ReadonlySet<string>;
-  /** Industry-specific overrides for rail / tab labels. */
-  labelOverrides: Readonly<Record<string, string>>;
-  /** Industry-specific overrides for the 7 FlowRibbon stages. */
-  stageOverrides: Readonly<Record<string, IndustryStageOverride>>;
   /** Authentic terminology for setup & home summaries. */
   terms: {
     sitePlaceholder: string;
@@ -78,15 +57,8 @@ export const INDUSTRY_PROFILES: Record<IndustryType, IndustryProfile> = {
     summary: "Multi-level BOM explosion, finite shop-floor PP/DS Gantt scheduling, ATO/CTO variants, subcontracting, and supplier OTIF.",
     hasManufacturing: true,
     primaryVertical: "supplier_scorecard",
-    verticalNavLabel: "Supplier ESG & Verticals",
     hiddenPages: new Set<string>(),
     corePages: new Set(["plan", "schedule", "variants", "outside", "machines", "sop", "buying"]),
-    labelOverrides: {},
-    stageOverrides: {
-      master: { shortLabel: "BOM, Routing & MRP 1–4", emphasis: "core" },
-      mrp: { shortLabel: "MRP Live (MD01N)", emphasis: "core" },
-      ppds: { shortLabel: "PP/DS Shop Floor", emphasis: "core" },
-    },
     terms: {
       sitePlaceholder: "e.g. Primary Assembly Plant",
       orderNoun: ["production order", "production orders"],
@@ -109,23 +81,8 @@ export const INDUSTRY_PROFILES: Record<IndustryType, IndustryProfile> = {
     summary: "Batch-managed FEFO shelf-life control, QM inspection lots, forward/backward lot recall genealogy, and reactor/campaign washdowns.",
     hasManufacturing: true,
     primaryVertical: "expiry_rma",
-    verticalNavLabel: "FEFO, Recall & Verticals",
     hiddenPages: new Set(["variants"]),
     corePages: new Set(["quality", "verticals", "schedule", "policy", "plan", "execution"]),
-    labelOverrides: {
-      plan: "Batch MRP Live",
-      schedule: "Campaign Scheduling",
-      machines: "Reactors & Lines",
-      quality: "Quality & Release (QM)",
-    },
-    stageOverrides: {
-      master: { shortLabel: "Recipes & Lots", sapEquivalent: "MM01 · C201 (Master Recipe) · MSC1N", emphasis: "core" },
-      inventory: { shortLabel: "FEFO & Cold Buffers", emphasis: "core" },
-      pmrp: { shortLabel: "Campaign S&OP", emphasis: "standard" },
-      atp: { shortLabel: "FEFO & aATP", emphasis: "core" },
-      mrp: { shortLabel: "Batch MRP Live", emphasis: "core" },
-      ppds: { shortLabel: "Campaign & QM", sapEquivalent: "PP-PI · ePP/DS Campaigns · QA32 (QM)", target: "quality", emphasis: "core" },
-    },
     terms: {
       sitePlaceholder: "e.g. Sterile Fill-Finish Facility",
       orderNoun: ["process batch", "process batches"],
@@ -148,22 +105,8 @@ export const INDUSTRY_PROFILES: Record<IndustryType, IndustryProfile> = {
     summary: "Long-lead fab/forge planning, Syntetos-Boylan intermittent spares (ADI/CV²), priority BOP allocation, and air-vs-sea Scope-3 carbon.",
     hasManufacturing: true,
     primaryVertical: "spares_mro",
-    verticalNavLabel: "MRO Spares, CO₂ & ESG",
     hiddenPages: new Set(["outside"]),
     corePages: new Set(["verticals", "promise", "inventory", "sop", "buying", "whatif"]),
-    labelOverrides: {
-      promise: "Allocation & BOP (aATP)",
-      inventory: "Multi-Echelon Buffers",
-      sop: "Capacity & Allocation Opt.",
-    },
-    stageOverrides: {
-      master: { shortLabel: "Long-Lead BOM & Vendors", emphasis: "core" },
-      demand: { shortLabel: "Intermittent & Fab Demand", emphasis: "core" },
-      inventory: { shortLabel: "AOG & MEIO Buffers", emphasis: "core" },
-      pmrp: { shortLabel: "Allocation & Carbon S&OP", emphasis: "core" },
-      atp: { shortLabel: "Priority aATP & BOP", emphasis: "core" },
-      ppds: { shortLabel: "Allocation & Carbon Exec", target: "verticals", emphasis: "standard" },
-    },
     terms: {
       sitePlaceholder: "e.g. MRO Hub or Fab Assembly Site",
       orderNoun: ["work order", "work orders"],
@@ -186,26 +129,8 @@ export const INDUSTRY_PROFILES: Record<IndustryType, IndustryProfile> = {
     summary: "Promo lift & demand sensing, dark-store & regional DC DRP replenishment, channel contribution margin, and RTO return monitoring.",
     hasManufacturing: false,
     primaryVertical: "omnichannel",
-    verticalNavLabel: "Omnichannel & D2C Hub",
     hiddenPages: new Set(["schedule", "machines", "variants", "outside", "capacity"]),
     corePages: new Set(["demand", "verticals", "plan", "buying", "warehouse", "selling"]),
-    labelOverrides: {
-      demand: "Demand & Promos",
-      plan: "DRP Replenishment",
-      "Supply & MRP": "DRP & Replenishment",
-      buying: "Vendor Buying & POs",
-      execution: "Store & DC Stock",
-      sop: "Open-to-Buy S&OP",
-    },
-    stageOverrides: {
-      master: { shortLabel: "Assortment & Sites", sapEquivalent: "Article Master · Site Master · Lanes", target: "setup", emphasis: "core" },
-      demand: { shortLabel: "Promo Sensing", sapEquivalent: "SAP CAR / UDF · Promo Lift & Elasticity", emphasis: "core" },
-      inventory: { shortLabel: "Store & DC Buffers", sapEquivalent: "IBP Inventory · Multi-Echelon DRP", emphasis: "core" },
-      pmrp: { shortLabel: "Open-to-Buy S&OP", sapEquivalent: "Merchandise & Open-to-Buy Plan", emphasis: "standard" },
-      atp: { shortLabel: "Omnichannel aATP", sapEquivalent: "aATP · Channel Allocation", emphasis: "core" },
-      mrp: { shortLabel: "DRP Replenishment", sapEquivalent: "WRP1 / DRP Netting · Store Orders", emphasis: "core" },
-      ppds: { shortLabel: "Fulfillment & RTO", sapEquivalent: "EWM Picking · Last-Mile & Returns", target: "verticals", emphasis: "core" },
-    },
     terms: {
       sitePlaceholder: "e.g. Regional Fulfillment DC / Dark Store",
       orderNoun: ["replenishment order", "replenishment orders"],
@@ -228,25 +153,8 @@ export const INDUSTRY_PROFILES: Record<IndustryType, IndustryProfile> = {
     summary: "Hub-and-spoke C&F depot DRP, Cash-to-Cash cycle (DIO + DSO − DPO), dealer receivables aging, credit collections, and multi-mode freight TMS.",
     hasManufacturing: false,
     primaryVertical: "working_capital",
-    verticalNavLabel: "Working Capital & CCC",
     hiddenPages: new Set(["schedule", "machines", "variants", "outside", "capacity"]),
     corePages: new Set(["verticals", "finance", "plan", "buying", "selling", "transport"]),
-    labelOverrides: {
-      plan: "Hub-Spoke DRP",
-      "Supply & MRP": "DRP & Stock Transfer",
-      demand: "Dealer Demand Forecast",
-      selling: "Dealer Orders & Billing",
-      transport: "Freight & Fleet (TMS)",
-    },
-    stageOverrides: {
-      master: { shortLabel: "Depots, Lanes & Dealers", sapEquivalent: "BP Master · Depot Network · Price Lists", target: "setup", emphasis: "core" },
-      demand: { shortLabel: "Dealer Demand Forecast", sapEquivalent: "IBP Demand · Territory Forecast", emphasis: "core" },
-      inventory: { shortLabel: "Depot Stock Policy", sapEquivalent: "Safety Stock & Excess Stock Caps", emphasis: "core" },
-      pmrp: { shortLabel: "Network & Cash S&OP", sapEquivalent: "S&OP · Working Capital Balance", emphasis: "standard" },
-      atp: { shortLabel: "Dealer Orders & ATP", sapEquivalent: "VA01 · Credit Check & Order Promise", emphasis: "core" },
-      mrp: { shortLabel: "Hub-Spoke DRP", sapEquivalent: "DRP Netting · Inter-Depot STO & POs", emphasis: "core" },
-      ppds: { shortLabel: "Dispatch, TMS & CCC", sapEquivalent: "TM Freight · AR Aging & Cash Cycle", target: "verticals", emphasis: "core" },
-    },
     terms: {
       sitePlaceholder: "e.g. Regional C&F Depot",
       orderNoun: ["stock transfer", "stock transfers"],
@@ -269,21 +177,8 @@ export const INDUSTRY_PROFILES: Record<IndustryType, IndustryProfile> = {
     summary: "High-velocity bottling & packaging lot sizing, promo demand sensing, FEFO shelf-life, full-truckload freight, and seasonal S&OP.",
     hasManufacturing: true,
     primaryVertical: "omnichannel",
-    verticalNavLabel: "Promo, FEFO & Verticals",
     hiddenPages: new Set(["variants"]),
     corePages: new Set(["demand", "plan", "schedule", "policy", "transport", "verticals"]),
-    labelOverrides: {
-      machines: "Bottling & Pack Lines",
-      schedule: "Line Sequencing (PP/DS)",
-    },
-    stageOverrides: {
-      master: { shortLabel: "Pack BOM & Lines", emphasis: "core" },
-      demand: { shortLabel: "Promo & Seasonal Forecast", emphasis: "core" },
-      inventory: { shortLabel: "DC Safety Buffers", emphasis: "core" },
-      pmrp: { shortLabel: "Line Capacity S&OP", emphasis: "core" },
-      mrp: { shortLabel: "MRP & DRP Live", emphasis: "core" },
-      ppds: { shortLabel: "Line Sequencing & TMS", emphasis: "core" },
-    },
     terms: {
       sitePlaceholder: "e.g. Bottling & Packaging Plant",
       orderNoun: ["bottling run", "bottling runs"],
@@ -329,7 +224,8 @@ export function detectIndustryType(ds: Dataset | null | undefined): IndustryType
   const hasPlants = locs.some((l) => l.type === "plant");
   const hasStores = locs.some((l) => l.type === "store");
   const hasBatches = (ds.batches ?? []).length > 0;
-  const hasShelfLife = prods.some((p) => (p.shelf_life_days ?? 0) > 0);
+  // a part that keeps for two years says nothing; a finished good that must be sold within the year does
+  const perishable = prods.some((p) => p.type === "FG" && (p.shelf_life_days ?? 0) > 0 && (p.shelf_life_days ?? 0) <= 365);
   const maxLeadTime = Math.max(
     0,
     ...(ds.purchasing_sources ?? []).map((p) => Number(p.lead_time_days ?? 0)),
@@ -357,7 +253,7 @@ export function detectIndustryType(ds: Dataset | null | undefined): IndustryType
     if (hasStores || (ds.events ?? []).length > 0) return "retail_omnichannel";
     return "wholesale_distribution";
   }
-  if (hasBatches || hasShelfLife) {
+  if (hasBatches || perishable) {
     return "process_pharma";
   }
   if (maxLeadTime >= 45) {
@@ -382,14 +278,6 @@ export function adaptNavForIndustry(
 ): { groups: NavGroup[]; hiddenCount: number } {
   let hiddenCount = 0;
 
-  const renamePage = (p: NavPage): NavPage => {
-    if (p.id === "verticals") {
-      return { ...p, label: profile.verticalNavLabel };
-    }
-    const override = profile.labelOverrides[p.label] ?? profile.labelOverrides[p.id];
-    return override ? { ...p, label: override } : { ...p };
-  };
-
   const out: NavGroup[] = [];
   for (const g of groups) {
     const items: NavItem[] = [];
@@ -398,7 +286,7 @@ export function adaptNavForIndustry(
         hiddenCount += 1;
         continue;
       }
-      const renamedItem: NavItem = { ...(renamePage(it) as NavItem) };
+      const kept: NavItem = { ...it };
       if (it.tabs) {
         const filteredTabs: NavPage[] = [];
         for (const t of it.tabs) {
@@ -406,43 +294,17 @@ export function adaptNavForIndustry(
             hiddenCount += 1;
             continue;
           }
-          filteredTabs.push(renamePage(t));
+          filteredTabs.push(t);
         }
-        const cleanTabs = filteredTabs.map((t) => ({
-          ...t,
-          label: t.label.replace(/^\d+\.\s*/, ""),
-        }));
-        renamedItem.tabs = cleanTabs.length > 1 ? cleanTabs : undefined;
-        // If the parent item's route was hidden, point to the first remaining tab
-        if (cleanTabs.length > 0 && !showAllModules && profile.hiddenPages.has(renamedItem.id)) {
-          renamedItem.id = cleanTabs[0].id;
-        }
+        kept.tabs = filteredTabs.length > 1 ? filteredTabs : undefined;
       }
-      items.push(renamedItem);
+      items.push(kept);
     }
     if (items.length > 0) {
       out.push({ ...g, items });
     }
   }
   return { groups: out, hiddenCount };
-}
-
-/** Adapt the 7-stage SAP process flow ribbon to the active industry profile. */
-export function adaptStagesForIndustry(
-  stages: readonly ProcessStage[],
-  profile: IndustryProfile,
-): (ProcessStage & { emphasis: "core" | "standard" | "optional" })[] {
-  return stages.map((stage) => {
-    const ov = profile.stageOverrides[stage.id];
-    return {
-      ...stage,
-      shortLabel: ov?.shortLabel ?? stage.shortLabel,
-      title: ov?.title ?? stage.title,
-      sapEquivalent: ov?.sapEquivalent ?? stage.sapEquivalent,
-      target: ov?.target ?? stage.target,
-      emphasis: ov?.emphasis ?? "standard",
-    };
-  });
 }
 
 /**

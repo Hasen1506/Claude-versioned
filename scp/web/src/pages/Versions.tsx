@@ -177,7 +177,7 @@ export function Versions() {
 
   return (
     <div>
-      <StageHeader title="Versions and what-ifs" kicker={<>Save today's data as a <b>base version</b>. To try a change, save it as a
+      <StageHeader title="Versions" kicker={<>Save today's data as a <b>base version</b>. To try a change, save it as a
         {" "}<b>scenario</b> of that base, then compare the two side by side, data and plan. Keep the scenario as the next base, or drop it.</>}
         howLabel="How versions work" how={<>Base versions retain their contents. Scenario saves, discards and promotions apply to the fingerprint shown.
           A promotion creates the next base in that lineage. Reopen a scenario to review changes saved by someone else.</>} />

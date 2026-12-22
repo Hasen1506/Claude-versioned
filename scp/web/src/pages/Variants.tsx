@@ -114,7 +114,7 @@ export function Variants({ ds }: { ds: Dataset }) {
   return (
     <div data-testid="variants-studio">
       <StageHeader
-        title="Configurable Variants & Super-BOM (ATO/CTO)"
+        title="Product variants"
         kicker="Configure customer-specific product builds with live Super-BOM explosion, component stock ATP, exact margin pricing, and 1-click MTO sales order booking."
         right={
           <div className="row" style={{ gap: 8 }}>

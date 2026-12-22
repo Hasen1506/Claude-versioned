@@ -118,7 +118,7 @@ function SetupHome({ ds }: { ds: Dataset }) {
   const n = (k: keyof Dataset) => ((ds[k] as unknown[] | undefined) ?? []).length;
   return (
     <div>
-      <StageHeader title="Set up your company" kicker={<>Describe your business the way you'd explain it to a new colleague: your industry blueprint, the places goods move
+      <StageHeader title="Set up" kicker={<>Describe your business the way you'd explain it to a new colleague: your industry blueprint, the places goods move
         between, the products, and for each product how it is supplied. Everything here writes ordinary master
         data, so you can refine any record later in Master data.</>} />
       <div className="content stack">

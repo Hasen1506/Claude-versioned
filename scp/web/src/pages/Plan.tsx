@@ -34,7 +34,7 @@ export function Plan({ route }: { route: string[] }) {
   const ds = useStore((s) => s.dataset);
 
   const head = (
-    <StageHeader title="Supply plan (MRP Live · MD01N)" kicker="Infinite-capacity MRP & DRP netting across the network: auto-runs on dataset load and recalculates net-change Planning File entries on demand."
+    <StageHeader title="Supply plan" kicker="Infinite-capacity MRP & DRP netting across the network: auto-runs on dataset load and recalculates net-change Planning File entries on demand."
       how={<><Term t="MRP" /> and <Term t="DRP" /> across the network: each location&apos;s PIRs and Customer Requirements (from ATP/BOP) are netted against unrestricted stock, receipts, and safety stock in low-level-code order on <b>infinite capacity</b>. Use <a href={href("sop")}>pMRP / S&amp;OP</a> for rough-cut capacity feasibility and <a href={href("schedule")}>PP/DS Detailed Scheduling</a> for finite-capacity sequencing.</>}
       answer={plan && <>{pct(plan.kpis.on_time_fill_rate)} of demand is covered on time, with {qty((plan.kpis.orders_make ?? 0) + (plan.kpis.orders_buy ?? 0) + (plan.kpis.orders_transfer ?? 0))} orders
         to make, buy and move costing {money(plan.kpis.total_cost, plan.currency)} over {plural(plan.buckets.length, "week")}.

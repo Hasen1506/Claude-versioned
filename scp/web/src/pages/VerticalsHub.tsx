@@ -78,7 +78,7 @@ export function VerticalsHub({ ds }: { ds: Dataset }) {
   return (
     <div data-testid="verticals-hub">
       <StageHeader
-        title="Verticals Intelligence Hub"
+        title="Industry views"
         kicker={
           hub
             ? `${activeMeta.blurb} Recommended for ${ds.settings?.company_name || "this workspace"}: ${LENSES.find((l) => l.id === hub.recommended_vertical)?.label}.`

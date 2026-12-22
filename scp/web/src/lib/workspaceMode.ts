@@ -128,7 +128,7 @@ export function filterNavForMode(nav: NavGroup[], mode: WorkspaceMode): NavGroup
     ];
   }
   // Guided Ops: keep core operational sections with clear plain-English labels
-  const keepIds = new Set(["home", "demand", "plan", "whatif", "promise", "buying", "execution", "finance", "tower", "verticals", "setup"]);
+  const keepIds = new Set(["home", "demand", "plan", "whatif", "selling", "buying", "execution", "finance", "tower", "verticals", "setup"]);
   return nav
     .map((g) => ({
       ...g,

@@ -16,17 +16,14 @@ import { ImpactStrip } from "./components/ImpactStrip";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialogHost } from "./components/ConfirmDialog";
 import { PrintPreviewHost } from "./components/PrintPreviewModal";
-import { FlowRibbon } from "./components/FlowRibbon";
 import { collab, useRealtimePresence } from "./lib/realtime";
 import { filterNavForMode, MODE_META, useWorkspaceMode, type WorkspaceMode } from "./lib/workspaceMode";
 import {
   adaptNavForIndustry,
-  INDUSTRY_LIST,
   resolveIndustryProfile,
   type IndustryProfile,
-  type IndustryType,
 } from "./lib/industryProfile";
-import { closestFromTarget, isEditableTarget, pageDocumentTitle, pageLabelFor } from "./lib/domGuards";
+import { closestFromTarget, isEditableTarget, pageDocumentTitle } from "./lib/domGuards";
 import { freshness, isModified, planFreshness, store, useStore, NO_ISSUES } from "./state/store";
 
 /** Retry a dynamic chunk once and perform a single guarded reload if a server rebuild rotated hashed asset filenames. */
@@ -259,7 +256,7 @@ export function App() {
           setCmdOpen(true);
         }}
         page={page}
-        route={route}
+        
       />
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
       {navOpen && <div className="nav-scrim" onClick={() => setNavOpen(false)} aria-hidden />}
@@ -290,7 +287,6 @@ export function App() {
         </nav>
       )}
       <main className="main" id="main-content" tabIndex={-1} ref={mainRef}>
-        {ds && wsMode !== "msme" && wsMode !== "executive" && <FlowRibbon page={page} profile={profile} />}
         {item?.tabs && wsMode !== "msme" && wsMode !== "executive" && <SectionTabs item={item} page={page} />}
         <SaveBanner />
         {collabState.notice && (
@@ -431,8 +427,10 @@ function PlanButton() {
   );
 }
 
-function AppearanceMenu() {
+function AppearanceMenu({ page }: { page: string }) {
   const [open, setOpen] = useState(false);
+  const [mode, setMode] = useWorkspaceMode();
+  const hasData = useStore((s) => !!s.dataset);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -471,6 +469,24 @@ function AppearanceMenu() {
             <div className="app-pop-label">Font &amp; Scale</div>
             <FontSwitch />
           </div>
+          {hasData && (
+            <div className="app-pop-group">
+              <div className="app-pop-label">View</div>
+              <div className="seg" role="group" aria-label="View">
+                {(["msme", "executive", "guided", "expert"] as WorkspaceMode[]).map((m) => (
+                  <button key={m} type="button" className={mode === m ? "on" : ""} aria-pressed={mode === m}
+                    title={`${MODE_META[m].label}: ${MODE_META[m].summary}`} data-testid={`mode-btn-${m}`}
+                    onClick={() => {
+                      setMode(m);
+                      if (m === "msme") go("msme");
+                      else if (m === "executive" || page === "msme") go("home");
+                    }}>
+                    {MODE_META[m].short}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -645,7 +661,6 @@ function TopBar({
   onToggleRail,
   onOpenCmd,
   page,
-  route,
 }: {
   navOpen: boolean;
   onNav: () => void;
@@ -653,7 +668,6 @@ function TopBar({
   onToggleRail: () => void;
   onOpenCmd: () => void;
   page: string;
-  route: string[];
 }) {
   const ds = useStore((s) => s.dataset);
   const canUndo = useStore((s) => s.canUndo);
@@ -668,16 +682,6 @@ function TopBar({
   const modified = useStore(isModified);
   const company = useStore((s) => s.company);
   const session = useStore((s) => s.session);
-
-  const activeParent = navItemFor(page);
-  const activePageLabel =
-    page === "msme" && route[1] === "billing"
-      ? "Quotes & Invoices"
-      : page === "msme" && route[1] === "onboarding"
-      ? "Quick Setup"
-      : page === "msme"
-      ? "Today's Actions"
-      : pageLabelFor(page, PAGES);
 
   const [themeNow, setThemeNow] = useState(() => readTheme());
   useEffect(() => {
@@ -716,16 +720,8 @@ function TopBar({
         <SapinaxisLogo variant="lockup" theme={logoTheme} size={26} />
       </a>
       {ds && (
-        <nav className="crumb-trail" aria-label="Current location">
+        <nav className="crumb-trail" aria-label="Company">
           <TwinSwitcher activeCompany={ds.settings.company_name} />
-          {activeParent && activeParent.label !== activePageLabel && (
-            <>
-              <span className="crumb-sep" aria-hidden>›</span>
-              <span className="crumb-parent">{activeParent.label}</span>
-            </>
-          )}
-          <span className="crumb-sep" aria-hidden>›</span>
-          <span className="crumb-now">{activePageLabel}</span>
         </nav>
       )}
       {ds && <SaveChip />}
@@ -759,7 +755,7 @@ function TopBar({
           title={redoElsewhere ? `The change to redo was made on ${where(redoElsewhere)}: open it to redo it` : "Redo on this screen (Ctrl+Shift+Z)"}>↷</button>
       </>}
       {!ds && <button className="btn" onClick={() => file.current?.click()}>Import a file</button>}
-      <AppearanceMenu />
+      <AppearanceMenu page={page} />
       <Menu label="More">
         {ds && <>
           <button role="menuitem" data-close onClick={() => file.current?.click()}>Import a dataset file…</button>
@@ -836,7 +832,7 @@ function PresenceAvatars() {
   );
 }
 
-/** The rail: one link per question, grouped. Adapts cleanly to both Persona Mode and SAP Industry Blueprint. */
+/** The rail: one link per question, grouped, for the chosen view and the company's industry. */
 function Rail({
   page,
   route,
@@ -851,7 +847,7 @@ function Rail({
   onToggleShowAll: () => void;
 }) {
   const s = useStore((x) => x);
-  const [mode, setMode] = useWorkspaceMode();
+  const [mode] = useWorkspaceMode();
   const issues = s.validation?.issues ?? NO_ISSUES;
   const errors = issues.filter((i) => i.severity === "error").length + s.schemaErrors.length;
   const tower = s.runs.tower.data;
@@ -871,11 +867,6 @@ function Rail({
     if (id === "home") return active?.id === "home" || page === "executive";
     return active?.id === id || page === id;
   };
-  const changeIndustry = (next: IndustryType) => {
-    store.update((d) => {
-      (d.settings as unknown as { industry?: IndustryType }).industry = next;
-    });
-  };
   const right = (it: NavItem) => {
     if (it.id === "setup" && errors) return <Badge sev="error">{errors}</Badge>;
     if (it.id === "tower" && offTrack && freshness(s, "tower") !== "none") return <span className="rail-count" title={`${offTrack} measures off target`}>{offTrack}</span>;
@@ -887,44 +878,6 @@ function Rail({
   };
   return (
     <nav className="rail" id="main-nav" aria-label="Main">
-      <div className="rail-tools">
-        <div className="rail-mode-bar" role="group" aria-label="Workspace mode">
-          {(["msme", "executive", "guided", "expert"] as WorkspaceMode[]).map((m) => (
-            <button
-              key={m}
-              type="button"
-              className={`rail-mode-btn ${mode === m ? "on" : ""}`}
-              title={`${MODE_META[m].label}: ${MODE_META[m].summary}`}
-              onClick={() => {
-                setMode(m);
-                if (m === "msme") go("msme");
-                else if (m === "executive") go("home");
-                else if (page === "msme") go("home");
-              }}
-              data-testid={`mode-btn-${m}`}
-            >
-              {MODE_META[m].short}
-            </button>
-          ))}
-        </div>
-        <div className="rail-industry-box">
-          <label className="rail-industry-label" htmlFor="rail-industry-select">
-            Industry blueprint
-          </label>
-          <select
-            id="rail-industry-select"
-            className="rail-industry-select"
-            value={profile.id}
-            onChange={(e) => changeIndustry(e.target.value as IndustryType)}
-            data-testid="industry-blueprint-select"
-            title={profile.summary}
-          >
-            {INDUSTRY_LIST.map((ind) => (
-              <option key={ind.id} value={ind.id}>{ind.shortLabel}</option>
-            ))}
-          </select>
-        </div>
-      </div>
       {navGroups.map((g, i) => (
         <div className="rail-group" key={g.label ?? i}>
           {g.label && <div className="rail-label">{g.label}</div>}

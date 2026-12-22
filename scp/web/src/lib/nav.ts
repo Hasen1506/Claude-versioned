@@ -21,51 +21,52 @@ export interface NavGroup {
   items: NavItem[];
 }
 
-const supply: NavPage = { id: "plan", label: "Supply plan (MRP)", question: "Run MRP / DRP: what do we make, buy and move, and when?", run: "plan" };
-const promise: NavPage = { id: "promise", label: "Promise dates (ATP/BOP)", question: "Check ATP & run Backorder Processing: what can we promise each customer, and when?", run: "promise" };
-const actuals: NavPage = { id: "execution", label: "Stock & actuals", question: "What actually happened: goods received, used and shipped, and the stock on hand?", run: "actuals" };
-const buying: NavPage = { id: "buying", label: "Buying & POs", question: "What should we order, from whom, and where are our purchase orders?", run: "purchasing" };
+const supply: NavPage = { id: "plan", label: "Supply plan", question: "What do we make, buy and move, and when?", run: "plan" };
+const orders: NavPage = { id: "selling", label: "Customer orders", question: "What have customers ordered, what has shipped, and what is still unpaid?", run: "sales" };
+const actuals: NavPage = { id: "execution", label: "Stock and actuals", question: "What actually happened: goods received, used and shipped, and the stock on hand?", run: "actuals" };
+const buying: NavPage = { id: "buying", label: "Buying", question: "What should we order, from whom, and where are our purchase orders?", run: "purchasing" };
 const money: NavPage = { id: "finance", label: "Money", question: "What does the plan cost and earn?", run: "finance" };
-const setup: NavPage = { id: "setup", label: "Guided setup", question: "What is my company made of, and what's still missing?" };
+const setup: NavPage = { id: "setup", label: "Set up", question: "What is my company made of, and what's still missing?" };
 
 // Nine places to go, one per job: plan, serve customers, buy, run the stock, see the results, set up. A job with
-// several pages shows them as tabs across the top of the section, so the rail stays short.
+// several pages shows them as tabs across the top of the section, so the rail stays short. A label here is also the
+// heading of its page.
 export const NAV: NavGroup[] = [
   { label: null, items: [{ id: "home", label: "Home", question: "How are we doing, and what should I do now?" }] },
   { label: "Plan", items: [
-    { id: "demand", label: "Demand management", question: "Forecast demand, model promotions/NPI, override consensus, and release PIRs.", run: "forecast" },
-    { ...supply, label: "Supply & MRP", tabs: [
-      { id: "policy", label: "Inventory policy", question: "Size safety stock (Static, Dynamic z-score, Critical Ratio) & reorder points from Consensus Demand + forecast error." },
-      { id: "inventory", label: "Buffer placement (MEIO)", question: "Multi-echelon inventory optimization: position safety stock across plants, DCs & components before supply planning.", run: "inventory", optional: true },
-      { id: "sop", label: "Capacity plan (pMRP / S&OP)", question: "Rough-cut pMRP & HiGHS MILP Supply Optimizer: resolve capacity bottlenecks and release Feasible PIRs to MRP.", run: "sop", optional: true },
-      { ...supply, label: "Supply plan (MRP Live)" },
-      { id: "capacity", label: "Capacity levelling", question: "Rough-cut daily capacity overload checks and levelling after infinite-capacity MRP.", run: "plan", optional: true },
-      { id: "schedule", label: "Detailed scheduling (PP/DS)", question: "Finite-capacity shop-floor PP/DS Gantt, Resource Load Histogram, DS Heuristics & DS Optimizer.", run: "schedule", optional: true },
+    { id: "demand", label: "Demand forecast", question: "What will customers order, week by week?", run: "forecast" },
+    { ...supply, tabs: [
+      { id: "policy", label: "Stock policy", question: "What rule and service target does each product's stock follow?" },
+      { id: "inventory", label: "Buffer stock", question: "Where should safety stock sit across the network, and how much?", run: "inventory", optional: true },
+      { id: "sop", label: "Capacity plan", question: "Where is there not enough capacity in the months ahead, and what can be done?", run: "sop", optional: true },
+      supply,
+      { id: "capacity", label: "Load levelling", question: "On which days is a machine or crew asked for more hours than it has?", run: "plan", optional: true },
+      { id: "schedule", label: "Shop-floor schedule", question: "In what order does each machine run its jobs, and which finish late?", run: "schedule", optional: true },
     ] },
     { id: "cycle", label: "S&OP cycle", question: "Is this month's plan agreed: the data, the demand review, the supply review, pre-S&OP and the executive meeting, each signed off by its owner?" },
     {
       id: "whatif",
-      label: "Scenarios & What-if",
-      question: "Compare what-if shocks side by side, run Monte Carlo risk twins, and branch/promote plan versions.",
+      label: "What-if scenarios",
+      question: "What happens to cost and service if demand, supply or capacity change?",
       tabs: [
-        { id: "whatif", label: "What if… side by side", question: "Compare up to four scenarios side by side, sweep levers, and run Monte Carlo risk twins." },
-        { id: "versions", label: "Versions & branches", question: "Save named plan snapshots, branch what-if scenarios, diff changes, and promote approved plans live." },
+        { id: "whatif", label: "What-if scenarios", question: "Compare up to four scenarios side by side." },
+        { id: "versions", label: "Versions", question: "Save the plan's data, try a change, compare, and make it live." },
       ],
     },
   ] },
   { label: "Run the business", items: [
-    { ...promise, label: "Order capture & ATP", tabs: [
-      { id: "selling", label: "Order capture & billing", question: "Capture customer sales orders, ship deliveries, generate GST/VAT invoices, and track receivables.", run: "sales" },
-      { ...promise, label: "Promise dates (ATP/BOP)" },
-      { id: "variants", label: "Variants (ATO/CTO)", question: "Configure custom product builds with live Super-BOM explosion, component ATP, and MTO booking.", optional: true },
+    { ...orders, tabs: [
+      orders,
+      { id: "promise", label: "Promise dates", question: "What can we promise each customer, and when?", run: "promise" },
+      { id: "variants", label: "Product variants", question: "What does a made-to-order variant cost, and when can we ship it?", optional: true },
     ] },
     { ...buying, tabs: [
       buying,
-      { id: "outside", label: "Job work & drop-ship", question: "What do suppliers make or ship for us outside our walls, and what is at job workers?", optional: true },
+      { id: "outside", label: "Job work and drop-ship", question: "What do suppliers make or ship for us outside our walls, and what is at job workers?", optional: true },
     ] },
     { ...actuals, tabs: [
       actuals,
-      { id: "quality", label: "Quality (QM)", question: "Which incoming or shop-floor lots await inspection, and what passed, reworked, or was scrapped?", optional: true },
+      { id: "quality", label: "Quality", question: "Which incoming or shop-floor lots await inspection, and what passed, was reworked, or was scrapped?", optional: true },
       { id: "warehouse", label: "Warehouse", question: "In which bin is each product, what goes where, and what do we pick?", optional: true },
       { id: "transport", label: "Transport", question: "Which vehicle carries what, with which carrier, and what does it cost?", optional: true },
     ] },
@@ -77,16 +78,16 @@ export const NAV: NavGroup[] = [
       { id: "group", label: "Group companies", question: "What do the group's companies sell each other, at what price, and what profit is still in stock between them?", optional: true },
     ] },
     { id: "tower", label: "Performance", question: "Are we hitting our targets, and what needs following up?", run: "tower" },
-    { id: "verticals", label: "Verticals Hub", question: "Industry intelligence: D2C omnichannel, cash-to-cash working capital, FEFO expiry, MRO spares, lot recall & carbon, and supplier ESG." },
+    { id: "verticals", label: "Industry views", question: "Sales channels, working capital, shelf life, spares, carbon and supplier scores." },
   ] },
   { label: "Setup", items: [
-    { ...setup, label: "Set up", tabs: [
+    { ...setup, tabs: [
       setup,
-      { id: "material", label: "Products at places (MRP 1–4)", question: "Material master MRP 1–4 settings & MD04 stock/requirements list for every product at every site." },
-      { id: "machines", label: "Machines & shifts", question: "When does each machine or crew work, and how much?" },
+      { id: "material", label: "Products at places", question: "How is each product planned at each site, and what are its stock and needs?" },
+      { id: "machines", label: "Machines and shifts", question: "When does each machine or crew work, and how much?" },
       { id: "network", label: "Map", question: "What does the network look like?" },
       { id: "readiness", label: "Data check", question: "Is the data complete enough to plan?" },
-      { id: "data", label: "Master data", question: "Locations, products, suppliers, demand and every other input — with full field definitions." },
+      { id: "data", label: "Master data", question: "Locations, products, suppliers, demand and every other input, with field definitions." },
     ] },
   ] },
 ];

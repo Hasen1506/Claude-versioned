@@ -266,7 +266,7 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
 
   return (
     <div>
-      <StageHeader title="Products at places (MRP 1–4)" kicker={<>Every product at every place it is kept, and how it is planned there:
+      <StageHeader title="Products at places" kicker={<>Every product at every place it is kept, and how it is planned there:
         ordering (MRP 1), supply &amp; lead times (MRP 2), strategy &amp; safety buffers (MRP 3), and BOM structure (MRP 4). Toggle <b>Edit inline</b> to adjust settings right here, or click any row for full detail &amp; live impact preview.</>}
         how={<>This is SAP's material master at plant level (MRP views 1–4) with the stock/requirements list (MD04) on the
           same page. <b>Safety stock</b> supports five rules: No buffer, Fixed units, Days of cover, Cycle service level (%), and Unit fill rate (%).</>} />

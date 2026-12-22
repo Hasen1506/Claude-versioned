@@ -47,7 +47,7 @@ export function InventoryPolicy({ route }: { route: string[] }) {
     return shown.filter((r) => [r.product, r.location, nm.prod(r.product), nm.loc(r.location)].some((x) => x.toLowerCase().includes(q)));
   }, [shown, find, ds]);
   const page = listed.slice(0, ROW_LIMIT);
-  const head = <StageHeader title="Inventory policy" kicker="How each product is kept in stock: its class, its rule, its service target and the stock that target needs."
+  const head = <StageHeader title="Stock policy" kicker="How each product is kept in stock: its class, its rule, its service target and the stock that target needs."
     how={<>Each product kept at a place is classed by its <b>annual usage value</b> (a year's demand at its unit value:
       the products making the first {pct(ds.forecasting?.abc_a ?? 0.8, 0)} of the value are A, up to
       {" "}{pct(ds.forecasting?.abc_b ?? 0.95, 0)} B, the rest C) and by the <b>variability</b> its safety stock is

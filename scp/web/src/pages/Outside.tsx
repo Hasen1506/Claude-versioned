@@ -71,7 +71,7 @@ export function Outside({ route }: { route: string[] }) {
   const cur = ds.settings.currency;
   const open = v?.job_work.challans.filter((c) => !["closed", "cancelled"].includes(c.status)) ?? [];
   const live = v?.drop_ship.orders.filter((o) => ["to send", "sent", "partly dispatched"].includes(o.status)) ?? [];
-  const head = <StageHeader title="Job work & drop-ship" kicker="What suppliers make or ship for us outside our walls."
+  const head = <StageHeader title="Job work and drop-ship" kicker="What suppliers make or ship for us outside our walls."
     how={<>A <b>job-work challan</b> sends a production order's parts to a job worker: they leave the plant as issues to
       the order (so its backflush does not take them again) and are stock at the job worker, at their planned value,
       until the goods come back. What the bill of materials says the goods took is used up there; parts back unused

@@ -1,6 +1,7 @@
 {
  "schema_version": "1",
  "settings": {
+  "industry": "discrete_mfg",
   "company_name": "Example case: Coromandel Pumps, Chennai (fictional)",
   "currency": "INR",
   "company_address": "Example case for teaching only\nSriperumbudur, Tamil Nadu",

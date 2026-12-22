@@ -52,7 +52,7 @@ export function Sop({ route }: { route: string[] }) {
   };
 
   const head = (
-    <StageHeader title="Capacity plan (pMRP & Supply Optimizer)" kicker={<>Predictive MRP (pMRP) rough-cut capacity &amp; material simulation + HiGHS LP/MILP supply optimizer, {ds.sop?.bucket ?? "month"} by {ds.sop?.bucket ?? "month"}. Spot overloads, pre-build ahead, and release constrained PIRs to MRP.</>}
+    <StageHeader title="Capacity plan" kicker={<>Predictive MRP (pMRP) rough-cut capacity &amp; material simulation + HiGHS LP/MILP supply optimizer, {ds.sop?.bucket ?? "month"} by {ds.sop?.bucket ?? "month"}. Spot overloads, pre-build ahead, and release constrained PIRs to MRP.</>}
       how={<>Combines <b>pMRP simulation</b> (rough-cut machine &amp; supplier feasibility pre-check before releasing PIRs) with a full network <b>HiGHS LP/MILP Supply Optimizer</b> (same mixed-integer linear programming formulation used by commercial Gurobi/CPLEX optimizers). <Term t="Shadow price">Shadow prices</Term> show the marginal value of adding one more hour of bottleneck capacity or supplier allocation.</>}
       answer={res?.ok && res.kpis && <>{(ds.sop?.bucket ?? "month") === "month" ? "Month by month, the" : "Week by week, the"} network can supply {res.kpis.fill_rate >= 0.9995 ? "all" : pct(res.kpis.fill_rate)} of demand
         {res.kpis.lost > 0.5 ? <>, losing {qty(Math.round(res.kpis.lost))} units</> : null}.{" "}

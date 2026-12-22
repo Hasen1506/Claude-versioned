@@ -695,7 +695,7 @@ export function Quality({ ds, embedded = false }: { ds: Dataset; embedded?: bool
   return (
     <div>
       <StageHeader
-        title="Quality Management (QM)"
+        title="Quality"
         kicker="Hold incoming supplier receipts and shop-floor completions in inspection lots, check quality specs, and post Pass, Rework, Scrap, or Return decisions."
         right={
           !ro && (

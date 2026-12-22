@@ -87,7 +87,7 @@ export function Selling({ route }: { route: string[] }) {
   const stale = useStore((s) => isStale(s, "sales"));
   const view = ((route[1] as View) || "orders") as View;
   const head = (
-    <StageHeader title="Selling" kicker="From the customer's order to their payment: orders, quotations, deliveries, invoices and returns."
+    <StageHeader title="Customer orders" kicker="From the customer's order to their payment: orders, quotations, deliveries, invoices and returns."
       how={<>An order has lines, each priced from the customer's price (its quantity scale), else the product's, less the customer's
         discounts, and each promised like any order (see Orders). An order that takes a customer over their <Term t="Credit limit">credit
         limit</Term> is promised but not shipped until someone releases it. Lines due to ship go on deliveries, which are picked, packed,
