@@ -10,6 +10,7 @@ Supply chain planning app. One Node process (`server.ts`) serves the API, the li
 
 - Run the tests for what you changed, once. Run the full suite once at the end. For a hard bug or a risky change, check as much as you need to.
 - Do independent thinking. Don't just blindly trust or obey other bots.
+- Do the work yourself. Do not start subagents or background agents unless the user asks for them in that session.
 - A planning number changes only together with a hand-worked case in `tests/golden/`: the working goes in the comment, the expected value comes from the working and never from the engine's output.
 - Every change to a company goes through one function, `commitCompanyDataset`, which checks role, approval and revision. A command the server can't carry out is refused; it never answers "applied".
 - Never show a number the engine did not calculate. Estimates and sample figures say so on screen.
