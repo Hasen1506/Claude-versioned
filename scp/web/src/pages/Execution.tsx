@@ -257,7 +257,7 @@ function UnbookedBanner({ res, ds }: { res: ActualsView; ds: Dataset }) {
         changes {what}. The planning start stays where it is.</span>
       <span className="spacer" />
       <Edits><button className="btn sm accent" onClick={book} disabled={busy}>{busy ? "Counting…" : "Count them now"}</button></Edits>
-      {err && <span className="small" style={{ color: "var(--error-text)" }}>{err}</span>}
+      {err && <span className="small" style={{ color: "var(--critical-text)" }}>{err}</span>}
     </div>
   );
 }

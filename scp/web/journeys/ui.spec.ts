@@ -106,6 +106,8 @@ test.describe("on a phone", () => {
   test("no page is wider than the screen", async ({ page }) => {
     test.setTimeout(120_000);
     await openExample(page, "kitchenware_network", "home");
+    // A wide typeface stands in for whatever a phone falls back to when the web font has not arrived.
+    await page.addStyleTag({ content: "*:not(code):not(.mono) { font-family: 'DejaVu Sans', Verdana, sans-serif !important }" });
     const wide: string[] = [];
     for (const r of ROUTES) {
       await go(page, r);
@@ -141,4 +143,19 @@ test.describe("on a phone", () => {
     await expect(page.locator(".nav-toggle")).toHaveAttribute("aria-expanded", "false");
     await expect(page.locator(".nav-toggle")).toBeFocused();
   });
+});
+
+test("no page asks for a colour or size that does not exist", async ({ page }) => {
+  await openExample(page, "kitchenware_network", "home");
+  const missing = new Set<string>();
+  for (const r of ROUTES) {
+    await go(page, r);
+    for (const m of await page.evaluate(() => {
+      const css = [...document.styleSheets].flatMap((s) => { try { return [...s.cssRules].map((x) => x.cssText); } catch { return []; } }).join("\n");
+      const inline = [...document.querySelectorAll("main [style], main svg *")].map((e) => [...e.attributes].map((a) => `${a.name}: ${a.value}`).join("; ")).join("\n");
+      const known = new Set([...(css + inline).matchAll(/(--[\w-]+)\s*:/g)].map((x) => x[1]));
+      return [...new Set([...(css + inline).matchAll(/var\((--[\w-]+)\)/g)].map((x) => x[1]))].filter((v) => !known.has(v));
+    })) missing.add(m);
+  }
+  expect([...missing]).toEqual([]);
 });

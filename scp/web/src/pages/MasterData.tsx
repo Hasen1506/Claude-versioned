@@ -142,7 +142,7 @@ function DataIndex({ ds, current, issues, onCollapse }: { ds: Dataset; current: 
     <nav className="md-dir" aria-label="Master data tables" data-testid="md-sidebar">
       <div className="md-dir-top">
         <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
-          <span className="small" style={{ fontWeight: 700, letterSpacing: "0.02em", textTransform: "uppercase", color: "var(--muted)" }}>Tables</span>
+          <span className="small" style={{ fontWeight: 700, letterSpacing: "0.02em", textTransform: "uppercase", color: "var(--text-2)" }}>Tables</span>
           <button
             type="button"
             className="btn sm ghost"

@@ -430,7 +430,7 @@ export function Owed({ res, ds }: { res: PurchasingView; ds: Dataset }) {
                   <tr key={`${r.kind}:${r.company}:${r.supplier}`}>
                     <td><b>{r.name}</b><div className="faint small">{r.supplier}{r.company ? ` · ${r.company}` : ""}</div></td><td className="small">{r.terms}</td>
                     <td className="num">{exactMoney(r.open, res.currency)}</td>
-                    <td className="num">{r.overdue ? <b style={{ color: "var(--error-text)" }}>{exactMoney(r.overdue, res.currency)}</b> : ""}</td>
+                    <td className="num">{r.overdue ? <b style={{ color: "var(--critical-text)" }}>{exactMoney(r.overdue, res.currency)}</b> : ""}</td>
                     <td className="num">{r.due_soon ? exactMoney(r.due_soon, res.currency) : ""}</td>
                     <td className="num">{r.blocked ? exactMoney(r.blocked, res.currency) : ""}</td>
                     <td className="num">{r.not_invoiced ? exactMoney(r.not_invoiced, res.currency) : ""}</td>

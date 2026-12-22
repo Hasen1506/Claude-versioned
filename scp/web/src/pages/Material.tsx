@@ -1204,7 +1204,7 @@ function Md04SawtoothChart({
                 strokeOpacity={tv === 0 ? 0.45 : 0.7}
                 strokeDasharray={tv === 0 ? undefined : "2 3"}
               />
-              <text x={PL - 8} y={y + 4} textAnchor="end" fontSize="12" fill="var(--muted)" className="mono">
+              <text x={PL - 8} y={y + 4} textAnchor="end" fontSize="12" fill="var(--text-2)" className="mono">
                 {qty(tv)}
               </text>
             </g>
@@ -1217,7 +1217,7 @@ function Md04SawtoothChart({
             y={Math.min(ssY, zeroY)}
             width={plotW}
             height={Math.abs(zeroY - ssY)}
-            fill="var(--warn)"
+            fill="var(--warning)"
             fillOpacity={0.08}
           />
         )}
@@ -1228,7 +1228,7 @@ function Md04SawtoothChart({
             y={zeroY}
             width={plotW}
             height={Math.max(0, PT + plotH - zeroY)}
-            fill="var(--bad)"
+            fill="var(--critical)"
             fillOpacity={0.08}
           />
         )}
@@ -1237,8 +1237,8 @@ function Md04SawtoothChart({
 
         {ssY !== null && (
           <g>
-            <line x1={PL} x2={W - PR} y1={ssY} y2={ssY} stroke="var(--warn)" strokeWidth={1.5} strokeDasharray="5 4" />
-            <text x={W - PR - 4} y={ssY - 4} textAnchor="end" fontSize="12" fontWeight="600" fill="var(--warn)">
+            <line x1={PL} x2={W - PR} y1={ssY} y2={ssY} stroke="var(--warning)" strokeWidth={1.5} strokeDasharray="5 4" />
+            <text x={W - PR - 4} y={ssY - 4} textAnchor="end" fontSize="12" fontWeight="600" fill="var(--warning-text)">
               Safety {qty(safetyStock)}
             </text>
           </g>
@@ -1249,7 +1249,7 @@ function Md04SawtoothChart({
         {points.map((pt, i) => {
           const x = xOf(i);
           const y = yOf(pt.available);
-          const fill = pt.shortage ? "var(--bad)" : pt.belowSafety ? "var(--warn)" : "var(--accent)";
+          const fill = pt.shortage ? "var(--critical)" : pt.belowSafety ? "var(--warning)" : "var(--accent)";
           return (
             <g key={pt.date}>
               <circle
@@ -1280,7 +1280,7 @@ function Md04SawtoothChart({
                 onMouseLeave={tip.hide}
               />
               {(i % xStep === 0 || i === points.length - 1) && (
-                <text x={x} y={H - 8} textAnchor="middle" fontSize="12" fill="var(--muted)">
+                <text x={x} y={H - 8} textAnchor="middle" fontSize="12" fill="var(--text-2)">
                   {day(pt.date)}
                 </text>
               )}

@@ -185,7 +185,7 @@
 :root[data-theme="classic"] .btn.accent:disabled {
   opacity: 1;
   background: var(--surface-3);
-  color: var(--muted);
+  color: var(--text-2);
   border-color: var(--border);
 }
 :root[data-theme="classic"] .btn.primary:hover:not(:disabled),
@@ -659,6 +659,7 @@ textarea.input { height: auto; padding: 10px 12px; line-height: 1.5; }
   box-shadow: var(--shadow); min-width: 0; overflow: hidden;
 }
 .panel-head { display: flex; align-items: center; gap: 10px; padding: 16px 20px 10px; background: var(--surface); min-height: 48px; flex-wrap: wrap; }
+.panel-head .row, .stage-head .row, .page-head .row { flex-wrap: wrap; }
 .panel-head h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.015em; }
 .panel-body { padding: 8px 20px 20px; }
 .panel-body.flush { padding: 0; }
@@ -1126,16 +1127,16 @@ table.t td.num.bad { color: var(--critical-text); }
 
 /* Enterprise 6.1: warehouse bins and the phone scan page */
 .fill { position: relative; display: inline-flex; align-items: center; min-width: 64px; height: 16px; padding: 0 4px;
-  font-size: 12px; font-variant-numeric: tabular-nums; border: 1px solid var(--line); border-radius: 3px; overflow: hidden; }
+  font-size: 12px; font-variant-numeric: tabular-nums; border: 1px solid var(--border); border-radius: 3px; overflow: hidden; }
 .fill > span { position: absolute; inset: 0 auto 0 0; background: var(--accent-soft, rgba(60, 110, 200, .18)); z-index: 0; }
 .fill > b { position: relative; z-index: 1; font-weight: inherit; }
 .scan { max-width: 520px; display: flex; flex-direction: column; gap: 12px; }
-.scan-card { border: 1px solid var(--line); border-radius: 8px; padding: 14px; background: var(--surface); display: flex; flex-direction: column; gap: 8px; }
+.scan-card { border: 1px solid var(--border); border-radius: 8px; padding: 14px; background: var(--surface); display: flex; flex-direction: column; gap: 8px; }
 .scan-what { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; }
 .scan-bin { font-size: 24px; }
 .scan-bin strong { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 30px; }
 .scan-prod { font-size: 16px; }
-.scan-steps { display: flex; gap: 12px; list-style: none; padding: 0; margin: 4px 0; font-size: 13px; color: var(--ink-3, #777); }
+.scan-steps { display: flex; gap: 12px; list-style: none; padding: 0; margin: 4px 0; font-size: 13px; color: var(--text-2); }
 .scan-steps li.on { color: var(--ink); font-weight: 600; }
 .scan-steps li.done { color: var(--good); }
 .scan-input { font-size: 20px; padding: 10px 12px; width: 100%; box-sizing: border-box; }
@@ -1823,14 +1824,14 @@ table.t tr.group-start td { border-top: 1px solid var(--border-strong); }
   border-color: var(--hl);
 }
 .ml-fam-tag.fam-ensemble {
-  background: var(--info-bg, var(--surface-2));
-  color: var(--info, var(--text));
-  border-color: var(--info, var(--border));
+  background: var(--surface-2);
+  color: var(--text);
+  border-color: var(--border);
 }
 .ml-fam-tag.fam-intermittent {
-  background: var(--warn-bg, var(--surface-2));
-  color: var(--warn, var(--text-2));
-  border-color: var(--warn, var(--border));
+  background: var(--warning-soft);
+  color: var(--warning-text);
+  border-color: var(--warning);
 }
 
 .ml-err-track {
@@ -1845,7 +1846,7 @@ table.t tr.group-start td { border-top: 1px solid var(--border-strong); }
   background: var(--text-3);
 }
 .ml-err-fill.win {
-  background: var(--ok);
+  background: var(--good);
 }
 
 .ml-vs-grid {
@@ -2824,9 +2825,8 @@ tr.is-dragging {
 .hcard {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius);
   padding: 20px 22px;
-  box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -2843,11 +2843,10 @@ tr.is-dragging {
 }
 
 .ind-card {
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius);
   padding: 16px 18px;
   background: var(--surface);
   border: 1px solid var(--border);
-  box-shadow: var(--shadow-sm);
 }
 .ind-card:hover {
   border-color: var(--border-strong);
@@ -2875,7 +2874,6 @@ tr.is-dragging {
   background: var(--surface);
   border: 1px solid var(--border);
   padding: 7px 10px;
-  box-shadow: var(--shadow-sm);
 }
 .rail-cmdk-btn kbd {
   border-radius: 5px;
@@ -2896,7 +2894,6 @@ tr.is-dragging {
 .rail-mode-btn.on {
   background: var(--surface);
   color: var(--text);
-  box-shadow: var(--shadow-sm);
 }
 .rail-icon {
   width: 15px;
@@ -2926,7 +2923,6 @@ tr.is-dragging {
 .mode-seg-btn.on {
   background: var(--surface);
   color: var(--text);
-  box-shadow: var(--shadow-sm);
 }
 
 .cmdk-modal {
@@ -2995,8 +2991,7 @@ tr.is-dragging {
   padding: 16px 20px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-sm);
+  border-radius: var(--radius);
   font-size: 13px;
   color: var(--text-2);
 }
@@ -3031,8 +3026,7 @@ tr.is-dragging {
   padding: 6px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-sm);
+  border-radius: var(--radius);
 }
 .vert-lens-btn {
   display: inline-flex;
@@ -3054,7 +3048,6 @@ tr.is-dragging {
 .vert-lens-btn.active {
   background: var(--ink);
   color: var(--surface);
-  box-shadow: var(--shadow-sm);
 }
 .vert-rec-dot {
   width: 6px;
@@ -3261,7 +3254,7 @@ tr.is-dragging {
   border: 1.5px solid var(--ink);
   background: var(--surface);
   color: var(--text);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-pop);
   text-align: left;
   font-weight: 400;
 }
@@ -3539,7 +3532,7 @@ tr.is-dragging {
   gap: 4px;
 }
 .whatif-winner.win {
-  border-color: var(--ok);
+  border-color: var(--good);
   background: var(--surface);
 }
 .whatif-winner-kicker {
@@ -5206,7 +5199,7 @@ tr.is-dragging {
   background: var(--accent);
 }
 .md04-leg-line.safety {
-  border-top: 2px dashed var(--warn);
+  border-top: 2px dashed var(--warning);
   background: transparent;
 }
 .md04-leg-dot {
@@ -5216,7 +5209,7 @@ tr.is-dragging {
   border-radius: 50%;
 }
 .md04-leg-dot.danger {
-  background: var(--bad);
+  background: var(--critical);
 }
 .md04-alerts-strip {
   display: flex;
@@ -5564,10 +5557,10 @@ tr.is-dragging {
   text-align: left !important;
 }
 .md-comp-cell.warning .md-comp-val b {
-  color: var(--warn);
+  color: var(--warning-text);
 }
 .md-comp-cell.error .md-comp-val b {
-  color: var(--bad);
+  color: var(--critical-text);
 }
 .md-comp-cell.ok .md-comp-val b {
   color: var(--good);

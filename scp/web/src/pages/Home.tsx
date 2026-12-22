@@ -426,7 +426,7 @@ function StockAlert({ ds }: { ds: Dataset }) {
         {(u?.needed || off > 0) && <Edits><button className="btn sm accent" onClick={book} disabled={busy}>{busy ? "Counting…" : "Count the movements now"}</button></Edits>}
         <a href={href("execution", "stock")}>See which places</a><a href={href("execution", "count")}>Count stock</a>
       </div>
-      {err && <p className="small" style={{ color: "var(--error-text)" }}>{err}</p>}
+      {err && <p className="small" style={{ color: "var(--critical-text)" }}>{err}</p>}
     </section>
   );
 }

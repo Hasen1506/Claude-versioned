@@ -185,7 +185,7 @@ export function ShortOrders({ list, ds, onDone }: { list: ShortOrder[]; ds: Data
           ))}
         </tbody>
       </table>
-      {err && <div className="small" style={{ color: "var(--error-text)" }}>{err}</div>}
+      {err && <div className="small" style={{ color: "var(--critical-text)" }}>{err}</div>}
       <div className="small muted" style={{ marginTop: 6 }}>Or leave them and find the rest: plan again, and the plan buys what is missing.</div>
     </div>
   );

@@ -872,7 +872,7 @@ function CausalWorkbench({ ds }: { ds: Dataset }) {
                       </td>
                       <td
                         className="num"
-                        style={{ color: s.margin_delta >= 0 ? "var(--ok)" : "var(--err)", fontWeight: 600 }}
+                        style={{ color: s.margin_delta >= 0 ? "var(--good-text)" : "var(--critical-text)", fontWeight: 600 }}
                       >
                         {s.margin_delta >= 0 ? "+" : "−"}
                         {money(Math.abs(s.margin_delta), cur)}
