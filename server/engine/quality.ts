@@ -339,8 +339,15 @@ export function createQmLot(ds: Dataset, input: QmCreateInput): QmActionResult {
   }
 
   const movements: string[] = [];
-  if (input.add_stock || (lp.on_hand ?? 0) < qty) {
-    const add = input.add_stock ? qty : round3(qty - (lp.on_hand ?? 0));
+  if (!input.add_stock && (lp.on_hand ?? 0) < qty) {
+    return {
+      ok: false,
+      message: `Only ${lp.on_hand ?? 0} of ${input.product} are in stock at ${input.location}. Inspect that many, or say the goods have just arrived.`,
+      lot: null, movements: [], dataset: ds, view: buildQmView(ds),
+    };
+  }
+  if (input.add_stock) {
+    const add = qty;
     lp.on_hand = round3((lp.on_hand ?? 0) + add);
     if (!next.movements) next.movements = [];
     const movId = nextMovementId(next);
@@ -425,6 +432,18 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
     return {
       ok: false,
       message: `Decision total (${totalDecided}) exceeds remaining inspection lot quantity (${lot.remaining_qty}).`,
+      lot,
+      movements: [],
+      dataset: ds,
+      view: buildQmView(ds),
+    };
+  }
+
+  const stock = next.location_products?.find((x) => x.location === lot.location && x.product === lot.product)?.on_hand;
+  if (stock != null && round3(scrapQty + returnQty) > stock + 1e-6) {
+    return {
+      ok: false,
+      message: `Only ${stock} of ${lot.product} are in stock at ${lot.location}, and this takes ${round3(scrapQty + returnQty)} out. Nothing was posted: count the stock first, or enter less.`,
       lot,
       movements: [],
       dataset: ds,

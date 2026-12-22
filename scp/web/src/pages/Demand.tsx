@@ -49,32 +49,39 @@ export function Demand({ route }: { route: string[] }) {
   const [tool, setTool] = useState<"none" | "upload" | "clean" | "promo">("none");
   const quality = useMemo(() => auditHistoryQuality(ds), [ds]);
 
+  // the same rule the release follows: forecast of the released series inside the forecast window is replaced
   const releasePreview = useMemo(() => {
-    const currentPir = (ds.demand ?? [])
-      .filter((d) => d.kind === "forecast")
-      .reduce((sum, d) => sum + Number(d.qty || 0), 0);
-    const currentSo = (ds.demand ?? [])
-      .filter((d) => d.kind === "sales_order")
-      .reduce((sum, d) => sum + Number(d.qty || 0), 0);
-    const nextPir = Math.round(fc?.summary?.total_final ?? 0);
-    const delta = nextPir - Math.round(currentPir);
-    const deltaPct = currentPir > 0 ? delta / currentPir : null;
-    const mtoKeys = new Set(
-      (ds.location_products ?? [])
-        .filter((lp) => lp.strategy === "MTO")
-        .map((lp) => `${lp.location}|${lp.product}`),
-    );
-    const skippedMto = (fc?.series ?? []).filter((s) => mtoKeys.has(`${s.location}|${s.product}`)).length;
+    const sum = (rows: { qty?: number }[]) => Math.round(rows.reduce((t, d) => t + Number(d.qty || 0), 0));
+    const demand = ds.demand ?? [];
+    const mto = new Set((ds.location_products ?? []).filter((lp) => lp.strategy === "MTO").map((lp) => `${lp.location}|${lp.product}`));
+    const series = fc?.series ?? [];
+    const released = new Set(series.filter((s) => !mto.has(s.key)).map((s) => s.key));
+    const from = ds.settings?.planning_start ?? "";
+    const to = series[0]?.forecast.at(-1)?.end ?? "";
+    const forecasts = demand.filter((d) => d.kind === "forecast");
+    const replaced = forecasts.filter((d) => {
+      const key = `${d.location}|${d.product}`;
+      const inWindow = d.date >= from && d.date <= to;
+      if (released.has(key) || mto.has(key)) return Boolean(d.released) || inWindow;
+      return Boolean(d.released);
+    });
+    const typed = replaced.filter((d) => !d.released);
+    const currentPir = sum(forecasts);
+    const added = Math.round(series.filter((s) => released.has(s.key)).reduce((t, s) => t + s.forecast.reduce((a, p) => a + p.released_qty, 0), 0));
+    const nextPir = currentPir - sum(replaced) + added;
+    const delta = nextPir - currentPir;
     return {
-      currentPir: Math.round(currentPir),
-      currentSo: Math.round(currentSo),
+      currentPir,
+      currentSo: sum(demand.filter((d) => d.kind === "sales_order")),
       nextPir,
       delta,
-      deltaPct,
-      seriesCount: fc?.summary?.series ?? 0,
-      skippedMto,
+      deltaPct: currentPir > 0 ? delta / currentPir : null,
+      seriesCount: released.size,
+      skippedMto: series.length - released.size,
+      typed: typed.map((d) => `${d.location}|${d.product}`),
+      typedQty: sum(typed),
     };
-  }, [ds.demand, ds.location_products, fc]);
+  }, [ds.demand, ds.location_products, ds.settings, fc]);
 
   const confirmRelease = async () => {
     setReleasing(true);
@@ -231,8 +238,8 @@ export function Demand({ route }: { route: string[] }) {
           </button>
         </div>
         <p className="small muted" style={{ margin: "0 0 12px" }}>
-          This overwrites open <b>forecast (PIR)</b> demand records across <b>{releasePreview.seriesCount}</b> series with your consensus forecast.
-          Existing firm customer sales orders ({qty(releasePreview.currentSo)} units) stay untouched. You can undo anytime with <kbd>Ctrl+Z</kbd>.
+          This replaces the <b>forecast (PIR)</b> records of <b>{releasePreview.seriesCount}</b> series with your consensus forecast. Forecast
+          typed for other products and places stays. Existing firm customer sales orders ({qty(releasePreview.currentSo)} units) stay untouched. You can undo anytime with <kbd>Ctrl+Z</kbd>.
         </p>
         <div className="pir-delta-grid">
           <div className="pir-delta-cell">
@@ -256,6 +263,15 @@ export function Demand({ route }: { route: string[] }) {
             <span>
               <b>Large demand shift ({releasePreview.delta >= 0 ? "+" : ""}{Math.round((releasePreview.deltaPct ?? 0) * 100)}%):</b>{" "}
               releasing this will materially change MRP planned orders, machine load, and purchasing requirements.
+            </span>
+          </div>
+        )}
+        {releasePreview.typed.length > 0 && (
+          <div className="banner warning" style={{ margin: "12px 0 0" }} data-testid="pir-typed-replaced">
+            <span>
+              <b>Typed forecast is replaced:</b> {qty(releasePreview.typedQty)} units typed for{" "}
+              {[...new Set(releasePreview.typed)].map((k) => { const [l, p] = k.split("|"); return `${namesOf(ds).prod(p)} at ${namesOf(ds).loc(l)}`; }).join(", ")}.
+              To keep a typed number, enter it as an override in the consensus grid instead.
             </span>
           </div>
         )}
@@ -333,6 +349,7 @@ export function Demand({ route }: { route: string[] }) {
 interface ReleaseInfo {
   records: number; series: number; replaced: number; at: string; autoRecalc?: boolean; dropped?: { location: string; product: string }[];
   made_to_order?: { location: string; product: string }[];
+  typed_replaced?: { location: string; product: string; records: number; qty: number }[];
   cv_suggestions: { location: string; product: string; current: number | null; suggested: number }[];
 }
 
@@ -340,6 +357,7 @@ function ReleaseBanner({ info, ds, onClose }: { info: ReleaseInfo; ds: Dataset; 
   const nm = useNames();
   const gone = info.dropped ?? [];
   const mto = info.made_to_order ?? [];
+  const typed = info.typed_replaced ?? [];
   const apply = () => store.update((d) => {
     for (const c of info.cv_suggestions) {
       const lp = d.location_products?.find((x) => x.location === c.location && x.product === c.product);
@@ -352,6 +370,7 @@ function ReleaseBanner({ info, ds, onClose }: { info: ReleaseInfo; ds: Dataset; 
       <Badge sev="ok">Released</Badge>
       <span>{info.records} forecast PIR records for {info.series} series written at {info.at} (replaced {info.replaced}).
         {gone.length > 0 && <> Removed older forecast for {gone.map((g) => `${nm.prod(g.product)} at ${nm.loc(g.location)}`).join(", ")}.</>}
+        {typed.length > 0 && <> Replaced typed forecast: {typed.map((t) => `${qty(t.qty)} of ${nm.prod(t.product)} at ${nm.loc(t.location)}`).join(", ")}.</>}
         {mto.length > 0 && <> Skipped MTO: {mto.map((g) => `${nm.prod(g.product)} at ${nm.loc(g.location)}`).join(", ")}.</>}
         {" "}{info.autoRecalc ? "Recalculating Supply Plan, Capacity & Buying now." : "Supply plan is stale — click Plan everything or open Supply Plan."}</span>
       <span className="spacer" />
@@ -451,7 +470,7 @@ function Overview({ fc }: { fc: ForecastResult }) {
             })}
           </div>
           <div className="small muted" style={{ marginTop: 8 }}>
-            Competes <b>3 ML</b> (GBDT, Random Forest, Ridge Lag), <b>2 Ensembles</b> (CV-Stacked Meta, Inv-WAPE), <b>11 Statistical</b> (SARIMA, Theta, STL-ETS, HW Mult/Add, Holt, Causal, SES, MA, Naive), and <b>3 Intermittent</b> (Croston, SBA, TSB).
+            Competes <b>3 ML</b> (GBDT, Random Forest, Ridge Lag), <b>2 Ensembles</b> (CV-Stacked Meta, average of the smoothing models), <b>11 Statistical</b> (SARIMA, Theta, STL-ETS, HW Mult/Add, Holt, Causal, SES, MA, Naive), and <b>3 Intermittent</b> (Croston, SBA, TSB).
             {" "}Demand patterns: {Object.entries(s.patterns).map(([p, n]) => `${n} ${p}`).join(" · ")}.
           </div>
         </Panel>
@@ -592,6 +611,7 @@ function SeriesDetail({ s, fc: _fc }: { s: ForecastSeries; fc: ForecastResult })
             { name: "Consensus (final)", color: "var(--series-1)", dash: true, values: pad(fut.map((p) => p.final), H, 0) },
           ]}
           band={{ name: `P${lo}–P${100 - lo} range`, color: "var(--series-1)", lower: pad(fut.map((p) => p.lower), H, 0), upper: pad(fut.map((p) => p.upper), H, 0) }} />
+        {s.basis && <p className="faint small" style={{ margin: "8px 0 0" }} data-testid="forecast-basis">{s.basis}</p>}
         {s.notes.length > 0 && <div className="banner warning" style={{ marginTop: 10, marginBottom: 0 }}>{s.notes.join(" ")}</div>}
       </Panel>
 
@@ -716,7 +736,7 @@ function SeriesDetail({ s, fc: _fc }: { s: ForecastSeries; fc: ForecastResult })
           );
         })()}
         <div style={{ padding: "0 12px 12px" }}>
-          <Reading formula={<>MASE = MAE ÷ mean |yₜ − yₜ₋₁| (below 1 beats a naïve one-step forecast). Rolling-origin backtest across all 19 ML, ensemble, statistical, and intermittent candidates.</>}
+          <Reading formula={<>MASE = MAE ÷ mean |yₜ − yₜ₋₁| (below 1 beats a naïve one-step forecast). Each model forecasts several periods ahead from several past dates. Tree models are shown for comparison only, and a model replaces repeating the last period only when it misses at least a tenth less.</>}
             soWhat={s.fva !== null ? `${s.champion_label} saves ${(s.fva * 100).toFixed(1)} WAPE points over naïve on this series.` : undefined} />
         </div>
       </Panel>}

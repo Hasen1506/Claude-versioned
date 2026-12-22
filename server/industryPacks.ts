@@ -164,7 +164,7 @@ function buildPharmaColdChain(): Dataset {
     ],
     resources: [
       { id: "RES-ASEPTIC-1", name: "Aseptic Fill Line A (ISO-5)", location: "PLT-BOS", kind: "line", shifts_per_day: 2, hours_per_shift: 8, efficiency: 0.86, cost_per_hour: 650, overtime_hours_per_day: 4, overtime_cost_per_hour: 980 },
-      { id: "RES-QC-REL", name: "Sterility QC Release Lab", location: "PLT-BOS", kind: "lab", shifts_per_day: 2, hours_per_shift: 8, efficiency: 0.9, cost_per_hour: 420 },
+      { id: "RES-QC-REL", name: "Sterility QC Release Lab", location: "PLT-BOS", kind: "machine", shifts_per_day: 2, hours_per_shift: 8, efficiency: 0.9, cost_per_hour: 420 },
     ],
     production_sources: [
       {
@@ -191,8 +191,8 @@ function buildPharmaColdChain(): Dataset {
       { id: "LN-CHI-HOSP", origin: "DC-CHI-COLD", destination: "CUST-MW-HOSP", modes: [{ mode: "reefer", transit_days: 1, cost_per_unit: 3.1, co2_kg_per_unit: 0.28 }] },
     ],
     carriers: [
-      { id: "CAR-CRYO-EXPRESS", name: "CryoLink Cold-Chain", rates: [{ lane: "LN-BOS-NJ", mode: "reefer", cost_per_shipment: 850, cost_per_kg: 0.6, min_cost: 650, max_weight_kg: 8000, max_volume_m3: 42 }] },
-      { id: "CAR-MEDIFREIGHT", name: "MediFreight Dedicated", rates: [{ lane: "LN-BOS-CHI", mode: "reefer", cost_per_shipment: 1450, cost_per_kg: 0.85, min_cost: 1100, max_weight_kg: 10000, max_volume_m3: 52 }] },
+      { id: "CAR-CRYO-EXPRESS", name: "CryoLink Cold-Chain", rates: [{ lane: "LN-BOS-NJ", mode: "reefer", per_shipment: 850, per_kg: 0.6, min_charge: 650, max_weight_kg: 8000, max_volume_m3: 42 }] },
+      { id: "CAR-MEDIFREIGHT", name: "MediFreight Dedicated", rates: [{ lane: "LN-BOS-CHI", mode: "reefer", per_shipment: 1450, per_kg: 0.85, min_charge: 1100, max_weight_kg: 10000, max_volume_m3: 52 }] },
     ],
     storage_types: [
       { id: "COLD-2-8", location: "DC-NJ-COLD", name: "2–8°C Refrigerated Vault", strategy: "next_empty", pick: true },
@@ -207,13 +207,13 @@ function buildPharmaColdChain(): Dataset {
       { id: "Q1-01-A", location: "DC-NJ-COLD", storage_type: "QUARANTINE", walk: 80, max_qty: 800 },
     ],
     movements: [
-      { id: "MOV-PH-1", date: "2026-10-01", kind: "receipt", location: "DC-NJ-COLD", product: "VAX-MRNA-10", qty: 1450, to_bin: "C1-01-A", batch: "LOT-VAX-26A" },
-      { id: "MOV-PH-2", date: "2026-10-01", kind: "receipt", location: "DC-NJ-COLD", product: "VAX-MRNA-10", qty: 920, to_bin: "C1-02-A", batch: "LOT-VAX-26B" },
-      { id: "MOV-PH-3", date: "2026-10-02", kind: "receipt", location: "DC-NJ-COLD", product: "MAB-ONCO-50", qty: 880, to_bin: "C1-03-B", batch: "LOT-MAB-26A" },
-      { id: "MOV-PH-4", date: "2026-10-03", kind: "receipt", location: "DC-NJ-COLD", product: "MAB-ONCO-50", qty: 220, to_bin: "Q1-01-A", batch: "LOT-MAB-QA" },
+      { id: "MOV-PH-1", date: "2026-10-01", type: "receipt", location: "DC-NJ-COLD", product: "VAX-MRNA-10", qty: 1450, to_bin: "C1-01-A", batch: "LOT-VAX-26A" },
+      { id: "MOV-PH-2", date: "2026-10-01", type: "receipt", location: "DC-NJ-COLD", product: "VAX-MRNA-10", qty: 920, to_bin: "C1-02-A", batch: "LOT-VAX-26B" },
+      { id: "MOV-PH-3", date: "2026-10-02", type: "receipt", location: "DC-NJ-COLD", product: "MAB-ONCO-50", qty: 880, to_bin: "C1-03-B", batch: "LOT-MAB-26A" },
+      { id: "MOV-PH-4", date: "2026-10-03", type: "receipt", location: "DC-NJ-COLD", product: "MAB-ONCO-50", qty: 220, to_bin: "Q1-01-A", batch: "LOT-MAB-QA" },
     ],
     events: [
-      { id: "EV-FLU-PEAK", name: "Autumn Immunization Drive", kind: "seasonal", start: "2026-10-19", end: "2026-11-16", lift: 0.32, products: ["VAX-MRNA-10"], locations: ["DC-NJ-COLD", "DC-CHI-COLD"] },
+      { id: "EV-FLU-PEAK", name: "Autumn Immunization Drive", kind: "holiday", start: "2026-10-19", end: "2026-11-16", lift: 0.32, products: ["VAX-MRNA-10"], locations: ["DC-NJ-COLD", "DC-CHI-COLD"] },
     ],
     history: generateWeeklyHistory(start, 52, [
       { location: "DC-NJ-COLD", product: "VAX-MRNA-10", base: 920, trendPerWeek: 3.2, seasonAmp: 0.34, seasonPhase: 10, promoWeeks: [42, 43, 44], promoLift: 0.3, seed: 101 },
@@ -315,8 +315,8 @@ function buildAutoTier1Ev(): Dataset {
       { id: "LN-STUTT-OEMB", origin: "PLT-STUTT", destination: "CUST-OEM-B", modes: [{ mode: "rail", transit_days: 4, cost_per_unit: 19, co2_kg_per_unit: 0.95 }] },
     ],
     carriers: [
-      { id: "CAR-DB-CARGO", name: "EuroRail Intermodal", rates: [{ lane: "LN-STUTT-OEMB", mode: "rail", cost_per_shipment: 1900, cost_per_kg: 0.25, min_cost: 1500, max_weight_kg: 22000, max_volume_m3: 85 }] },
-      { id: "CAR-AUTO-JIT", name: "Bavaria JIT Express", rates: [{ lane: "LN-STUTT-MUN", mode: "truck_ftl", cost_per_shipment: 620, cost_per_kg: 0.18, min_cost: 480, max_weight_kg: 16000, max_volume_m3: 68 }] },
+      { id: "CAR-DB-CARGO", name: "EuroRail Intermodal", rates: [{ lane: "LN-STUTT-OEMB", mode: "rail", per_shipment: 1900, per_kg: 0.25, min_charge: 1500, max_weight_kg: 22000, max_volume_m3: 85 }] },
+      { id: "CAR-AUTO-JIT", name: "Bavaria JIT Express", rates: [{ lane: "LN-STUTT-MUN", mode: "truck_ftl", per_shipment: 620, per_kg: 0.18, min_charge: 480, max_weight_kg: 16000, max_volume_m3: 68 }] },
     ],
     history: generateWeeklyHistory(start, 52, [
       { location: "DC-MUNICH", product: "INV-800V", base: 185, trendPerWeek: 1.9, seasonAmp: 0.14, seasonPhase: 6, seed: 201 },
@@ -556,7 +556,7 @@ function buildSemiconElectronics(): Dataset {
     ],
     resources: [
       { id: "OSAT-COWOS", name: "2.5D CoWoS Packaging Line", location: "PLT-OSAT-MY", kind: "line", shifts_per_day: 3, hours_per_shift: 8, efficiency: 0.9, cost_per_hour: 1150, overtime_hours_per_day: 0 },
-      { id: "OSAT-ATE", name: "Automated Burn-In & ATE Testers", location: "PLT-OSAT-MY", kind: "test", shifts_per_day: 3, hours_per_shift: 8, efficiency: 0.88, cost_per_hour: 720 },
+      { id: "OSAT-ATE", name: "Automated Burn-In & ATE Testers", location: "PLT-OSAT-MY", kind: "machine", shifts_per_day: 3, hours_per_shift: 8, efficiency: 0.88, cost_per_hour: 720 },
     ],
     production_sources: [
       {
@@ -676,8 +676,8 @@ function buildD2cQuickCommerce(): Dataset {
     lanes: [
       { id: "LN-MUM-BLR", origin: "PLT-MUM", destination: "DC-DARK-BLR", modes: [{ mode: "truck_ftl", transit_days: 2, cost_per_unit: 12, co2_kg_per_unit: 0.65 }, { mode: "air", transit_days: 1, cost_per_unit: 34, co2_kg_per_unit: 3.1 }] },
       { id: "LN-MUM-DEL", origin: "PLT-MUM", destination: "DC-DARK-DEL", modes: [{ mode: "truck_ftl", transit_days: 3, cost_per_unit: 16, co2_kg_per_unit: 0.92 }, { mode: "rail", transit_days: 4, cost_per_unit: 10, co2_kg_per_unit: 0.28 }] },
-      { id: "LN-BLR-QCOM", origin: "DC-DARK-BLR", destination: "CUST-QCOM", modes: [{ mode: "parcel", transit_days: 1, cost_per_unit: 18, co2_kg_per_unit: 0.32 }] },
-      { id: "LN-BLR-D2C", origin: "DC-DARK-BLR", destination: "CUST-D2C", modes: [{ mode: "parcel", transit_days: 2, cost_per_unit: 42, co2_kg_per_unit: 0.48 }] },
+      { id: "LN-BLR-QCOM", origin: "DC-DARK-BLR", destination: "CUST-QCOM", modes: [{ mode: "courier", transit_days: 1, cost_per_unit: 18, co2_kg_per_unit: 0.32 }] },
+      { id: "LN-BLR-D2C", origin: "DC-DARK-BLR", destination: "CUST-D2C", modes: [{ mode: "courier", transit_days: 2, cost_per_unit: 42, co2_kg_per_unit: 0.48 }] },
       { id: "LN-DEL-MKTP", origin: "DC-DARK-DEL", destination: "CUST-MKTP", modes: [{ mode: "truck_ltl", transit_days: 2, cost_per_unit: 22, co2_kg_per_unit: 0.55 }] },
     ],
     history: generateWeeklyHistory(start, 52, [
@@ -824,10 +824,10 @@ function buildAerospaceMroSpares(): Dataset {
       { id: "SEAL-BRG-KIT", name: "Main Shaft Carbon Bearing Seal Kit", type: "FG", family: "Consumables", base_uom: "KIT", weight_kg: 0.9, volume_m3: 0.003, price: 1450, standard_cost: 760 },
     ],
     location_products: [
-      { location: "DC-DFW", product: "BLADE-HPT-S2", on_hand: 6, safety_stock: { method: "fixed", fixed_qty: 12 }, lot_sizing: { policy: "L4L" }, unit_value: 9200, selling_price: 14500 },
-      { location: "DC-DFW", product: "ACT-HYD-900", on_hand: 3, safety_stock: { method: "fixed", fixed_qty: 6 }, lot_sizing: { policy: "L4L" }, unit_value: 15100, selling_price: 22400 },
-      { location: "DC-FRA", product: "SENS-EGT-PRO", on_hand: 14, safety_stock: { method: "fixed", fixed_qty: 16 }, lot_sizing: { policy: "POQ", periods: 2 }, unit_value: 2150, selling_price: 3800 },
-      { location: "DC-FRA", product: "SEAL-BRG-KIT", on_hand: 48, safety_stock: { method: "fixed", fixed_qty: 30 }, lot_sizing: { policy: "POQ", periods: 3 }, unit_value: 760, selling_price: 1450 },
+      { location: "DC-DFW", product: "BLADE-HPT-S2", on_hand: 6, safety_stock: { method: "fixed", qty: 12 }, lot_sizing: { policy: "L4L" }, unit_value: 9200, selling_price: 14500 },
+      { location: "DC-DFW", product: "ACT-HYD-900", on_hand: 3, safety_stock: { method: "fixed", qty: 6 }, lot_sizing: { policy: "L4L" }, unit_value: 15100, selling_price: 22400 },
+      { location: "DC-FRA", product: "SENS-EGT-PRO", on_hand: 14, safety_stock: { method: "fixed", qty: 16 }, lot_sizing: { policy: "POQ", periods: 2 }, unit_value: 2150, selling_price: 3800 },
+      { location: "DC-FRA", product: "SEAL-BRG-KIT", on_hand: 48, safety_stock: { method: "fixed", qty: 30 }, lot_sizing: { policy: "POQ", periods: 3 }, unit_value: 760, selling_price: 1450 },
     ],
     purchasing_sources: [
       { id: "PUR-BLADE", supplier: "SUP-SUPERALLOY", product: "BLADE-HPT-S2", location: "DC-DFW", price: 9200, moq: 4, lead_time_days: 56, lead_time_std_days: 10 },

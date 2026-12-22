@@ -1,13 +1,14 @@
 /**
  * Phase 2 10x Enterprise Verification Tests:
- *   2.1 Multi-Option Counterfactual Playbook Solver (real MRP + Finance + Scope-3 CO2)
+ *   2.1 Fixes compared by planning each one again
  *   2.2 Full-Network Master Data Hygiene Auditor & Atomic Auto-Repair Engine
  *   2.3 Universal Multi-Sheet ERP Onboarding Auto-Detector, Fuzzy Mapper & Bootstrapper
  */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { getExample } from "../server/examples.ts";
-import { solveControlTowerPlaybooks } from "../server/engine/playbooks.ts";
+import { computePlanBundle } from "../server/engine/core.ts";
+import { applyEdits, compareFixes, runTower } from "../server/engine/tower.ts";
 import { applyMasterRepairs, auditMasterData } from "../scp/web/src/lib/masterClean.ts";
 import {
   analyzeErpWorkbook,
@@ -16,31 +17,18 @@ import {
 } from "../scp/web/src/lib/erpWorkbook.ts";
 import type { Dataset } from "../scp/web/src/api/types.ts";
 
-test("2.1 solveControlTowerPlaybooks generates ranked counterfactual options with exact deltas & atomic edits", () => {
-  const ds = getExample("chennai_port_pumps") as unknown as Dataset;
-  const res = solveControlTowerPlaybooks(ds as never, { maxExceptions: 3 });
-
-  assert.equal(res.ok, true);
-  assert.ok(res.baseline.money_at_risk >= 0);
-  assert.ok(res.playbooks.length > 0, "Expected at least one open exception playbook");
-
-  for (const pb of res.playbooks) {
-    assert.ok(pb.options.length >= 2, `Expected multiple counterfactual options for ${pb.exception_key}`);
-    assert.equal(pb.options[0].recommended, true, "Top ranked option must be marked recommended");
-    // Verify descending net_benefit / risk_avoided ordering
-    for (let i = 1; i < pb.options.length; i++) {
-      assert.ok(
-        pb.options[i - 1].net_benefit >= pb.options[i].net_benefit ||
-          pb.options[i - 1].risk_avoided >= pb.options[i].risk_avoided,
-        "Options should be ranked by net benefit",
-      );
-    }
-    for (const opt of pb.options) {
-      assert.ok(opt.edits.length > 0, "Every option must carry atomic FixEdit records");
-      assert.ok(Number.isFinite(opt.delta_co2_kg));
-      assert.ok(Number.isFinite(opt.delta_margin));
-      assert.ok(Number.isFinite(opt.delta_otif_pp));
-    }
+test("2.1 compared fixes are the plan before and after the edits, not an estimate", () => {
+  const ds = getExample("kitchenware_network") as never;
+  const res = compareFixes(ds, 3);
+  const before = computePlanBundle(ds).plan;
+  assert.equal(res.money_at_risk, runTower(ds).money_at_risk);
+  assert.ok(res.problems.length > 0, "the example has a problem with a fix");
+  for (const o of res.problems.flatMap((p) => p.options)) {
+    const changed = applyEdits(ds, o.edits);
+    const after = computePlanBundle(changed).plan;
+    assert.equal(o.risk_after, runTower(changed).money_at_risk);
+    assert.equal(o.on_time_after, after.kpis.on_time_fill_rate);
+    assert.ok(Math.abs(o.cost_change - (after.kpis.total_cost - before.kpis.total_cost)) < 0.01);
   }
 });
 

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { CaseInfo, Dataset, ExampleInfo, ForecastModels, RuleInfo, ScenarioInfo, ScheduleCatalogue } from "./types.ts";
+import type { CaseInfo, Dataset, ExampleInfo, ForecastModels, ScenarioInfo, ScheduleCatalogue } from "./types.ts";
 import { DATASET_SCHEMA_DEFS } from "./schema_defs.ts";
 import { INDUSTRY_PACKS, INDUSTRY_PACK_MAP } from "./industryPacks.ts";
 
@@ -140,7 +140,7 @@ export function normalizeDataset(raw: Partial<Dataset>): Dataset {
       week_start: s.week_start ?? 0,
       fx_rates: s.fx_rates ?? {},
       wacc: s.wacc ?? 0.12,
-      holding_spread: s.holding_spread ?? 0.06,
+      holding_spread: s.holding_spread ?? 0.08,
       default_service_level: s.default_service_level ?? 0.95,
       default_calendar: s.default_calendar ?? "CAL-5D",
       capacity_constrained: s.capacity_constrained ?? false,
@@ -210,18 +210,6 @@ export function normalizeDataset(raw: Partial<Dataset>): Dataset {
   } as Dataset;
 }
 
-export const RULES: RuleInfo[] = [
-  { code: "NO_LOCATIONS", severity: "error", description: "Company has no locations defined" },
-  { code: "NO_PRODUCTS", severity: "error", description: "Company has no products defined" },
-  { code: "NO_DEMAND", severity: "warning", description: "No demand records in the planning horizon" },
-  { code: "UNKNOWN_LOCATION", severity: "error", description: "Record references a location id that does not exist" },
-  { code: "UNKNOWN_PRODUCT", severity: "error", description: "Record references a product id that does not exist" },
-  { code: "MISSING_SOURCE", severity: "warning", description: "Demanded product has no production, purchasing, or lane source" },
-  { code: "NETWORK_CYCLE", severity: "error", description: "Circular supply or BOM loop detected in the network" },
-  { code: "MISSING_PRICE", severity: "info", description: "Finished product has no selling price set" },
-  { code: "SET_ASIDE", severity: "warning", description: "An unfinished record is left out of planning until it is fixed" },
-];
-
 export const FORECAST_MODELS: ForecastModels = {
   models: [
     { id: "naive", label: "Naive (last period)", family: "baseline", description: "Repeats the last observed period." },
@@ -241,7 +229,7 @@ export const FORECAST_MODELS: ForecastModels = {
     { id: "gbdt_ml", label: "Gradient Boosted Trees (GBDT ML)", family: "ml", description: "XGBoost/LightGBM-style stagewise regularized CART ensemble on 11 lag, rolling, calendar, and promo features with split-gain explainability." },
     { id: "rf_ml", label: "Random Forest Regressor (ML)", family: "ml", description: "24 bagged feature-subsampled CART trees capturing nonlinear interactions resistant to outliers." },
     { id: "ridge_lag_ml", label: "Ridge Lag Autoregressive (ML)", family: "ml", description: "Standardized L2-regularized ML regression across multi-horizon lags, rolling volatility, momentum, and seasonality." },
-    { id: "combination", label: "Inverse-WAPE ensemble (top 3)", family: "ensemble", description: "Inverse-error weighted blend of the top 3 eligible base models." },
+    { id: "combination", label: "Average of the smoothing models", family: "ensemble", description: "Plain average of simple smoothing, damped trend and Holt-Winters." },
     { id: "stack_meta", label: "CV-Stacked Meta-Ensemble (ML + Stat)", family: "ensemble", description: "Simplex-projected out-of-sample Ridge meta-learner combining top ML and statistical models." },
   ],
   foundation: {

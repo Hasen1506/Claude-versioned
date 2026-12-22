@@ -1046,7 +1046,7 @@ export function Account({ route = [] }: { route?: string[] }) {
               <ul className="small" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.6 }}>
                 <li><b>Google Cloud Sync:</b> Persist your companies in Firestore so clearing browser data never erases your work.</li>
                 <li><b>Team Server Access:</b> Colleagues work on the same company with owners, planners, and read-only viewers.</li>
-                <li><b>Full Audit Trail:</b> Every save is recorded with who made it and what changed; earlier revisions can be restored.</li>
+                <li><b>Full Audit Trail:</b> Every change on the team server is recorded with who made it, the old value and the new. The last 50 saves can be restored, then one an hour for two days and one a day before that.</li>
               </ul>
               {ds && !company && <p className="small muted">After signing in you can save <b>{ds.settings.company_name}</b> to your Google Cloud workspace or team server.</p>}
             </section>

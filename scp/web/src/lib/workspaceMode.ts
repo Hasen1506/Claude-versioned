@@ -112,7 +112,7 @@ export function filterNavForMode(nav: NavGroup[], mode: WorkspaceMode): NavGroup
         label: "Boardroom views",
         items: [
           { id: "demand", label: "Demand Outlook", question: "Customer demand forecast and accuracy", run: "forecast" },
-          { id: "tower", label: "Risk & Actions", question: "Alerts, root causes, and self-healing playbooks", run: "tower" },
+          { id: "tower", label: "Risk & Actions", question: "What is wrong, what it costs, and which fix helps", run: "tower" },
           { id: "verticals", label: "Verticals Hub", question: "Industry KPIs: omnichannel, cash-to-cash, spares, lot recall & Scope-3 carbon" },
           { id: "finance", label: "Financial Impact", question: "Revenue, margin, working capital, and cash flow", run: "finance" },
           { id: "network", label: "Supply Chain Map", question: "Interactive map of plants, warehouses, suppliers, and flows" },
@@ -247,8 +247,8 @@ export function buildExecutiveDigest(
       id: "late-orders",
       severity: "critical",
       headline: `${lateOrders} delivery ${lateOrders === 1 ? "risk is" : "risks are"} projected across the horizon`,
-      detail: "Run the Self-Healing Playbook solver to compare overtime, expedited shipping, and stock rebalancing with exact margin ROI.",
-      route: "#/tower/playbooks",
+      detail: "See what each fix does to the plan before you keep one: hurrying orders, a quicker supplier, overtime.",
+      route: "#/tower/fixes",
       cta: "Compare recovery options",
     });
   }
@@ -416,10 +416,10 @@ export function buildCommandItems(ds: Dataset | null, mode: WorkspaceMode): Comm
     {
       id: "nav-tower-pb",
       group: "Workbenches",
-      title: "Self-Healing Control Tower Playbooks",
-      subtitle: "Compare counterfactual recovery actions with exact OTIF/Margin ROI",
-      keywords: "tower playbooks recovery exceptions self healing alerts",
-      route: "tower/playbooks",
+      title: "Compare fixes",
+      subtitle: "Try each fix on a copy of the plan and compare the results",
+      keywords: "tower fixes compare recovery exceptions problems alerts",
+      route: "tower/fixes",
     },
     {
       id: "nav-demand-intel",

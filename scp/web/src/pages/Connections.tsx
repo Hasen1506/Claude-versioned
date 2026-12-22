@@ -3,14 +3,14 @@
 // Only for a company kept on the server: the ERP talks to the server, not to a browser.
 import { Fragment, useState } from "react";
 import { api } from "../api/client";
-import type { ApiKey, AppSettings, ImportJob, ImportJobs, JobInput, MailRow, MailSetup, MessageRow, Paging, Tried } from "../api/types";
+import type { ApiKey, AppSettings, ImportJob, ImportJobs, JobInput, MailRow, MailSetup, MessageRow, Tried } from "../api/types";
 import { Badge, Empty, Panel, StageHeader, Tabs, type Severity } from "../components/ui";
 import { when } from "../components/SaveStatus";
 import { useLatest } from "../lib/latest";
 import { go, href } from "../lib/router";
 import { confirmAction } from "../components/ConfirmDialog";
 import { store, useStore } from "../state/store";
-import { APP_NAMES, APP_SECRETS, AppFields, fromMapping, MappingEditor, PagingFields, startRows, toMapping, TryResult, type MapRow } from "./ImportMapping";
+import { APP_NAMES, APP_SECRETS, AppFields, fromMapping, MappingEditor, startRows, toMapping, TryResult, type MapRow } from "./ImportMapping";
 
 type Tab = "messages" | "keys" | "imports" | "mail";
 const TABS: { id: Tab; label: string }[] = [
@@ -20,7 +20,7 @@ const TABS: { id: Tab; label: string }[] = [
 
 const STATUS: Record<string, [string, Severity | undefined]> = {
   applied: ["taken", "ok"], partly: ["partly taken", "warning"], refused: ["refused", "error"], unchanged: ["as here already", undefined],
-  duplicate: ["sent before", undefined], sent: ["sent", "ok"], preview: ["preview only (no SMTP)", "warning"], failed: ["failed", "error"],
+  duplicate: ["sent before", undefined], held: ["waiting for approval", "warning"], sent: ["sent", "ok"], preview: ["preview only (no SMTP)", "warning"], failed: ["failed", "error"],
 };
 const ITEM: Record<string, Severity | undefined> = { applied: "ok", refused: "error", unchanged: undefined, duplicate: undefined };
 
@@ -167,7 +167,6 @@ function JobForm({ cid, jid, data, initial, onSave, onCancel }: { cid: string; j
   const [items, setItems] = useState(start.items);
   const [each, setEach] = useState(start.each);
   const [rows, setRows] = useState<MapRow[]>(start.rows);
-  const [paging, setPaging] = useState<Paging>(initial.paging ?? { mode: "next", next: "", param: "page", max_pages: 50 });
   const [app, setApp] = useState<Partial<AppSettings>>(initial.app ?? {});
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const places = (useStore((s) => s.dataset?.locations) ?? []).filter((l) => !["customer", "supplier"].includes(l.type));
@@ -189,7 +188,7 @@ function JobForm({ cid, jid, data, initial, onSave, onCancel }: { cid: string; j
     const mapping = mapped ? toMapping(isApp ? "" : items, isApp ? "" : each, rows)
       : !isApp && items.trim() && format === "json" ? toMapping(items, "", []) : null;
     return { name, kind, source_type, source, format, day_first, every, at, weekday, enabled, headers, mapping,
-      paging: source_type === "api" ? paging : null, app: isApp ? app as AppSettings : null,
+      paging: null, app: isApp ? app as AppSettings : null,
       secrets: own.length ? { ...Object.fromEntries(own.map((k) => [k, ""])), ...secrets } : null };
   };
   const tryIt = async () => {
@@ -223,10 +222,9 @@ function JobForm({ cid, jid, data, initial, onSave, onCancel }: { cid: string; j
             ...(!appKinds && !data.kinds.includes(j.kind) ? { kind: data.kinds[0] } : {}) });
           if (appKinds) { setMapped(true); setRows(startRows(appKinds.includes(j.kind) ? j.kind : appKinds[0], [], true)); }
         }} aria-label="Read from">
-          <option value="url">a file at a web address</option><option value="api">a web API (JSON, page by page)</option>
-          <option value="folder" disabled={!data.folder}>a folder on the server{data.folder ? "" : " (not set up)"}</option>
-          <option value="tally">Tally Prime</option><option value="zoho">Zoho Inventory</option>
-          <option value="shopify">Shopify</option><option value="odoo">Odoo</option></select></label>
+          <option value="url">a file at a web address</option><option value="api">a web API (JSON)</option>
+          {data.folder && <option value="folder">a folder on the server</option>}
+          {Object.keys(APP_NAMES).filter((a) => data.apps?.[a]).map((a) => <option key={a} value={a}>{APP_NAMES[a as App]}</option>)}</select></label>
       <label className="qf" style={{ flex: "2 1 280px" }}><span className="qf-l">{SOURCE_LABEL[j.source_type] ?? (web ? "Web address" : "Files")}</span>
         <input className="input" required value={j.source} onChange={(ev) => set({ source: ev.target.value })} aria-label="Source"
           placeholder={SOURCE_HINT[j.source_type] ?? (web ? "https://erp.example.com/exports/orders.csv" : "orders-*.csv")} />
@@ -243,7 +241,6 @@ function JobForm({ cid, jid, data, initial, onSave, onCancel }: { cid: string; j
       {(initial as Partial<ImportJob>).header_names?.length ? <span className="row small">
         <input type="checkbox" checked={clearAuth} onChange={(ev) => setClearAuth(ev.target.checked)} aria-label="Remove saved request headers" />
         Remove saved request headers</span> : null}</label>}
-    {j.source_type === "api" && <PagingFields value={paging} onChange={setPaging} />}
     {isApp && <AppFields app={j.source_type} kind={j.kind} value={app} onChange={setApp} places={places} customers={customers} secrets={secrets} onSecrets={setSecrets}
       kept={own.length && (initial as Partial<ImportJob>).source_type === j.source_type ? (initial as Partial<ImportJob>).header_names ?? [] : []} />}
     <fieldset className="stack" style={{ gap: 8, border: "1px solid var(--border)", padding: "8px 12px", margin: 0 }}>
@@ -321,16 +318,10 @@ function Imports({ id, owner }: { id: string; owner: boolean }) {
   if (!data) return e ? <div className="banner error">{e}</div> : <div className="faint">Loading…</div>;
   return <Panel title="Files, addresses and connected systems read on a schedule" actions={owner && !editing && <span className="row" style={{ flexWrap: "wrap" }}>
     <button className="btn sm" onClick={() => start(null)}>New import</button>
-    <button className="btn sm ghost" onClick={() => start("tally")}>Connect Tally</button>
-    <button className="btn sm ghost" onClick={() => start("zoho")}>Connect Zoho</button>
-    <button className="btn sm ghost" onClick={() => start("shopify")}>Connect Shopify</button>
-    <button className="btn sm ghost" onClick={() => start("odoo")}>Connect Odoo</button></span>}>
+    {(Object.keys(APP_NAMES) as App[]).filter((a) => data.apps?.[a]).map((a) => <button key={a} className="btn sm ghost" onClick={() => start(a)}>Connect {APP_NAMES[a]}</button>)}</span>}>
     <p className="small muted" style={{ marginTop: 0 }}>The server reads an export your ERP writes (open orders, stock, movements, master data) at the time set, and
       takes it in as that system's message would be: each line taken or refused with why, in Messages. The same file is never
-      taken twice. Column names are recognised in English and as SAP exports name them, or you name which column fills which field;
-      a web API is read page by page, only what changed since the last good run. <i>Tally Prime</i>, <i>Zoho Inventory</i>, <i>Shopify</i> and <i>Odoo</i> are asked
-      directly: their items, customers and suppliers, stock and orders come in (Shopify's fulfilments as deliveries, Odoo's bills of materials as ways to make), and
-      purchase orders released here go to Tally, Zoho and Odoo, production orders to Odoo, and come back with their number. <i>Dry run</i> shows what would become of each line first.</p>
+      taken twice. Column names are recognised in English and as SAP exports name them, or you name which column fills which field. <i>Dry run</i> shows what would become of each line first.</p>
     {editing && <div className="hcard" style={{ marginBottom: 12 }}>
       <JobForm cid={id} jid={editing === "new" ? undefined : editing.id} data={data} initial={editing === "new" ? blank(data.kinds, preset, data.apps) : { ...editing, headers: undefined } as unknown as JobInput}
         onCancel={() => setEditing(null)} onSave={async (j) => {

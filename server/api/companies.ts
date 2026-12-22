@@ -1,0 +1,166 @@
+/** Routes under `/api/companies` and the supplier's own page. Every one names the role it needs. */
+import { Router, type Request } from "express";
+import { memberReset } from "../accounts.ts";
+import * as co from "../company/records.ts";
+import * as commands from "../company/commands.ts";
+import * as links from "../company/supplier.ts";
+import * as msg from "../company/messages.ts";
+import { ordersOut, RECORD_LISTS, takeRecords, type OutKind, type Row } from "../company/incoming.ts";
+import { timezoneOf } from "../company/messages.ts";
+import { Refused } from "../refused.ts";
+import { bodyOf, companyOf, datasetIn, ipOf, isObject, text, userOf, who } from "./request.ts";
+
+const rowsOf = (x: unknown): Row[] => (Array.isArray(x) ? x.filter(isObject) : []);
+const before = (req: Request) => Number(req.query.before) || undefined;
+const id = (req: Request, name: string) => text(req.params[name]);
+const ifMatch = (req: Request) => req.get("if-match")?.replace(/^(W\/)?"|"$/g, "") || null;
+const NO_MAIL = "This server doesn't send e-mail. Download the document and send it yourself.";
+
+export function companyRoutes(): Router {
+  const r = Router();
+  const saved = (c: co.Company, user: Parameters<typeof co.companyMeta>[1], out: co.CommitResult) =>
+    ({ meta: co.companyMeta(c, user), saved: out.saved, summary: out.summary, own: out.own, held: out.held ? co.heldView(out.held, user) : null, dataset: out.dataset });
+
+  r.get("/companies", (req, res) => { res.json(co.listCompanies(userOf(req))); });
+  r.post("/companies", (req, res) => {
+    const user = userOf(req), b = bodyOf(req);
+    res.json(co.companyMeta(co.createCompany(user, datasetIn(b.dataset, "keep"), text(b.note)), user));
+  });
+
+  // ---- the company and its saves
+  r.get("/companies/:id", (req, res) => { const { c, user } = companyOf(req); res.json({ meta: co.companyMeta(c, user), dataset: c.dataset }); });
+  r.put("/companies/:id", (req, res) => {
+    const { c, actor, user } = companyOf(req, "planner"), b = bodyOf(req), base = Number(b.base_revision);
+    const ds = co.workingCopy(c, isObject(b.patch) ? { patch: b.patch } : { dataset: b.dataset }, base);
+    res.json(saved(c, user, co.commitCompanyDataset(c, actor, ds, base, { action: "saved", note: text(b.note) })));
+  });
+  r.post("/companies/:id/merge", (req, res) => {
+    const b = bodyOf(req), preview = b.preview === true, { c, actor, user } = companyOf(req, preview ? "viewer" : "planner"), rev = Number(b.base_revision);
+    const base = isObject(b.base) ? datasetIn(b.base, "keep") : co.datasetAt(c, rev);
+    const mine = isObject(b.patch) ? co.workingCopy(c, { patch: b.patch }, rev) : datasetIn(b.dataset, "keep");
+    const choose = (isObject(b.choose) ? b.choose : {}) as Record<string, "mine" | "theirs">;
+    const out = co.mergeInto(c, actor, mine, base, rev, { cleanOnly: b.clean_only === true, choose, preview });
+    res.json({ ...out, held: out.held ? co.heldView(out.held, user) : null, meta: co.companyMeta(c, user) });
+  });
+  r.delete("/companies/:id", (req, res) => { const { c, actor } = companyOf(req, "owner"); co.deleteCompany(c, actor); res.json({ ok: true }); });
+  r.get("/companies/:id/history", (req, res) => { res.json(co.history(companyOf(req).c, before(req))); });
+  r.get("/companies/:id/revisions/:rev", (req, res) => { res.json(co.datasetAt(companyOf(req).c, Number(id(req, "rev")))); });
+  r.post("/companies/:id/restore", (req, res) => {
+    const { c, actor, user } = companyOf(req, "planner"), b = bodyOf(req), rev = Number(b.revision);
+    const old = co.datasetAt(c, rev);
+    res.json(saved(c, user, co.commitCompanyDataset(c, actor, old, b.base_revision == null ? c.revision : Number(b.base_revision), { action: "restored", note: `back to revision ${rev}` })));
+  });
+  r.get("/companies/:id/changes", (req, res) => { res.json(co.changes(companyOf(req).c, text(req.query.q), text(req.query.list), before(req))); });
+
+  // ---- people, and what needs a second person
+  r.get("/companies/:id/members", (req, res) => { const { c, actor } = companyOf(req); res.json(co.memberList(c, actor)); });
+  r.post("/companies/:id/members", (req, res) => { const { c, actor } = companyOf(req, "owner"); res.json(co.setMember(c, actor, bodyOf(req))); });
+  r.delete("/companies/:id/members/:email", (req, res) => { const { c, actor } = companyOf(req, "owner"); res.json(co.removeMember(c, actor, id(req, "email"))); });
+  r.post("/companies/:id/members/:email/reset", (req, res) => { const { c, actor } = companyOf(req, "owner"); res.json(memberReset(c, actor, id(req, "email"))); });
+  r.put("/companies/:id/approval", (req, res) => {
+    const { c, actor, user } = companyOf(req, "owner");
+    co.setApproval(c, actor, bodyOf(req).approval === true);
+    res.json(co.companyMeta(c, user));
+  });
+  r.put("/companies/:id/two-step", (req, res) => {
+    const { c, actor, user } = companyOf(req, "owner");
+    co.setTwoStep(c, actor, user, bodyOf(req).required === true);
+    res.json(co.companyMeta(c, user));
+  });
+  r.get("/companies/:id/held", (req, res) => {
+    const { c, user } = companyOf(req), status = text(req.query.status) || "pending";
+    res.json(c.held.filter((h) => status === "all" || h.status === status).slice(0, 200).map((h) => co.heldView(h, user)));
+  });
+  r.post("/companies/:id/held/:rid", (req, res) => {
+    const b = bodyOf(req), { c, actor, user } = companyOf(req, b.decision === "withdraw" ? "planner" : "owner");
+    res.json(saved(c, user, co.decide(c, actor, Number(id(req, "rid")), text(b.decision), text(b.note))));
+  });
+
+  // ---- posting, and a scenario released
+  r.post("/companies/:id/commands", (req, res) => { const { c, actor, user } = companyOf(req, "planner"); res.json(commands.run(c, actor, user, bodyOf(req))); });
+  r.get("/companies/:id/commands", (req, res) => { res.json(commands.commandRecord(companyOf(req).c, text(req.query.id))); });
+  r.get("/companies/:id/scenarios/:vid/publication-preview", (req, res) => { const { c, actor } = companyOf(req, "owner"); res.json(commands.previewPublication(c, actor, id(req, "vid"), ifMatch(req))); });
+  r.post("/companies/:id/scenarios/:vid/publish", (req, res) => { const { c, actor, user } = companyOf(req, "owner"); res.json(commands.publish(c, actor, user, id(req, "vid"), ifMatch(req), bodyOf(req))); });
+
+  // ---- keys for other systems, supplier links
+  r.get("/companies/:id/keys", (req, res) => { res.json(msg.listKeys(companyOf(req, "owner").c)); });
+  r.post("/companies/:id/keys", (req, res) => { const { c, actor } = companyOf(req, "owner"), b = bodyOf(req); res.json(msg.makeKey(c, actor, text(b.name), b.role)); });
+  r.delete("/companies/:id/keys/:kid", (req, res) => { const { c, actor } = companyOf(req, "owner"); res.json(msg.revokeKey(c, actor, id(req, "kid"))); });
+  r.get("/companies/:id/portal-links", (req, res) => { res.json(links.listLinks(companyOf(req, "planner").c)); });
+  r.post("/companies/:id/portal-links", (req, res) => { const { c, actor } = companyOf(req, "planner"), b = bodyOf(req); res.json(links.makeLink(c, actor, text(b.supplier), b.days == null ? 90 : Number(b.days))); });
+  r.delete("/companies/:id/portal-links/:lid", (req, res) => { const { c, actor } = companyOf(req, "planner"); res.json(links.revokeLink(c, actor, id(req, "lid"))); });
+
+  // ---- the ERP, by a key of the company or a member's sign-in
+  const erp = (req: Request, sends: boolean) => {
+    const key = req.get("x-api-key") || (!who(req).user && /^Bearer\s+(\S+)$/i.exec(req.get("authorization") ?? "")?.[1]) || "";
+    return key ? msg.byKey(id(req, "id"), key, sends) : companyOf(req, sends ? "planner" : "viewer");
+  };
+  const take = (kind: "orders" | "stock" | "postings" | "acknowledge", list: string) => (req: Request) => {
+    const { c, actor } = erp(req, true), b = bodyOf(req), rows = b[list] ?? b.items ?? b[kind];
+    if (!Array.isArray(rows)) throw new Refused(`The message has no list “${list}”.`, 422);
+    return msg.receive(c, actor, kind, rowsOf(rows), { messageId: text(b.message_id), on: text(b.as_of) || null, sample: JSON.stringify(b).slice(0, 2000) });
+  };
+  for (const [path, kind, list] of [["orders", "orders", "orders"], ["stock", "stock", "stock"], ["postings", "postings", "postings"], ["acknowledge", "acknowledge", "acks"]] as const) {
+    const run = take(kind, list);
+    r.post(`/companies/:id/erp/${path}`, (req, res) => { res.json(run(req)); });
+  }
+  r.get("/companies/:id/erp/records", (req, res) => { erp(req, false); res.json(RECORD_LISTS); });
+  r.post("/companies/:id/erp/records/:name", (req, res) => {
+    const { c, actor } = erp(req, true), b = bodyOf(req), name = id(req, "name");
+    if (!RECORD_LISTS.includes(name)) throw new Refused(`“${name}” is not a list this server takes. It takes ${RECORD_LISTS.join(", ")}.`, 404);
+    res.json(msg.receive(c, actor, `records:${name}`, rowsOf(b.records ?? b.items ?? b[name]), { messageId: text(b.message_id), sample: JSON.stringify(b).slice(0, 2000) }));
+  });
+  r.post("/companies/:id/erp/records", (req, res) => {
+    const { c, actor } = erp(req, true), { message_id, ...b } = bodyOf(req);
+    const lists = Object.fromEntries(Object.entries(b).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, rowsOf(v)]));
+    res.json(msg.receive(c, actor, "records", (ds) => takeRecords(ds, lists), { messageId: text(message_id), sample: JSON.stringify(b).slice(0, 2000) }));
+  });
+  r.get("/companies/:id/erp/records/:name", (req, res) => {
+    const { c } = erp(req, false), name = id(req, "name");
+    if (!RECORD_LISTS.includes(name)) throw new Refused(`“${name}” is not a list this server gives. It gives ${RECORD_LISTS.join(", ")}.`, 404);
+    res.json((c.dataset as unknown as Record<string, unknown>)[name] ?? []);
+  });
+  for (const kind of ["purchase", "production", "transfer"] as const) {
+    r.get(`/companies/:id/erp/${kind}-orders`, (req, res) => { res.json(ordersOut(erp(req, false).c.dataset, `${kind}_order` as OutKind, ["1", "true"].includes(text(req.query.all)))); });
+  }
+
+  // ---- scheduled imports and the message log
+  r.get("/companies/:id/imports", (req, res) => { res.json(msg.listImports(companyOf(req, "planner").c)); });
+  r.post("/companies/:id/imports/try", async (req, res) => {
+    const { c, actor } = companyOf(req, "planner"), b = bodyOf(req);
+    res.json(await msg.tryImport(c, actor, isObject(b.job) ? b.job : {}, typeof b.content === "string" ? b.content : null, text(b.id) || undefined));
+  });
+  r.post("/companies/:id/imports", (req, res) => { const { c, actor } = companyOf(req, "planner"); res.json(msg.saveImport(c, actor, bodyOf(req))); });
+  r.put("/companies/:id/imports/:jid", (req, res) => { const { c, actor } = companyOf(req, "planner"); res.json(msg.saveImport(c, actor, bodyOf(req), id(req, "jid"))); });
+  r.delete("/companies/:id/imports/:jid", (req, res) => { const { c, actor } = companyOf(req, "planner"); res.json(msg.removeImport(c, actor, id(req, "jid"))); });
+  r.post("/companies/:id/imports/:jid/dry-run", async (req, res) => { const { c, actor } = companyOf(req, "planner"); res.json(await msg.dryRunImport(c, actor, id(req, "jid"))); });
+  r.post("/companies/:id/imports/:jid/run", async (req, res) => { const { c, actor } = companyOf(req, "planner"); res.json(await msg.runImport(c, actor, id(req, "jid"))); });
+  r.get("/companies/:id/messages", (req, res) => { res.json(msg.listMessages(companyOf(req).c, { kind: text(req.query.kind), status: text(req.query.status), before: before(req) })); });
+
+  // ---- not done by this server, and it says so
+  r.get("/companies/:id/mail", (req, res) => {
+    const { c } = companyOf(req);
+    res.json({ mail: false, sender: "", timezone: timezoneOf(c), reminders: { on: false, at: "08:00", weekdays: [0, 1, 2, 3, 4] }, next_reminder: null, last_reminder: null });
+  });
+  r.get("/companies/:id/mail/sent", (req, res) => { companyOf(req); res.json([]); });
+  r.post(["/companies/:id/mail", "/companies/:id/mail/reminders/send", "/companies/:id/mail/:seq/retry"], (req) => { companyOf(req, "planner"); throw new Refused(NO_MAIL, 501); });
+  r.put("/companies/:id/mail/reminders", (req) => { companyOf(req, "planner"); throw new Refused(NO_MAIL, 501); });
+  r.get("/companies/:id/supplier-payment-instructions/:iid/export", (req) => { companyOf(req, "owner"); throw new Refused("This server doesn't make bank payment files.", 501); });
+
+  // ---- the page a supplier opens from their link
+  const token = (req: Request) => { tooMany(ipOf(req)); return req.get("x-portal-token") ?? ""; };
+  r.get("/portal", (req, res) => { res.json(links.supplierView(token(req))); });
+  r.get("/portal/order", (req, res) => { res.type("application/xml").send(links.supplierOrder(token(req), text(req.query.po))); });
+  for (const action of ["respond", "dispatch", "message"] as const) {
+    r.post(`/portal/${action}`, (req, res) => { res.json(links.supplierAct(token(req), action, bodyOf(req) as Parameters<typeof links.supplierAct>[2])); });
+  }
+  return r;
+}
+
+/** Suppliers' links are unguessable; this only keeps one address from trying all day. */
+const asked = new Map<string, { n: number; since: number }>();
+function tooMany(ip: string) {
+  const now = Date.now(), a = asked.get(ip);
+  if (!a || now - a.since > 60_000) { if (asked.size > 10_000) asked.clear(); asked.set(ip, { n: 1, since: now }); return; }
+  if (++a.n > 240) throw new Refused("Too many requests. Wait a minute.", 429);
+}

@@ -37,7 +37,7 @@ test("ENGINE-01: Strategy 10 (MTS) honors pure PIRs without Sales Order consumpt
       },
     ],
     purchasing_sources: [
-      { id: "BUY1", supplier: "SUP", location: "PLANT", product: "FG1", lead_time_days: 2, unit_cost: 50 },
+      { id: "BUY1", supplier: "SUP", location: "PLANT", product: "FG1", lead_time_days: 2, price: 50 },
     ],
     demand: [
       // PIR = 100 units in week 2
@@ -91,7 +91,7 @@ test("ENGINE-02: Safety stock engine defaults review_period_days to 7, matching 
       },
     ],
     purchasing_sources: [
-      { id: "BUY1", supplier: "SUP", location: "PLANT", product: "SKU1", lead_time_days: 7, unit_cost: 25 },
+      { id: "BUY1", supplier: "SUP", location: "PLANT", product: "SKU1", lead_time_days: 7, price: 25 },
     ],
     demand: Array.from({ length: 8 }, (_, w) => ({
       id: `PIR-${w}`,

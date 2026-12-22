@@ -20,7 +20,9 @@ import {
   runActuals,
   runForecast,
   runInventory,
+  applyInventoryPolicy,
   runInventoryPolicy,
+  commitPromises,
   runPromise,
   runPurchasing,
   runSales,
@@ -48,26 +50,14 @@ import {
   runWhatIfSweep,
 } from "./engine/analytics.ts";
 import {
-  applyInventoryPolicy,
   exportAccountingCsv,
   purchasingAction,
   salesAction,
 } from "./engine/commercial.ts";
 import { computeCycleFigures } from "./engine/cycle.ts";
-import {
-  branchVersion,
-  createCycle,
-  dropCycle,
-  getWorkItemHistory,
-  hydrateStateFromDisk,
-  listVersions,
-  persistStateNow,
-  reopenCycleStep,
-  saveBaseVersion,
-  setCycleStepOwner,
-  setWorkItemOverride,
-  signCycleStep,
-} from "./state.ts";
+import { addDays } from "./engine/core.ts";
+import { changeItem } from "./engine/tower.ts";
+import { branch, dropCycle, listVersions, newCycle, reopenStep, saveBase, saveTowerRecords, setStepOwner, signStep, towerRecords, type Space } from "./company/workspace.ts";
 import type { Dataset } from "./types.ts";
 
 test("bundled examples load cleanly", () => {
@@ -235,7 +225,8 @@ test("Invariant 4: Cumulative look-ahead ATP prevents double-promising and BOP h
   assert.equal(entryVip.confirmed, 20);
 
   // BOP mode: SO-VIP (priority 1) wins 80, SO-LOW (priority 5) loses down to 20
-  const bop = runPromise(ds, "bop");
+  const [confirmed] = commitPromises(ds, "entry"); // the planner saves what order entry gave, then reruns
+  const bop = runPromise(confirmed, "bop");
   assert.equal(bop.kpis.confirmed_qty, 100);
   const bopVip = bop.orders.find((o) => o.order === "SO-VIP")!;
   const bopLow = bop.orders.find((o) => o.order === "SO-LOW")!;
@@ -263,7 +254,7 @@ test("Invariant 5: Graves-Willems GSM MEIO obeys net-replenishment conservation 
     if (n.role === "stocking") {
       assert.equal(
         n.meio_net_days,
-        n.meio_inbound_days + n.lead_time_days - n.meio_service_days,
+        n.meio_inbound_days + Math.ceil(n.lead_time_days - 1e-9) - n.meio_service_days, // service times are whole days
         `GSM tau conservation failed on ${n.location}|${n.product}`,
       );
       assert.ok(n.meio_net_days >= 0);
@@ -1084,7 +1075,7 @@ test("Invariant 16: PP/DS tooling exclusivity, labour pool utilization & finite-
   );
 });
 
-test("Invariant 17: Dynamic DDMRP ADU blending from actual movements & Inventory Policy Apply", () => {
+test("Invariant 17: DDMRP average daily use follows the planned need & Inventory Policy Apply", () => {
   const ds = JSON.parse(JSON.stringify(getExample("kitchenware_network"))) as Dataset;
   const start = ds.settings!.planning_start;
   const invBefore = runInventory(ds);
@@ -1092,32 +1083,20 @@ test("Invariant 17: Dynamic DDMRP ADU blending from actual movements & Inventory
   const target = invBefore.ddmrp[0];
   const baseAdu = target.adu;
 
-  // Inject actual goods-issue movements at 4x the forward daily rate
-  const surgeQty = Math.max(50, Math.round(baseAdu * 40));
-  ds.movements = [
-    ...(ds.movements ?? []),
-    {
-      id: "MOV-ADU-1",
-      date: start,
-      type: "sale",
-      location: target.location,
-      product: target.product,
-      qty: -surgeQty,
-      reference: "SO-SURGE",
-      note: "High actual consumption",
-    } as NonNullable<Dataset["movements"]>[number],
-  ];
-  const invAfter = runInventory(ds);
-  const afterRow = invAfter.ddmrp.find((d) => d.location === target.location && d.product === target.product)!;
-  assert.ok(
-    afterRow.adu > baseAdu,
-    `DDMRP ADU must blend actual goods issues: before=${baseAdu}, after=${afterRow.adu}`,
-  );
+  // The buffer is sized on the need the plan foresees, so one large past sale leaves it alone and doubled demand doubles it
+  const sold = structuredClone(ds);
+  sold.movements = [...(sold.movements ?? []), { id: "MOV-ADU-1", date: start, type: "sale", location: target.location,
+    product: target.product, qty: Math.round(baseAdu * 40), reference: "SO-SURGE" } as NonNullable<Dataset["movements"]>[number]];
+  const doubled = structuredClone(ds);
+  for (const d of doubled.demand ?? []) d.qty *= 2;
+  const aduOf = (d: Dataset) => runInventory(d).ddmrp.find((r) => r.location === target.location && r.product === target.product)!.adu;
+  assert.equal(aduOf(sold), baseAdu);
+  assert.ok(Math.abs(aduOf(doubled) / baseAdu - 2) < 0.02, `doubled demand gave ${aduOf(doubled)} against ${baseAdu}`);
 
   // Apply inventory policy suggestions to target node
   const pol = runInventoryPolicy(ds);
   const key = `${target.location}|${target.product}`;
-  const applied = applyInventoryPolicy(ds, pol, {
+  const applied = applyInventoryPolicy(ds, {
     keys: [key],
     method: "service_level",
     service_level: "suggested",
@@ -1132,109 +1111,92 @@ test("Invariant 17: Dynamic DDMRP ADU blending from actual movements & Inventory
   assert.ok((lpAfter.reorder_point ?? 0) > 0, "Suggested reorder_point must be written onto location_product");
 });
 
-test("Invariant 18: Persistent disk state round-trip & Control Tower work-item audit trail (isolated from prod state)", () => {
-  const prevEnv = process.env.SCP_STATE_FILE;
-  const tmpFile = path.join(os.tmpdir(), `scp-state-test-${Date.now()}-${Math.random().toString(16).slice(2)}.json`);
-  process.env.SCP_STATE_FILE = tmpFile;
-  try {
-    const ds = getExample("single_product_plant")!;
-    const base = saveBaseVersion(ds, "Persist Base Plan", "Phase 4 test");
-    const branch = branchVersion(base.id, "Persist Upside Branch", "What-if branch")!;
-    assert.ok(branch && branch.parent_id === base.id);
+const space = (dir: string): Space => ({ dir: `companies/${dir}`, canWrite: true, owner: true, who: "VP Supply Chain" });
 
-    const wiId = `WI-AUDIT-${Date.now()}`;
-    setWorkItemOverride(wiId, { owner: "Priya Sharma", note: "Investigating press bottleneck" }, "Planner");
-    setWorkItemOverride(wiId, { status: "acknowledged", note: "Approved overtime" }, "Planner");
-    persistStateNow(tmpFile);
+test("Invariant 18: saved versions and the problem list are read back as they were written, per company", () => {
+  const mine = space("co-test"), ds = getExample("single_product_plant")!;
+  const base = saveBase(mine, ds, "Base plan", "Phase 4 test"), upside = branch(mine, base.id, "Upside", "What-if branch");
+  assert.equal(upside.parent_id, base.id);
 
-    assert.equal(fs.existsSync(tmpFile), true, "State snapshot file must be written to disk");
-    const hydrated = hydrateStateFromDisk(tmpFile);
-    assert.equal(hydrated, true, "State must hydrate cleanly from disk snapshot");
+  const records = towerRecords(mine);
+  const late = { ...ds, receipts: [{ id: "PO-1", kind: "purchase", location: ds.locations![0].id, product: ds.products![0].id, qty: 5, due_date: addDays(ds.settings.planning_start, -3) }] } as typeof ds;
+  const item = runTower(late, { records }).worklist.find((w) => w.code === "RECEIPT_OVERDUE")!;
+  changeItem(records.get(item.id)!, { owner: "Priya Sharma" }, "Planner");
+  changeItem(records.get(item.id)!, { status: "acknowledged", note: "Approved overtime" }, "Planner");
+  saveTowerRecords(mine, records);
 
-    const versions = listVersions();
-    assert.ok(versions.some((v) => v.id === base.id), "Base version must survive disk round-trip");
-    assert.ok(versions.some((v) => v.id === branch.id), "Branched scenario must survive disk round-trip");
-
-    const history = getWorkItemHistory(wiId);
-    assert.equal(history.length, 2, "Control Tower work-item audit trail must persist 2 history entries");
-    assert.equal(history[0].status, "acknowledged");
-    assert.equal(history[1].owner, "Priya Sharma");
-  } finally {
-    if (prevEnv === undefined) delete process.env.SCP_STATE_FILE;
-    else process.env.SCP_STATE_FILE = prevEnv;
-    if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-  }
+  assert.deepEqual(listVersions(mine).map((v) => v.id).sort(), [base.id, upside.id].sort());
+  const kept = towerRecords(mine).get(item.id)!;
+  assert.deepEqual(kept.log.map((l) => l.action), ["opened", "assigned", "acknowledged", "note"]);
+  assert.equal(kept.owner, "Priya Sharma");
+  const again = runTower(late, { records: towerRecords(mine) }).worklist.find((w) => w.id === item.id)!;
+  assert.equal(again.owner, "Priya Sharma");
+  assert.equal(again.status, "acknowledged");
+  assert.equal(towerRecords(space("co-other")).size, 0, "another company has its own list");
+  assert.deepEqual(listVersions(space("co-other")), []);
 });
 
 test("Invariant 19: Monthly S&OP Cycle figures schema, sequential sign-off, version freezing, and cascade reopen", () => {
-  const prevEnv = process.env.SCP_STATE_FILE;
-  const tmpFile = path.join(os.tmpdir(), `scp-cycle-test-${Date.now()}-${Math.random().toString(16).slice(2)}.json`);
-  process.env.SCP_STATE_FILE = tmpFile;
-  try {
-    const ds = getExample("kitchenware_network")!;
-    const cyc = createCycle("2026-10", "VP Supply Chain");
-    assert.deepEqual(
-      cyc.steps.map((s) => s.step),
-      ["data", "demand", "supply", "pre", "exec"],
-      "Cycle must match UI step IDs exactly",
-    );
-    assert.equal(cyc.next, "data");
-    assert.equal(cyc.status, "open");
+  const ds = getExample("kitchenware_network")!;
+  const s = space("co-cycle");
+  let cyc = newCycle(s, "2026-10");
+  assert.deepEqual(
+    cyc.steps.map((s) => s.step),
+    ["data", "demand", "supply", "pre", "exec"],
+    "Cycle must match UI step IDs exactly",
+  );
+  assert.equal(cyc.next, "data");
+  assert.equal(cyc.status, "open");
 
-    // Out-of-order sign-off must be rejected
-    const demandFig = computeCycleFigures(ds, "demand");
-    assert.ok(demandFig.months.length >= 6, "Cycle figures must span all months in the horizon");
-    assert.equal(demandFig.fill_rate, null, "Demand step must not populate supply fill_rate");
-    assert.throws(() => signCycleStep(cyc.id, "demand", ds, demandFig, ""), /must be signed off before/i);
+  // Out-of-order sign-off must be rejected
+  const demandFig = computeCycleFigures(ds, "demand");
+  assert.ok(demandFig.months.length >= 6, "Cycle figures must span all months in the horizon");
+  assert.equal(demandFig.fill_rate, null, "Demand step must not populate supply fill_rate");
+  assert.throws(() => signStep(s, cyc.id, "demand", ds, demandFig, ""), /must be signed off before/i);
 
-    // Owner assignment logs audit entry
-    setCycleStepOwner(cyc.id, "data", "Ananya Rao", "VP Supply Chain");
-    assert.equal(cyc.steps[0].owner, "Ananya Rao");
+  // Owner assignment logs audit entry
+  cyc = setStepOwner(s, cyc.id, "data", "Ananya Rao");
+  assert.equal(cyc.steps[0].owner, "Ananya Rao");
 
-    // Sign off all 5 gates in order
-    const dataFig = computeCycleFigures(ds, "data");
-    assert.equal(dataFig.blocking, 0, "Kitchenware example should have zero blocking readiness issues");
-    signCycleStep(cyc.id, "data", ds, dataFig, "Master data reconciled", "Ananya Rao");
-    assert.equal(cyc.next, "demand");
-    assert.ok(cyc.steps[0].version_id, "Signing a step must freeze an immutable version snapshot");
+  // Sign off all 5 gates in order
+  const dataFig = computeCycleFigures(ds, "data");
+  assert.equal(dataFig.blocking, 0, "Kitchenware example should have zero blocking readiness issues");
+  cyc = signStep(s, cyc.id, "data", ds, dataFig, "Master data reconciled");
+  assert.equal(cyc.next, "demand");
+  assert.ok(cyc.steps[0].version_id, "Signing a step must freeze an immutable version snapshot");
 
-    signCycleStep(cyc.id, "demand", ds, demandFig, "Consensus forecast approved", "Sales Dir");
-    assert.equal(cyc.next, "supply");
+  cyc = signStep(s, cyc.id, "demand", ds, demandFig, "Consensus forecast approved");
+  assert.equal(cyc.next, "supply");
 
-    const supplyFig = computeCycleFigures(ds, "supply");
-    assert.ok(supplyFig.fill_rate !== null && supplyFig.fill_rate > 0, "Supply figures must include live fill_rate");
-    assert.ok(supplyFig.months.some((m) => (m.supply_qty ?? 0) > 0 && (m.supply_cost ?? 0) > 0), "Supply figures must populate monthly supply qty and cost");
-    signCycleStep(cyc.id, "supply", ds, supplyFig, "Capacity plan feasible", "Ops Dir");
-    assert.equal(cyc.next, "pre");
+  const supplyFig = computeCycleFigures(ds, "supply");
+  assert.ok(supplyFig.fill_rate !== null && supplyFig.fill_rate > 0, "Supply figures must include live fill_rate");
+  assert.ok(supplyFig.months.some((m) => (m.supply_qty ?? 0) > 0 && (m.supply_cost ?? 0) > 0), "Supply figures must populate monthly supply qty and cost");
+  cyc = signStep(s, cyc.id, "supply", ds, supplyFig, "Capacity plan feasible");
+  assert.equal(cyc.next, "pre");
 
-    // Pre-S&OP requires decision minutes
-    const preFig = computeCycleFigures(ds, "pre");
-    assert.throws(() => signCycleStep(cyc.id, "pre", ds, preFig, "   "), /Record what was decided/i);
-    signCycleStep(cyc.id, "pre", ds, preFig, "Approved overtime shift on motor winding", "COO");
-    assert.equal(cyc.next, "exec");
+  // Pre-S&OP requires decision minutes
+  const preFig = computeCycleFigures(ds, "pre");
+  assert.throws(() => signStep(s, cyc.id, "pre", ds, preFig, "   "), /what was decided/i);
+  cyc = signStep(s, cyc.id, "pre", ds, preFig, "Approved overtime shift on motor winding");
+  assert.equal(cyc.next, "exec");
 
-    const execFig = computeCycleFigures(ds, "exec");
-    signCycleStep(cyc.id, "exec", ds, execFig, "Executive S&OP plan locked for Q4", "CEO");
-    assert.equal(cyc.next, null);
-    assert.equal(cyc.status, "closed");
+  const execFig = computeCycleFigures(ds, "exec");
+  cyc = signStep(s, cyc.id, "exec", ds, execFig, "Executive S&OP plan locked for Q4");
+  assert.equal(cyc.next, null);
+  assert.equal(cyc.status, "closed");
 
-    // Cascade reopen from supply must reopen supply, pre, and exec while leaving data and demand signed
-    reopenCycleStep(cyc.id, "supply", "New Diwali promo volume added", "VP Supply Chain");
-    assert.equal(cyc.status, "open");
-    assert.equal(cyc.next, "supply");
-    assert.equal(cyc.steps[0].status, "signed");
-    assert.equal(cyc.steps[1].status, "signed");
-    assert.equal(cyc.steps[2].status, "open");
-    assert.equal(cyc.steps[3].status, "open");
-    assert.equal(cyc.steps[4].status, "open");
-    assert.ok(cyc.log.some((l) => l.action === "reopened" && l.detail.includes("New Diwali promo")));
+  // Cascade reopen from supply must reopen supply, pre, and exec while leaving data and demand signed
+  cyc = reopenStep(s, cyc.id, "supply", "New Diwali promo volume added");
+  assert.equal(cyc.status, "open");
+  assert.equal(cyc.next, "supply");
+  assert.equal(cyc.steps[0].status, "signed");
+  assert.equal(cyc.steps[1].status, "signed");
+  assert.equal(cyc.steps[2].status, "open");
+  assert.equal(cyc.steps[3].status, "open");
+  assert.equal(cyc.steps[4].status, "open");
+  assert.ok(cyc.log.some((l) => l.action === "reopened" && l.detail.includes("New Diwali promo")));
 
-    dropCycle(cyc.id);
-  } finally {
-    if (prevEnv === undefined) delete process.env.SCP_STATE_FILE;
-    else process.env.SCP_STATE_FILE = prevEnv;
-    if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-  }
+  dropCycle(s, cyc.id);
 });
 
 

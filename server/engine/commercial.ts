@@ -5,12 +5,12 @@ import {
   toCompanyCurrency,
   unitValueOf,
 } from "./core.ts";
+import { Refused } from "../refused.ts";
 import { postActual } from "./execution.ts";
 import type {
   AccountingView,
   Dataset,
   PlanResult,
-  PolicyView,
   PurchasingView,
   S,
   SalesView,
@@ -36,6 +36,16 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+/** Rounds money to the smallest unit of its currency: 2 decimals for the rupee, 3 for the Kuwaiti dinar, none for the yen. */
+export function moneyRounder(currency: string): (n: number) => number {
+  let digits = 2;
+  try {
+    digits = new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  } catch { /* not an ISO code: two decimals */ }
+  const f = 10 ** digits;
+  return (n) => Math.round((n + Math.sign(n) * Number.EPSILON) * f) / f;
+}
+
 function nextSeqId(existing: Iterable<string>, prefix: string, pad = 4): string {
   const set = new Set(existing);
   let seq = set.size + 1;
@@ -59,6 +69,7 @@ export function buildPayablesAndSpend(
 ): { payables: S["PayablesView"]; spend: S["SpendView"]; blockedCount: number; payablesOverdue: number; toInvoiceCount: number } {
   const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
   const currency = ds.settings?.currency ?? "INR";
+  const round2 = moneyRounder(currency);
   const priceTolPct = ds.purchasing?.price_tolerance ?? 0.05;
   const qtyTolPct = 0.02;
 
@@ -164,7 +175,7 @@ export function buildPayablesAndSpend(
     const openRaw = Math.max(0, round2(totalRaw - settledRaw));
     const openComp = toCompanyCurrency(ds, openRaw, cur);
     const isCredit = si.kind === "credit_memo" || si.kind === "subsequent_credit";
-
+    
     const blocks: string[] = [];
     const still: string[] = [];
     const lineViews: S["InvoiceLineView"][] = [];
@@ -226,7 +237,10 @@ export function buildPayablesAndSpend(
               ? "released"
               : "to pay";
 
-    if (!si.cancelled && !isCredit && openRaw > 0.01) {
+    if (!si.cancelled && isCredit && openRaw > 0.01) {
+      openApValue -= openComp;
+      ensurePayable(si.supplier).open -= openComp;
+    } else if (!si.cancelled && openRaw > 0.01) {
       openApValue += openComp;
       const pRow = ensurePayable(si.supplier);
       pRow.open += openComp;
@@ -300,7 +314,7 @@ export function buildPayablesAndSpend(
   const locName = new Map((ds.locations ?? []).map((l) => [l.id, l.name || l.id]));
   const vendorBySup = new Map((ds.vendors ?? []).map((v) => [v.supplier, v]));
   const payableRows: S["PayableRow"][] = [...payableAcc.entries()]
-    .filter(([, p]) => p.open > 0.01 || p.notInvoiced > 0.01)
+    .filter(([, p]) => Math.abs(p.open) > 0.01 || p.notInvoiced > 0.01)
     .map(([sup, p]) => {
       const v = vendorBySup.get(sup);
       return {
@@ -357,13 +371,14 @@ export function buildPayablesAndSpend(
   // Spent: invoiced or closed purchases
   for (const inv of invoiceViews) {
     if (inv.status === "cancelled") continue;
-    const compVal = toCompanyCurrency(ds, inv.net, inv.currency);
+    const sign = inv.kind === "credit_memo" || inv.kind === "subsequent_credit" ? -1 : 1; // a credit lowers what was spent
+    const compVal = sign * toCompanyCurrency(ds, inv.net, inv.currency);
     const sRec = ensureSup(inv.supplier);
     sRec.spent += compVal;
     for (const ln of inv.lines) {
       sRec.products.add(ln.product);
       const info = poLineInfo.get(ln.order);
-      if (info) ensurePS(info.location, ln.product).spent += toCompanyCurrency(ds, ln.amount, inv.currency);
+      if (info) ensurePS(info.location, ln.product).spent += sign * toCompanyCurrency(ds, ln.amount, inv.currency);
     }
   }
   // Committed: open PO lines
@@ -488,6 +503,71 @@ export function buildPayablesAndSpend(
   };
 }
 
+export type LineInput = Partial<S["PoLineInput"]>;
+type Receipt = NonNullable<Dataset["receipts"]>[number];
+const isDay = (d: unknown): d is string => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d));
+
+/** The open lines of an order that were named, or all of them. One that is not on the order is refused, not skipped. */
+function pickLines(ds: Dataset, poId: string, lines: LineInput[] | null | undefined): [Receipt, LineInput][] {
+  const open = (ds.receipts ?? []).filter((r) => r.kind === "purchase" && (r.po ? r.po === poId : r.id === poId));
+  if (!open.length) throw new Refused(`${poId || "No order"} has no open lines.`, 422);
+  if (!lines?.length) return open.map((r) => [r, {}]);
+  const seen = new Set<string>();
+  return lines.map((l) => {
+    const id = l.id || l.order || "", r = open.find((x) => x.id === id);
+    if (!r) throw new Refused(`${id || "A line with no number"} is not an open line of ${poId}.`, 422);
+    if (seen.has(id)) throw new Refused(`${id} is named twice.`, 422);
+    seen.add(id);
+    return [r, l];
+  });
+}
+
+/** The supplier's confirmation: per line a date (default: as asked) and quantity (default: all of it), or several
+ *  deliveries. All the lines, or none. */
+export function confirmLines(ds: Dataset, poId: string, lines: LineInput[] | null | undefined, reference = ""): { dataset: Dataset; message: string } {
+  const next = structuredClone(ds), picked = pickLines(next, poId, lines);
+  let late = 0, short = 0;
+  for (const [r, l] of picked) {
+    const ordered = r.ordered_qty ?? r.qty, got = Math.max(0, ordered - r.qty);
+    const parts = (l.parts ?? []).map((p) => ({ date: p.date, qty: Number(p.qty) })).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    if (parts.some((p) => !isDay(p.date) || !(p.qty > 0))) throw new Refused(`${r.id}: each delivery needs a date and a quantity above zero.`, 422);
+    const date = parts.at(-1)?.date ?? l.date ?? r.due_date;
+    const qty = parts.length ? parts.reduce((t, p) => t + p.qty, 0) : l.qty == null ? ordered : Number(l.qty);
+    if (!isDay(date)) throw new Refused(`${r.id}: “${date}” is not a date.`, 422);
+    if (!(qty >= 0) || qty > ordered + 1e-6) throw new Refused(`${r.id}: a confirmation is between 0 and the ${ordered} ordered.`, 422);
+    if (qty < got - 1e-6) throw new Refused(`${r.id}: ${got} are received already, more than ${qty}.`, 422);
+    if (l.price != null && !(Number(l.price) >= 0)) throw new Refused(`${r.id}: a price can't be below zero.`, 422);
+    r.confirmed_date = date;
+    r.confirmed_qty = qty;
+    r.confirmations = parts.length > 1 ? parts : [];
+    if (l.price != null) r.price = Number(l.price);
+    late += Number(date > r.due_date);
+    short += Number(qty < ordered - 1e-6);
+  }
+  const po = next.purchase_orders?.find((p) => p.id === poId);
+  if (po && reference) po.vendor_reference = reference;
+  return { dataset: next, message: `${picked.length} line${picked.length === 1 ? "" : "s"} of ${poId} confirmed${late ? `, ${late} later than asked` : ""}${short ? `, ${short} for less than ordered: the plan counts only what is confirmed` : ""}.` };
+}
+
+/** Goods in against an order: every line posted, or none. More than ordered only within the supplier's tolerance. */
+export function receiveLines(ds: Dataset, poId: string, lines: LineInput[] | null | undefined, day: string): { dataset: Dataset; message: string; movements: string[] } {
+  let next = ds;
+  const movements: string[] = [], said: string[] = [];
+  const supplier = ds.purchase_orders?.find((p) => p.id === poId)?.supplier;
+  const over = ds.vendors?.find((v) => v.supplier === supplier)?.over_delivery_tolerance;
+  for (const [r, l] of pickLines(ds, poId, lines)) {
+    const qty = l.qty == null ? r.qty : Number(l.qty), ordered = r.ordered_qty ?? r.qty, total = ordered - r.qty + qty;
+    if (!(qty > 0)) throw new Refused(`${r.id}: the quantity received must be above zero.`, 422);
+    if (over != null && total > ordered * (1 + over) + 1e-6) throw new Refused(`${r.id}: receiving ${qty} makes ${total} of ${ordered} ordered, more than the supplier's over-delivery tolerance of ${Math.round(over * 100)}%.`, 422);
+    const res = postActual(next, { action: "receive", order: r.id, qty, date: l.date ?? day, final: l.final, note: l.batch ? `Batch ${l.batch}` : undefined });
+    if (!res.report.ok || !res.dataset) throw new Refused(`${r.id}: ${res.report.message}`, 422);
+    next = res.dataset;
+    movements.push(...res.report.movements);
+    said.push(res.report.message);
+  }
+  return { dataset: next, message: said.join(" "), movements };
+}
+
 export function purchasingAction(
   ds: Dataset,
   req: Partial<S["PoActionRequest"]>,
@@ -499,6 +579,7 @@ export function purchasingAction(
   const start = req.date || next.settings?.planning_start || new Date().toISOString().slice(0, 10);
   const action = req.action;
   const poId = req.po || "";
+  const refused = (message: string): S["PoActionResponse"] => ({ dataset: null, patch: null, report: { ok: false, message, movements: [], doc: null, id: poId || null, sent: [], short_orders: [] } });
 
   if (action === "approve") {
     const po = next.purchase_orders.find((p) => p.id === poId);
@@ -513,56 +594,28 @@ export function purchasingAction(
     const targets = action === "send_all"
       ? next.purchase_orders.filter((p) => p.approved && !p.sent_on)
       : next.purchase_orders.filter((p) => p.id === poId);
-    const sentIds: string[] = [];
+    if (!targets.length) return refused(action === "send_all" ? "No approved order is waiting to be sent." : `There is no purchase order ${poId}.`);
+    if (action === "send" && targets[0].sent_on) return refused(`${poId} was sent on ${targets[0].sent_on}.`);
     for (const po of targets) {
       po.approved = true;
       po.sent_on = start;
-      sentIds.push(po.id);
     }
+    const sent = targets.map((p) => p.id);
     return {
       dataset: next,
       patch: null,
-      report: { ok: true, message: `Sent ${sentIds.length} purchase order(s).`, movements: [], doc: null, id: poId || null, sent: sentIds, short_orders: [] },
+      report: { ok: true, message: `Marked ${sent.length === 1 ? sent[0] : `${sent.length} purchase orders`} as sent on ${start}.`, movements: [], doc: null, id: poId || null, sent, short_orders: [] },
     };
   }
 
-  if (action === "confirm") {
-    const po = next.purchase_orders.find((p) => p.id === poId);
-    if (po && req.reference) po.vendor_reference = req.reference;
-    let updated = 0;
-    for (const ln of req.lines ?? []) {
-      const rec = next.receipts.find((r) => r.id === ln.id || (ln.order && r.id === ln.order));
-      if (rec) {
-        if (ln.date) rec.confirmed_date = ln.date;
-        if (ln.qty != null) rec.confirmed_qty = ln.qty;
-        if (ln.price != null) rec.price = ln.price;
-        updated += 1;
-      }
+  if (action === "confirm" || action === "receive") {
+    try {
+      const r = action === "confirm" ? { ...confirmLines(next, poId, req.lines, req.reference), movements: [] } : receiveLines(next, poId, req.lines, start);
+      return { dataset: r.dataset, patch: null, report: { ok: true, message: r.message, movements: r.movements, doc: null, id: poId || null, sent: [], short_orders: [] } };
+    } catch (e) {
+      if (e instanceof Refused) return refused(e.message);
+      throw e;
     }
-    return {
-      dataset: next,
-      patch: null,
-      report: { ok: true, message: `Confirmed ${updated} PO line(s).`, movements: [], doc: null, id: poId || null, sent: [], short_orders: [] },
-    };
-  }
-
-  if (action === "receive") {
-    let curDs = next;
-    const allMovs: string[] = [];
-    for (const ln of req.lines ?? []) {
-      const targetId = ln.id || ln.order;
-      if (!targetId) continue;
-      const res = postActual(curDs, { action: "receive", order: targetId, qty: ln.qty ?? undefined, date: ln.date ?? start, final: ln.final });
-      if (res.dataset) {
-        curDs = res.dataset;
-        allMovs.push(...res.report.movements);
-      }
-    }
-    return {
-      dataset: curDs,
-      patch: null,
-      report: { ok: true, message: `Received PO goods (${allMovs.length} movement(s)).`, movements: allMovs, doc: null, id: poId || null, sent: [], short_orders: [] },
-    };
   }
 
   if (action === "enter_invoice") {
@@ -642,7 +695,11 @@ export function purchasingAction(
     const total = net + (inv.delivery_costs ?? 0) + (inv.tax ?? 0);
     const paid = (inv.payments ?? []).reduce((s, p) => s + p.amount + p.discount, 0);
     const due = Math.max(0, round2(total - paid));
-    const payAmt = req.amount != null && req.amount > 0 ? Math.min(due, req.amount) : due;
+    const payAmt = req.amount ?? due;
+    const refused = inv.cancelled ? `${inv.id} is cancelled.` : due <= 0 ? `${inv.id} is already paid.`
+      : !(Number.isFinite(payAmt) && payAmt > 0) ? "Enter an amount above zero."
+      : payAmt > due + 0.005 ? `${inv.id} has ${due} left to pay. Enter that or less.` : null;
+    if (refused) return { dataset: null, patch: null, report: { ok: false, message: refused, movements: [], doc: null, id: poId || null, sent: [], short_orders: [] } };
     if (!inv.payments) inv.payments = [];
     inv.payments.push({
       date: start,
@@ -656,20 +713,26 @@ export function purchasingAction(
 
   if (action === "cancel_invoice") {
     const inv = next.supplier_invoices.find((i) => i.id === poId);
-    if (inv) {
-      inv.cancelled = true;
-      inv.cancelled_on = start;
-    }
+    const refused = !inv ? `There is no supplier invoice '${poId}'.` : inv.cancelled ? `${inv.id} is already cancelled.`
+      : (inv.payments ?? []).length ? `${inv.id} has a payment on it, so it cannot be cancelled.` : null;
+    if (refused || !inv) return { dataset: null, patch: null, report: { ok: false, message: refused ?? "", movements: [], doc: null, id: poId || null, sent: [], short_orders: [] } };
+    inv.cancelled = true;
+    inv.cancelled_on = start;
     return { dataset: next, patch: null, report: { ok: true, message: `Cancelled supplier invoice ${poId}.`, movements: [], doc: poId, id: poId, sent: [], short_orders: [] } };
   }
 
   if (action === "cancel") {
+    const lines = next.receipts.filter((r) => r.po === poId || (!r.po && r.id === poId));
+    if (!lines.length && !next.purchase_orders.some((p) => p.id === poId)) return refused(`There is no purchase order ${poId}.`);
+    const came = lines.find((r) => r.ordered_qty != null && r.qty < r.ordered_qty - 1e-6);
+    if (came) return refused(`${came.id} was partly received, so ${poId} can't be cancelled. Receive the last of it as final to close it.`);
+    if ((next.closed_orders ?? []).some((c) => (c.source_order as { po?: string } | null)?.po === poId)) return refused(`Part of ${poId} was received already, so it can't be cancelled.`);
     next.receipts = next.receipts.filter((r) => r.po !== poId && r.id !== poId);
     next.purchase_orders = next.purchase_orders.filter((p) => p.id !== poId);
     return { dataset: next, patch: null, report: { ok: true, message: `Cancelled purchase order ${poId}.`, movements: [], doc: null, id: poId, sent: [], short_orders: [] } };
   }
 
-  return { dataset: next, patch: null, report: { ok: true, message: `Action '${action}' processed.`, movements: [], doc: null, id: poId || null, sent: [], short_orders: [] } };
+  return { dataset: null, patch: null, report: { ok: false, message: `This server cannot do '${action}' yet. Nothing was changed.`, movements: [], doc: null, id: poId || null, sent: [], short_orders: [] } };
 }
 
 // ===========================================================================
@@ -679,6 +742,7 @@ export function purchasingAction(
 export function buildSalesView(ds: Dataset): SalesView {
   const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
   const currency = ds.settings?.currency ?? "INR";
+  const round2 = moneyRounder(currency);
   const custMetaById = new Map((ds.customers ?? []).map((c) => [c.customer, c]));
   const confByOrder = new Map<string, NonNullable<Dataset["confirmations"]>[number]>();
   for (const c of ds.confirmations ?? []) {
@@ -1127,7 +1191,11 @@ export function salesAction(
     const net = inv.lines.reduce((s, l) => s + l.qty * l.price * (1 + (l.tax_rate ?? inv.tax_rate ?? 0)), 0);
     const paid = (inv.payments ?? []).reduce((s, p) => s + p.amount + p.discount, 0);
     const due = Math.max(0, round2(net - paid));
-    const payAmt = req.amount != null && req.amount > 0 ? Math.min(due, req.amount) : due;
+    const payAmt = req.amount ?? due;
+    const refused = inv.cancelled ? `${inv.id} is cancelled.` : due <= 0 ? `${inv.id} is already paid.`
+      : !(Number.isFinite(payAmt) && payAmt > 0) ? "Enter an amount above zero."
+      : payAmt > due + 0.005 ? `${inv.id} has ${due} left to pay. Enter that or less.` : null;
+    if (refused) return { dataset: null, patch: null, report: { ok: false, message: refused, documents: [], movements: [], promises: [], firmed: [], credit_block: false } };
     if (!inv.payments) inv.payments = [];
     inv.payments.push({
       date: start,
@@ -1144,7 +1212,10 @@ export function salesAction(
 
   if (action === "cancel_invoice" && req.id) {
     const inv = next.invoices.find((i) => i.id === req.id);
-    if (inv) inv.cancelled = true;
+    const refused = !inv ? `There is no invoice '${req.id}'.` : inv.cancelled ? `${inv.id} is already cancelled.`
+      : (inv.payments ?? []).length ? `${inv.id} has a payment on it, so it cannot be cancelled.` : null;
+    if (refused || !inv) return { dataset: null, patch: null, report: { ok: false, message: refused ?? "", documents: [], movements: [], promises: [], firmed: [], credit_block: false } };
+    inv.cancelled = true;
     return { dataset: next, patch: null, report: { ok: true, message: `Cancelled invoice ${req.id}.`, documents: [req.id], movements: [], promises: [], firmed: [], credit_block: false } };
   }
 
@@ -1153,83 +1224,7 @@ export function salesAction(
     return { dataset: next, patch: null, report: { ok: true, message: `Cancelled sales order ${req.id}.`, documents: [req.id], movements: [], promises: [], firmed: [], credit_block: false } };
   }
 
-  return {
-    dataset: next,
-    patch: null,
-    report: { ok: true, message: `Sales action '${action}' recorded.`, documents: [], movements: [], promises: [], firmed: [], credit_block: false },
-  };
-}
-
-// ===========================================================================
-// 3. Inventory Policy Apply (/api/inventory/policy/apply)
-// ===========================================================================
-
-export function applyInventoryPolicy(
-  ds: Dataset,
-  policyView: PolicyView,
-  req: Partial<S["PolicyApplyRequest"]>,
-): S["PolicyApplyResponse"] {
-  const next = JSON.parse(JSON.stringify(ds)) as Dataset;
-  const keySet = new Set(req.keys ?? []);
-  const rowByKey = new Map(policyView.rows.map((r) => [`${r.location}|${r.product}`, r]));
-
-  let updated = 0;
-  for (const lp of next.location_products ?? []) {
-    const k = `${lp.location}|${lp.product}`;
-    if (keySet.size > 0 && !keySet.has(k)) continue;
-    const polRow = rowByKey.get(k);
-
-    if (req.method) {
-      const cur = (lp.safety_stock ?? { method: "none" }) as Record<string, unknown>;
-      if (req.method === "none") {
-        lp.safety_stock = { method: "none" } as typeof lp.safety_stock;
-      } else if (req.method === "fixed") {
-        lp.safety_stock = {
-          method: "fixed",
-          qty: req.qty ?? polRow?.safety_stock ?? (cur.qty as number | undefined) ?? 0,
-        } as typeof lp.safety_stock;
-      } else if (req.method === "days_of_supply") {
-        lp.safety_stock = {
-          method: "days_of_supply",
-          days: req.days ?? (cur.days as number | undefined) ?? 7,
-        } as typeof lp.safety_stock;
-      } else if (req.method === "service_level" || req.method === "fill_rate") {
-        const sl =
-          req.service_level === "suggested"
-            ? (polRow?.suggested ?? 0.95)
-            : typeof req.service_level === "number"
-              ? req.service_level
-              : (polRow?.suggested ?? 0.95);
-        lp.safety_stock = {
-          method: req.method,
-          service_level: sl,
-          review_period_days: req.review_period_days ?? (cur.review_period_days as number | undefined) ?? 0,
-          distribution: req.distribution ?? (cur.distribution as string | undefined) ?? "normal",
-        } as typeof lp.safety_stock;
-      }
-    } else if (req.service_level !== undefined && req.service_level !== null) {
-      const sl = req.service_level === "suggested" ? (polRow?.suggested ?? 0.95) : req.service_level;
-      lp.safety_stock = {
-        ...(lp.safety_stock ?? {}),
-        method: "service_level",
-        service_level: sl,
-      } as typeof lp.safety_stock;
-    }
-
-    if (req.rule === "reorder_point" || req.rule === "mrp") {
-      lp.mrp_type = req.rule === "reorder_point" ? "reorder_point" : "deterministic";
-    }
-    if (req.reorder_point === "suggested" && polRow && polRow.suggested_reorder_point != null) {
-      lp.reorder_point = polRow.suggested_reorder_point;
-    }
-    updated += 1;
-  }
-
-  return {
-    dataset: next,
-    patch: null,
-    message: `Applied inventory policy to ${updated} location-product item(s).`,
-  };
+  return { dataset: null, patch: null, report: { ok: false, message: `This server cannot do '${action}' yet. Nothing was changed.`, documents: [], movements: [], promises: [], firmed: [], credit_block: false } };
 }
 
 // ===========================================================================
@@ -1241,6 +1236,7 @@ const CHART_OF_ACCOUNTS: S["AccountRow"][] = [
   { code: "1200", name: "Accounts Receivable", group: "Current assets", nature: "asset", ledger: "party" },
   { code: "1250", name: "Input Tax Credit", group: "Current assets", nature: "asset", ledger: "general" },
   { code: "1400", name: "Inventory", group: "Current assets", nature: "asset", ledger: "general" },
+  { code: "1410", name: "Goods in transit", group: "Current assets", nature: "asset", ledger: "general" },
   { code: "1450", name: "Production WIP", group: "Current assets", nature: "asset", ledger: "general" },
   { code: "2100", name: "Accounts Payable", group: "Current liabilities", nature: "liability", ledger: "party" },
   { code: "2110", name: "GR/IR Clearing", group: "Current liabilities", nature: "liability", ledger: "general" },
@@ -1256,6 +1252,7 @@ const CHART_OF_ACCOUNTS: S["AccountRow"][] = [
 export function buildAccountingView(ds: Dataset): AccountingView {
   const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
   const currency = ds.settings?.currency ?? "INR";
+  const round2 = moneyRounder(currency);
   const company = ds.settings?.company_name ?? "Company";
   const locName = new Map((ds.locations ?? []).map((l) => [l.id, l.name || l.id]));
   const acctByCode = new Map(CHART_OF_ACCOUNTS.map((a) => [a.code, a]));
@@ -1301,8 +1298,15 @@ export function buildAccountingView(ds: Dataset): AccountingView {
   // 1. Opening inventory voucher
   const openLines: S["JournalLine"][] = [];
   let openTotal = 0;
+  // stock now, less every movement since: what there was before the first of them
+  const since = new Map<string, number>();
+  for (const m of ds.movements ?? []) {
+    const out = m.type === "issue" || m.type === "sale" || m.type === "transfer_out" || m.type === "scrap";
+    const k = `${m.location}|${m.product}`;
+    since.set(k, (since.get(k) ?? 0) + (out ? -Math.abs(m.qty) : m.qty));
+  }
   for (const lp of ds.location_products ?? []) {
-    const qty = lp.on_hand ?? 0;
+    const qty = (lp.on_hand ?? 0) - (since.get(`${lp.location}|${lp.product}`) ?? 0);
     if (qty <= 0) continue;
     const val = round2(qty * unitValueOf(ds, lp.location, lp.product).value);
     if (val > 0) {
@@ -1320,20 +1324,40 @@ export function buildAccountingView(ds: Dataset): AccountingView {
   const grPriceByOrderProd = new Map<string, { location: string; qty: number; value: number; control: string }>();
   const qtyByLocProd = new Map<string, number>();
   for (const lp of ds.location_products ?? []) {
-    qtyByLocProd.set(`${lp.location}|${lp.product}`, Math.max(0, lp.on_hand ?? 0));
+    const k = `${lp.location}|${lp.product}`;
+    qtyByLocProd.set(k, Math.max(0, (lp.on_hand ?? 0) - (since.get(k) ?? 0)));
   }
   const prodOrderIds = new Set([
     ...(ds.receipts ?? []).filter((r) => r.kind === "production").map((r) => r.id),
     ...(ds.closed_orders ?? []).filter((c) => c.kind === "production").map((c) => c.id),
   ]);
 
+  const transfers = new Set((ds.movements ?? []).filter((m) => m.type === "transfer_out").map((m) => m.reference));
   for (const m of ds.movements ?? []) {
+    // a reversal is the first posting turned round, in the same accounts
+    const undone = /^Reversal of (.+)$/.exec(m.note ?? "")?.[1];
+    const first = undone && vouchers.find((v) => v.document === undone);
+    if (first) {
+      const k = `${m.location}|${m.product}`;
+      qtyByLocProd.set(k, Math.max(0, (qtyByLocProd.get(k) ?? 0) + m.qty));
+      addVoucher(m.date, first.type, m.id, `Reversal of ${first.narration}`, first.lines.map((l) => ({ ...l, debit: l.credit, credit: l.debit })));
+      continue;
+    }
     const unitVal = m.standard_price ?? unitValueOf(ds, m.location, m.product).value;
     const amt = round2(Math.abs(m.qty) * unitVal);
     if (amt <= 0.005) continue;
     const ref = m.reference ?? "";
 
-    if (m.type === "receipt") {
+    if (m.type === "transfer_out" || (m.type === "receipt" && ref && transfers.has(ref))) {
+      const k = `${m.location}|${m.product}`;
+      const arrives = m.type === "receipt";
+      qtyByLocProd.set(k, Math.max(0, (qtyByLocProd.get(k) ?? 0) + (arrives ? 1 : -1) * Math.abs(m.qty)));
+      const at = { location: m.location, product: m.product };
+      addVoucher(m.date, "stock_transfer", m.id, `${m.qty} ${m.product} ${arrives ? "arrived at" : "left"} ${m.location}`, [
+        makeLine("1400", arrives ? amt : 0, arrives ? 0 : amt, at),
+        makeLine("1410", arrives ? 0 : amt, arrives ? amt : 0, at),
+      ]);
+    } else if (m.type === "receipt") {
       const isProd = Boolean(ref && prodOrderIds.has(ref));
       const creditAcct = isProd ? "1450" : "2110";
       const recObj = m as unknown as Record<string, unknown>;
@@ -1712,17 +1736,20 @@ ${messages.join("\n")}
   };
 }
 
+/** A name as a CSV cell: quoted, and never read by a spreadsheet as a formula. */
+const csvText = (v: unknown) => `"${String(v ?? "").replace(/^(?=[=+\-@\t\r])/, "'").replaceAll('"', '""')}"`;
+
 /** Indian GST GSTR-1 B2B Sales Invoice Register CSV with CGST/SGST vs IGST split. */
 export function exportGstr1Csv(ds: Dataset, start?: string, end?: string): S["AccountingExport"] {
   const sv = buildSalesView(ds);
   const locMap = new Map((ds.locations ?? []).map((l) => [l.id, l]));
   const ourPlace = (ds.settings?.company_region || "").trim().toLowerCase()
     || (/^\d\d/.test(ds.settings?.company_tax_id || "") ? (ds.settings?.company_tax_id || "").trim().slice(0, 2) : "");
-  const esc = (s: string) => `"${String(s ?? "").replaceAll('"', '""')}"`;
   const rows = [
     "gstin,customer_name,invoice_no,invoice_date,invoice_type,place_of_supply,tax_split,taxable_value,cgst,sgst,igst,invoice_total,status",
   ];
-  const invs = (ds.invoices ?? []).filter((inv) => (!start || inv.date >= start) && (!end || inv.date <= end));
+  // a cancelled invoice was never a supply: it must not be reported as one
+  const invs = (ds.invoices ?? []).filter((inv) => !inv.cancelled && (!start || inv.date >= start) && (!end || inv.date <= end));
   for (const inv of invs) {
     const loc = locMap.get(inv.customer);
     const custPlace = (loc?.region || "").trim().toLowerCase()
@@ -1738,12 +1765,12 @@ export function exportGstr1Csv(ds: Dataset, start?: string, end?: string): S["Ac
     const viewRow = sv.invoices.find((x) => x.id === inv.id);
     rows.push(
       [
-        esc(loc?.tax_id || ""),
-        esc(loc?.name || inv.customer),
-        esc(inv.id),
+        csvText(loc?.tax_id || ""),
+        csvText(loc?.name || inv.customer),
+        csvText(inv.id),
         inv.date,
         inv.kind === "credit_note" ? "CDNR" : loc?.tax_id ? "B2B" : "B2C",
-        esc(loc?.region || ds.settings?.company_region || ""),
+        csvText(loc?.region || (/^\d\d/.test(loc?.tax_id ?? "") ? loc!.tax_id!.slice(0, 2) : "")),   // unknown stays blank: never our own by guess
         split === "cgst_sgst" ? "Intra-state (CGST+SGST)" : "Inter-state (IGST)",
         (sign * taxable).toFixed(2),
         (sign * cgst).toFixed(2),
@@ -1764,7 +1791,6 @@ export function exportGstr1Csv(ds: Dataset, start?: string, end?: string): S["Ac
 export function exportAccountingCsv(ds: Dataset, start?: string, end?: string): S["AccountingExport"] {
   const view = buildAccountingView(ds);
   const rows = ["date,voucher,type,document,account,party,debit,credit,narration"];
-  const esc = (s: string) => `"${String(s ?? "").replaceAll('"', '""')}"`;
   for (const v of view.vouchers) {
     if ((start && v.date < start) || (end && v.date > end)) continue;
     for (const ln of v.lines) {
@@ -1773,12 +1799,12 @@ export function exportAccountingCsv(ds: Dataset, start?: string, end?: string): 
           v.date,
           v.number,
           v.type,
-          esc(v.document),
+          csvText(v.document),
           ln.account,
-          esc(ln.party),
+          csvText(ln.party),
           ln.debit.toFixed(2),
           ln.credit.toFixed(2),
-          esc(v.narration),
+          csvText(v.narration),
         ].join(","),
       );
     }

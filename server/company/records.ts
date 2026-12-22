@@ -1,0 +1,499 @@
+/**
+ * Companies: the records, who belongs to them, and the one way their data changes, `commitCompanyDataset`.
+ *
+ * On disk, per company: `companies/<id>/company.json` (the current data, members, settings), `rev/<n>.json.gz` (each
+ * save), and two logs that only grow, `history.ndjson` (every save and every change of members or settings) and
+ * `changes.ndjson` (every field changed, with its old and new value).
+ */
+import "../oldState.ts";
+import crypto from "node:crypto";
+import zlib from "node:zlib";
+import { files, readJson } from "../files.ts";
+import { Refused } from "../refused.ts";
+import type { CompanyMeta, Dataset, User } from "../types.ts";
+import { applyPatch, type Patch } from "../../scp/web/src/lib/patch.ts";
+import type { ItemResult } from "./incoming.ts";
+import { merge, type MergeReport } from "./merge.ts";
+import type { Mapping } from "./reading.ts";
+import { refusal, stampEntrants } from "./controls.ts";
+import { applyHeld, changedRecords, fieldChanges, labelOf, outOfScope, same, splitMaster, summarise, type Doc, type FieldChange, type Held, type ListChange } from "./rights.ts";
+
+export type Role = "owner" | "planner" | "viewer";
+export const ROLE_RANK: Record<Role, number> = { viewer: 1, planner: 2, owner: 3 };
+
+export interface Member { user_id: string; email: string; name: string; role: Role; since: string; places: string[]; families: string[] }
+export interface Invite { email: string; role: Role; places: string[]; families: string[]; at: string; by: string; token_hash: string; expires_at: string }
+export interface HeldRow {
+  id: number; at: string; by: string; by_id: string; summary: string; status: "pending" | "approved" | "rejected" | "withdrawn";
+  decided_by: string; decided_at: string; note: string; change: Held;
+}
+export interface HistoryRow { seq: number; revision: number | null; at: string; user: string; user_id: string; action: string; summary: string; changes: ListChange[] }
+export interface PortalLink {
+  id: string; supplier: string; supplier_name: string; prefix: string; token_hash: string; created_by: string; created_at: string;
+  expires_at: string; last_used: string | null; uses: number; revoked_at: string | null;
+}
+export interface ApiKey {
+  id: string; name: string; role: "planner" | "viewer"; prefix: string; token_hash: string; created_by: string; created_at: string;
+  last_used: string | null; revoked_at: string | null;
+}
+export interface MessageRow {
+  seq: number; at: string; by: string; direction: "in" | "out"; kind: string; message_id: string;
+  status: "applied" | "held" | "partly" | "refused" | "unchanged" | "duplicate" | "failed" | "sent";
+  summary: string; revision: number | null; source: string; sample: string; dry_run: boolean; items: ItemResult[];
+}
+export interface ImportJob {
+  id: string; name: string; kind: string; source_type: "url" | "api"; source: string; headers: Record<string, string>; format: "csv" | "json";
+  day_first: boolean; every: "hour" | "day" | "week"; at: string; weekday: number; enabled: boolean; mapping: Mapping | null;
+  /** The owner whose rights the import runs with. */
+  run_as: string; since: string | null; last_run: string | null; last_status: string; last_summary: string; next_run: string | null;
+}
+export interface CommandRow {
+  id: string; kind: string; action: string; posting_date: string; at: string; by: string; revision: number;
+  engine_commit: string; request_hash: string; parameters: Record<string, unknown>; result: Record<string, unknown>;
+}
+interface Saved { at: string; by: string; by_id: string; client: string; note: string }
+
+export interface Company {
+  id: string;
+  dataset: Dataset;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  updated_by: string;
+  approval: boolean;
+  two_step: boolean;
+  members: Member[];
+  invites: Invite[];
+  /** The saves kept, by revision: who made each, and from which browser window. */
+  saves: Record<number, Saved>;
+  seq: { history: number; change: number };
+  held: HeldRow[];
+  portalLinks: PortalLink[];
+  apiKeys: ApiKey[];
+  importJobs: ImportJob[];
+  messages: MessageRow[];
+  commands: CommandRow[];
+}
+
+/** Who is changing a company: a member, one of its keys, or a supplier through their link. */
+export interface Actor { id: string; email: string; name: string; role: Role; via: "member" | "key" | "supplier"; places: string[]; families: string[]; client: string }
+
+const companies = new Map<string, Company>();
+const dir = (id: string) => `companies/${id}`;
+const nowIso = () => new Date().toISOString();
+const copy = <T>(x: T): T => structuredClone(x);
+export const hashSecret = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
+export const newId = (prefix: string) => `${prefix}-${crypto.randomBytes(8).toString("hex")}`;
+
+for (const key of files.list("companies/")) {
+  const { id } = readJson<{ id: string }>(key)!;
+  const c = readJson<Company>(`${dir(id)}/company.json`);
+  if (!c) throw new Error(`${dir(id)}/company.json is missing although the company is listed. Put it back from a backup.`);
+  companies.set(id, c);
+}
+
+const write = (c: Company) => files.write(`${dir(c.id)}/company.json`, JSON.stringify(c));
+
+/** Change something about a company other than its data, keep it, and say so in the history. When it cannot be kept,
+ *  nothing changed. */
+export function change(c: Company, how: () => void, log?: { user: string; user_id: string; action: string; summary: string }): void {
+  const before = copy({ ...c, dataset: null }) as unknown as Company;
+  try {
+    how();
+    if (log) logHistory(c, { ...log, revision: null, changes: [] });
+    write(c);
+  } catch (e) {
+    Object.assign(c, { ...before, dataset: c.dataset });
+    throw e;
+  }
+}
+
+function logHistory(c: Company, row: Omit<HistoryRow, "seq" | "at">) {
+  files.append(`${dir(c.id)}/history.ndjson`, `${JSON.stringify({ seq: ++c.seq.history, at: nowIso(), ...row })}\n`);
+}
+
+/** A log's rows, newest first. A row half-written when the server died is left out; so is one whose save never
+ *  completed (its number was used again). */
+function readLog<T extends { seq: number; user: string; user_id: string }>(key: string, by?: string): Omit<T, "user_id">[] {
+  const bySeq = new Map<number, T>();
+  for (const line of (files.read(key)?.toString("utf-8") ?? "").split("\n")) {
+    if (!line) continue;
+    try {
+      const row = JSON.parse(line) as T;
+      if (!by || row.user_id === by) bySeq.set(row.seq, row);
+    } catch { /* cut short */ }
+  }
+  return [...bySeq.values()].sort((a, b) => b.seq - a.seq)
+    .map(({ user_id, ...row }) => (forgotten.has(user_id) ? { ...row, user: "Deleted account" } : row));
+}
+
+/** Accounts that were deleted: what they did stays in the histories, without their name. */
+const forgotten = new Set(readJson<string[]>("forgotten.json") ?? []);
+export function forget(userId: string): void {
+  files.write("forgotten.json", JSON.stringify([...forgotten, userId]));
+  forgotten.add(userId);
+}
+
+// ---- reading --------------------------------------------------------------------------------------------------------
+export const getCompany = (id: string): Company | null => companies.get(id) ?? null;
+export const allCompanies = () => [...companies.values()];
+export const memberOf = (c: Company, user: Pick<User, "id">) => c.members.find((m) => m.user_id === user.id) ?? null;
+export const companyName = (c: Company) => c.dataset.settings?.company_name || "Untitled company";
+
+/** The company as a member may see it: someone outside it is told the same as for one that does not exist. */
+export function companyFor(id: string, user: User, atLeast: Role = "viewer", evenWithoutTwoStep = false): { c: Company; actor: Actor } {
+  const c = companies.get(id);
+  const m = c && memberOf(c, user);
+  if (!c || !m) throw new Refused("There is no such company, or you are not a member of it.", 404);
+  if (c.two_step && !user.two_step && !evenWithoutTwoStep) {
+    throw new Refused(`${companyName(c)} asks its members to sign in with a second step. Turn it on under Account.`, 403, { needs_two_step: true });
+  }
+  if (ROLE_RANK[m.role] < ROLE_RANK[atLeast]) {
+    throw new Refused(atLeast === "owner" ? "Only an owner of the company can do this." : "You can look at this company but not change it. Ask an owner to make you a planner.", 403);
+  }
+  return { c, actor: { id: user.id, email: user.email, name: m.name, role: m.role, via: "member", places: m.places, families: m.families, client: "" } };
+}
+
+export function companyMeta(c: Company, user: User): CompanyMeta {
+  const m = memberOf(c, user);
+  return {
+    id: c.id, name: companyName(c), role: m?.role ?? "viewer", revision: c.revision, created_at: c.created_at, updated_at: c.updated_at,
+    updated_by: c.updated_by, size: Buffer.byteLength(JSON.stringify(c.dataset)), approval: c.approval,
+    pending: c.held.filter((h) => h.status === "pending").length, places: m?.places ?? [], families: m?.families ?? [],
+    two_step: c.two_step, needs_two_step: c.two_step && !user.two_step,
+  };
+}
+
+export const listCompanies = (user: User) => allCompanies().filter((c) => memberOf(c, user)).map((c) => companyMeta(c, user));
+
+/** The company's data as saved at a revision. */
+export function datasetAt(c: Company, revision: number): Dataset {
+  if (revision === c.revision) return copy(c.dataset);
+  const raw = c.saves[revision] ? files.read(`${dir(c.id)}/rev/${revision}.json.gz`) : null;
+  if (!raw) throw new Refused(`Revision ${revision} is not kept.`, 409, { base: "missing", revision: c.revision });
+  return JSON.parse(zlib.gunzipSync(raw).toString("utf-8")) as Dataset;
+}
+
+/** What a browser sent as its working copy: the whole company, or what it changed since a save. */
+export function workingCopy(c: Company, sent: { dataset?: unknown; patch?: unknown }, baseRevision: number): Dataset {
+  if (sent.patch) {
+    const base = datasetAt(c, baseRevision);
+    try {
+      const doc = applyPatch(base, sent.patch as Patch);
+      for (const [name, n] of Object.entries((sent.patch as Patch).sizes ?? {})) {
+        const rows = (doc as unknown as Doc)[name];
+        if (!Array.isArray(rows) || rows.length !== n) throw new Error(`${name} does not add up`);
+      }
+      if (!isCompany(doc)) throw new Error("the result is not a company");
+      return doc;
+    } catch (e) {
+      throw new Refused(`These changes do not fit revision ${baseRevision}: ${(e as Error).message}. Send the whole company.`, 409, { patch: "unfit" });
+    }
+  }
+  if (!isCompany(sent.dataset)) throw new Refused("That is not a company's data, so nothing was saved.", 422);
+  return copy(sent.dataset);
+}
+
+/** Unfinished records may be saved; something that is not a company's data at all may not. */
+function isCompany(x: unknown): x is Dataset {
+  if (x === null || typeof x !== "object" || "$ref" in x) return false;
+  const d = x as Doc, start = (d.settings as Doc | null | undefined)?.planning_start;
+  return typeof start === "string" && /^\d{4}-\d{2}-\d{2}$/.test(start) && Array.isArray(d.locations) && Array.isArray(d.products);
+}
+
+export function history(c: Company, before?: number) {
+  return readLog<HistoryRow>(`${dir(c.id)}/history.ndjson`).filter((h) => h.seq <= c.seq.history && (!before || h.seq < before))
+    .slice(0, 200).map((h) => ({ ...h, kept: h.revision !== null && !!c.saves[h.revision] }));
+}
+
+/** What a person may take with them from a company they belong to: its data, and what they did in it. */
+export function exportFor(c: Company, user: User) {
+  const mine = readLog<HistoryRow>(`${dir(c.id)}/history.ndjson`, user.id);
+  return { company: companyMeta(c, user), dataset: c.dataset, my_changes: mine };
+}
+
+export function changes(c: Company, q = "", list = "", before?: number) {
+  const find = q.trim().toLowerCase();
+  return readLog<FieldChange & { seq: number; revision: number; at: string; user: string; user_id: string }>(`${dir(c.id)}/changes.ndjson`)
+    .filter((f) => f.seq <= c.seq.change && (!before || f.seq < before) && (!list || f.list === list || f.list === labelOf(list))
+      && (!find || `${f.record} ${f.field} ${f.list} ${f.user}`.toLowerCase().includes(find))).slice(0, 200);
+}
+
+// ---- the one way a company's data changes ---------------------------------------------------------------------------
+export interface CommitResult { saved: boolean; summary: string; held: HeldRow | null; own: boolean; dataset: Dataset | null }
+
+/** Policies only an owner sets, whatever else a planner may change. */
+const OWNER_ONLY: [block: string, field: string, what: string][] = [
+  ["finance", "closed_through", "close or reopen an accounting period"],
+  ["finance", "control_roles", "change who may post what"],
+  ["finance", "separate_payments", "change who may post what"],
+  ["finance", "inventory_count_limits", "change the limits on stock counts"],
+  ["purchasing", "approval_limit", "change the purchase approval limit"],
+  ["purchasing", "release_levels", "change the purchase approval levels"],
+];
+/** What a supplier's answer may touch. */
+const SUPPLIER_LISTS = new Set(["receipts", "purchase_orders", "shipping_notices"]);
+
+/**
+ * Save `dataset` over revision `base` of the company. Refused (nothing changes) when the company has moved on, the
+ * person may not change it, or the change is outside their places and product groups. With approval on, the
+ * master-data part waits for a second person and the rest is saved: `held` says so, and `dataset` is what was saved.
+ */
+export function commitCompanyDataset(c: Company, actor: Actor, dataset: Dataset, base: number,
+  o: { action: string; note?: string; approved?: boolean; summary?: string }): CommitResult {
+  if (ROLE_RANK[actor.role] < ROLE_RANK.planner) throw new Refused("You can look at this company but not change it. Ask an owner to make you a planner.", 403);
+  const own = base !== c.revision && sameWindow(c, actor, base);
+  if (base !== c.revision && !own) {
+    throw new Refused(`${c.updated_by} saved this company after you opened it.`, 409, {
+      revision: c.revision, updated_by: c.updated_by, updated_at: c.updated_at, self: c.saves[c.revision]?.by_id === actor.id });
+  }
+  const before = c.dataset as unknown as Doc;
+  let after = actor.via === "member" ? stampEntrants(before, dataset as unknown as Doc, actor.email) : dataset as unknown as Doc;
+  let changed = changedRecords(before, after);
+  if (!changed.length) return { saved: false, summary: "nothing changed", held: null, own, dataset: null };
+
+  if (actor.via === "supplier" && changed.some((x) => !SUPPLIER_LISTS.has(x.list))) throw new Refused("A supplier can answer their own orders only.", 403);
+  if (actor.role !== "owner") {
+    for (const [block, field, what] of OWNER_ONLY) {
+      const was = (before[block] as Doc | undefined)?.[field] ?? null, is = (after[block] as Doc | undefined)?.[field] ?? null;
+      if (!same(was, is) && !(isEmpty(was) && isEmpty(is))) throw new Refused(`Only an owner can ${what}.`, 403);
+    }
+    const outside = outOfScope(before, after, changed, actor.places, actor.families);
+    if (outside.length) {
+      const limits = [actor.places.length && `the places ${actor.places.join(", ")}`, actor.families.length && `the product groups ${actor.families.join(", ")}`].filter(Boolean).join(" and ");
+      throw new Refused(`You may change ${limits}. This also changes ${outside.slice(0, 6).join(", ")}${outside.length > 6 ? ` and ${outside.length - 6} more` : ""}. Ask an owner.`, 403, { out_of_scope: outside.slice(0, 50) });
+    }
+  }
+
+  const no = actor.via === "supplier" ? null : refusal(before, changed, actor.email, actor.via === "key");
+  if (no) throw new Refused(no, 403);
+
+  let held: Held = [];
+  if (c.approval && !o.approved && actor.via !== "supplier") {
+    ({ applied: after, held } = splitMaster(before, after, changed));
+    if (held.length) changed = changedRecords(before, after);
+  }
+  const { summary, lists } = summarise(changed);
+  const at = nowIso();
+  const next: Company = { ...c, seq: { ...c.seq }, held: [...c.held], saves: { ...c.saves } };
+  const request: HeldRow | null = held.length ? {
+    id: next.held.reduce((m, h) => Math.max(m, h.id), 0) + 1, at, by: actor.name, by_id: actor.id, summary: summarise(held).summary,
+    status: "pending", decided_by: "", decided_at: "", note: "", change: held } : null;
+  if (request) {
+    // the same person's earlier request for the same records is replaced, not queued behind
+    next.held = next.held.map((h) => (h.status === "pending" && h.by_id === actor.id && h.change.every((x) => held.some((y) => y.list === x.list && y.key === x.key))
+      ? { ...h, status: "withdrawn" as const, decided_by: actor.name, decided_at: at, note: `replaced by #${request.id}` } : h));
+    next.held.unshift(request);
+    logHistory(next, { revision: null, user: actor.name, user_id: actor.id, action: "held", summary: `waiting for approval (#${request.id}): ${request.summary}`, changes: [] });
+  }
+  let dropped: number[] = [];
+  if (changed.length) {
+    const revision = c.revision + 1;
+    Object.assign(next, { dataset: after, revision, updated_at: at, updated_by: actor.name });
+    next.saves[revision] = { at, by: actor.name, by_id: actor.id, client: actor.client, note: o.note ?? "" };
+    files.write(`${dir(c.id)}/rev/${revision}.json.gz`, zlib.gzipSync(JSON.stringify(after), { level: 3 }));
+    files.append(`${dir(c.id)}/changes.ndjson`, fieldChanges(changed).map((f) => `${JSON.stringify({ seq: ++next.seq.change, revision, at, user: actor.name, user_id: actor.id, ...f })}\n`).join(""));
+    logHistory(next, { revision, user: actor.name, user_id: actor.id, action: o.action, summary: [o.note, summary].filter(Boolean).join(": "), changes: lists });
+    dropped = thinned(Object.entries(next.saves).map(([rev, s]) => ({ revision: Number(rev), at: s.at })), Date.now());
+    for (const rev of dropped) delete next.saves[rev];
+  }
+  write(next);              // the save counts from here
+  Object.assign(c, next);
+  for (const rev of dropped) files.remove(`${dir(c.id)}/rev/${rev}.json.gz`);
+  for (const l of listeners) l(c, actor, changed.length ? summary : `waiting for approval: ${request!.summary}`);
+  return {
+    saved: changed.length > 0, own, held: request, dataset: request ? c.dataset : null,
+    summary: [changed.length && summary, request && `waiting for approval: ${request.summary}`].filter(Boolean).join("; "),
+  };
+}
+
+const isEmpty = (v: unknown) => v === null || v === false || v === "" || (typeof v === "object" && Object.keys(v).length === 0);
+
+/** Every save since `base` came from the same browser window: its own earlier autosaves, not somebody else's work. */
+function sameWindow(c: Company, actor: Actor, base: number): boolean {
+  if (!actor.client || base < 1 || base > c.revision) return false;
+  for (let r = base + 1; r <= c.revision; r++) if (c.saves[r]?.by_id !== actor.id || c.saves[r]?.client !== actor.client) return false;
+  return true;
+}
+
+/** Saves to let go: the first and the latest 50 stay, then the last of each hour for two days, then the last of each day. */
+export function thinned(saves: { revision: number; at: string }[], now: number): number[] {
+  const sorted = [...saves].sort((a, b) => b.revision - a.revision);
+  const seen = new Set<string>();
+  return sorted.filter((s, i) => {
+    if (i < 50 || i === sorted.length - 1) return false;
+    const bucket = now - Date.parse(s.at) < 2 * 86_400_000 ? s.at.slice(0, 13) : s.at.slice(0, 10);
+    if (seen.has(bucket)) return true;
+    seen.add(bucket);
+    return false;
+  }).map((s) => s.revision);
+}
+
+type Listener = (c: Company, actor: Actor, summary: string) => void;
+const listeners: Listener[] = [];
+/** Told of every change once it is kept (the live channel tells the other people with the company open). */
+export const onCommit = (l: Listener) => { listeners.push(l); };
+
+// ---- merging, restoring, approving ------------------------------------------------------------------------------------
+export function mergeInto(c: Company, actor: Actor, mine: Dataset, base: Dataset, baseRevision: number,
+  o: { cleanOnly?: boolean; choose?: Record<string, "mine" | "theirs">; preview?: boolean }) {
+  const since = Object.entries(c.saves).filter(([r]) => Number(r) > baseRevision).map(([, s]) => s);
+  const onlyMine = since.length === c.revision - baseRevision && since.every((s) => s.by_id === actor.id);
+  const who = onlyMine ? "you" : c.updated_by;
+  const { merged, report } = merge(base as unknown as Doc, mine as unknown as Doc, c.dataset as unknown as Doc, o.choose, onlyMine);
+  if (o.cleanOnly && report.clashes.length && !onlyMine) {
+    throw new Refused(`${who} saved this company after you opened it and changed ${report.clashes.length} of the same records.`, 409,
+      { revision: c.revision, updated_by: who, updated_at: c.updated_at, conflicts: report.conflicts });
+  }
+  const dataset = merged as unknown as Dataset;
+  if (o.preview) return { dataset, report, merged_with: who, saved: false, held: null as HeldRow | null };
+  const r = commitCompanyDataset(c, actor, dataset, c.revision, { action: "merged", note: `merged with ${onlyMine ? "your own earlier save" : `${who}'s save`}` });
+  return { dataset: r.dataset ?? dataset, report, merged_with: who, saved: r.saved, held: r.held };
+}
+export type { MergeReport };
+
+export function decide(c: Company, actor: Actor, id: number, decision: string, note = ""): CommitResult {
+  const h = c.held.find((x) => x.id === id);
+  if (!h) throw new Refused(`There is no change #${id} in this company.`, 404);
+  if (h.status !== "pending") throw new Refused(`Change #${id} is already ${h.status}.`, 409);
+  const mine = h.by_id === actor.id;
+  if (decision === "withdraw" && !mine) throw new Refused(`Only ${h.by} can withdraw their change. Reject it instead.`, 403);
+  if (decision !== "withdraw" && mine) throw new Refused("Someone else has to approve or reject your change. You can withdraw it.", 403);
+  const status = ({ approve: "approved", reject: "rejected", withdraw: "withdrawn" } as const)[decision as "approve"];
+  if (!status) throw new Refused("Approve, reject or withdraw.", 422);
+  let result: CommitResult = { saved: false, summary: `change #${id} ${status}`, held: null, own: false, dataset: null };
+  if (decision === "approve") {
+    const { doc, stale } = applyHeld(c.dataset as unknown as Doc, h.change);
+    if (stale.length) throw new Refused(`Changed since ${h.by} asked: ${stale.slice(0, 8).join("; ")}. Reject it and ask ${h.by} to make the change again.`, 409);
+    result = commitCompanyDataset(c, actor, doc as unknown as Dataset, c.revision, { action: "approved", note: `approved ${h.by}'s change #${id}`, approved: true });
+    result.dataset = c.dataset;
+  }
+  change(c, () => { Object.assign(c.held.find((x) => x.id === id)!, { status, decided_by: actor.name, decided_at: nowIso(), note: note.trim().slice(0, 500) }); },
+    decision === "approve" ? undefined : { user: actor.name, user_id: actor.id, action: "held", summary: `change #${id} by ${h.by} ${status}${note.trim() ? `: ${note.trim()}` : ""}` });
+  return result;
+}
+
+export const heldView = (h: HeldRow, user: Pick<User, "id">) => {
+  const { change: rows, by_id, ...rest } = h;
+  return { ...rest, by_me: by_id === user.id, changes: fieldChanges(rows).slice(0, 200) };
+};
+
+// ---- making, closing, members -----------------------------------------------------------------------------------------
+export function createCompany(user: User, dataset: Dataset, note = ""): Company {
+  if (!isCompany(dataset)) throw new Refused("That is not a company's data, so nothing was saved.", 422);
+  const at = nowIso();
+  const c: Company = {
+    id: newId("co"), dataset: copy(dataset), revision: 1, created_at: at, updated_at: at, updated_by: user.name, approval: false, two_step: false,
+    members: [{ user_id: user.id, email: user.email, name: user.name, role: "owner", since: at, places: [], families: [] }], invites: [],
+    saves: { 1: { at, by: user.name, by_id: user.id, client: "", note } }, seq: { history: 0, change: 0 }, held: [], portalLinks: [], apiKeys: [],
+    importJobs: [], messages: [], commands: [],
+  };
+  files.write(`${dir(c.id)}/rev/1.json.gz`, zlib.gzipSync(JSON.stringify(dataset)));
+  logHistory(c, { revision: 1, user: user.name, user_id: user.id, action: "created", summary: note || "company created", changes: [] });
+  write(c);
+  files.write(`companies/${c.id}.json`, JSON.stringify({ id: c.id }));   // it exists from here
+  companies.set(c.id, c);
+  return c;
+}
+
+/** Closes the company for everyone. Its files move to `deleted/`, so an operator can bring it back. */
+export function deleteCompany(c: Company, by: Pick<Actor, "id" | "name">): void {
+  logHistory(c, { revision: null, user: by.name, user_id: by.id, action: "deleted", summary: "company deleted", changes: [] });
+  files.write(`deleted/${c.id}.json`, JSON.stringify({ id: c.id, name: companyName(c), by: by.id, at: nowIso() }));
+  files.remove(`companies/${c.id}.json`);
+  companies.delete(c.id);
+}
+
+const owners = (c: Company) => c.members.filter((m) => m.role === "owner").length;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const tidy = (xs: unknown) => (Array.isArray(xs) ? [...new Set(xs.map((x) => String(x).trim()).filter(Boolean))].sort() : null);
+const limitsOf = (m: { places: string[]; families: string[] }) => [m.places.length && `places ${m.places.join(", ")}`, m.families.length && `product groups ${m.families.join(", ")}`].filter(Boolean).join(" and ");
+
+/** Members, and to an owner the people invited. An invitation's link is only in the answer that made it. */
+export function memberList(c: Company, viewer: Actor, made?: { email: string; link: string }) {
+  const people = c.members.map((m) => ({ ...m, invite_link: null as string | null }));
+  const invited = viewer.role !== "owner" ? [] : c.invites.map((i) => ({ user_id: null, email: i.email, name: i.email, role: i.role, since: i.at,
+    places: i.places, families: i.families, invite_link: made?.email === i.email ? made.link : null }));
+  return [...people, ...invited];
+}
+
+export function setMember(c: Company, actor: Actor, input: { email?: unknown; role?: unknown; places?: unknown; families?: unknown }) {
+  const role = input.role as Role;
+  if (!(role in ROLE_RANK)) throw new Refused("A role is owner, planner or viewer.", 422);
+  const email = String(input.email ?? "").trim().toLowerCase();
+  if (!EMAIL.test(email)) throw new Refused("That does not look like an e-mail address.", 422);
+  const places = role === "owner" ? [] : tidy(input.places), families = role === "owner" ? [] : tidy(input.families);
+  const m = c.members.find((x) => x.email === email);
+  if (m) {
+    if (m.role === "owner" && role !== "owner" && owners(c) === 1) throw new Refused("A company needs an owner. Make someone else an owner first.", 409);
+    const was = `${m.role} ${limitsOf(m)}`;
+    const next = { role, places: places ?? m.places, families: families ?? m.families };
+    if (`${next.role} ${limitsOf(next)}` === was) return memberList(c, actor);
+    change(c, () => { Object.assign(c.members.find((x) => x.email === email)!, next); },
+      { user: actor.name, user_id: actor.id, action: "member", summary: `${m.name}: ${m.role} → ${role}${limitsOf(next) ? `, limited to ${limitsOf(next)}` : ""}` });
+    return memberList(c, actor);
+  }
+  const token = crypto.randomBytes(24).toString("base64url");
+  const invite: Invite = { email, role, places: places ?? [], families: families ?? [], at: nowIso(), by: actor.name, token_hash: hashSecret(token),
+    expires_at: new Date(Date.now() + 14 * 86_400_000).toISOString() };
+  change(c, () => { c.invites = [...c.invites.filter((i) => i.email !== email), invite]; },
+    { user: actor.name, user_id: actor.id, action: "member", summary: `${email} invited as ${role}${limitsOf(invite) ? `, limited to ${limitsOf(invite)}` : ""}` });
+  return memberList(c, actor, { email, link: `#/account/invite/${token}` });
+}
+
+export function removeMember(c: Company, actor: Actor, emailSent: string) {
+  const email = emailSent.trim().toLowerCase();
+  const m = c.members.find((x) => x.email === email);
+  if (m) {
+    if (m.role === "owner" && owners(c) === 1) throw new Refused("A company needs an owner. Make someone else an owner first.", 409);
+    change(c, () => { c.members = c.members.filter((x) => x.email !== email); }, { user: actor.name, user_id: actor.id, action: "member", summary: `${m.name} removed` });
+  } else if (c.invites.some((i) => i.email === email)) {
+    change(c, () => { c.invites = c.invites.filter((i) => i.email !== email); }, { user: actor.name, user_id: actor.id, action: "member", summary: `invitation for ${email} withdrawn` });
+  } else throw new Refused(`${email} is not a member of this company.`, 404);
+  return memberList(c, actor);
+}
+
+/** A live invitation by its link. */
+export function inviteByToken(token: string): { c: Company; invite: Invite } | null {
+  const hash = hashSecret(token);
+  for (const c of companies.values()) {
+    const invite = c.invites.find((i) => i.token_hash === hash && Date.parse(i.expires_at) > Date.now());
+    if (invite) return { c, invite };
+  }
+  return null;
+}
+
+export function acceptInvite(user: User, token: string): Company {
+  const found = inviteByToken(token);
+  if (!found) throw new Refused("This invitation has expired or was withdrawn. Ask for a new one.", 404);
+  const { c, invite } = found;
+  if (invite.email !== user.email) throw new Refused(`This invitation is for ${invite.email}. Sign in with that address.`, 403);
+  change(c, () => {
+    c.invites = c.invites.filter((i) => i !== invite);
+    c.members.push({ user_id: user.id, email: user.email, name: user.name, role: invite.role, since: nowIso(), places: invite.places, families: invite.families });
+  }, { user: user.name, user_id: user.id, action: "member", summary: `${user.name} joined as ${invite.role}` });
+  return c;
+}
+
+/** A person's new name or address, in every company they belong to. */
+export function renameMember(user: User): void {
+  for (const c of companies.values()) if (memberOf(c, user)) change(c, () => { Object.assign(memberOf(c, user)!, { email: user.email, name: user.name }); });
+}
+
+/** Leave a company when an account is deleted. */
+export function leave(c: Company, user: User): void {
+  const m = memberOf(c, user);
+  if (m?.role === "owner" && owners(c) === 1) throw new Refused(`You are the only owner of ${companyName(c)}. Make someone else an owner, or delete the company.`, 409);
+  change(c, () => { c.members = c.members.filter((x) => x.user_id !== user.id); }, { user: user.name, user_id: user.id, action: "member", summary: `${user.name} left (account deleted)` });
+}
+
+export function setApproval(c: Company, actor: Actor, on: boolean) {
+  if (on && c.members.filter((m) => m.role !== "viewer").length < 2) throw new Refused("Approval needs a second person who can change the data. Add a planner or an owner first.", 409);
+  change(c, () => { c.approval = on; }, { user: actor.name, user_id: actor.id, action: "member", summary: on ? "master data changes now need a second person's approval" : "master data changes no longer need approval" });
+}
+
+export function setTwoStep(c: Company, actor: Actor, user: User, on: boolean) {
+  if (on && !user.two_step) throw new Refused("Turn on two-step sign-in for yourself first, or you would lock yourself out.", 409);
+  change(c, () => { c.two_step = on; }, { user: actor.name, user_id: actor.id, action: "member", summary: on ? "members now need two-step sign-in" : "members no longer need two-step sign-in" });
+}
+

@@ -9,7 +9,7 @@ import {
 } from "../scp/web/src/lib/industryProfile.ts";
 import { NAV } from "../scp/web/src/lib/nav.ts";
 import { companyIdFromRoom } from "../server/realtime.ts";
-import { createCompany, deleteCompany, signUp } from "../server/state.ts";
+import { createCompany, deleteCompany } from "../server/company/records.ts";
 import { buildVerticalsHub } from "../server/engine/verticals.ts";
 import { getExample, listExamples } from "../server/examples.ts";
 import type { Dataset } from "../server/types.ts";
@@ -119,16 +119,15 @@ describe("SAP Industry-Adaptive Blueprint Engine & Realtime RBAC", () => {
   });
 
   it("resolves both co: and company: prefixes in WebSocket room RBAC guard", () => {
-    const email = `ws-prefix-${Date.now()}@example.com`;
-    const { session } = signUp(email, "WS Tester", "StrongPass!23456");
-    const meta = createCompany(session.user, miniDs({ settings: { company_name: "WS Prefix Co" } }), "init");
+    const user = { id: "usr-ws", email: "ws@example.com", name: "WS Tester", verified: false, two_step: false };
+    const meta = createCompany(user, miniDs({ settings: { company_name: "WS Prefix Co" } }), "init");
     try {
       assert.equal(companyIdFromRoom(`co:${meta.id}`), meta.id);
       assert.equal(companyIdFromRoom(`company:${meta.id}`), meta.id);
       assert.equal(companyIdFromRoom(meta.id), meta.id);
       assert.equal(companyIdFromRoom("co:nonexistent-id-999"), null);
     } finally {
-      deleteCompany(meta.id, email);
+      deleteCompany(meta, user);
     }
   });
 });

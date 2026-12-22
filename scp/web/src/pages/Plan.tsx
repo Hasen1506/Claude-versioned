@@ -521,7 +521,7 @@ function OrderTable({ plan, orders, sel, onSelect, compact }: {
             {!compact && <td><Prod id={o.product} /></td>}
             {!compact && <td><Loc id={o.location} /></td>}
             <td className="small">{o.origin ?? o.source_id}</td>
-            <td className="num">{qty(o.qty)}</td>
+            <td className="num">{qty(o.qty)}{o.start_qty > o.qty && <div className="faint small">start {qty(o.start_qty)}</div>}</td>
             <td className="small">{day(o.start_date)}{o.start_in_past && <> <Badge sev="warning">past</Badge></>}</td>
             <td className="small">{day(o.available_date)}{o.fence_shifted && <> <Badge sev="info">fence</Badge></>}
               {o.capacity_shift_days !== 0 && <> <Badge sev={o.capacity_shift_days > 0 ? "warning" : "info"}>{o.capacity_shift_days > 0 ? `+${o.capacity_shift_days}` : o.capacity_shift_days} d to fit</Badge></>}

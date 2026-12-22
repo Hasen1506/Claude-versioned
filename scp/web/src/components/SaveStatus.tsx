@@ -78,6 +78,7 @@ export function SaveChip() {
     : save.status === "failed" ? ["bad", "Not saved", "Not saved", save.error ?? "The last save failed"]
     : save.status === "saving" ? ["", "Saving…", "Saving…", "Saving your changes to the server"]
     : dirty || save.status === "pending" ? ["", "Unsaved changes", "Unsaved", "Saved to the server a moment after your last change"]
+    : save.waiting ? ["warn", "Change waits for approval", "Waiting", save.waiting]
     : ["ok", save.at ? `Saved ${save.at}` : "Saved", "Saved", `${company.name} is kept on the server: every change is saved as you go`];
   return <a className={`save-chip ${cls}`} href={href("history")} title={title} aria-live="polite">
     <span className="save-dot" aria-hidden />{label(text, short)}</a>;
@@ -197,6 +198,7 @@ export function SaveBanner() {
       <button className="btn sm ghost" onClick={download}>Download mine</button>
     </div>;
   }
+  if (save.waiting) return <Waiting />;
   const news = merged ?? save.merged;
   if (news) {
     return <div className="banner ok save-banner" role="status">
@@ -247,6 +249,17 @@ export function SaveBanner() {
     </div>;
   }
   return null;
+}
+
+/** The latest change was taken back out: it waits for a second person. */
+export function Waiting() {
+  const save = useStore((s) => s.save);
+  if (!save.waiting) return null;
+  return <div className="banner warning save-banner" role="status">
+    <span>{[save.merged, save.waiting].filter(Boolean).join(" ")}</span><span className="spacer" />
+    <a href={href("history")}>See it in History</a>
+    <button className="btn sm ghost" onClick={() => store.clearMerged()}>OK</button>
+  </div>;
 }
 
 /** A value as it reads in the side-by-side choice. */

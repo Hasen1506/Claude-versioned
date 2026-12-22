@@ -24,6 +24,7 @@ import { applySchedule, compareSchedules, runSchedule } from "./engine/schedule.
 import {
   runActuals,
   runInventory,
+  applyInventoryPolicy,
   runInventoryPolicy,
   runPromise,
   runPurchasing,
@@ -36,7 +37,6 @@ import {
   rollForward,
 } from "./engine/execution.ts";
 import {
-  applyInventoryPolicy,
   exportAccountingCsv,
   purchasingAction,
   salesAction,
@@ -62,19 +62,14 @@ import {
   buildPickList,
   executeIntercompanyAction,
   executeOutsideAction,
-  executeTransportAction,
   executeWarehouseAction,
   getOutsideParts,
   proposePutaway,
   proposeRefill,
 } from "./engine/operations.ts";
+import { executeTransportAction } from "./engine/transport.ts";
 import { clearEngineCache, getEngineCacheStats } from "./engine/cache.ts";
-import {
-  branchVersion,
-  promoteVersion,
-  saveBaseVersion,
-  updateScenarioVersion,
-} from "./state.ts";
+import { branch, promote, saveBase, updateScenario, type Space } from "./company/workspace.ts";
 import type { Dataset } from "./types.ts";
 
 process.env.SCP_DISABLE_PERSIST = "1";
@@ -290,11 +285,12 @@ test("Company 2 [chennai_port_pumps]: Monsoon Port Shock -> ATP/BOP -> Tower Fix
   assert.equal(wi.scenarios.length, 3, "C2-20: What-If evaluates base + 2 scenarios side by side");
   const sweep = runWhatIfSweep(base, { kind: "demand_pct" }, [0, 15, 30, 50]);
   assert.equal(sweep.points.length, 4, "C2-21: What-If sensitivity sweep evaluates all 4 points");
-  const vBase = saveBaseVersion(base, "C2 Base", "Monsoon baseline");
-  const vBranch = branchVersion(vBase.id, "C2 Mitigation", "Expedite scenario");
+  const space: Space = { dir: "companies/co-c2", canWrite: true, owner: true, who: "Planner" };
+  const vBase = saveBase(space, base, "C2 Base", "Monsoon baseline");
+  const vBranch = branch(space, vBase.id, "C2 Mitigation", "Expedite scenario");
   assert.ok(vBranch, "C2-22: Scenario version branched from base");
-  updateScenarioVersion(vBranch!.id, shocked);
-  const promoted = promoteVersion(vBranch!.id);
+  const changed = updateScenario(space, vBranch.id, shocked, vBranch.sha256);
+  const promoted = promote(space, vBranch.id, changed.sha256);
   assert.ok(promoted && promoted.kind === "base" && promoted.status === "active", "C2-23: Branched scenario promotes to new active base version");
   assert.ok(Array.isArray(baseFin.capacity), "C2-24: Finance CAPEX NPV/IRR capacity analysis computed");
 });
@@ -346,7 +342,7 @@ test("Company 3 [single_product_plant]: Bottleneck PP/DS, Tooling, Overtime, DDM
   assert.ok(inv.ddmrp.length > 0, "C3-14: DDMRP Green/Yellow/Red buffers computed");
   const pol = runInventoryPolicy(base);
   assert.ok(pol.rows.length > 0, "C3-15: Inventory policy view generated");
-  const applied = applyInventoryPolicy(base, pol, { method: "service_level", keys: pol.rows.slice(0, 1).map((r) => `${r.location}|${r.product}`) });
+  const applied = applyInventoryPolicy(base, { method: "service_level", keys: pol.rows.slice(0, 1).map((r) => `${r.location}|${r.product}`) });
   assert.ok(applied.dataset, "C3-16: Policy Apply writes safety stock back into dataset");
   assert.ok(runPlan(applied.dataset!, false).ok, "C3-17: Dataset remains fully valid & plannable after Policy Apply");
 
@@ -508,6 +504,8 @@ test("Company 4 [Apex Precision Group]: Multi-Entity Intercompany + EWM + TMS + 
   assert.ok(refProp.bins.length === 1 && refProp.moves.length >= 1, "C4-19: Picking bin at min_qty=20 triggers automatic reserve refill from BULK-B1");
 
   // --- PART C: TRANSPORTATION MANAGEMENT (TMS: FFD Load Building, Carrier Reject Rotation, Settlement) (7 cases) ---
+  // TR-IC-001 has already left the plant (its 50 units are posted), so the next transfer is what waits for a vehicle
+  ds.receipts!.push({ id: "TR-IC-002", kind: "transfer", origin: "PLANT-MH", location: "DC-GJ", product: "VALVE-PRO", qty: 50, due_date: addDays(start, 4) } as never);
   const tm0 = runTransport(ds);
   assert.ok(tm0.groups.length >= 1, "C4-20: TMS groups open transfer/delivery into lane load groups");
   const mhGroup = tm0.groups.find((g) => g.lane === "L-MH-GJ")!;

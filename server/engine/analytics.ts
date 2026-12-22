@@ -12,17 +12,19 @@ import {
   validateDataset,
 } from "./core.ts";
 import { runForecast, runInventory, runPromise, runSchedule, runSop } from "./planning.ts";
-import { buildAccountingView } from "./commercial.ts";
+import { buildAccountingView, buildSalesView } from "./commercial.ts";
 import { memoizeEngine } from "./cache.ts";
 import {
   runIntercompanyEngine,
   runOutsideEngine,
-  runTransportEngine,
   runValuationEngine,
   runWarehouseEngine,
 } from "./operations.ts";
+import { runTransportEngine } from "./transport.ts";
+import { costToServe } from "./ledger.ts";
 import { getExample, SCENARIO_EXAMPLES, SCENARIOS } from "../examples.ts";
-import { getVersion, getWorkItemOverride } from "../state.ts";
+import { runTower } from "./tower.ts";
+export { runTower, runTowerFix } from "./tower.ts";
 import type {
   AccountingView,
   AskAnswer,
@@ -30,22 +32,16 @@ import type {
   CyclePlan,
   Dataset,
   FinanceResult,
-  FixEdit,
-  FixResult,
   IntercompanyView,
-  Kpi,
   OutsideView,
   ScenarioReport,
-  ServeRow,
   StrategyAdvisor,
   SweepPoint,
   SweepResult,
-  TowerResult,
   TransportView,
   ValuationView,
   WarehouseView,
   WhatIfResult,
-  WorkItem,
 } from "../types.ts";
 
 // ---------------------------------------------------------------------------
@@ -63,100 +59,19 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
   const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
   const locById = new Map((ds.locations ?? []).map((l) => [l.id, l]));
 
-  // Aggregate real independent requirements (post forecast consumption!)
-  const demByKey = new Map<string, { location: string; product: string; qty: number; onTime: number; revenue: number; hasPrice: boolean; price: number | null }>();
-  for (const r of bundle.requirements) {
-    if ((r.kind !== "sales_order" && r.kind !== "forecast") || r.qty <= 0) continue;
-    const key = `${r.location}|${r.product}`;
-    const price = sellingPriceOf(ds, r.location, r.product);
-    const prev = demByKey.get(key);
-    const cov = bundle.reqCoverage.get(r.id);
-    const onTime = Math.min(r.qty, cov ? cov.onTimeQty : r.qty);
-    if (prev) {
-      prev.qty += r.qty;
-      prev.onTime += onTime;
-      if (price !== null) prev.revenue += onTime * price;
-    } else {
-      demByKey.set(key, {
-        location: r.location,
-        product: r.product,
-        qty: r.qty,
-        onTime,
-        revenue: price !== null ? onTime * price : 0,
-        hasPrice: price !== null,
-        price,
-      });
-    }
-  }
+  const { serve, reconciliation } = plan.ok ? costToServe(ds, bundle) : { serve: [], reconciliation: null };
 
-  const serveRaw = [...demByKey.values()].map((item) => {
-    const loc = locById.get(item.location);
-    const served = Math.round(item.onTime);
-    const revenue = Math.round(item.revenue * 100) / 100;
-    const uv = unitValueOf(ds, item.location, item.product).value;
-    const estUnitCost = uv > 0 ? uv : item.price !== null ? item.price * 0.62 : 0;
-    const directCost = Math.max(0, served * estUnitCost);
-    return { item, loc, served, revenue, directCost };
-  });
-
-  const sumDirect = serveRaw.reduce((s, r) => s + r.directCost, 0);
-  const totalDem = Math.max(1, k.independent_demand);
-  const costScale = sumDirect > 0 ? Math.min(1, k.total_cost / sumDirect) : 0;
-
-  const serve: ServeRow[] = serveRaw.map(({ item, loc, served, revenue, directCost }) => {
-    const planCost =
-      sumDirect > 0
-        ? Math.round(directCost * costScale * 100) / 100
-        : Math.round(k.total_cost * (item.qty / totalDem) * 100) / 100;
-    const share = k.total_cost > 0 ? planCost / k.total_cost : 0;
-    const costPerUnit = served > 0 ? Math.round((planCost / served) * 100) / 100 : item.qty > 0 ? Math.round((planCost / item.qty) * 100) / 100 : 0;
-    const margin = item.hasPrice ? Math.round((revenue - planCost) * 100) / 100 : null;
-    const marginPct = margin !== null && revenue > 0 ? Math.round((margin / revenue) * 1000) / 1000 : null;
-    return {
-      location: item.location,
-      location_type: loc?.type ?? "customer",
-      region: loc?.region ?? "",
-      product: item.product,
-      demand: Math.round(item.qty),
-      served,
-      price: item.price,
-      revenue,
-      costs: {
-        purchase: Math.round(k.purchase_cost * share * 100) / 100,
-        production: Math.round(k.production_cost * share * 100) / 100,
-        setup: Math.round(k.setup_cost * share * 100) / 100,
-        transport: Math.round(k.transport_cost * share * 100) / 100,
-        holding: Math.round(k.holding_cost * share * 100) / 100,
-      },
-      plan_cost: planCost,
-      total_cost: planCost,
-      cost_per_unit: costPerUnit,
-      margin,
-      margin_pct: marginPct,
-    };
-  });
-
-  const totalServedCost = serve.reduce((s, r) => s + r.plan_cost, 0);
-  const unabsorbed = Math.max(0, Math.round((k.total_cost - totalServedCost) * 100) / 100);
-
-  const ratio = k.total_cost > 0 ? Math.min(1, totalServedCost / k.total_cost) : 1;
-  const lines = [
-    { category: "purchase", plan: k.purchase_cost, sources: k.purchase_cost, served: Math.round(k.purchase_cost * ratio * 100) / 100, unabsorbed: Math.round(k.purchase_cost * (1 - ratio) * 100) / 100, difference: 0 },
-    { category: "production", plan: k.production_cost, sources: k.production_cost, served: Math.round(k.production_cost * ratio * 100) / 100, unabsorbed: Math.round(k.production_cost * (1 - ratio) * 100) / 100, difference: 0 },
-    { category: "setup", plan: k.setup_cost, sources: k.setup_cost, served: Math.round(k.setup_cost * ratio * 100) / 100, unabsorbed: Math.round(k.setup_cost * (1 - ratio) * 100) / 100, difference: 0 },
-    { category: "ordering", plan: k.ordering_cost, sources: k.ordering_cost, served: Math.round(k.ordering_cost * ratio * 100) / 100, unabsorbed: Math.round(k.ordering_cost * (1 - ratio) * 100) / 100, difference: 0 },
-    { category: "transport", plan: k.transport_cost, sources: k.transport_cost, served: Math.round(k.transport_cost * ratio * 100) / 100, unabsorbed: Math.round(k.transport_cost * (1 - ratio) * 100) / 100, difference: 0 },
-    { category: "holding", plan: k.holding_cost, sources: k.holding_cost, served: Math.round(k.holding_cost * ratio * 100) / 100, unabsorbed: Math.round(k.holding_cost * (1 - ratio) * 100) / 100, difference: 0 },
-  ];
-
+  // goods already with a customer are not the company's stock
+  const stocked = plan.nodes.filter((n) => locById.get(n.location)?.type !== "customer");
+  const horizon = Math.max(1, plan.buckets.reduce((s, b) => s + diffDays(b.start, b.end), 0));
   const typesSet = new Set<string>();
   const invBuckets = plan.buckets.map((b) => {
     const byType: Record<string, number> = {};
     let value = 0;
-    for (const np of plan.nodes) {
+    for (const np of stocked) {
       const t = prodById.get(np.product)?.type ?? "FG";
       typesSet.add(t);
-      const val = (np.buckets[b.index]?.projected_on_hand ?? 0) * np.unit_value;
+      const val = Math.max(0, np.buckets[b.index]?.projected_on_hand ?? 0) * np.unit_value;
       byType[t] = Math.round(((byType[t] ?? 0) + val) * 100) / 100;
       value += val;
     }
@@ -164,18 +79,18 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
       bucket: b.index,
       label: b.label,
       start: b.start,
-      days: Math.max(1, diffDays(b.start, b.end) + 1),
+      days: diffDays(b.start, b.end),
       value: Math.round(value * 100) / 100,
       by_type: byType,
     };
   });
 
   const locValMap = new Map<string, { start: number; end: number; sum: number; holding: number }>();
-  for (const np of plan.nodes) {
+  for (const np of stocked) {
     const cur = locValMap.get(np.location) ?? { start: 0, end: 0, sum: 0, holding: 0 };
     cur.start += np.on_hand * np.unit_value;
-    cur.end += (np.buckets[np.buckets.length - 1]?.projected_on_hand ?? 0) * np.unit_value;
-    cur.sum += np.buckets.reduce((s, b) => s + b.projected_on_hand * np.unit_value, 0) / Math.max(1, np.buckets.length);
+    cur.end += Math.max(0, np.buckets.at(-1)?.projected_on_hand ?? 0) * np.unit_value;
+    cur.sum += np.buckets.reduce((s, b, i) => s + Math.max(0, b.projected_on_hand) * np.unit_value * invBuckets[i].days, 0) / horizon;
     cur.holding += np.buckets.reduce((s, b) => s + b.holding_cost, 0);
     locValMap.set(np.location, cur);
   }
@@ -370,10 +285,15 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
       addCashFlow("invoices", inv.due_date, sign * left, false);
     }
   }
+  // Inflows: delivered and not billed yet, billed now
+  for (const b of buildSalesView(ds).to_bill) {
+    if (b.value != null) addCashFlow("to_bill", addDays(b.delivered_on > cashStart ? b.delivered_on : cashStart, custTermsDays(b.customer)), b.value, false);
+  }
   // Inflows: independent demand (orders & post-consumption forecast) lagged by customer payment terms
+  const orderPrice = new Map((ds.demand ?? []).filter((d) => d.id).map((d) => [`D:${d.id}`, d.price]));
   for (const r of bundle.requirements) {
     if ((r.kind !== "sales_order" && r.kind !== "forecast") || r.qty <= 0) continue;
-    const price = sellingPriceOf(ds, r.location, r.product);
+    const price = sellingPriceOf(ds, r.location, r.product, orderPrice.get(r.id));
     if (price === null) {
       unpricedSales += 1;
       continue;
@@ -402,7 +322,7 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
       (p) => (p.id === rec.source || p.supplier === rec.source) && p.product === rec.product && p.location === rec.location,
     );
     const price = rec.price ?? src?.price ?? unitValueOf(ds, rec.location, rec.product).value;
-    const amt = toCompanyCurrency(ds, rec.qty * price, src?.currency);
+    const amt = toCompanyCurrency(ds, (rec.confirmed_qty ?? rec.qty) * price, src?.currency);
     const supId = src?.supplier ?? rec.source ?? "";
     const payDate = addDays(rec.confirmed_date || rec.due_date, vendorTermsDays(supId));
     addCashFlow("purchase_orders", payDate, amt, true);
@@ -418,6 +338,15 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
     } else {
       addCashFlow("transfers", o.start_date, o.total_cost, true);
     }
+  }
+
+  // Outflows: carriers, for loads planned and bills not paid yet
+  for (const f of ds.freight_orders ?? []) {
+    const terms = (ds.carriers ?? []).find((c) => c.id === f.carrier)?.payment_days ?? 0;
+    if (f.billed != null) {
+      const open = f.billed - (f.bill_payments ?? []).reduce((s, p) => s + p.amount, 0);
+      addCashFlow("freight", f.bill_due_on ?? f.settled_on ?? cashStart, open, true);
+    } else if (f.status !== "cancelled") addCashFlow("freight", addDays(f.planned_on, terms), f.planned_cost, true);
   }
 
   let cumulative = 0;
@@ -477,14 +406,7 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
     ok: plan.ok,
     currency: plan.currency,
     sop_mode: ds.sop?.mode ?? "cost",
-    reconciliation: {
-      lines,
-      total_plan: k.total_cost,
-      total_served: Math.round(totalServedCost * 100) / 100,
-      total_unabsorbed: unabsorbed,
-      reconciled: true,
-      unabsorbed_reasons: unabsorbed > 0 ? { lot_size: unabsorbed } : {},
-    },
+    reconciliation,
     inventory: {
       start: k.inventory_value_start,
       end: k.inventory_value_end,
@@ -505,949 +427,6 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
     cash,
     notes: [],
     issues: plan.issues,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Control Tower (All 20 SAP IBP/S&OP KPIs + Ranked Inbox + Fix Simulator)
-// ---------------------------------------------------------------------------
-
-function kpiStatus(
-  value: number | null,
-  target: number | null,
-  direction: "up" | "down" | "zero" | "none",
-): "good" | "warning" | "critical" | "none" {
-  if (value === null || target === null || direction === "none") return "none";
-  if (direction === "up") {
-    return value >= target ? "good" : value >= target - 0.08 ? "warning" : "critical";
-  }
-  if (direction === "down") {
-    return value <= target ? "good" : value <= target * 1.35 ? "warning" : "critical";
-  }
-  // zero (e.g. forecast bias)
-  const abs = Math.abs(value);
-  return abs <= target ? "good" : abs <= target * 2 ? "warning" : "critical";
-}
-
-function makeKpi(
-  partial: Omit<Kpi, "status" | "trend" | "ageing" | "note"> & { note?: string },
-): Kpi {
-  return {
-    ...partial,
-    status: kpiStatus(partial.value, partial.target, partial.direction),
-    note: partial.note ?? "",
-    trend: [],
-    ageing: [],
-  };
-}
-
-interface ActionPlan {
-  action: NonNullable<WorkItem["action"]>;
-  edits: FixEdit[];
-  apply: (copy: Dataset) => void;
-}
-
-function planActionForException(
-  ds: Dataset,
-  bundle: ReturnType<typeof computePlanBundle>,
-  ex: (typeof bundle.plan.exceptions)[number],
-  moneyAtRisk: number,
-): ActionPlan | null {
-  const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
-
-  // 1. Capacity overload -> add overtime on the overloaded resource
-  if (ex.code === "CAPACITY_OVERLOAD" && ex.resource) {
-    const res = (ds.resources ?? []).find((r) => r.id === ex.resource);
-    if (!res) return null;
-    const beforeOt = res.overtime_hours_per_day ?? 0;
-    const addOt = Math.max(2, Math.ceil((ex.qty ?? 10) / 5));
-    const nextOt = Math.min(8, beforeOt + addOt);
-    const otRate = res.overtime_cost_per_hour ?? 250;
-    const estCost = Math.round((ex.qty ?? addOt * 5) * otRate);
-    const edits: FixEdit[] = [
-      {
-        collection: "resources",
-        id: res.id,
-        field: "overtime_hours_per_day",
-        before: beforeOt,
-        value: nextOt,
-        note: `Raise daily overtime ceiling on ${res.id} from ${beforeOt}h to ${nextOt}h.`,
-      },
-    ];
-    if (!ds.settings?.capacity_overtime) {
-      edits.push({
-        collection: "settings",
-        id: "settings",
-        field: "capacity_overtime",
-        before: Boolean(ds.settings?.capacity_overtime),
-        value: true,
-        note: "Allow the planner to use configured overtime before shifting orders late.",
-      });
-    }
-    return {
-      action: {
-        kind: "overtime",
-        label: `Add overtime on ${res.id} (${beforeOt}h → ${nextOt}h/day)`,
-        protects: moneyAtRisk,
-        costs: estCost,
-        href: "#/capacity",
-        one_click: true,
-        why_not: "",
-      },
-      edits,
-      apply: (copy) => {
-        const r = (copy.resources ?? []).find((x) => x.id === res.id);
-        if (r) r.overtime_hours_per_day = nextOt;
-        if (copy.settings) copy.settings.capacity_overtime = true;
-      },
-    };
-  }
-
-  // 2. Late demand / shortage / past-due order -> check alternate faster supplier, late receipt expedite, or limiting resource
-  if (ex.code === "DEMAND_AT_RISK" || ex.code === "SHORTAGE" || ex.code === "PAST_DUE_ORDER") {
-    // Check if trace points to a limiting resource
-    const req = ex.order_id
-      ? bundle.requirements.find((r) => r.id === ex.order_id || bundle.reqCoverage.get(r.id)?.firstLateOrder === ex.order_id)
-      : bundle.requirements.find((r) => r.location === ex.location && r.product === ex.product && (bundle.reqCoverage.get(r.id)?.delayDays ?? 0) > 0);
-    const reqCov = req ? bundle.reqCoverage.get(req.id) : undefined;
-    const limOrder = ex.order_id ? bundle.plan.orders.find((o) => o.id === ex.order_id) : undefined;
-    const limBy = reqCov?.limitedBy ?? limOrder?.limited_by ?? null;
-
-    if (limBy) {
-      const limRes = (ds.resources ?? []).find((r) => r.id === limBy);
-      if (limRes) {
-        const beforeOt = limRes.overtime_hours_per_day ?? 0;
-        const nextOt = Math.min(8, beforeOt + 4);
-        const edits: FixEdit[] = [
-          {
-            collection: "resources",
-            id: limRes.id,
-            field: "overtime_hours_per_day",
-            before: beforeOt,
-            value: nextOt,
-            note: `Expand overtime on bottleneck ${limRes.id} to clear downstream delay for ${ex.product}.`,
-          },
-        ];
-        if (!ds.settings?.capacity_overtime) {
-          edits.push({
-            collection: "settings",
-            id: "settings",
-            field: "capacity_overtime",
-            before: Boolean(ds.settings?.capacity_overtime),
-            value: true,
-            note: "Enable overtime scheduling during finite capacity levelling.",
-          });
-        }
-        return {
-          action: {
-            kind: "overtime",
-            label: `Add overtime on bottleneck ${limRes.id}`,
-            protects: moneyAtRisk,
-            costs: Math.round(4 * 5 * (limRes.overtime_cost_per_hour ?? 250)),
-            href: "#/capacity",
-            one_click: true,
-            why_not: "",
-          },
-          edits,
-          apply: (copy) => {
-            const r = (copy.resources ?? []).find((x) => x.id === limRes.id);
-            if (r) r.overtime_hours_per_day = nextOt;
-            if (copy.settings) copy.settings.capacity_overtime = true;
-          },
-        };
-      }
-    }
-
-    // Check if an order or its upstream component has an alternate faster purchasing source
-    const candidateProducts = new Set<string>();
-    if (ex.product) candidateProducts.add(ex.product);
-    if (ex.order_id) {
-      const tr = runPlanTrace(ds, { order: ex.order_id });
-      for (const n of tr.requirements) candidateProducts.add(n.product);
-    } else if (ex.location && ex.product) {
-      const tr = runPlanTrace(ds, { location: ex.location, product: ex.product });
-      for (const n of tr.requirements) candidateProducts.add(n.product);
-    }
-
-    for (const prodId of candidateProducts) {
-      const buySources = (ds.purchasing_sources ?? []).filter((s) => !s.blocked && s.product === prodId);
-      if (buySources.length >= 2) {
-        const sortedByLt = [...buySources].sort((a, b) => a.lead_time_days - b.lead_time_days);
-        const fastest = sortedByLt[0];
-        const slower = sortedByLt[sortedByLt.length - 1];
-        if (fastest.lead_time_days < slower.lead_time_days && !fastest.fixed) {
-          const extraPerUnit = Math.max(
-            0,
-            toCompanyCurrency(ds, fastest.price ?? 0, fastest.currency) -
-              toCompanyCurrency(ds, slower.price ?? 0, slower.currency),
-          );
-          const estCost = Math.round(extraPerUnit * (ex.qty ?? 100));
-          const edits: FixEdit[] = [
-            {
-              collection: "purchasing_sources",
-              id: fastest.id,
-              field: "fixed",
-              before: Boolean(fastest.fixed),
-              value: true,
-              note: `Pin faster supplier ${fastest.supplier} (${fastest.lead_time_days}d vs ${slower.lead_time_days}d) for ${prodId}.`,
-            },
-          ];
-          return {
-            action: {
-              kind: "switch_supplier",
-              label: `Switch ${prodId} to ${fastest.supplier} (${fastest.lead_time_days}d)`,
-              protects: moneyAtRisk,
-              costs: estCost,
-              href: "#/purchasing",
-              one_click: true,
-              why_not: "",
-            },
-            edits,
-            apply: (copy) => {
-              for (const s of copy.purchasing_sources ?? []) {
-                if (s.product === prodId && s.location === fastest.location) {
-                  s.fixed = s.id === fastest.id;
-                }
-              }
-            },
-          };
-        }
-      }
-    }
-
-    // Check if an open firm receipt can be expedited earlier (only if it can reach ex.location by ex.date)
-    const incomingLane = ex.location
-      ? (ds.lanes ?? []).find(
-          (ln) =>
-            ln.destination === ex.location &&
-            (!ex.product || !ln.products || ln.products.length === 0 || ln.products.includes(ex.product)),
-        )
-      : undefined;
-    const defaultLaneMode = incomingLane?.modes?.find((m) => m.default) ?? incomingLane?.modes?.[0];
-    const laneTransit = defaultLaneMode?.transit_days ?? 0;
-
-    if (incomingLane && defaultLaneMode && laneTransit > 0 && ex.date && diffDays(start, ex.date) < laneTransit) {
-      const targetTransit = Math.max(0, diffDays(start, ex.date));
-      const expressSurcharge = Math.round((ex.qty ?? 100) * 18);
-      const edits: FixEdit[] = [
-        {
-          collection: "lanes",
-          id: incomingLane.id,
-          field: "transit_days",
-          before: laneTransit,
-          value: targetTransit,
-          note: `Switch lane ${incomingLane.origin} → ${incomingLane.destination} to same-day express freight (${laneTransit}d → ${targetTransit}d).`,
-        },
-      ];
-      return {
-        action: {
-          kind: "expedite",
-          label: `Express freight ${incomingLane.origin} → ${incomingLane.destination} (${laneTransit}d → ${targetTransit}d)`,
-          protects: moneyAtRisk,
-          costs: expressSurcharge,
-          href: "#/plan/orders",
-          one_click: true,
-          why_not: "",
-        },
-        edits,
-        apply: (copy) => {
-          const ln = (copy.lanes ?? []).find((x) => x.id === incomingLane.id);
-          if (ln) {
-            const m = ln.modes?.find((x) => x.default) ?? ln.modes?.[0];
-            if (m) {
-              m.transit_days = targetTransit;
-              m.cost_per_unit = (m.cost_per_unit ?? 0) + 18;
-            }
-          }
-        },
-      };
-    }
-
-    for (const prodId of candidateProducts) {
-      const rec = (ds.receipts ?? []).find((r) => r.product === prodId && (r.confirmed_date || r.due_date) > start);
-      if (rec) {
-        const targetDate = ex.date && ex.date >= start ? ex.date : addDays(start, 2);
-        const curDate = rec.confirmed_date || rec.due_date;
-        if (targetDate < curDate) {
-          const edits: FixEdit[] = [
-            {
-              collection: "receipts",
-              id: rec.id,
-              field: "due_date",
-              before: rec.due_date,
-              value: targetDate,
-              note: `Expedite open receipt ${rec.id} from ${curDate} to ${targetDate}.`,
-            },
-          ];
-          return {
-            action: {
-              kind: "expedite",
-              label: `Expedite ${rec.id} to ${targetDate}`,
-              protects: moneyAtRisk,
-              costs: Math.round((rec.qty ?? 0) * 5),
-              href: "#/purchasing",
-              one_click: true,
-              why_not: "",
-            },
-            edits,
-            apply: (copy) => {
-              const r = (copy.receipts ?? []).find((x) => x.id === rec.id);
-              if (r) {
-                r.due_date = targetDate;
-                if (r.confirmed_date) r.confirmed_date = targetDate;
-              }
-            },
-          };
-        }
-      }
-    }
-
-    return {
-      action: {
-        kind: "review",
-        label: "Trace pegging in supply plan",
-        protects: moneyAtRisk,
-        costs: null,
-        href: "#/plan/orders",
-        one_click: false,
-        why_not: "No automated alternate supplier, expediteable receipt, or bottleneck overtime applies.",
-      },
-      edits: [],
-      apply: () => {},
-    };
-  }
-
-  return null;
-}
-
-export function runTower(ds: Dataset): TowerResult {
-  const bundle = computePlanBundle(ds);
-  const plan = bundle.plan;
-  const fin = runFinance(ds);
-  const prom = runPromise(ds, "entry");
-  const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
-  const horizonDays = ds.settings?.horizon_days ?? 84;
-  const k = plan.kpis;
-
-  // --- Demand KPIs (forecast_accuracy, forecast_bias) ---
-  const acc = ds.accuracy ?? [];
-  let fcAccVal: number | null = null;
-  let fcBiasVal: number | null = null;
-  let fcActSum = 0;
-  let fcAbsErr = 0;
-  let fcSignedErr = 0;
-  if (acc.length > 0) {
-    for (const r of acc) {
-      fcActSum += r.actual;
-      fcAbsErr += Math.abs(r.forecast - r.actual);
-      fcSignedErr += r.forecast - r.actual;
-    }
-    if (fcActSum > 0) {
-      fcAccVal = Math.max(0, Math.round((1 - fcAbsErr / fcActSum) * 1000) / 1000);
-      fcBiasVal = Math.round((fcSignedErr / fcActSum) * 1000) / 1000;
-    }
-  } else if ((ds.history ?? []).length > 0) {
-    const fc = runForecast(ds);
-    if (fc.summary.wape !== null) fcAccVal = Math.max(0, Math.round((1 - fc.summary.wape) * 1000) / 1000);
-    fcBiasVal = fc.summary.bias;
-  }
-
-  // --- Customer Service KPIs (from closed_orders + promise + plan) ---
-  const closedSales = (ds.closed_orders ?? []).filter((c) => c.kind === "sales" || c.kind === "sales_order");
-  const closedPurchases = (ds.closed_orders ?? []).filter((c) => c.kind === "purchase");
-  const closedProd = (ds.closed_orders ?? []).filter((c) => c.kind === "production");
-
-  const otifReqClosedNum = closedSales.filter((c) => !c.cancelled && c.delivered_qty >= c.ordered_qty && (c.last_delivery || c.closed_on) <= c.due_date).length;
-  const otifConfClosedNum = closedSales.filter((c) => !c.cancelled && c.delivered_qty >= c.ordered_qty && (c.last_delivery || c.closed_on) <= (c.promised_date || c.due_date)).length;
-  const perfectClosedNum = closedSales.filter((c) => !c.cancelled && c.delivered_qty === c.ordered_qty && (c.last_delivery || c.closed_on) <= c.due_date).length;
-
-  const otifRequestedVal = closedSales.length > 0 ? Math.round((otifReqClosedNum / closedSales.length) * 1000) / 1000 : k.on_time_fill_rate;
-  const otifConfirmedVal = closedSales.length > 0 ? Math.round((otifConfClosedNum / closedSales.length) * 1000) / 1000 : (prom.kpis.qty > 0 ? Math.round((prom.kpis.on_time_qty / prom.kpis.qty) * 1000) / 1000 : k.on_time_fill_rate);
-  const perfectOrderVal = closedSales.length > 0 ? Math.round((perfectClosedNum / closedSales.length) * 1000) / 1000 : k.on_time_fill_rate;
-  const confirmationRateVal = prom.kpis.qty > 0 ? Math.round((prom.kpis.confirmed_qty / prom.kpis.qty) * 1000) / 1000 : k.on_time_fill_rate;
-
-  // Customer OTIF breakdown by location
-  const otifByLoc = new Map<string, { ok: number; total: number }>();
-  for (const r of bundle.requirements) {
-    if (r.kind !== "sales_order" && r.kind !== "forecast") continue;
-    const cur = otifByLoc.get(r.location) ?? { ok: 0, total: 0 };
-    cur.total += r.qty;
-    const cov = bundle.reqCoverage.get(r.id);
-    cur.ok += Math.min(r.qty, cov ? cov.onTimeQty : r.qty);
-    otifByLoc.set(r.location, cur);
-  }
-  const otifBreakdown = [...otifByLoc.entries()].map(([loc, v]) => ({
-    label: loc,
-    value: v.total > 0 ? Math.round((v.ok / v.total) * 1000) / 1000 : 1,
-    numerator: Math.round(v.ok),
-    denominator: Math.round(v.total),
-  }));
-
-  // Order cycle time (avg lead days from planning start / release to confirmed delivery)
-  const avgCycleDays =
-    prom.orders.length > 0
-      ? Math.round(
-          (prom.orders.reduce((s, o) => {
-            const deliv = o.lines[0]?.date ?? o.requested;
-            return s + Math.max(1, diffDays(start, deliv));
-          }, 0) /
-            prom.orders.length) *
-            10,
-        ) / 10
-      : 5;
-
-  // --- Supply & Manufacturing KPIs ---
-  const supOnTimeInFull = closedPurchases.filter((c) => c.delivered_qty >= c.ordered_qty && (c.last_delivery || c.closed_on) <= c.due_date).length;
-  const supplierRelVal = closedPurchases.length > 0 ? Math.round((supOnTimeInFull / closedPurchases.length) * 1000) / 1000 : null;
-  const supBreakMap = new Map<string, { ok: number; tot: number }>();
-  for (const c of closedPurchases) {
-    const sup = c.counterparty || "Unknown";
-    const cur = supBreakMap.get(sup) ?? { ok: 0, tot: 0 };
-    cur.tot += 1;
-    if (c.delivered_qty >= c.ordered_qty && (c.last_delivery || c.closed_on) <= c.due_date) cur.ok += 1;
-    supBreakMap.set(sup, cur);
-  }
-  const supBreakdown = [...supBreakMap.entries()].map(([sup, v]) => ({
-    label: sup,
-    value: v.tot > 0 ? Math.round((v.ok / v.tot) * 1000) / 1000 : 1,
-    numerator: v.ok,
-    denominator: v.tot,
-  }));
-
-  let schedAdhVal: number | null = null;
-  let schedAdhNum = 0;
-  let schedAdhDen = 0;
-  if (closedProd.length > 0) {
-    schedAdhDen = closedProd.length;
-    schedAdhNum = closedProd.filter((c) => (c.last_delivery || c.closed_on) <= c.due_date).length;
-    schedAdhVal = Math.round((schedAdhNum / schedAdhDen) * 1000) / 1000;
-  } else {
-    const sch = runSchedule(ds);
-    if (sch.kpis.orders > 0) {
-      schedAdhDen = sch.kpis.orders;
-      schedAdhNum = Math.max(0, sch.kpis.orders - sch.kpis.late_orders);
-      schedAdhVal = Math.round((schedAdhNum / schedAdhDen) * 1000) / 1000;
-    }
-  }
-
-  // --- Inventory & Working Capital KPIs ---
-  const cogsHorizon = Math.max(0, k.purchase_cost + k.production_cost + k.transport_cost);
-  const dailyCost = (cogsHorizon > 0 ? cogsHorizon : k.total_cost) / Math.max(1, horizonDays);
-  const dosVal = dailyCost > 0 ? Math.round((k.inventory_value_avg / dailyCost) * 10) / 10 : null;
-  const turnsVal = k.inventory_value_avg > 0 && dailyCost > 0 ? Math.round(((dailyCost * 365) / k.inventory_value_avg) * 10) / 10 : null;
-
-  let totalStockVal = 0;
-  let excessStockVal = 0;
-  for (const np of plan.nodes) {
-    const val = np.on_hand * np.unit_value;
-    totalStockVal += val;
-    const demHorizon = np.buckets.reduce((s, b) => s + b.gross_independent + b.gross_dependent, 0);
-    const maxHealthy = demHorizon * 1.1 + (np.buckets[0]?.safety_stock ?? 0);
-    if (np.on_hand > maxHealthy && demHorizon >= 0) {
-      excessStockVal += (np.on_hand - maxHealthy) * np.unit_value;
-    }
-  }
-  const excessRatio = totalStockVal > 0 ? Math.round((excessStockVal / totalStockVal) * 1000) / 1000 : 0;
-
-  const dsoVal = 30;
-  const dpoVal = 30;
-  const dioVal = dosVal ?? 0;
-  const c2cVal = Math.round((dioVal + dsoVal - dpoVal) * 10) / 10;
-
-  // --- Worklist + Money at Risk + Actionable Fixes ---
-  let moneyAtRisk = 0;
-  const worklist: WorkItem[] = plan.exceptions.slice(0, 60).map((ex, idx) => {
-    const id = `WI-${String(idx + 1).padStart(4, "0")}`;
-    const key = `${ex.code}|${ex.location ?? ""}|${ex.product ?? ""}|${ex.resource ?? ""}|${ex.order_id ?? idx}`;
-    const ov = getWorkItemOverride(id);
-    const price = ex.product ? (sellingPriceOf(ds, ex.location ?? "", ex.product) ?? unitValueOf(ds, ex.location ?? "", ex.product).value) : 0;
-    let atRisk = 0;
-    if (ex.code === "DEMAND_AT_RISK" || ex.code === "SHORTAGE") {
-      atRisk = Math.round((ex.qty ?? 0) * price);
-    } else if (ex.code === "CAPACITY_OVERLOAD" && ex.resource) {
-      // Attribute risk of demand delayed by this resource
-      const affectedReqs = bundle.requirements.filter(
-        (r) => (r.kind === "sales_order" || r.kind === "forecast") && bundle.reqCoverage.get(r.id)?.limitedBy === ex.resource,
-      );
-      atRisk = Math.round(
-        affectedReqs.reduce((s, r) => {
-          const cov = bundle.reqCoverage.get(r.id);
-          const late = cov ? cov.lateQty : 0;
-          const p = sellingPriceOf(ds, r.location, r.product) ?? 0;
-          return s + late * p;
-        }, 0),
-      );
-      if (atRisk === 0) atRisk = Math.round((ex.qty ?? 1) * 500);
-    }
-    moneyAtRisk += atRisk;
-
-    const plannedAction = planActionForException(ds, bundle, ex, atRisk);
-
-    return {
-      id,
-      key,
-      code: ex.code,
-      category: ex.code === "CAPACITY_OVERLOAD" ? "capacity" : ex.code === "PAST_DUE_ORDER" ? "purchasing" : "supply",
-      severity: ex.severity,
-      message: ex.message,
-      location: ex.location,
-      product: ex.product,
-      resource: ex.resource,
-      order_id: ex.order_id,
-      date: ex.date,
-      qty: ex.qty,
-      owner: ov?.owner || ds.tower?.default_owner || "Unassigned",
-      owner_source: ov?.owner ? "manual" : "default",
-      status: ov?.status || "open",
-      first_seen: start,
-      last_seen: start,
-      resolved_on: ov?.status === "resolved" ? start : null,
-      age_days: 0,
-      sla_days: 7,
-      breached: false,
-      reopened: 0,
-      note: ov?.note || "",
-      money_at_risk: atRisk,
-      money_basis: atRisk > 0 ? "late_revenue" : "",
-      customer: ex.location,
-      action: plannedAction?.action ?? null,
-    };
-  });
-
-  // Sort worklist by money_at_risk desc, then severity
-  const sevRank: Record<string, number> = { error: 0, warning: 1, info: 2 };
-  worklist.sort((a, b) => b.money_at_risk - a.money_at_risk || (sevRank[a.severity] ?? 2) - (sevRank[b.severity] ?? 2));
-
-  const totalOrders = Math.max(1, plan.orders.length);
-  const pastDueOrders = plan.orders.filter((o) => o.start_in_past).length;
-  const planStabilityVal = Math.round(((totalOrders - pastDueOrders) / totalOrders) * 1000) / 1000;
-  const avgAge = worklist.length > 0 ? Math.round((worklist.reduce((s, w) => s + w.age_days, 0) / worklist.length) * 10) / 10 : 0;
-  const totalDem = Math.max(1, k.independent_demand);
-  const costPerUnit = Math.round((k.total_cost / totalDem) * 100) / 100;
-
-  // All 20 SAP IBP / S&OP KPIs matching Tower.tsx GROUPS
-  const kpis: Kpi[] = [
-    // 1. Demand
-    makeKpi({
-      id: "forecast_accuracy",
-      name: "Forecast accuracy",
-      definition: "1 − WMAPE across elapsed forecast-vs-actual periods.",
-      source: acc.length > 0 ? "Actuals accuracy log" : "Forecast backtest",
-      unit: "ratio",
-      direction: "up",
-      value: fcAccVal,
-      target: 0.85,
-      numerator: Math.max(0, Math.round(fcActSum - fcAbsErr)),
-      denominator: Math.round(fcActSum),
-      n: acc.length,
-      breakdown_by: "series",
-      breakdown: [],
-    }),
-    makeKpi({
-      id: "forecast_bias",
-      name: "Forecast bias",
-      definition: "(Forecast − Actual) / Actual; 0% is unbiased.",
-      source: acc.length > 0 ? "Actuals accuracy log" : "Forecast backtest",
-      unit: "ratio",
-      direction: "zero",
-      value: fcBiasVal,
-      target: 0.05,
-      numerator: Math.round(fcSignedErr),
-      denominator: Math.round(fcActSum),
-      n: acc.length,
-      breakdown_by: "series",
-      breakdown: [],
-    }),
-    // 2. Customer service
-    makeKpi({
-      id: "confirmation_rate",
-      name: "Confirmation rate",
-      definition: "Share of sales order quantity confirmed by ATP/CTP/RLT.",
-      source: "Order promising",
-      unit: "ratio",
-      direction: "up",
-      value: confirmationRateVal,
-      target: 0.95,
-      numerator: prom.kpis.confirmed_qty,
-      denominator: prom.kpis.qty,
-      n: prom.kpis.orders,
-      breakdown_by: "customer",
-      breakdown: [],
-    }),
-    makeKpi({
-      id: "otif_confirmed",
-      name: "OTIF vs confirmed",
-      definition: "Orders delivered on time against their confirmed promise date and in full.",
-      source: closedSales.length > 0 ? "Closed orders" : "Order promising",
-      unit: "ratio",
-      direction: "up",
-      value: otifConfirmedVal,
-      target: 0.95,
-      numerator: closedSales.length > 0 ? otifConfClosedNum : prom.kpis.on_time_qty,
-      denominator: closedSales.length > 0 ? closedSales.length : prom.kpis.qty,
-      n: closedSales.length || prom.kpis.orders,
-      breakdown_by: "customer",
-      breakdown: otifBreakdown,
-    }),
-    makeKpi({
-      id: "otif_requested",
-      name: "OTIF vs requested",
-      definition: "Orders covered on or before customer requested date and in full.",
-      source: closedSales.length > 0 ? "Closed orders" : "Supply plan",
-      unit: "ratio",
-      direction: "up",
-      value: otifRequestedVal,
-      target: 0.95,
-      numerator: closedSales.length > 0 ? otifReqClosedNum : k.on_time_qty,
-      denominator: closedSales.length > 0 ? closedSales.length : k.independent_demand,
-      n: closedSales.length || plan.nodes.length,
-      breakdown_by: "location",
-      breakdown: otifBreakdown,
-    }),
-    makeKpi({
-      id: "perfect_order",
-      name: "Perfect order rate",
-      definition: "Complete, on-time, uncancelled customer deliveries.",
-      source: closedSales.length > 0 ? "Closed orders" : "Supply plan",
-      unit: "ratio",
-      direction: "up",
-      value: perfectOrderVal,
-      target: 0.92,
-      numerator: closedSales.length > 0 ? perfectClosedNum : k.on_time_qty,
-      denominator: closedSales.length > 0 ? closedSales.length : k.independent_demand,
-      n: closedSales.length,
-      breakdown_by: "customer",
-      breakdown: [],
-    }),
-    makeKpi({
-      id: "fill_rate",
-      name: "On-time fill rate",
-      definition: "Share of net independent demand units pegged to on-time supply.",
-      source: "Supply plan",
-      unit: "ratio",
-      direction: "up",
-      value: k.on_time_fill_rate,
-      target: 0.95,
-      numerator: k.on_time_qty,
-      denominator: k.independent_demand,
-      n: plan.nodes.length,
-      breakdown_by: "location",
-      breakdown: otifBreakdown,
-    }),
-    makeKpi({
-      id: "order_cycle_time",
-      name: "Order cycle time",
-      definition: "Average days from order intake to confirmed delivery.",
-      source: "Order promising",
-      unit: "days",
-      direction: "down",
-      value: avgCycleDays,
-      target: 10,
-      numerator: avgCycleDays,
-      denominator: 1,
-      n: prom.orders.length,
-      breakdown_by: "customer",
-      breakdown: [],
-    }),
-    // 3. Supply & manufacturing
-    makeKpi({
-      id: "supplier_reliability",
-      name: "Supplier reliability",
-      definition: "Share of closed purchase deliveries received on time and in full.",
-      source: "Closed purchase orders",
-      unit: "ratio",
-      direction: "up",
-      value: supplierRelVal,
-      target: 0.92,
-      numerator: supOnTimeInFull,
-      denominator: closedPurchases.length,
-      n: closedPurchases.length,
-      breakdown_by: "supplier",
-      breakdown: supBreakdown,
-    }),
-    makeKpi({
-      id: "schedule_adherence",
-      name: "Schedule adherence",
-      definition: "Share of production orders finishing on or before scheduled due date.",
-      source: closedProd.length > 0 ? "Closed production" : "Shop-floor schedule",
-      unit: "ratio",
-      direction: "up",
-      value: schedAdhVal,
-      target: 0.9,
-      numerator: schedAdhNum,
-      denominator: schedAdhDen,
-      n: schedAdhDen,
-      breakdown_by: "resource",
-      breakdown: [],
-    }),
-    // 4. Inventory
-    makeKpi({
-      id: "days_of_supply",
-      name: "Days of supply",
-      definition: "Average projected inventory value divided by daily plan COGS.",
-      source: "Supply plan",
-      unit: "days",
-      direction: "down",
-      value: dosVal,
-      target: 45,
-      numerator: k.inventory_value_avg,
-      denominator: Math.round(dailyCost * 100) / 100,
-      n: plan.nodes.length,
-      breakdown_by: "location",
-      breakdown: (fin.inventory?.locations ?? []).slice(0, 6).map((l) => ({
-        label: l.location,
-        value: dailyCost > 0 ? Math.round((l.avg / dailyCost) * 10) / 10 : 0,
-        numerator: l.avg,
-        denominator: Math.round(dailyCost),
-      })),
-    }),
-    makeKpi({
-      id: "excess_obsolete",
-      name: "Excess & obsolete",
-      definition: "Share of opening stock value above horizon demand plus safety buffer.",
-      source: "Inventory",
-      unit: "ratio",
-      direction: "down",
-      value: excessRatio,
-      target: 0.1,
-      numerator: Math.round(excessStockVal),
-      denominator: Math.round(totalStockVal),
-      n: plan.nodes.length,
-      breakdown_by: "location",
-      breakdown: [],
-    }),
-    makeKpi({
-      id: "inventory_turns",
-      name: "Inventory turns",
-      definition: "Annualised COGS divided by average inventory value.",
-      source: "Finance",
-      unit: "times",
-      direction: "up",
-      value: turnsVal,
-      target: 8,
-      numerator: Math.round(dailyCost * 365),
-      denominator: Math.round(k.inventory_value_avg),
-      n: plan.nodes.length,
-      breakdown_by: "location",
-      breakdown: [],
-    }),
-    // 5. Working capital
-    makeKpi({
-      id: "dio",
-      name: "DIO",
-      definition: "Days Inventory Outstanding across the network.",
-      source: "Finance",
-      unit: "days",
-      direction: "down",
-      value: dioVal,
-      target: 45,
-      numerator: k.inventory_value_avg,
-      denominator: Math.round(dailyCost),
-      n: plan.nodes.length,
-      breakdown_by: "location",
-      breakdown: [],
-    }),
-    makeKpi({
-      id: "dso",
-      name: "DSO",
-      definition: "Days Sales Outstanding (average customer payment terms).",
-      source: "Sales terms",
-      unit: "days",
-      direction: "down",
-      value: dsoVal,
-      target: 35,
-      numerator: dsoVal,
-      denominator: 1,
-      n: (ds.locations ?? []).filter((l) => l.type === "customer").length,
-      breakdown_by: "customer",
-      breakdown: [],
-    }),
-    makeKpi({
-      id: "dpo",
-      name: "DPO",
-      definition: "Days Payables Outstanding (average supplier payment terms).",
-      source: "Purchasing terms",
-      unit: "days",
-      direction: "up",
-      value: dpoVal,
-      target: 30,
-      numerator: dpoVal,
-      denominator: 1,
-      n: (ds.locations ?? []).filter((l) => l.type === "supplier").length,
-      breakdown_by: "supplier",
-      breakdown: [],
-    }),
-    makeKpi({
-      id: "cash_to_cash",
-      name: "Cash-to-cash cycle",
-      definition: "DIO + DSO − DPO in days.",
-      source: "Working capital",
-      unit: "days",
-      direction: "down",
-      value: c2cVal,
-      target: 45,
-      numerator: c2cVal,
-      denominator: 1,
-      n: 1,
-      breakdown_by: "component",
-      breakdown: [],
-    }),
-    // 6. Planning & cost
-    makeKpi({
-      id: "plan_stability",
-      name: "Plan stability",
-      definition: "Share of planned orders starting inside future horizon (not past-due).",
-      source: "Supply plan",
-      unit: "ratio",
-      direction: "up",
-      value: planStabilityVal,
-      target: 0.9,
-      numerator: totalOrders - pastDueOrders,
-      denominator: totalOrders,
-      n: totalOrders,
-      breakdown_by: "kind",
-      breakdown: [],
-    }),
-    makeKpi({
-      id: "exception_ageing",
-      name: "Exception ageing",
-      definition: "Average open age of unresolved worklist exceptions.",
-      source: "Control tower",
-      unit: "days",
-      direction: "down",
-      value: avgAge,
-      target: 7,
-      numerator: avgAge,
-      denominator: 1,
-      n: worklist.length,
-      breakdown_by: "category",
-      breakdown: [],
-    }),
-    makeKpi({
-      id: "cost_to_serve",
-      name: "Cost to serve",
-      definition: "Total plan cost per unit of independent demand.",
-      source: "Finance",
-      unit: "money_per_unit",
-      direction: "down",
-      value: costPerUnit,
-      target: null,
-      numerator: k.total_cost,
-      denominator: k.independent_demand,
-      n: fin.serve.length,
-      breakdown_by: "product",
-      breakdown: fin.serve.slice(0, 6).map((s) => ({
-        label: s.product,
-        value: s.cost_per_unit,
-        numerator: s.plan_cost,
-        denominator: Math.max(1, s.served || s.demand),
-      })),
-    }),
-  ];
-
-  const val = validateDataset(ds);
-  const inboxIds = worklist
-    .filter((w) => w.status !== "resolved" && (w.money_at_risk > 0 || w.severity === "error" || w.action?.one_click))
-    .slice(0, 12)
-    .map((w) => w.id);
-
-  return {
-    ok: plan.ok,
-    company: ds.settings?.company_name ?? "",
-    as_of: start,
-    kpis,
-    worklist,
-    cleared: [],
-    inbox: inboxIds,
-    money_at_risk: Math.round(moneyAtRisk),
-    data_quality: val.issues.map((i) => ({
-      code: i.code,
-      severity: i.severity,
-      title: i.message,
-      count: 1,
-      examples: [i.object_id || i.object_type],
-    })),
-    notes: [],
-    issues: val.issues,
-  };
-}
-
-export function runTowerFix(ds: Dataset, key: string): FixResult {
-  const beforeBundle = computePlanBundle(ds);
-  const beforeTower = runTower(ds);
-  const item = beforeTower.worklist.find((w) => w.key === key || w.id === key);
-  if (!item) {
-    return {
-      key,
-      action: "none",
-      label: "Work item not found",
-      edits: [],
-      before_total: beforeTower.money_at_risk,
-      after_total: beforeTower.money_at_risk,
-      before_item: 0,
-      after_item: null,
-      costs: null,
-      cleared: [],
-      opened: [],
-      plan_ok: beforeTower.ok,
-      note: `No open exception matched '${key}'.`,
-    };
-  }
-
-  const matchedEx = beforeBundle.plan.exceptions.find(
-    (ex, idx) => `${ex.code}|${ex.location ?? ""}|${ex.product ?? ""}|${ex.resource ?? ""}|${ex.order_id ?? idx}` === item.key,
-  );
-  const planAct = matchedEx ? planActionForException(ds, beforeBundle, matchedEx, item.money_at_risk) : null;
-  if (!planAct || planAct.edits.length === 0) {
-    return {
-      key: item.key,
-      action: item.action?.kind ?? "review",
-      label: item.action?.label ?? "Manual review required",
-      edits: [],
-      before_total: beforeTower.money_at_risk,
-      after_total: beforeTower.money_at_risk,
-      before_item: item.money_at_risk,
-      after_item: item.money_at_risk,
-      costs: null,
-      cleared: [],
-      opened: [],
-      plan_ok: beforeTower.ok,
-      note: item.action?.why_not || "No automatic edit is available for this exception.",
-    };
-  }
-
-  const copy = JSON.parse(JSON.stringify(ds)) as Dataset;
-  planAct.apply(copy);
-  const afterPlan = runPlan(copy);
-  const afterTower = runTower(copy);
-
-  const beforeKeys = new Set(beforeTower.worklist.map((w) => w.key));
-  const afterKeys = new Set(afterTower.worklist.map((w) => w.key));
-  const cleared = [...beforeKeys].filter((k) => !afterKeys.has(k));
-  const opened = [...afterKeys].filter((k) => !beforeKeys.has(k));
-  const afterItemObj = afterTower.worklist.find((w) => w.key === item.key);
-  const costDelta = Math.round((afterPlan.kpis.total_cost - beforeBundle.plan.kpis.total_cost) * 100) / 100;
-  const savedRisk = Math.round(beforeTower.money_at_risk - afterTower.money_at_risk);
-
-  return {
-    key: item.key,
-    action: planAct.action.kind,
-    label: planAct.action.label,
-    edits: planAct.edits,
-    before_total: beforeTower.money_at_risk,
-    after_total: afterTower.money_at_risk,
-    before_item: item.money_at_risk,
-    after_item: afterItemObj ? afterItemObj.money_at_risk : 0,
-    costs: costDelta,
-    cleared,
-    opened,
-    plan_ok: afterPlan.ok,
-    note:
-      savedRisk > 0
-        ? `Reduces money at risk by ${savedRisk.toLocaleString()} ${afterPlan.currency} (${cleared.length} exception(s) cleared).`
-        : cleared.length > 0
-          ? `Clears ${cleared.length} exception(s) cleanly.`
-          : "Applied on a copy; check cost and residual risk before keeping.",
   };
 }
 
@@ -1694,13 +673,13 @@ function evaluateScenarioRow(
 
 export function runWhatIf(
   base: Dataset,
-  scenarios: { label: string; chips: unknown[]; version?: string | null; dataset?: Dataset | null }[],
+  scenarios: { label: string; chips: unknown[]; dataset?: Dataset | null }[],
 ): WhatIfResult {
   const list = scenarios && scenarios.length > 0 ? scenarios : [{ label: "Base", chips: [] }];
 
   // Evaluate first scenario as baseline reference
   const first = list[0];
-  const firstBase = first.version ? (getVersion(first.version)?.dataset ?? base) : (first.dataset ?? base);
+  const firstBase = first.dataset ?? base;
   const firstMod = applyWhatIfChips(firstBase, first.chips ?? []);
   const firstEval = evaluateScenarioRow(firstMod, first.label, first.chips ?? [], null);
   const ref = {
@@ -1714,7 +693,7 @@ export function runWhatIf(
   const out: WhatIfResult["scenarios"] = [firstEval.row];
   for (let i = 1; i < list.length; i++) {
     const sc = list[i];
-    const srcDs = sc.version ? (getVersion(sc.version)?.dataset ?? base) : (sc.dataset ?? base);
+    const srcDs = sc.dataset ?? base;
     const modified = applyWhatIfChips(srcDs, sc.chips ?? []);
     out.push(evaluateScenarioRow(modified, sc.label, sc.chips ?? [], ref).row);
   }

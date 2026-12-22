@@ -2,7 +2,6 @@
  * Operational Execution Engines (100% aligned to OpenAPI Dataset schema):
  *  - Inventory Valuation Ledger (Moving Average & Standard Cost, PPV, Group Elimination)
  *  - Warehouse Management (Bin Stock, Put-Away Rules, Min-Max Refill, FEFO/FIFO Waves & Picking)
- *  - Transportation Management (FFD Weight/Volume Load Building, Carrier Rate Shopping, Tender/Settle)
  *  - Outside Work (GST Section 143 Job-Work Challans, ITC-04, Deemed Supply, Third-Party Drop-Ship)
  *  - Intercompany Consolidation & Transfer Pricing (Entity vs Group Books, Unrealized Profit Elimination)
  */
@@ -10,7 +9,6 @@ import type {
   Dataset,
   IntercompanyView,
   OutsideView,
-  TransportView,
   ValuationView,
   WarehouseView,
 } from "../types.ts";
@@ -39,20 +37,6 @@ function prodName(ds: Dataset, id: string): string {
 
 function locName(ds: Dataset, id: string): string {
   return (ds.locations ?? []).find((l) => l.id === id)?.name || id;
-}
-
-function laneLeadDays(lane: NonNullable<Dataset["lanes"]>[number]): number {
-  const defMode = lane.modes?.find((m) => m.default) ?? lane.modes?.[0];
-  return defMode?.transit_days ?? 2;
-}
-
-function laneTransportCost(lane: NonNullable<Dataset["lanes"]>[number]): { fixed: number; perUnit: number; mode: string } {
-  const defMode = lane.modes?.find((m) => m.default) ?? lane.modes?.[0];
-  return {
-    fixed: Number((defMode as Record<string, unknown> | undefined)?.fixed_cost ?? 0),
-    perUnit: Number((defMode as Record<string, unknown> | undefined)?.cost_per_unit ?? 0),
-    mode: defMode?.mode ?? "truck_ftl",
-  };
 }
 
 function bomComponentsFor(ds: Dataset, product: string, location?: string): { product: string; qty: number; scrap: number }[] {
@@ -891,385 +875,6 @@ export function executeWarehouseAction(ds: Dataset, action: string, input: Recor
 }
 
 // ====================================================================================================
-// 3. TRANSPORTATION MANAGEMENT (TM: Load Building, Carrier Selection, Tender/Ship/Settle)
-// ====================================================================================================
-interface LoadItem {
-  kind: "delivery" | "transfer" | "purchase";
-  id: string;
-  ship_from: string;
-  ship_to: string;
-  qty: number;
-  weight_kg: number;
-  volume_m3: number;
-  planned_on: string;
-  unweighed: boolean;
-}
-
-function packItems(items: LoadItem[], maxKg: number | null, maxM3: number | null): LoadItem[][] {
-  const sorted = [...items].sort((a, b) => b.weight_kg - a.weight_kg || b.volume_m3 - a.volume_m3);
-  const loads: { items: LoadItem[]; kg: number; m3: number }[] = [];
-  for (const it of sorted) {
-    let placed = false;
-    for (const l of loads) {
-      const okKg = maxKg == null || maxKg <= 0 || l.kg + it.weight_kg <= maxKg + 1e-6;
-      const okM3 = maxM3 == null || maxM3 <= 0 || l.m3 + it.volume_m3 <= maxM3 + 1e-6;
-      if (okKg && okM3) {
-        l.items.push(it);
-        l.kg += it.weight_kg;
-        l.m3 += it.volume_m3;
-        placed = true;
-        break;
-      }
-    }
-    if (!placed) loads.push({ items: [it], kg: it.weight_kg, m3: it.volume_m3 });
-  }
-  return loads.map((l) => l.items);
-}
-
-export function runTransportEngine(ds: Dataset): TransportView {
-  const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
-  const currency = ds.settings?.currency ?? "INR";
-  const horizon = Number((ds.transport as unknown as Record<string, unknown> | undefined)?.horizon_days ?? 14);
-  const endDate = addDays(start, horizon);
-  const products = new Map((ds.products ?? []).map((p) => [p.id, p as unknown as Record<string, unknown>]));
-
-  const assigned = new Set<string>();
-  for (const fo of (ds.freight_orders ?? []) as unknown as Record<string, unknown>[]) {
-    if (fo.status === "cancelled") continue;
-    for (const id of (fo.deliveries as string[] | undefined) ?? []) assigned.add(`delivery:${id}`);
-    for (const id of (fo.transfers as string[] | undefined) ?? []) assigned.add(`transfer:${id}`);
-    for (const id of (fo.purchases as string[] | undefined) ?? []) assigned.add(`purchase:${id}`);
-  }
-
-  const pending: LoadItem[] = [];
-  for (const d of ds.deliveries ?? []) {
-    if (d.issued_on || (d as unknown as Record<string, unknown>).cancelled || assigned.has(`delivery:${d.id}`)) continue;
-    const planned = d.planned_on || start;
-    if (planned > endDate) continue;
-    let totalQty = 0;
-    let totalKg = 0;
-    let totalM3 = 0;
-    let unweighed = false;
-    for (const ln of d.lines ?? []) {
-      const p = products.get(ln.product);
-      const w = Number(p?.weight_kg ?? 1);
-      const v = Number(p?.volume_m3 ?? 0.01);
-      if (p?.weight_kg == null) unweighed = true;
-      totalQty += ln.qty;
-      totalKg += ln.qty * w;
-      totalM3 += ln.qty * v;
-    }
-    pending.push({
-      kind: "delivery",
-      id: d.id,
-      ship_from: d.ship_from,
-      ship_to: d.customer,
-      qty: totalQty,
-      weight_kg: round2(totalKg),
-      volume_m3: round4(totalM3),
-      planned_on: planned,
-      unweighed,
-    });
-  }
-  for (const r of ds.receipts ?? []) {
-    const rRec = r as unknown as Record<string, unknown>;
-    const origin = (rRec.origin ?? rRec.from_location ?? rRec.source_location) as string | undefined;
-    if (r.kind !== "transfer" || !origin || assigned.has(`transfer:${r.id}`)) continue;
-    const lane = (ds.lanes ?? []).find((l) => l.origin === origin && l.destination === r.location);
-    const planned = addDays(r.due_date, -(lane ? laneLeadDays(lane) : 2));
-    if (planned > endDate) continue;
-    const p = products.get(r.product);
-    const w = Number(p?.weight_kg ?? 1);
-    const v = Number(p?.volume_m3 ?? 0.01);
-    pending.push({
-      kind: "transfer",
-      id: r.id,
-      ship_from: origin,
-      ship_to: r.location,
-      qty: r.qty,
-      weight_kg: round2(r.qty * w),
-      volume_m3: round4(r.qty * v),
-      planned_on: planned,
-      unweighed: p?.weight_kg == null,
-    });
-  }
-
-  const groups: TransportView["groups"] = [];
-  const unplanned: TransportView["unplanned"] = [];
-  const bucketed = new Map<string, { lane: NonNullable<Dataset["lanes"]>[number]; date: string; items: LoadItem[] }>();
-
-  for (const it of pending) {
-    const lane = (ds.lanes ?? []).find((l) => l.origin === it.ship_from && l.destination === it.ship_to);
-    if (!lane) {
-      unplanned.push({ kind: it.kind, id: it.id, ship_from: it.ship_from, ship_to: it.ship_to, why: "No lane configured" } as never);
-      continue;
-    }
-    const lid = lane.id || `${it.ship_from}->${it.ship_to}`;
-    const k = `${lid}|${it.planned_on}`;
-    const b = bucketed.get(k) ?? { lane, date: it.planned_on, items: [] };
-    b.items.push(it);
-    bucketed.set(k, b);
-  }
-
-  const carriers = (ds.carriers ?? []) as unknown as Record<string, unknown>[];
-  for (const { lane, date, items } of bucketed.values()) {
-    const lid = lane.id || `${lane.origin}->${lane.destination}`;
-    const shipFrom = lane.origin;
-    const shipTo = lane.destination;
-    const laneMeta = laneTransportCost(lane);
-
-    const choices: { carrier: string | null; name: string; mode: string; vehicles: number; cost: number; too_small: boolean; capKg: number | null; capM3: number | null; packed: LoadItem[][] }[] = [];
-
-    for (const c of carriers) {
-      const rates = ((c.rates as Record<string, unknown>[] | undefined) ?? []).filter(
-        (r) => r.lane === lid || (r.origin === shipFrom && r.destination === shipTo),
-      );
-      for (const r of rates) {
-        const capKg = typeof r.capacity_kg === "number" ? r.capacity_kg : typeof c.capacity_kg === "number" ? c.capacity_kg : 10000;
-        const capM3 = typeof r.capacity_m3 === "number" ? r.capacity_m3 : typeof c.capacity_m3 === "number" ? c.capacity_m3 : 40;
-        const packed = packItems(items, capKg, capM3);
-        const tooSmall = items.some((x) => (capKg > 0 && x.weight_kg > capKg) || (capM3 > 0 && x.volume_m3 > capM3));
-        const cost = round2(packed.reduce((sum, load) => {
-          const kg = load.reduce((s, x) => s + x.weight_kg, 0);
-          const m3 = load.reduce((s, x) => s + x.volume_m3, 0);
-          const raw = Number(r.per_shipment ?? 0) + Number(r.per_kg ?? 0) * kg + Number(r.per_m3 ?? 0) * m3;
-          return sum + Math.max(Number(r.min_charge ?? 0), raw);
-        }, 0));
-        choices.push({
-          carrier: String(c.id),
-          name: String(c.name || c.id),
-          mode: String(r.mode ?? laneMeta.mode),
-          vehicles: packed.length,
-          cost,
-          too_small: tooSmall,
-          capKg,
-          capM3,
-          packed,
-        });
-      }
-    }
-
-    if (choices.length === 0) {
-      const packed = packItems(items, 10000, 40);
-      const totalUnits = items.reduce((s, x) => s + x.qty, 0);
-      const cost = round2(laneMeta.fixed * packed.length + laneMeta.perUnit * totalUnits);
-      choices.push({
-        carrier: null,
-        name: "Lane tariff",
-        mode: laneMeta.mode,
-        vehicles: packed.length,
-        cost,
-        too_small: false,
-        capKg: 10000,
-        capM3: 40,
-        packed,
-      });
-    }
-
-    choices.sort((a, b) => Number(a.too_small) - Number(b.too_small) || a.cost - b.cost);
-    const best = choices[0];
-    const vehicles = best.packed.map((load) => {
-      const kg = round2(load.reduce((s, x) => s + x.weight_kg, 0));
-      const m3 = round4(load.reduce((s, x) => s + x.volume_m3, 0));
-      const fillKg = best.capKg ? kg / best.capKg : 0;
-      const fillM3 = best.capM3 ? m3 / best.capM3 : 0;
-      const fill = round4(Math.max(fillKg, fillM3));
-      const vehCost = round2(best.cost / Math.max(1, best.packed.length));
-      const weights: Record<string, number> = {};
-      const units: Record<string, number> = {};
-      for (const x of load) {
-        weights[x.id] = x.weight_kg;
-        units[x.id] = x.qty;
-      }
-      return {
-        lane: lid,
-        ship_from: shipFrom,
-        ship_to: shipTo,
-        mode: best.mode as never,
-        carrier: best.carrier,
-        planned_on: date,
-        deliveries: load.filter((x) => x.kind === "delivery").map((x) => x.id),
-        transfers: load.filter((x) => x.kind === "transfer").map((x) => x.id),
-        purchases: load.filter((x) => x.kind === "purchase").map((x) => x.id),
-        weight_kg: kg,
-        volume_m3: m3,
-        capacity_kg: best.capKg,
-        capacity_m3: best.capM3,
-        fill,
-        cost: vehCost,
-        over: fill > 1 + 1e-6,
-        early: [],
-        late: date < start ? load.map((x) => x.id) : [],
-        unweighed: load.filter((x) => x.unweighed).map((x) => x.id),
-        weights,
-        units,
-      };
-    });
-
-    groups.push({
-      lane: lid,
-      ship_from: shipFrom,
-      ship_to: shipTo,
-      planned_on: date,
-      vehicles,
-      choices: choices.map(({ carrier, name, mode, vehicles: vCount, cost, too_small }) => ({
-        carrier,
-        name,
-        mode: mode as never,
-        vehicles: vCount,
-        cost,
-        too_small,
-      })),
-      cost: best.cost,
-    });
-  }
-
-  const carrierStats = new Map<string, { carrier: string; name: string; orders: number; planned: number; billed: number; to_pay: number; rejected: number }>();
-  for (const c of carriers) {
-    carrierStats.set(String(c.id), { carrier: String(c.id), name: String(c.name || c.id), orders: 0, planned: 0, billed: 0, to_pay: 0, rejected: 0 });
-  }
-
-  let openPlanned = 0;
-  let totalBilled = 0;
-  let settledPlanned = 0;
-
-  const orders: TransportView["orders"] = ((ds.freight_orders ?? []) as unknown as Record<string, unknown>[]).map((fo) => {
-    const weights = (fo.weights as Record<string, number> | undefined) ?? {};
-    const allIds: { kind: string; id: string }[] = [
-      ...((fo.deliveries as string[] | undefined) ?? []).map((id) => ({ kind: "delivery", id })),
-      ...((fo.transfers as string[] | undefined) ?? []).map((id) => ({ kind: "transfer", id })),
-      ...((fo.purchases as string[] | undefined) ?? []).map((id) => ({ kind: "purchase", id })),
-    ];
-    const totalW = Math.max(1e-6, allIds.reduce((s, x) => s + Number(weights[x.id] ?? 1), 0));
-    const costBase = typeof fo.billed === "number" ? fo.billed : Number(fo.planned_cost ?? 0);
-    const lines = allIds.map((x) => {
-      const w = Number(weights[x.id] ?? 1);
-      const share = round4(w / totalW);
-      return { kind: x.kind, id: x.id, weight_kg: w, share, cost: round2(costBase * share) };
-    });
-
-    const planned = Number(fo.planned_cost ?? 0);
-    const billed = typeof fo.billed === "number" ? fo.billed : null;
-    const diff = billed != null ? round2(billed - planned) : null;
-    if (fo.status !== "cancelled") {
-      if (billed != null) {
-        totalBilled = round2(totalBilled + billed);
-        settledPlanned = round2(settledPlanned + planned);
-      } else {
-        openPlanned = round2(openPlanned + planned);
-      }
-    }
-    if (fo.carrier && carrierStats.has(String(fo.carrier))) {
-      const cs = carrierStats.get(String(fo.carrier))!;
-      cs.orders += 1;
-      cs.planned = round2(cs.planned + planned);
-      if (billed != null) cs.billed = round2(cs.billed + billed);
-      if (fo.status === "settled" && !fo.paid) cs.to_pay = round2(cs.to_pay + (billed ?? 0));
-    }
-    for (const rej of (fo.rejected_by as string[] | undefined) ?? []) {
-      if (carrierStats.has(rej)) carrierStats.get(rej)!.rejected += 1;
-    }
-
-    return {
-      order: fo as never,
-      lines,
-      difference: diff,
-      pay_by: (fo.pay_by as string | null) ?? null,
-      active_voucher: (fo.voucher as string | null) ?? null,
-    };
-  }).reverse();
-
-  return {
-    as_of: start,
-    currency,
-    groups,
-    unplanned,
-    orders,
-    carriers: [...carrierStats.values()],
-    planned_cost: openPlanned,
-    billed: totalBilled,
-    difference: round2(totalBilled - settledPlanned),
-    notes: [],
-  };
-}
-
-export function executeTransportAction(ds: Dataset, action: string, input: Record<string, unknown>) {
-  const next = cloneDs(ds);
-  const start = next.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
-  const fos = (next.freight_orders ??= []) as unknown as Record<string, unknown>[];
-  const createdIds: string[] = [];
-
-  if (action === "plan") {
-    const view = runTransportEngine(next);
-    for (const g of view.groups) {
-      for (const v of g.vehicles) {
-        const id = nextId("FO", fos.map((x) => String(x.id)));
-        fos.push({
-          id,
-          lane: v.lane,
-          ship_from: v.ship_from,
-          ship_to: v.ship_to,
-          mode: v.mode,
-          carrier: v.carrier,
-          planned_on: v.planned_on,
-          deliveries: v.deliveries,
-          transfers: v.transfers,
-          purchases: v.purchases,
-          weight_kg: v.weight_kg,
-          volume_m3: v.volume_m3,
-          planned_cost: v.cost,
-          weights: v.weights,
-          status: "planned",
-          rejected_by: [],
-        });
-        createdIds.push(id);
-      }
-    }
-    return {
-      dataset: next,
-      patch: null,
-      report: { message: `Planned ${createdIds.length} freight order(s).`, orders: createdIds, documents: [], movements: [] },
-      view: runTransportEngine(next),
-    };
-  }
-
-  const orderId = String(input.order ?? "");
-  const fo = fos.find((x) => x.id === orderId);
-  if (!fo) throw new Error(`Freight order ${orderId} not found.`);
-
-  if (action === "tender") fo.status = "tendered";
-  else if (action === "accept") fo.status = "accepted";
-  else if (action === "reject") {
-    const rej = (fo.rejected_by as string[] | undefined) ?? [];
-    if (fo.carrier) rej.push(String(fo.carrier));
-    fo.rejected_by = rej;
-    const alt = ((next.carriers ?? []) as unknown as Record<string, unknown>[]).find(
-      (c) => !rej.includes(String(c.id)) && ((c.rates as Record<string, unknown>[] | undefined) ?? []).some((r) => r.lane === fo.lane),
-    );
-    fo.carrier = alt ? String(alt.id) : null;
-    fo.status = "planned";
-  } else if (action === "ship") {
-    fo.status = "shipped";
-    fo.shipped_on = String(input.date ?? start);
-  } else if (action === "settle") {
-    fo.status = "settled";
-    fo.billed = Number(input.billed ?? fo.planned_cost ?? 0);
-    fo.billed_on = String(input.date ?? start);
-    fo.bill_reference = String(input.reference ?? `FB-${orderId}`);
-    fo.pay_by = addDays(String(fo.billed_on), 30);
-  } else if (action === "cancel") {
-    fo.status = "cancelled";
-  }
-
-  return {
-    dataset: next,
-    patch: null,
-    report: { message: `Freight order ${orderId} updated to ${fo.status}.`, orders: [orderId], documents: [], movements: [] },
-    view: runTransportEngine(next),
-  };
-}
-
-// ====================================================================================================
 // 4. OUTSIDE WORK: JOB WORK (SUBCONTRACTING) & THIRD-PARTY DROP-SHIP
 // ====================================================================================================
 export function getOutsideParts(ds: Dataset, orderId: string): { product: string; qty: number; location: string }[] {
@@ -1286,7 +891,7 @@ export function getOutsideParts(ds: Dataset, orderId: string): { product: string
   }
   return comps
     .map((c) => {
-      const need = round4(order.qty * c.qty * (1 + c.scrap) - (alreadyOut.get(c.product) ?? 0));
+      const need = round4((order.qty * c.qty) / (1 - Math.min(0.99, c.scrap)) - (alreadyOut.get(c.product) ?? 0));
       return { product: c.product, qty: Math.max(0, Math.ceil(need)), location: order.location };
     })
     .filter((x) => x.qty > 0);
@@ -1553,6 +1158,10 @@ export function executeOutsideAction(ds: Dataset, action: string, input: Record<
       ? (input.parts as { product: string; qty: number; capital_goods?: boolean }[])
       : getOutsideParts(next, orderId).map((p) => ({ product: p.product, qty: p.qty, capital_goods: false }));
     const loc = order?.location ?? (next.locations ?? []).find((l) => l.type === "plant")?.id ?? "";
+    for (const p of rawParts) {
+      const have = (next.location_products ?? []).find((x) => x.location === loc && x.product === p.product)?.on_hand ?? 0;
+      if (p.qty > have + 1e-6) throw new Error(`Only ${have} of ${p.product} ${have === 1 ? "is" : "are"} in stock at ${loc}, and this sends ${p.qty}. Nothing was sent: count the stock first, or send less.`);
+    }
     challans.push({
       id,
       order: orderId,

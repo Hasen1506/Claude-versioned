@@ -175,7 +175,7 @@ test("[SafetyStock] 02. Method 'fixed' honors exact configured unit buffer", () 
   assert.equal(node.current_ss, 175);
 });
 
-test("[SafetyStock] 03. Method 'days_of_supply' scales linearly with target days", () => {
+test("[SafetyStock] 03. Method 'days_of_supply' covers what is needed in the next N days", () => {
   const s7 = withPolicyOnFirstFg((lp) => {
     lp.safety_stock = { method: "days_of_supply", qty: 0, days: 7, service_level: 0.95, demand_cv: 0.25, lead_time_cv: 0.1 };
   });
@@ -185,7 +185,12 @@ test("[SafetyStock] 03. Method 'days_of_supply' scales linearly with target days
   const n7 = runInventory(s7.ds).nodes.find((n) => n.location === s7.loc && n.product === s7.prod)!;
   const n14 = runInventory(s14.ds).nodes.find((n) => n.location === s14.loc && n.product === s14.prod)!;
   assert.ok(n7.current_ss > 0, "7-day cover must produce positive safety stock");
-  assert.ok(n14.current_ss >= n7.current_ss * 1.8, `14-day SS (${n14.current_ss}) should be ~2x 7-day SS (${n7.current_ss})`);
+  assert.ok(Math.abs(n14.current_ss - 2 * n7.current_ss) < 1e-6, "14 days cover twice the average need of 7");
+  // the plan itself holds what the coming days need: with weekly buckets, 7 days is that week's requirement, 14 days two weeks'
+  const plan = (d: Dataset) => runPlan(d).nodes.find((n) => n.location === s7.loc && n.product === s7.prod)!.buckets;
+  const need = plan(s7.ds).map((b) => b.gross_dependent + b.gross_independent);
+  assert.equal(plan(s7.ds)[0].safety_stock, need[0]);
+  assert.equal(plan(s14.ds)[0].safety_stock, need[0] + need[1]);
 });
 
 test("[SafetyStock] 04. Method 'service_level' increases buffer strictly from 85% to 99%", () => {

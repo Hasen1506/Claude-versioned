@@ -535,6 +535,8 @@ export function commitVariantOrder(ds: Dataset, input: CommitVariantInput): Comm
       family: baseProd?.family || "Configurable",
       standard_cost: cfg.unit_cost,
       price: cfg.unit_price,
+      weight_kg: baseProd?.weight_kg ?? null,
+      volume_m3: baseProd?.volume_m3 ?? null,
       shelf_life_days: baseProd?.shelf_life_days ?? null,
       inspect_on_receipt: true,
     } as unknown as NonNullable<Dataset["products"]>[number]);
@@ -556,6 +558,10 @@ export function commitVariantOrder(ds: Dataset, input: CommitVariantInput): Comm
   }
 
   // 3. Ensure transport lane from plant to customer supports the new variant SKU (or is open to all products)
+  // every route that carries the base model carries its variant, or a DC on the way could not be supplied
+  for (const lane of next.lanes ?? []) {
+    if (baseProd && lane.products?.includes(baseProd.id) && !lane.products.includes(cfg.variant_sku)) lane.products.push(cfg.variant_sku);
+  }
   const existingLane = (next.lanes ?? []).find(
     (l) => l.origin === cfg.plant_location && l.destination === customerId,
   );

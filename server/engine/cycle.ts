@@ -1,4 +1,4 @@
-import { addDays, applyForecastConsumption, runPlan, validateDataset } from "./core.ts";
+import { addDays, applyForecastConsumption, runPlan, sellingPriceOf, validateDataset } from "./core.ts";
 import { runSop } from "./planning.ts";
 import { runFinance } from "./analytics.ts";
 import type { CycleFigures, Dataset } from "../types.ts";
@@ -31,16 +31,6 @@ function listHorizonMonths(startIso: string, horizonDays: number): { month: stri
     out.push({ month: ym, label: monthLabel(ym), share, days: dCount });
   }
   return out;
-}
-
-function sellingPriceOf(ds: Dataset, productId: string, customerId?: string | null): number | null {
-  if (customerId) {
-    const cp = (ds.customer_prices ?? []).find((x) => x.customer === customerId && x.product === productId);
-    if (cp && typeof cp.price === "number" && cp.price > 0) return cp.price;
-  }
-  const p = (ds.products ?? []).find((x) => x.id === productId);
-  if (p && typeof p.price === "number" && p.price > 0) return p.price;
-  return null;
 }
 
 /**
@@ -147,7 +137,7 @@ export function computeCycleFigures(ds: Dataset, stepRaw: string): CycleFigures 
       const q = Number(d.qty ?? 0);
       totalDemandQty += q;
       const orderPrice = priceByRecId.get(d.id);
-      const price = orderPrice !== undefined ? orderPrice : sellingPriceOf(ds, d.product, d.location);
+      const price = orderPrice !== undefined ? orderPrice : sellingPriceOf(ds, d.location, d.product);
       const rev = price !== null ? q * price : 0;
       if (price === null) {
         unpricedSet.add(prodById.get(d.product)?.name || d.product);
