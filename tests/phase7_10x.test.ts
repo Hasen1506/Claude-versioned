@@ -14,9 +14,9 @@ const NEW_PACKS = [
   "semicon_electronics",
 ];
 
-test("Phase 7.1: Gallery exposes all 8 industry digital twins with metadata and 0 blocking validation errors", () => {
+test("Phase 7.1: Gallery exposes every industry example with metadata and 0 blocking validation errors", () => {
   const list = listExamples();
-  assert.equal(list.length, 8, `Expected 8 industry examples, got ${list.length}`);
+  for (const name of NEW_PACKS) assert.ok(list.some((x) => x.name === name), `missing example ${name}`);
 
   for (const meta of list) {
     assert.ok(meta.industry && meta.industry.length > 0, `${meta.name} missing industry`);

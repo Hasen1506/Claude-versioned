@@ -1,48 +1,29 @@
-import { defineConfig } from "@playwright/test";
-import { importDir } from "./e2e/paths";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { defineConfig, devices } from "@playwright/test";
 
-// The engine serves the built client (run `npm run build` first). Locally a pre-installed Chromium
-// can be used via PW_CHROMIUM=/path/to/chrome; CI installs Playwright's own browser.
-const port = 8765;
-// a second server that sends mail, to a mail server kept by the tests (e2e/smtp_sink.py), for e2e/mail.spec.ts, and
-// reads from a Tally on this machine, for e2e/connectors.spec.ts
-const mailPort = 8766;
+// The planner's journeys, on the real server with the built client (run `npm run build:web` first).
+const port = Number(process.env.E2E_PORT ?? 8765);
 export default defineConfig({
-  testDir: "e2e",
+  testDir: "journeys",
   timeout: 60_000,
-  fullyParallel: false,
+  fullyParallel: true,
+  workers: process.env.CI ? 3 : 2,
+  retries: 0,   // a test that passes the second time is a bug report, not a pass
   use: {
-    baseURL: `http://127.0.0.1:${port}`,
-    viewport: { width: 1440, height: 900 },
+    baseURL: `http://127.0.0.1:${port}`, trace: "retain-on-failure",
     launchOptions: process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {},
   },
-  webServer: [
-    {
-      command: `python3 -m uvicorn scp.api.app:app --port ${port}`,
-      cwd: "../engine",
-      // a fresh version store per run; the per-address limits are for the internet, not one test browser
-      env: { SCP_DB: ":memory:", SCP_AUTH_RATE: "0", SCP_ANON_RATE: "0", SCP_IMPORT_DIR: importDir },
-      url: `http://127.0.0.1:${port}/api/health`,
-      reuseExistingServer: false,
-      timeout: 60_000,
-    },
-    {
-      command: "python3 e2e/smtp_sink.py",
-      url: "http://127.0.0.1:2526/messages",
-      reuseExistingServer: false,
-      timeout: 30_000,
-    },
-    {
-      command: `python3 -m uvicorn scp.api.app:app --port ${mailPort}`,
-      cwd: "../engine",
-      env: { SCP_DB: ":memory:", SCP_SMTP_HOST: "127.0.0.1", SCP_SMTP_PORT: "2525", SCP_SMTP_TLS: "none",
-             SCP_SMTP_FROM: "plan@scp.example", SCP_PUBLIC_URL: `http://127.0.0.1:${mailPort}`, SCP_SCHEDULER: "0",
-             SCP_AUTH_RATE: "0", SCP_ANON_RATE: "0", SCP_MAIL_OPEN_SIGNUP: "1",
-             // e2e/connectors.spec.ts: a Tally the test runs on this machine, allowed by name as a company's own is
-             SCP_IMPORT_HOSTS: "localhost" },
-      url: `http://127.0.0.1:${mailPort}/api/health`,
-      reuseExistingServer: false,
-      timeout: 60_000,
-    },
+  projects: [
+    { name: "desktop", use: { viewport: { width: 1440, height: 900 } } },
+    { name: "phone", testMatch: /pages\.spec\.ts/, use: { ...devices["Pixel 7"] } },
   ],
+  webServer: {
+    command: "node server.ts",
+    cwd: "../..",
+    env: { PORT: String(port), SCP_STATE_FILE: join(tmpdir(), `scp-e2e-${process.pid}`, "state.json"), SCP_SIGNUP: "open" },
+    url: `http://127.0.0.1:${port}/api/health`,
+    reuseExistingServer: false,
+    timeout: 30_000,
+  },
 });

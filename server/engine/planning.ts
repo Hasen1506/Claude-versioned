@@ -27,8 +27,6 @@ import type {
   PromiseResult,
   PurchasingView,
   SalesView,
-  ScheduleComparison,
-  ScheduleResult,
 } from "../types.ts";
 
 export { runForecast, releaseForecast, runValueAdd, runSop, releaseSop };
@@ -347,9 +345,9 @@ function runInventoryUncached(ds: Dataset): InventoryResult {
 
   const nodes: NodeInventory[] = [];
   const ddmrp: DdmrpRow[] = [];
-  let curUnits = 0, curVal = 0, curCost = 0;
-  let sinUnits = 0, sinVal = 0, sinCost = 0;
-  let meioUnits = 0, meioVal = 0, meioCost = 0;
+  let curVal = 0, curCost = 0;
+  let sinVal = 0, sinCost = 0;
+  let meioVal = 0, meioCost = 0;
 
   for (const np of plan.nodes) {
     const key = `${np.location}|${np.product}`;
@@ -362,9 +360,9 @@ function runInventoryUncached(ds: Dataset): InventoryResult {
     const currentCost = Math.round(st.currentSs * st.unitVal * rate * 100) / 100;
     const meioNodeCost = Math.round(meioSs * st.unitVal * rate * 100) / 100;
 
-    curUnits += st.currentSs; curVal += st.currentSs * st.unitVal; curCost += currentCost;
-    sinUnits += st.singleSs; sinVal += st.singleSs * st.unitVal; sinCost += st.singleCost;
-    meioUnits += meioSs; meioVal += meioSs * st.unitVal; meioCost += meioNodeCost;
+    curVal += st.currentSs * st.unitVal; curCost += currentCost;
+    sinVal += st.singleSs * st.unitVal; sinCost += st.singleCost;
+    meioVal += meioSs * st.unitVal; meioCost += meioNodeCost;
 
     nodes.push({
       location: np.location,

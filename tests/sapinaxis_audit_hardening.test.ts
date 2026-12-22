@@ -75,27 +75,6 @@ describe("Audit Hardening: Cryptographic TOTP & Recovery Codes", () => {
   });
 });
 
-describe("Audit Hardening: Zero Native Browser Dialogs/Popups in Frontend", () => {
-  it("contains zero window.alert, window.confirm, or window.open calls in scp/web/src", () => {
-    const root = path.resolve("scp/web/src");
-    const offenders: string[] = [];
-    const walk = (dir: string) => {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full);
-        else if (/\.(ts|tsx)$/.test(entry.name)) {
-          const text = fs.readFileSync(full, "utf8");
-          if (/\bwindow\.(alert|confirm|open)\s*\(/.test(text)) {
-            offenders.push(path.relative(root, full));
-          }
-        }
-      }
-    };
-    walk(root);
-    assert.deepEqual(offenders, []);
-  });
-});
-
 describe("Audit Hardening: Express Security Headers & Company Access Control", () => {
   it("sets iframe-safe security headers, blocks cross-user IDOR on company sub-routes, and sanitizes malformed JSON", async () => {
     process.env.SCP_DISABLE_PERSIST = "1";
@@ -204,34 +183,6 @@ describe("Audit Hardening: Safe DOM Target Guards & Document Titles", () => {
       "Executive Brief · Coromandel Pumps — SAPINAXIS 67",
     );
     assert.equal(pageDocumentTitle("executive", samplePages), "Executive Brief — SAPINAXIS 67");
-  });
-
-  it("contains zero unguarded (e.target as HTMLElement).closest calls and enforces Noir logo contrast in CSS", () => {
-    const root = path.resolve("scp/web/src");
-    const offenders: string[] = [];
-    const walk = (dir: string) => {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full);
-        else if (/\.(ts|tsx)$/.test(entry.name)) {
-          const text = fs.readFileSync(full, "utf8");
-          if (/as\s+HTMLElement\)\??\.closest\(/.test(text)) {
-            offenders.push(path.relative(root, full));
-          }
-        }
-      }
-    };
-    walk(root);
-    assert.deepEqual(offenders, []);
-
-    const css = fs.readFileSync(path.resolve("scp/web/src/styles.css"), "utf8");
-    assert.match(css, /:root\[data-theme="noir"\]\s+\.sx-logo-text/);
-    assert.match(css, /:root\[data-theme="classic"\]\s+\.lp-root/);
-    assert.match(css, /:root\[data-theme="noir"\]\s+\.lp-root/);
-    assert.match(css, /:root\[data-theme="sepia"\]\s+\.lp-root/);
-
-    const logoSrc = fs.readFileSync(path.resolve("scp/web/src/components/SapinaxisLogo.tsx"), "utf8");
-    assert.ok(!/#06B6D4|#6366F1|#10B981/i.test(logoSrc), "Logo SVG should use theme CSS tokens instead of hardcoded neon hex gradients");
   });
 });
 

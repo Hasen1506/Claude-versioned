@@ -152,7 +152,7 @@ function SweepOut({ r, cur, chip }: { r: SweepResult; cur: string; chip: WhatIfC
                     {!x.ok && <Badge sev="error">not planned</Badge>}</td>
                   {!ro && <td className="num">{!x.ok ? null : kept[x.value]
                     ? <span className="small">Kept as <b>{kept[x.value].id}</b> · <a href={href("versions")}>Versions</a></span>
-                    : <button className="btn sm" aria-label={`Keep ${x.label} as a version`} onClick={(e) => { e.stopPropagation(); keep(x); }}>Keep as a version</button>}</td>}
+                    : <button className="btn sm" aria-label={`Keep ${x.label} as a version`} onClick={(e) => { e.stopPropagation(); void keep(x); }}>Keep as a version</button>}</td>}
                 </tr>
               ))}
             </tbody>

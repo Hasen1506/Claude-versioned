@@ -1400,7 +1400,6 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
 
           const needDate = buckets[bi].start;
           const calId = loc?.calendar ?? null;
-          const lt = leadTimeDays ?? 1;
 
           for (const spec of rawSpecs) {
             const qtys = sizeLotList(spec.net);

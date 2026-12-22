@@ -292,7 +292,6 @@ export function computeExpiryAndRma(ds: Dataset): ExpiryAndRmaResult {
   const asOf = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
   const prodMap = new Map((ds.products ?? []).map((p) => [p.id, p]));
   const locMap = new Map((ds.locations ?? []).map((l) => [l.id, l]));
-  const lpMap = new Map((ds.location_products ?? []).map((lp) => [`${lp.location}|${lp.product}`, lp]));
 
   const unitVal = (_loc: string, prod: string): number => {
     const p = prodMap.get(prod);

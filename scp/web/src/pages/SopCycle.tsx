@@ -365,7 +365,7 @@ function StepPanel({ c, s, ds, revision, act, owners, mayOwn, unit, setUnit }: {
   const [note, setNote] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
-  const run = (fn: () => Promise<Cycle>) => { setBusy(true); act(fn).finally(() => setBusy(false)); };
+  const run = (fn: () => Promise<Cycle>) => { setBusy(true); void act(fn).finally(() => setBusy(false)); };
   const blocked = s.step === "data" && !!f && f.blocking > 0;
   const meta = GATE_META[s.step] ?? { role: "Planner", outcome: HELP[s.step] };
 

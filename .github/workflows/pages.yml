@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/workflows/pages.yml"
       - "scp/web/**"
+      - "package-lock.json"
   workflow_dispatch:
 
 permissions:
@@ -31,16 +32,15 @@ jobs:
         with:
           node-version: "22.23.4"   # October 21, 2026 security release; as the scp workflow
           cache: npm
-          cache-dependency-path: scp/web/package-lock.json
       - uses: actions/configure-pages@v6
+        id: pages
       - name: Build web client
-        working-directory: scp/web
         env:
           VITE_API_ORIGIN: https://claude-versioned.onrender.com
+          BASE: ${{ steps.pages.outputs.base_path }}/
         run: |
           npm ci
-          npx tsc -b
-          npx vite build --mode pages
+          npm run build:web -- --mode pages --base="$BASE"
       - uses: actions/upload-pages-artifact@v5
         id: upload
         with:

@@ -412,7 +412,7 @@ function Levelling({ ds, plan, on, stale }: { ds: Dataset; plan: PlanResult; on:
         <label className="row" style={{ gap: 6 }}>Build at most
           <input className="cell" style={{ width: 56 }} type="number" min={0} aria-label="Most days to build ahead"
             defaultValue={ds.settings.capacity_max_early_days ?? ""} key={String(ds.settings.capacity_max_early_days ?? "")} placeholder="any"
-            onBlur={(e) => { const v = e.target.value.trim(); if (v === "" || Number(v) >= 0) setting({ capacity_max_early_days: v === "" ? null : Math.round(Number(v)) }); }}
+            onBlur={(e) => { const v = e.target.value.trim(); if (v === "" || Number(v) >= 0) void setting({ capacity_max_early_days: v === "" ? null : Math.round(Number(v)) }); }}
             onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} /> days ahead</label>
         <label className="row" style={{ gap: 6 }} title="A run that doesn't fit the shift hours uses the machines' overtime, at its cost, before it is moved">
           <input type="checkbox" aria-label="Levelling may plan overtime" checked={!!ds.settings.capacity_overtime}

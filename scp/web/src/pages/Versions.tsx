@@ -50,7 +50,7 @@ export function Versions() {
   const [published, setPublished] = useState<number | null>(null);
 
   const refresh = useCallback(() => api.versions().then(setList).catch((e) => setErr(String(e))), []);
-  useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => { void refresh(); }, [refresh]);
 
   const act = async (f: (before: WorkingSnapshot) => Promise<unknown>) => {
     setBusy(true);

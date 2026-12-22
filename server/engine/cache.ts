@@ -6,7 +6,7 @@
  * Editing a warehouse bin or carrier rate never invalidates the 19-model ML forecast
  * or MRP supply plan cache.
  */
-import crypto from "crypto";
+import crypto from "node:crypto";
 import type { Dataset } from "../types.ts";
 
 const MAX_ENTRIES = 64;

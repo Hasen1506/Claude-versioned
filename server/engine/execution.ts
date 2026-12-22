@@ -1,7 +1,6 @@
 import {
   addDays,
   diffDays,
-  runPlan,
   toCompanyCurrency,
   unitValueOf,
 } from "./core.ts";

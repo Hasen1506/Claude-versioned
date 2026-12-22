@@ -1,103 +1,67 @@
 name: scp
 
 on:
-  # Branch pushes are covered by their PR run; only main runs on push.
   push:
     branches: [main]
-    paths: ["scp/**", ".github/workflows/scp.yml"]
   pull_request:
-    paths: ["scp/**", ".github/workflows/scp.yml"]
-  workflow_dispatch:           # run by hand: the property-based suite explores beyond the fixed CI examples
+  workflow_dispatch:
 
 concurrency:
   group: scp-${{ github.ref }}
   cancel-in-progress: true
 
-jobs:
-  engine:
-    runs-on: ubuntu-24.04   # pinned: ubuntu-latest moves to 26 from 19 Oct 2026; move on purpose, once Playwright supports it
-    defaults: { run: { working-directory: scp/engine } }
-    services:
-      # several server processes on one PostgreSQL database (tests/test_multiprocess.py); databases are made per test
-      postgres:
-        image: postgres:16
-        env: { POSTGRES_USER: scp, POSTGRES_PASSWORD: scp, POSTGRES_DB: scp_test }
-        ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U scp" --health-interval 5s --health-timeout 5s --health-retries 10
-    env:
-      SCP_TEST_POSTGRES: postgresql://scp:scp@localhost:5432/scp_test
-      # derandomised Hypothesis on pushes and PRs (the same examples every run: a red build is reproducible, never
-      # flaky); a run started by hand explores
-      HYPOTHESIS_PROFILE: ${{ github.event_name == 'workflow_dispatch' && 'deep' || 'ci' }}
-    steps:
-      - uses: actions/checkout@v6
-        with: { fetch-depth: 0 }   # the differential test reads the engine before PR #22 from history
-      - uses: actions/setup-python@v6
-        with: { python-version: "3.11" }
-      - name: Upgrade pip past the compromised CA bundle
-        run: 'python -m pip install "pip @ https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl#sha256=fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70"'
-      - run: pip install --require-hashes -r requirements-build.lock -r requirements-dev.lock
-      - run: pip install --no-deps --no-build-isolation -e ".[dev]"
-      - name: Lint
-        run: ruff check scp tests ../examples
-      - name: Tests (parallel)
-        run: python -m pytest -q -n auto --durations=15
-      - name: Examples are reproducible
-        run: python ../examples/build_examples.py && git diff --exit-code ../examples
+permissions:
+  contents: read
 
-  web:
-    runs-on: ubuntu-24.04   # pinned: ubuntu-latest moves to 26 from 19 Oct 2026; move on purpose, once Playwright supports it
-    needs: engine
-    defaults: { run: { working-directory: scp/web } }
+env:
+  NODE_VERSION: "22.23.4"
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with: { python-version: "3.11" }
       - uses: actions/setup-node@v6
-        with: { node-version: "22.23.4", cache: npm, cache-dependency-path: scp/web/package-lock.json }
-      - name: Upgrade pip past the compromised CA bundle
-        run: 'python -m pip install "pip @ https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl#sha256=fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70"'
-      - run: pip install --require-hashes -r ../engine/requirements-build.lock -r ../engine/requirements-dev.lock
-      - run: pip install --no-deps --no-build-isolation -e "../engine[dev]"
+        with: { node-version: "${{ env.NODE_VERSION }}", cache: npm }
       - run: npm ci
-      - name: Audit production dependencies
+      - name: Types and lint
+        run: npm run lint
+      - name: Every engine and API test
+        run: npm test
+      - name: Client builds
+        run: npm run build:web
+      - name: No known holes in what ships
         run: npm audit --omit=dev --audit-level=high
-      - name: API types match the engine (no drift)
-        run: npm run gen:api && git diff --exit-code src/api/schema.d.ts
-      - run: npm run build
-      - name: Engine tests that need the built client (skipped in the engine job, which has no build)
-        working-directory: scp/engine
-        run: python -m pytest -q tests/test_prop_regressions.py -k ts05
+
+  browser:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: "${{ env.NODE_VERSION }}", cache: npm }
+      - run: npm ci
+      - run: npm run build:web
       - run: npx playwright install --with-deps chromium
-      - run: npx playwright test --reporter=line
+      - name: The planner's journeys, in a real browser
+        run: npm run test:e2e -- --reporter=line --trace off
+      - uses: actions/upload-artifact@v5
+        if: failure()
+        with: { name: browser-failures, path: scp/web/test-results, retention-days: 7 }
 
   container:
     runs-on: ubuntu-24.04
-    needs: [engine, web]
+    needs: check
     steps:
       - uses: actions/checkout@v6
-      - name: Build the deployable image
-        run: docker build --build-arg SCP_COMMIT=${{ github.sha }} -t scp:ci ./scp
-      - name: Boot the image and check readiness
+      - run: docker build --build-arg SCP_COMMIT=${{ github.sha }} -t scp:ci .
+      - name: Boot the image, wait until it is healthy, then restart it and check nothing was lost
         run: |
-          docker run -d --name scp-ci -e SCP_SIGNUP=open -e SCP_SCHEDULER=0 -p 127.0.0.1:8767:8000 scp:ci
-          python3 - <<'PY'
-          import time
-          import urllib.request
-          for attempt in range(30):
-              try:
-                  with urllib.request.urlopen('http://127.0.0.1:8767/api/health', timeout=2) as response:
-                      assert response.status == 200
-                  break
-              except OSError:
-                  time.sleep(1)
-          else:
-              raise SystemExit('container did not become ready')
-          PY
-      - name: Check financial integrity inside the deployable image
-        run: docker exec scp-ci python /app/engine/scripts/container_smoke.py
-      - name: Container logs and cleanup
-        if: always()
-        run: |
-          docker logs scp-ci || true
-          docker rm -f scp-ci || true
+          docker run -d --name scp-ci -e SCP_SIGNUP=open -p 127.0.0.1:8767:3000 scp:ci
+          ready() { for i in $(seq 30); do curl -fsS http://127.0.0.1:8767/api/health && return 0; sleep 1; done; return 1; }
+          ready
+          body='{"email":"ci@example.com","name":"CI","password":"a-long-ci-password"}'
+          curl -fsS -H 'content-type: application/json' -d "$body" http://127.0.0.1:8767/api/auth/signup >/dev/null
+          docker restart scp-ci && ready
+          curl -fsS -H 'content-type: application/json' -d "$body" http://127.0.0.1:8767/api/auth/signin >/dev/null
+      - if: always()
+        run: docker logs scp-ci || true

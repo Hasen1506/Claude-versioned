@@ -156,7 +156,7 @@ export function Proof({ route }: { route: Route }) {
                       <td className="num">
                         {running === s.id ? <span className="faint">running… {elapsed}</span>
                           : r ? <Badge sev={r.ok ? "ok" : "error"}>{r.passed}/{r.passed + r.failed}</Badge>
-                          : <button className="btn sm" disabled={!!running} onClick={(e) => { e.stopPropagation(); run(s.id); }}>Run</button>}
+                          : <button className="btn sm" disabled={!!running} onClick={(e) => { e.stopPropagation(); void run(s.id); }}>Run</button>}
                       </td>
                     </tr>
                   );

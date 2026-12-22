@@ -49,6 +49,6 @@ test("Phase 5.3: Command Palette fuzzy search ranks workbenches, master tables, 
   const skuHits = searchCommandItems(items, "mixer");
   assert.ok(skuHits.some((x) => x.group === "Products"), "Finds live products by name");
 
-  const mdHits = searchCommandItems(items, "planning policies");
+  const mdHits = searchCommandItems(items, "plant planning");
   assert.ok(mdHits.some((x) => x.route === "data/location_products"), "Finds Master Data tables");
 });

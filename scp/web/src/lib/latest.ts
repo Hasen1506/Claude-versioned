@@ -22,7 +22,7 @@ export function useLatest<T>(read: (() => Promise<T>) | null, deps: DependencyLi
     read().then((v) => { if (live && shown.current === asked) show(v); })
       .catch((e) => { if (live && shown.current === asked) setError(e instanceof Error ? e.message : String(e)); });
     return () => { live = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `read` is a new closure each render; `deps` say when it changes
+     
   }, [...deps, tick]);
   return { value, error, show, reload };
 }

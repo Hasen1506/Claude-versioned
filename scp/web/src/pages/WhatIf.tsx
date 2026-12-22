@@ -405,7 +405,7 @@ export function WhatIf() {
 
 const VERDICT: Record<string, "ok" | "warning" | "info"> = { "better on both": "ok", "worse on both": "warning", "trade-off": "info", "same service": "info" };
 
-function SideBySide({ r, currency, kept, onKeep, stored }: { r: WhatIfResult; currency: string; kept: Record<string, VersionMeta>; onKeep?: (label: string) => void; stored: Set<string> }) {
+function SideBySide({ r, currency, kept, onKeep, stored }: { r: WhatIfResult; currency: string; kept: Record<string, VersionMeta>; onKeep?: (label: string) => Promise<void> | void; stored: Set<string> }) {
   const [keeping, setKeeping] = useState<string | null>(null);
   const m = (v: number) => money(v, currency);
   const valid = r.scenarios.filter((s) => s.ok);

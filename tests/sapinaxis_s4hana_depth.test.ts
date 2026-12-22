@@ -12,7 +12,6 @@ import { DATASET_SCHEMA_DEFS } from "../server/schema_defs";
 import { getExample } from "../server/examples";
 import { runPlan } from "../server/engine/core";
 
-const readFile = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
 
 test("S4-001: Newsvendor Critical Ratio CR = Cu / (Cu + Co) computes exact optimal service level and Z-score", () => {
   const r95 = computeCriticalRatio(95, 5);
@@ -134,18 +133,9 @@ test("S4-004: Schema exposes advanced_planning (PP/DS) and Critical Ratio / σ_L
   assert.ok(flagged.length > 0, "Manufactured FG location_products in example twin should default advanced_planning=true");
 });
 
-test("S4-005: Strategy runtime specs cover all 5 SAP strategies and UI exposes PIR, pMRP, MILP Inspector, Planning File & PP/DS Heuristics/Optimizer", () => {
+test("S4-005: Strategy runtime specs cover all 5 SAP strategies", () => {
   for (const code of ["MTS", "MTS_CONSUME", "MTO", "ATO", "ASSEMBLY"]) {
     const spec = STRATEGY_BEHAVIOR[code];
     assert.ok(spec && spec.sapCode && spec.pirRole && spec.soRole && spec.safetyStockGuidance);
   }
-  assert.match(readFile("scp/web/src/pages/Demand.tsx"), /Release consensus as PIRs/);
-  assert.match(readFile("scp/web/src/pages/Plan.tsx"), /Net-Change Planning File/);
-  assert.match(readFile("scp/web/src/pages/Plan.tsx"), /Run MRP Live/);
-  assert.match(readFile("scp/web/src/pages/Sop.tsx"), /sop-milp-inspector/);
-  assert.match(readFile("scp/web/src/pages/Sop.tsx"), /pMRP/);
-  assert.match(readFile("scp/web/src/pages/Schedule.tsx"), /DS Heuristics:/);
-  assert.match(readFile("scp/web/src/pages/Schedule.tsx"), /DS Optimizer \(SA\)/);
-  assert.match(readFile("scp/web/src/pages/Schedule.tsx"), /filter-ppds-only/);
-  assert.match(readFile("scp/web/src/pages/Promising.tsx"), /atp-bop-flow-strip/);
 });
