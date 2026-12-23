@@ -346,7 +346,7 @@ export function Home({ ds }: { ds: Dataset }) {
         <a href={href("history")}>See {s.company.pending === 1 ? "it" : "them"}</a>
       </div>}
       {locations.length > 0 && !settingUp && <PlanAge start={start} />}
-      {locations.length > 0 && !settingUp && <StockAlert ds={ds} />}
+      {locations.length > 0 && !settingUp && <StockAlert />}
 
       {locations.length === 0 ? (
         <section className="hcard attn">
@@ -430,44 +430,21 @@ function PlanAge({ start }: { start: string }) {
     <a className="btn sm" href={href("start")}>Update it</a></div>;
 }
 
-/** Stock the plan starts from that the goods movements disagree with comes first: every answer below builds on it (Q15). */
-function StockAlert({ ds }: { ds: Dataset }) {
+/** Stock that doesn't add up comes first: every answer below builds on it. */
+function StockAlert() {
   const act = useStore((x) => x.runs.actuals.data);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
   if (!act) return null;
-  const u = act.unbooked;
-  const off = act.stock.filter((r) => r.movement_stock !== null && Math.abs(r.difference) > 1e-6).length;
+  const off = act.stock.filter((r) => Math.abs(r.difference) > 1e-6).length;
   const neg = act.stock.filter((r) => r.negative_on).length;
-  if (!u?.needed && !off && !neg) return null;
-  const book = async () => {
-    setBusy(true);
-    setErr(null);
-    try {
-      const out = await api.roll(ds, ds.settings.planning_start);
-      store.replace(out.dataset, ds);
-      await store.run("actuals");
-    } catch (e) {
-      setErr(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const what = u?.needed ? [u.stock && `stock at ${plural(u.stock, "place")}`, u.orders && plural(u.orders, "order"),
-    u.accuracy_weeks && `forecast accuracy for ${plural(u.accuracy_weeks, "week")}`].filter(Boolean).join(", ") : "";
+  if (!off && !neg) return null;
   return (
     <section className="hcard attn" aria-label="Stock needs attention" style={{ marginBottom: 16 }}>
       <h2 className="q">Is the stock the plan starts from right?</h2>
-      <p className="answer"><em>Not quite.</em>{" "}
-        {u?.needed ? <>Movements posted late are not counted yet{what ? `: they change ${what}` : ""}.</>
-          : off ? <>{plural(off, "place")} {off === 1 ? "has" : "have"} stock that the goods movements disagree with.</> : null}
-        {neg > 0 && <> {plural(neg, "place")} would go below zero: a receipt is missing or posted late.</>}</p>
+      <p className="answer"><em>Not quite.</em>
+        {off > 0 && <> {plural(off, "place")} {off === 1 ? "has" : "have"} stock that the goods movements disagree with.</>}
+        {neg > 0 && <> {plural(neg, "place")} went below zero: a receipt is missing or posted late.</>}</p>
       <p className="muted">Every answer below starts from this stock, so it comes first.</p>
-      <div className="links">
-        {(u?.needed || off > 0) && <Edits><button className="btn sm accent" onClick={book} disabled={busy}>{busy ? "Counting…" : "Count the movements now"}</button></Edits>}
-        <a href={href("execution", "stock")}>See which places</a><a href={href("execution", "count")}>Count stock</a>
-      </div>
-      {err && <p className="small" style={{ color: "var(--critical-text)" }}>{err}</p>}
+      <div className="links"><a href={href("execution", "count")}>Count stock</a><a href={href("execution", "stock")}>See which places</a></div>
     </section>
   );
 }

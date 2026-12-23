@@ -20,12 +20,12 @@ export interface Posting {
   date: string; doc: string; movement: Movement | null; what: string; location: string; product: string; reference: string | null; qty: number; amount: number; price_before: number; price_after: number;
   rest: { account: string; amount: number }[]; reverses: string | null; why?: string;
 }
-export const ACCOUNT = { stock: "1400", transit: "1410", wip: "1450", received: "2110", opening: "3100", sold: "5100", scrap: "5200", count: "5210", price: "5220" } as const;
+export const ACCOUNT = { stock: "1400", transit: "1410", wip: "1450", received: "2110", opening: "3100", sold: "5100", scrap: "5200", count: "5210", price: "5220", own: "5240" } as const;
 
 const round4 = (n: number) => Math.round((n + Number.EPSILON) * 1e4) / 1e4;
 const OUT = new Set(["issue", "sale", "transfer_out", "scrap", "return"]);
 /** What a movement does to the quantity in stock. */
-export const signedQty = (m: { type: string; qty: number }): number => (m.type === "status" ? 0 : m.type === "adjustment" ? m.qty : OUT.has(m.type) ? -Math.abs(m.qty) : Math.abs(m.qty));
+export const signedQty = (m: { type: string; qty: number; reversal_of?: string | null }): number => (m.reversal_of ? -1 : 1) * (m.type === "status" ? 0 : m.type === "adjustment" ? m.qty : OUT.has(m.type) ? -Math.abs(m.qty) : Math.abs(m.qty));
 
 export const entityOfLocation = (ds: Dataset, id: string): string => String(((ds.locations ?? []).find((l) => l.id === id) as { entity?: string } | undefined)?.entity ?? "");
 
@@ -104,6 +104,7 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
       return book({ ...at, what: "production receipt", amount: v, rest: [{ account: ACCOUNT.wip, amount: -v }] }, b);
     }
     if (m.type === "receipt" && fromCustomer.has(m.id)) { const v = round(qty * b.price); return book({ ...at, what: "returned by a customer", amount: v, rest: [{ account: ACCOUNT.sold, amount: -v }] }, b); }
+    if (!ref && m.type === "receipt") { const v = round(qty * (b.control === "standard" ? b.standard : m.unit_cost || b.price)); return book({ ...at, what: "goods without an order", amount: v, rest: [{ account: ACCOUNT.own, amount: -v }] }, b); }
     if (m.type === "receipt" || (m.type === "return" && ref && lines.has(ref))) {
       // bought goods in, or back to the supplier: owed at the order's price, in stock at the price the books hold
       const l = ref ? lines.get(ref) : undefined, unit = m.unit_cost || (l?.price ? toCompanyCurrency(ds, l.price, l.currency) : 0) || b.price, owed = round(qty * unit), value = b.control === "standard" ? round(qty * b.standard) : qty > 0 ? owed : out;
@@ -120,7 +121,7 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
       if (from !== dest) { totals.intercompany_sales += n * price; totals.intercompany_cost += n * cost; }
       return book({ ...at, what: "transfer out", amount: out, rest: [{ account: ACCOUNT.transit, amount: round(n * each) }, { account: ACCOUNT.sold, amount: round(-out - n * each) }] }, b);
     }
-    const [what, account] = m.type === "opening" ? ["opening", ACCOUNT.opening] : m.type === "issue" ? ["issue", ACCOUNT.wip] : m.type === "sale" ? ["sale", ACCOUNT.sold] : m.type === "scrap" ? ["scrap", ACCOUNT.scrap] : m.type === "return" ? ["returned", ACCOUNT.price] : ["count difference", ACCOUNT.count];
+    const [what, account] = m.type === "opening" ? ["opening", ACCOUNT.opening] : m.type === "issue" ? (ref ? ["issue", ACCOUNT.wip] : ["taken for own use", ACCOUNT.own]) : m.type === "sale" ? ["sale", ACCOUNT.sold] : m.type === "scrap" ? ["scrap", ACCOUNT.scrap] : m.type === "return" ? ["returned", ACCOUNT.price] : ["count difference", ACCOUNT.count];
     const v = qty > 0 ? round(qty * (b.control === "standard" ? b.standard : m.unit_cost || b.price)) : out;
     book({ ...at, what, amount: v, rest: [{ account, amount: -v }] }, b);
   };

@@ -12,7 +12,7 @@
 import type { Dataset } from "../../types.ts";
 import { Data, type LotSizing, type LotPolicy, type SafetyStockPolicy, type Shift } from "./model.ts";
 import { toDay, type Day } from "./time.ts";
-import { readyStock } from "../quality.ts";
+import { batchBalances, readyStock } from "../stocklots.ts";
 
 /** What holding stock costs a year on top of the cost of capital, when the settings don't say. */
 export const HOLDING_SPREAD = 0.08;
@@ -84,9 +84,10 @@ export function canonicalPlanInput(ds: Dataset): Data {
 
   // blocked stock can't be used; stock in inspection counts unless the company says it doesn't
   const inspected = d.execution?.quality_in_planning ?? true;
+  const balances = ds.batches?.length ? batchBalances(ds) : undefined;
   const usable = (lp: Raw): number => {
-    const s = readyStock(ds, lp.location, lp.product);
-    return s.blocked || s.inspection ? s.ready + (inspected ? s.inspection : 0) : Math.max(0, or(lp.on_hand, 0));
+    const s = readyStock(ds, lp.location, lp.product, balances);   // batches past their last day are not planned with
+    return s.blocked || s.inspection || s.expired ? s.ready + (inspected ? s.inspection : 0) : Math.max(0, or(lp.on_hand, 0));
   };
 
   return new Data({

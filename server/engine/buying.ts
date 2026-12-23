@@ -4,16 +4,15 @@
 import { Refused } from "../refused.ts";
 import type { Dataset, S } from "../types.ts";
 import { addDays, diffDays, runPlan, toCompanyCurrency } from "./core.ts";
-import { adjustStock, nextMovementId, postActual } from "./execution.ts";
+import { postActual } from "./execution.ts";
 import { moneyRounder } from "./money.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
 import { scheduleBuy } from "./plan/leadtime.ts";
 import { toDay, toIso } from "./plan/time.ts";
 import { agreedPrice, billable, blockedReason, cannotRelease, invoicedOn, isCredit, levelsFor, levelsMissing, lotOf, minimumOf, orderOf, orderValue, packOf, purchaseLines, rateKnown,
   releaseLevels, replacementsDue, same, supplierInvoiceTotals, supplierTerms, validOn, vendorOf, type Closed, type PurchaseLine, type PurchaseOrder, type Receipt, type Source, type SupplierInvoice } from "./purchases.ts";
-import { readyStock } from "./quality.ts";
+import { pieceFields, readyStock, record, takeOut, type TakeOptions } from "./stocklots.ts";
 import { count, currencyOf, EPS, isDay, money, nameOf, no, numbered, r6, says, sum, today } from "./say.ts";
-import { unitValueOf } from "./unitvalue.ts";
 
 export type BuyingRequest = Partial<S["PoActionRequest"]>;
 export type LineInput = Partial<S["PoLineInput"]>;
@@ -207,8 +206,8 @@ export function receiveLines(ds: Dataset, poId: string, lines: LineInput[] | nul
   for (const [r, l] of pickLines(ds, poId, lines)) {
     const qty = l.qty == null ? r.qty : Number(l.qty);
     if (!(qty > 0)) no(`${r.id}: the quantity received must be more than 0.`);
-    const note = [deliveryNote && `Delivery note ${deliveryNote}`, l.batch && `Batch ${l.batch}`].filter(Boolean).join(", ");
-    const res = postActual(next, { action: "receive", order: r.id, qty, date: l.date ?? day, final: l.final, note: note || undefined });
+    const note = deliveryNote && `Delivery note ${deliveryNote}`;
+    const res = postActual(next, { action: "receive", order: r.id, qty, date: l.date ?? day, final: l.final, note: note || undefined, batch: l.batch, expires_on: l.expires_on, supplier_batch: l.supplier_batch, serials: l.serials });
     if (!res.report.ok || !res.dataset) no(res.report.message.startsWith(r.id) ? res.report.message : `${r.id}: ${res.report.message}`);
     next = res.dataset!;
     movements.push(...res.report.movements);
@@ -446,16 +445,19 @@ function cancelInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
 // ------------------------------------------------------------------------------------------------ goods sent back
 /** Goods sent back to the supplier: out of stock, and either replaced (the order is open for them again) or credited
  *  (the order counts for less, and a credit memo is expected). Changes `ds` itself. */
-export function sendBack(ds: Dataset, line: { order: string; qty: number; batch?: string | null }, o: { day: string; reason: string; replace: boolean; stock_type: S["StockType"] }): { id: string; movement: string } {
+export function sendBack(ds: Dataset, line: { order: string; qty: number; batch?: string | null }, o: { day: string; reason: string; replace: boolean; stock_type: S["StockType"]; take?: TakeOptions }): { ids: string[]; movements: string[] } {
   const l = purchaseLines(ds).get(line.order) ?? no(`${line.order || "A line with no number"} is not a purchase order line.`), q = r6(numberOf(line.qty, `${line.order}: the quantity`));
   if (q <= 0) no(`${l.id}: the quantity sent back must be more than 0.`);
   if (q > l.received + EPS) no(`${l.id}: ${l.received} were received, so ${q} can't go back.`);
   const cost = l.price === null ? null : r6(toCompanyCurrency(ds, l.price, l.currency));
-  adjustStock(ds, l.location, l.product, -q);
-  const id = numbered((ds.supplier_returns ?? []).map((r) => r.id), "RS"), movement = nextMovementId(ds);
-  (ds.movements ??= []).push({ id: movement, date: o.day, type: "return", location: l.location, product: l.product, qty: q, standard_price: unitValueOf(ds, l.location, l.product).value, ...(cost ? { unit_cost: cost } : {}),
-    reference: l.id, counterparty: l.supplier, stock_type: o.stock_type, note: o.reason } as unknown as NonNullable<Dataset["movements"]>[number]);
-  (ds.supplier_returns ??= []).push({ id, supplier: l.supplier, order: l.id, product: l.product, location: l.location, qty: q, date: o.day, reason: o.reason, stock_type: o.stock_type, batch: line.batch ?? null, replace: o.replace, movement, credit_memo: null });
+  const pieces = takeOut(ds, l.location, l.product, q, { from: [o.stock_type], batch: line.batch || null, expired: true, on: o.day, order: l.id, ...o.take });
+  const movements = pieces.map((p) => record(ds, { type: "return", date: o.day, location: l.location, product: l.product, qty: p.qty, ...(cost ? { unit_cost: cost } : {}), reference: l.id, counterparty: l.supplier, ...pieceFields(p), stock_type: o.stock_type, note: o.reason }));
+  // a return is one batch: goods of several batches go back as a return each
+  const ids = pieces.map((p, i) => {
+    const id = numbered((ds.supplier_returns ?? []).map((r) => r.id), "RS");
+    (ds.supplier_returns ??= []).push({ id, supplier: l.supplier, order: l.id, product: l.product, location: l.location, qty: p.qty, date: o.day, reason: o.reason, stock_type: o.stock_type, batch: p.batch ?? line.batch ?? null, replace: o.replace, movement: movements[i], credit_memo: null });
+    return id;
+  });
   if (l.rec && o.replace) Object.assign(l.rec, { ordered_qty: l.ordered, qty: r6(l.rec.qty + q) });
   else if (l.rec) l.rec.ordered_qty = r6(l.ordered - q);
   else if (l.done && o.replace) {
@@ -468,7 +470,7 @@ export function sendBack(ds: Dataset, line: { order: string; qty: number; batch?
     const was = l.done.source_order as { ordered_qty?: number } | null | undefined;
     if (was?.ordered_qty != null) was.ordered_qty = r6(was.ordered_qty - q);
   }
-  return { id, movement };
+  return { ids, movements };
 }
 
 /** Undoes a return whose movement is reversed: the goods are here again and the order counts them again. Refused once the
@@ -487,9 +489,6 @@ export function undoReturn(ds: Dataset, movement: string, day: string): void {
     if (was?.ordered_qty != null) was.ordered_qty = r6(was.ordered_qty + r.qty);
   }
   ds.supplier_returns = ds.supplier_returns!.filter((x) => x !== r);
-  if (r.stock_type === "unrestricted") return;   // else the goods are no better than when they left: they come back blocked
-  const lp = (ds.location_products ?? []).find((x) => x.location === r.location && x.product === r.product) as { blocked_qty?: number } | undefined;
-  if (lp) lp.blocked_qty = r6((lp.blocked_qty ?? 0) + r.qty);
 }
 
 function returnGoods(ds: Dataset, req: BuyingRequest, day: string): Done {
@@ -501,10 +500,9 @@ function returnGoods(ds: Dataset, req: BuyingRequest, day: string): Done {
     const have = kind === "blocked" ? s.blocked : s.ready;
     if (qty > have + EPS) no(`${nameOf(ds, line.location)} has ${have} of ${name} ${kind === "blocked" ? "blocked" : "free to use"}, so ${qty} can't be sent back from there.`);
     const r = sendBack(ds, { order, qty, batch: l.batch }, { day, reason, replace: !!req.replace, stock_type: kind });
-    if (kind === "blocked") { const lp = (ds.location_products ?? []).find((x) => x.location === line.location && x.product === line.product) as { blocked_qty?: number }; lp.blocked_qty = r6((lp.blocked_qty ?? 0) - qty); }
-    ids.push(r.id);
-    movements.push(r.movement);
-    said.push(`${qty} of ${name} go back to ${nameOf(ds, line.supplier)} (${r.id}).`);
+    ids.push(...r.ids);
+    movements.push(...r.movements);
+    said.push(`${qty} of ${name} go back to ${nameOf(ds, line.supplier)} (${r.ids.join(", ")}).`);
   }
   return { id: ids[0], doc: ids[0], movements, message: `${said.join(" ")} ${req.replace ? "They are to be replaced: the order is open for them again." : "A credit memo is expected."}` };
 }

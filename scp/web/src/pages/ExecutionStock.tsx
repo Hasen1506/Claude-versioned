@@ -16,8 +16,7 @@ export async function postAct(ds: Dataset, action: PostAction, extra: PostExtra 
   if (company?.live && ds.finance?.inventory_count_limits && (action === "count" || action === "reverse")) {
     const start = ds.settings.planning_start;
     const movement = ds.movements?.find((m) => m.id === extra.movement);
-    const prior = new Date(Date.parse(start) - 86_400_000).toISOString().slice(0, 10);
-    const date = extra.date ?? (action === "count" ? prior : movement && movement.date > start ? movement.date : start);
+    const date = extra.date ?? (movement && movement.date > start ? movement.date : start);
     const { date: _date, ...parameters } = extra;
     const reply = await store.postCompanyCommand(company.id, { id: crypto.randomUUID(), kind: "stock", action,
       posting_date: date, parameters });
@@ -31,7 +30,7 @@ export async function postAct(ds: Dataset, action: PostAction, extra: PostExtra 
   return { text: namesOf(out.dataset).text(out.report.message), report: out.report };
 }
 
-const TYPE_WORD: Record<string, string> = { unrestricted: "free to use", quality: "in inspection", blocked: "blocked" };
+export const TYPE_WORD: Record<string, string> = { unrestricted: "free to use", quality: "in inspection", blocked: "blocked" };
 
 export const daysBetween = (a: string, b: string) =>
   Math.round((new Date(b + "T00:00:00Z").getTime() - new Date(a + "T00:00:00Z").getTime()) / 86_400_000);
@@ -43,12 +42,13 @@ export const hasDetail = (r: StockRow) =>
 /** The stock cells Phase O adds to the reconciliation table. */
 export function StockTypeCells({ r }: { r: StockRow }) {
   const cell = (v: number, sev?: "warning" | "error") => Math.abs(v) > 1e-6
-    ? (sev ? <Badge sev={sev}>{qty(v)}</Badge> : qty(v)) : <span className="faint">—</span>;
+    ? <td className="num">{sev ? <Badge sev={sev}>{qty(v)}</Badge> : qty(v)}</td> : <td className="num none"><span className="faint">—</span></td>;
   return <>
-    <td className="num">{cell(r.quality)}</td>
-    <td className="num">{cell(r.blocked)}</td>
-    <td className="num">{cell(r.expired, "warning")}</td>
-    <td className="num">{cell(r.in_transit)}</td>
+    <td className="num">{qty(r.unrestricted)}</td>
+    {cell(r.quality)}
+    {cell(r.blocked)}
+    {cell(r.expired, "warning")}
+    {cell(r.in_transit)}
   </>;
 }
 
@@ -109,8 +109,6 @@ export function LotsDetail({ r, ds, asOf, onDone }: { r: StockRow; ds: Dataset; 
       {r.serials.length > 0 && <div className="small"><span className="muted">Serial numbers here ({r.serials.length}):</span>{" "}
         <span className="mono">{r.serials.slice(0, 40).join(", ")}{r.serials.length > 40 ? " …" : ""}</span></div>}
       {err && <div className="banner error"><Badge sev="error">Not posted</Badge>{err}</div>}
-      <div className="faint small">These are the batches there are now, this week's postings included. A change to stock that was there before
-        {" "}{day(ds.settings.planning_start)} is dated the day before, so the plan starts from it at once; goods that came in this week change this week.</div>
     </div>
   );
 }
@@ -201,7 +199,7 @@ export function PhysicalInventory({ ds, nodes }: { ds: Dataset; nodes: [string, 
   const places = useMemo(() => [...new Set(nodes.map((n) => n[0]))].sort((a, b) => nm.loc(a).localeCompare(nm.loc(b))), [nodes, nm]);
   const [place, setPlace] = useState("");
   const [group, setGroup] = useState("");
-  const [on, setOn] = useState(() => { const d = new Date(start + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() - 1); return d.toISOString().slice(0, 10); });
+  const [on, setOn] = useState(start);
   const [block, setBlock] = useState(true);
   const [bookBasis, setBookBasis] = useState<"frozen" | "at_count">("frozen");
   const [busy, setBusy] = useState(false);
@@ -260,21 +258,21 @@ export function PhysicalInventory({ ds, nodes }: { ds: Dataset; nodes: [string, 
   return (
     <Panel title="Physical inventory">
       {companyId && owner && <InventoryPostingPolicy key={JSON.stringify([companyId, limits])} ds={ds} />}
-      <Edits><div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
-        <select className="input" style={{ width: 220 }} value={place} onChange={(e) => setPlace(e.target.value)} aria-label="Place to count">
+      <Edits><div className="row wrap" style={{ gap: 10, alignItems: "end" }}>
+        <label className="field"><span className="label">Place</span><select className="input" style={{ width: 220 }} value={place} onChange={(e) => setPlace(e.target.value)} aria-label="Place to count">
           <option value="">Choose a place…</option>
           {places.map((l) => <option key={l} value={l}>{nm.loc(l)}</option>)}
-        </select>
-        {groups.length > 0 && <select className="input" style={{ width: 180 }} value={group} onChange={(e) => setGroup(e.target.value)} aria-label="Product group">
+        </select></label>
+        {groups.length > 0 && <label className="field"><span className="label">Products</span><select className="input" style={{ width: 180 }} value={group} onChange={(e) => setGroup(e.target.value)} aria-label="Product group">
           <option value="">Every product</option>
           {groups.map((g) => <option key={g} value={g}>{g}</option>)}
-        </select>}
-        <label className="small muted">Count date <input type="date" className="input" style={{ width: 160 }} value={on} onChange={(e) => setOn(e.target.value)} /></label>
-        <label className="small muted">Book quantity <select className="input" aria-label="Book quantity" value={bookBasis}
+        </select></label>}
+        <label className="field"><span className="label">Count date</span><input type="date" className="input" style={{ width: 160 }} value={on} onChange={(e) => setOn(e.target.value)} /></label>
+        <label className="field"><span className="label">Book quantity</span><select className="input" aria-label="Book quantity" value={bookBasis}
           onChange={(e) => setBookBasis(e.target.value === "at_count" ? "at_count" : "frozen")}>
           <option value="frozen">Freeze when opened</option><option value="at_count">Record at count entry</option>
         </select></label>
-        <label className="small"><input type="checkbox" checked={block} onChange={(e) => setBlock(e.target.checked)} /> Hold postings for these until the count is posted</label>
+        <label className="small" style={{ alignSelf: "center" }}><input type="checkbox" checked={block} onChange={(e) => setBlock(e.target.checked)} /> Hold postings for these until the count is posted</label>
         <span className="spacer" />
         <button className="btn sm accent" disabled={busy || !chosen.length} onClick={() => run("count_doc",
           { nodes: chosen.map(([location, product]) => ({ location, product })), date: on, block, book_basis: bookBasis })}>
@@ -398,12 +396,12 @@ function CountSheet({ d, busy, run, controlled, reviewer }: {
 export function StockRules({ ds }: { ds: Dataset }) {
   return (
     <details className="panel" style={{ padding: "10px 14px" }}>
-      <summary><b>Stock rules</b> <span className="muted small">stock below zero, stock in inspection, the firm zone, delivery tolerance</span></summary>
+      <summary><b>Stock rules</b> <span className="muted small">stock in inspection, cycle counts, the firm zone, short deliveries</span></summary>
       <div style={{ marginTop: 10 }}>
         <SchemaForm defName="ExecutionSettings" value={(ds.execution ?? {}) as unknown as Obj}
           onChange={(next) => store.update((d) => { d.execution = next as unknown as Dataset["execution"]; })} />
       </div>
-      <Reading soWhat="Refusing keeps the journal honest but stops a posting until its receipt is in; counting as found keeps the plan and the journal in step without a count. Stock in quality inspection is counted by default, as SAP's planning does." />
+      <Reading soWhat="A posting that takes more than there is gets refused: a receipt is missing, or the count is wrong. Stock in inspection is planned with, but never promised or shipped before it is released." />
     </details>
   );
 }

@@ -36,7 +36,7 @@ test("Section 5A: QM auto-spawns inspection lot on receipt when inspect_on_recei
   const qtyToReceive = Math.min(20, openRec.qty);
   const received = postActual(toggled.dataset, { action: "receive", order: openRec.id, qty: qtyToReceive });
   assert.equal(received.report.ok, true);
-  assert.match(received.report.message, /Held in QM Lot QL-/i);
+  assert.match(received.report.message, /held in inspection lot QL-/i);
 
   const qmView = buildQmView(received.dataset!);
   assert.equal(qmView.kpis.open_lots, 1);
@@ -48,7 +48,7 @@ test("Section 5A: QM auto-spawns inspection lot on receipt when inspect_on_recei
   const row = actuals.stock.find((s) => s.location === openRec.location && s.product === openRec.product);
   assert.ok(row, "stock row should exist");
   assert.equal(row.quality, qtyToReceive);
-  assert.equal(row.planning_stock, row.unrestricted);
+  assert.equal(row.planning_stock, row.unrestricted + qtyToReceive, "the plan counts goods in inspection unless the stock rules say otherwise");
 });
 
 test("Section 5A: QM split Usage Decision posts Pass, Rework (spawns RWK WO), Scrap, and Return movements", () => {

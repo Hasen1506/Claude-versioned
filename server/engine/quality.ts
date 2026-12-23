@@ -1,8 +1,10 @@
 import { addDays } from "./core.ts";
 import { sendBack } from "./buying.ts";
 import { purchaseLines } from "./purchases.ts";
+import { Refused } from "../refused.ts";
 import type { Dataset } from "../types.ts";
-import { unitValueOf, unitValues } from "./unitvalue.ts";
+import { changeKind, lotsAt, pieceFields, putIn, readyStock, receivedBatch, record, recordKind, takeOut, type Kind, type Piece, type TakeOptions } from "./stocklots.ts";
+import { unitValues } from "./unitvalue.ts";
 
 // ---------------------------------------------------------------------------
 // Quality Management (QM) Inspection Lots & Usage Decisions
@@ -170,27 +172,11 @@ export function getQualityLots(ds: Dataset): QmInspectionLot[] {
   return Array.isArray(raw) ? raw : [];
 }
 
-/** What stands at a place: all of it, what waits for inspection or is blocked, and what is ready to use or sell. */
-export function readyStock(ds: Dataset, location: string, product: string) {
-  const lp = (ds.location_products ?? []).find((x) => x.location === location && x.product === product) as LpWithBlocked | undefined;
-  const stock = Math.max(0, lp?.on_hand ?? 0), blocked = Math.min(stock, Math.max(0, Number(lp?.blocked_qty) || 0));
-  const waiting = getQualityLots(ds).filter((l) => l.location === location && l.product === product && l.status !== "closed").reduce((s, l) => s + Math.max(0, l.remaining_qty), 0);
-  const inspection = Math.min(stock - blocked, waiting);
-  return { stock, inspection: round3(inspection), blocked: round3(blocked), ready: round3(stock - blocked - inspection) };
-}
-
 function nextLotId(lots: QmInspectionLot[]): string {
   const used = new Set(lots.map((l) => l.id));
   let seq = lots.length + 1;
   while (used.has(`QL-${String(seq).padStart(4, "0")}`)) seq += 1;
   return `QL-${String(seq).padStart(4, "0")}`;
-}
-
-function nextMovementId(ds: Dataset): string {
-  const existing = new Set((ds.movements ?? []).map((m) => m.id));
-  let seq = (ds.movements?.length ?? 0) + 1;
-  while (existing.has(`MOV-${String(seq).padStart(5, "0")}`)) seq += 1;
-  return `MOV-${String(seq).padStart(5, "0")}`;
 }
 
 function nextReworkId(ds: Dataset): string {
@@ -216,7 +202,7 @@ export function attachQmLotInPlace(ds: Dataset, input: QmCreateInput): QmInspect
     counterparty: input.counterparty ?? null,
     location: input.location,
     product: input.product,
-    batch: input.batch ?? `B-${asOf.replace(/-/g, "")}-${id.slice(-2)}`,
+    batch: input.batch ?? "",
     lot_qty: qty,
     remaining_qty: qty,
     passed_qty: 0,
@@ -338,50 +324,30 @@ export function createQmLot(ds: Dataset, input: QmCreateInput): QmActionResult {
     };
   }
   const asOf = input.date || next.settings?.planning_start || new Date().toISOString().slice(0, 10);
-  if (!next.location_products) next.location_products = [];
-  let lp = next.location_products.find((x) => x.location === input.location && x.product === input.product);
-  if (!lp) {
-    lp = {
-      location: input.location,
-      product: input.product,
-      on_hand: 0,
-      role: "stocking",
-      strategy: "MTS_CONSUME",
-    } as unknown as NonNullable<Dataset["location_products"]>[number];
-    next.location_products.push(lp);
+  const refused = (message: string): QmActionResult => ({ ok: false, message, lot: null, movements: [], dataset: ds, view: buildQmView(ds) });
+  const { location, product } = input, movements: string[] = [], pieces: Piece[] = [], line = { date: asOf, location, product, reference: input.order_ref ?? null };
+  try {
+    if (input.add_stock) {
+      const p: Piece = { batch: receivedBatch(next, product, asOf, { batch: input.batch }), stock_type: "quality", qty };
+      putIn(next, location, product, qty, "quality");
+      movements.push(record(next, { ...line, type: "receipt", qty, ...pieceFields(p), note: `Held for inspection${input.note ? `: ${input.note}` : ""}` }));
+      pieces.push(p);
+    } else {
+      const s = readyStock(next, location, product);
+      if (s.stock + 1e-6 < qty) return refused(`Only ${s.stock} of ${product} are in stock at ${location}. Inspect that many, or say the goods have just arrived.`);
+      const known = lotsAt(next, location, product, asOf).some((l) => l.batch && l.batch === input.batch);
+      pieces.push(...changeKind(next, location, product, qty, "unrestricted", "quality", { batch: known ? input.batch : null, on: asOf }));
+      movements.push(...recordKind(next, pieces, "quality", { ...line, note: `Held for inspection${input.note ? `: ${input.note}` : ""}` }));
+    }
+  } catch (e) {
+    if (!(e instanceof Refused)) throw e;
+    return refused(e.message);
   }
-
-  const movements: string[] = [];
-  if (!input.add_stock && (lp.on_hand ?? 0) < qty) {
-    return {
-      ok: false,
-      message: `Only ${lp.on_hand ?? 0} of ${input.product} are in stock at ${input.location}. Inspect that many, or say the goods have just arrived.`,
-      lot: null, movements: [], dataset: ds, view: buildQmView(ds),
-    };
-  }
-  if (input.add_stock) {
-    const add = qty;
-    lp.on_hand = round3((lp.on_hand ?? 0) + add);
-    if (!next.movements) next.movements = [];
-    const movId = nextMovementId(next);
-    next.movements.push({
-      id: movId,
-      date: asOf,
-      type: "receipt",
-      location: input.location,
-      product: input.product,
-      qty: add,
-      standard_price: unitValueOf(next, input.location, input.product).value,
-      reference: input.order_ref ?? null,
-      note: `Held for QM inspection${input.note ? `: ${input.note}` : ""}`,
-    } as unknown as NonNullable<Dataset["movements"]>[number]);
-    movements.push(movId);
-  }
-
-  const lot = attachQmLotInPlace(next, { ...input, qty, date: asOf });
+  // a lot is one batch: stock of several batches gets a lot for each
+  const lots = pieces.map((p) => attachQmLotInPlace(next, { ...input, batch: p.batch ?? input.batch, qty: p.qty, date: asOf })), lot = lots[0];
   return {
     ok: true,
-    message: `Created inspection lot ${lot.id} for ${qty} units of ${input.product} at ${input.location}.`,
+    message: `Created inspection lot ${lots.map((l) => l.id).join(", ")} for ${qty} units of ${input.product} at ${input.location}.`,
     lot,
     movements,
     dataset: next,
@@ -466,81 +432,40 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
 
   const asOf = input.date || next.settings?.planning_start || new Date().toISOString().slice(0, 10);
   if (!next.movements) next.movements = [];
-  if (!next.location_products) next.location_products = [];
-  let lp = next.location_products.find((x) => x.location === lot.location && x.product === lot.product) as LpWithBlocked | undefined;
-  if (!lp) {
-    lp = {
-      location: lot.location,
-      product: lot.product,
-      on_hand: lot.remaining_qty,
-      role: "stocking",
-      strategy: "MTS_CONSUME",
-    } as unknown as LpWithBlocked;
-    next.location_products.push(lp);
-  }
-
-  const stdPrice = unitValueOf(next, lot.location, lot.product).value;
-  const movements: string[] = [];
+  const movements: string[] = [], left = lot.remaining_qty, { location, product } = lot;
   let reworkOrderId: string | null = null;
-
-  const pushMov = (type: NonNullable<Dataset["movements"]>[number]["type"], qty: number, note: string) => {
-    const id = nextMovementId(next);
-    next.movements!.push({
-      id,
-      date: asOf,
-      type,
-      location: lot.location,
-      product: lot.product,
-      qty: round3(qty),
-      standard_price: stdPrice,
-      reference: lot.id,
-      note,
-    } as unknown as NonNullable<Dataset["movements"]>[number]);
-    movements.push(id);
-    return id;
+  const line = { date: asOf, location, product, reference: lot.id };
+  const from = (): TakeOptions => ({ from: ["quality"], lot: lot.id, expired: true, on: asOf, batch: lotsAt(next, location, product, asOf).some((l) => l.stock_type === "quality" && l.batch && l.batch === lot.batch) ? lot.batch : null });
+  const held = (kind: Kind, qty: number, note: string) => {
+    // stock typed lower than the lot: only what is there changes
+    const n = Math.min(qty, readyStock(next, location, product).inspection);
+    if (n > 1e-6) movements.push(...recordKind(next, changeKind(next, location, product, n, "quality", kind, from()), kind, { ...line, note }));
   };
-
-  if (passQty > 0) {
-    // Stock is already in on_hand (held in QA); releasing it moves it into unrestricted planning stock.
-    pushMov("adjustment", 0, `QM Usage Decision PASS (${passQty} units released to unrestricted stock)`);
-  }
-
-  if (reworkQty > 0) {
-    lp.blocked_qty = round3((Number(lp.blocked_qty) || 0) + reworkQty);
-    if (!next.receipts) next.receipts = [];
-    reworkOrderId = nextReworkId(next);
-    next.receipts.push({
-      id: reworkOrderId,
-      kind: "production",
-      location: lot.location,
-      product: lot.product,
-      qty: reworkQty,
-      ordered_qty: reworkQty,
-      due_date: addDays(asOf, 3),
-      start_date: asOf,
-      source: lot.order_ref ?? null,
-      note: `QM Rework from lot ${lot.id}${input.defect_code ? ` [${input.defect_code}]` : ""}`,
-    } as unknown as NonNullable<Dataset["receipts"]>[number]);
-    pushMov("adjustment", 0, `QM Usage Decision REWORK (${reworkQty} held in blocked stock; spawned ${reworkOrderId})`);
-  }
-
-  if (scrapQty > 0) {
-    lp.on_hand = Math.max(0, round3((lp.on_hand ?? 0) - scrapQty));
-    pushMov("scrap", scrapQty, `QM Usage Decision SCRAP (${lot.id}${input.defect_code ? ` · ${input.defect_code}` : ""})`);
-  }
-
-  const bought = returnQty > 0 && lot.order_ref && purchaseLines(next).has(lot.order_ref) ? lot.order_ref : null;
-  if (bought) movements.push(sendBack(next, { order: bought, qty: returnQty }, { day: asOf, reason: input.note || `Rejected in inspection ${lot.id}${input.defect_code ? ` (${input.defect_code})` : ""}`, replace: false, stock_type: "quality" }).movement);
-  else if (returnQty > 0) {
-    lp.on_hand = Math.max(0, round3((lp.on_hand ?? 0) - returnQty));
-    pushMov("return", returnQty, `QM Return to Vendor (${lot.counterparty || "supplier"} · ${lot.id}${input.defect_code ? ` · ${input.defect_code}` : ""})`);
+  const leaves = (type: "scrap" | "return", qty: number, note: string) => { for (const p of takeOut(next, location, product, qty, from())) movements.push(record(next, { ...line, type, qty: p.qty, ...pieceFields(p), note })); };
+  try {
+    if (passQty > 0) held("unrestricted", passQty, `Passed inspection ${lot.id}`);
+    if (reworkQty > 0) {
+      reworkOrderId = nextReworkId(next);
+      (next.receipts ??= []).push({
+        id: reworkOrderId, kind: "production", location, product, qty: reworkQty, ordered_qty: reworkQty, due_date: addDays(asOf, 3), start_date: asOf, source: lot.order_ref ?? null,
+        note: `QM Rework from lot ${lot.id}${input.defect_code ? ` [${input.defect_code}]` : ""}`,
+      } as unknown as NonNullable<Dataset["receipts"]>[number]);
+      held("blocked", reworkQty, `To be reworked (${reworkOrderId}), from inspection ${lot.id}`);
+    }
+    if (scrapQty > 0) leaves("scrap", scrapQty, `Scrapped in inspection ${lot.id}${input.defect_code ? ` · ${input.defect_code}` : ""}`);
+    const bought = returnQty > 0 && lot.order_ref && purchaseLines(next).has(lot.order_ref) ? lot.order_ref : null;
+    if (bought) movements.push(...sendBack(next, { order: bought, qty: returnQty }, { day: asOf, reason: input.note || `Rejected in inspection ${lot.id}${input.defect_code ? ` (${input.defect_code})` : ""}`, replace: false, stock_type: "quality", take: from() }).movements);
+    else if (returnQty > 0) leaves("return", returnQty, `Returned to ${lot.counterparty || "the supplier"} from inspection ${lot.id}${input.defect_code ? ` · ${input.defect_code}` : ""}`);
+  } catch (e) {
+    if (!(e instanceof Refused)) throw e;
+    return { ok: false, message: e.message, lot, movements: [], dataset: ds, view: buildQmView(ds) };
   }
 
   lot.passed_qty = round3(lot.passed_qty + passQty);
   lot.rework_qty = round3(lot.rework_qty + reworkQty);
   lot.scrapped_qty = round3(lot.scrapped_qty + scrapQty);
   lot.returned_qty = round3(lot.returned_qty + returnQty);
-  lot.remaining_qty = Math.max(0, round3(lot.remaining_qty - totalDecided));
+  lot.remaining_qty = Math.max(0, round3(left - totalDecided));
   lot.status = lot.remaining_qty <= 1e-4 ? "closed" : "partial";
   if (input.inspector) lot.inspector = input.inspector;
   if (input.defect_code) lot.defect_code = input.defect_code;

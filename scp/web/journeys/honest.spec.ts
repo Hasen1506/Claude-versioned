@@ -26,7 +26,7 @@ test("a variant is made only from options the company entered, and its order rea
 
 test("the risk test plans again and says how much would be late", async ({ page }) => {
   await openExample(page, "single_product_plant", "whatif/risk");
-  await page.getByLabel("Runs").selectOption("50");
+  await page.getByRole("combobox", { name: "Runs" }).selectOption("50");
   await page.getByRole("button", { name: "Run the test" }).click();
   await expect(page.getByText("Share delivered on time in 50 runs")).toBeVisible();
   await expect(page.getByText("Which risk costs most")).toBeVisible();

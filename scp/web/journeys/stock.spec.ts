@@ -1,0 +1,75 @@
+import { expect, openExample, settled, test } from "./base";
+import type { Page } from "@playwright/test";
+
+const open = async (page: Page, hash: string) => { await page.evaluate((h) => { location.hash = `#/${h}`; }, hash); await settled(page); };
+const company = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("scp.dataset.v1") ?? "null"));
+const says = (page: Page, words: RegExp) => expect(page.getByRole("status").filter({ hasText: words }).first()).toBeVisible();
+type Row = { location: string; product: string; on_hand: number };
+const onHand = async (page: Page, location: string, product: string) => (await company(page)).location_products.find((r: Row) => r.location === location && r.product === product).on_hand as number;
+
+test("a new company's stock agrees with its movements, and the plan starts where it says", async ({ page }) => {
+  await openExample(page, "kitchenware_network", "execution");
+  await expect(page.getByText("stock matches them everywhere")).toBeVisible();
+  const start = (await company(page)).settings.planning_start;
+  await open(page, "execution/roll");
+  await page.getByRole("button", { name: "Move the plan to this date" }).click();
+  await expect.poll(async () => (await company(page)).settings.planning_start).not.toBe(start);
+  // nobody entered any sales, so the week is not held against the forecast
+  await expect(page.getByText(/No sales are recorded/)).toBeVisible();
+});
+
+test("goods without an order change the stock, and can be taken back", async ({ page }) => {
+  await openExample(page, "kitchenware_network", "execution/journal");
+  const before = await onHand(page, "PLT-PUNE", "PK-CARTON-S");
+  await page.getByRole("button", { name: "Post goods without an order" }).click();
+  await page.getByLabel("Place", { exact: true }).selectOption("PLT-PUNE");
+  await page.getByLabel("Product", { exact: true }).selectOption("PK-CARTON-S");
+  await page.getByLabel("How many").fill("40");
+  await expect(page.getByRole("button", { name: "Post", exact: true })).toBeDisabled();   // it needs a reason
+  await page.getByLabel("Why").fill("Samples");
+  await page.getByRole("button", { name: "Post", exact: true }).click();
+  await says(page, /40/);
+  expect(await onHand(page, "PLT-PUNE", "PK-CARTON-S")).toBe(before + 40);
+  await page.getByRole("button", { name: /^Reverse / }).first().click();
+  await expect.poll(() => onHand(page, "PLT-PUNE", "PK-CARTON-S")).toBe(before);
+});
+
+test("a count sheet is opened, filled in and posted", async ({ page }) => {
+  await openExample(page, "kitchenware_network", "execution/count");
+  await page.getByLabel("Place to count").selectOption("DC-DELHI");
+  await page.getByRole("button", { name: /^Start counting 3 products/ }).click();
+  await says(page, /PI-00001/);
+  const sheet = (await company(page)).inventory_docs[0];
+  expect(sheet.items).toHaveLength(3);
+  const boxes = page.getByLabel(/^Counted/);
+  for (let i = 0; i < 3; i += 1) await boxes.nth(i).fill(String(sheet.items[i].book_qty - (i === 0 ? 7 : 0)));
+  await page.getByRole("button", { name: /^Save/ }).first().click();
+  await expect.poll(async () => (await company(page)).inventory_docs[0].items.filter((x: { counted: number | null }) => x.counted !== null).length).toBe(3);
+  await page.getByRole("button", { name: /^Post/ }).first().click();
+  await expect.poll(async () => (await company(page)).inventory_docs[0].status).toBe("posted");
+  expect(await onHand(page, "DC-DELHI", sheet.items[0].product)).toBe(sheet.items[0].book_qty - 7);
+});
+
+test("a batch is found, traced, held back and scrapped when it has expired", async ({ page }) => {
+  await openExample(page, "kitchenware_network", "execution");
+  // the heaters came in two batches: one went off yesterday
+  await page.evaluate(() => {
+    const ds = JSON.parse(localStorage.getItem("scp.dataset.v1")!), start = Date.parse(ds.settings.planning_start), iso = (n: number) => new Date(start + n * 864e5).toISOString().slice(0, 10);
+    const m = ds.movements.find((x: { product: string }) => x.product === "RM-HEATER");
+    ds.movements = [...ds.movements.filter((x: unknown) => x !== m), { ...m, id: "GM-90001", qty: 4000, batch: "OLD-1" }, { ...m, id: "GM-90002", qty: 10000, batch: "NEW-1" }];
+    ds.batches = [{ id: "OLD-1", product: "RM-HEATER", expires_on: iso(-1), supplier_batch: "TX-88" }, { id: "NEW-1", product: "RM-HEATER", expires_on: iso(200) }];
+    localStorage.setItem("scp.dataset.v1", JSON.stringify(ds));
+  });
+  await page.reload();
+  await open(page, "execution/batches");
+  await page.getByLabel("Find a batch").fill("TX-88");
+  await expect(page.getByRole("button", { name: "Trace batch OLD-1" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Trace batch NEW-1" })).toHaveCount(0);
+  await page.getByLabel("Find a batch").fill("");
+  await page.getByRole("button", { name: "Trace batch NEW-1" }).click();
+  await expect(page.getByText("Customers who got it")).toBeVisible();
+  await page.getByRole("button", { name: "Block all that is left of it" }).click();
+  await says(page, /10,000 of batch NEW-1 blocked/);
+  await page.getByRole("button", { name: "Scrap what has expired" }).click();
+  await expect.poll(() => onHand(page, "PLT-PUNE", "RM-HEATER")).toBe(10000);
+});

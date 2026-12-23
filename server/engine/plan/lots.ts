@@ -8,7 +8,8 @@ const SIGN: Record<string, number> = { opening: 1, receipt: 1, issue: -1, sale: 
 
 export type Lot = [Day, number, string]; // [last day of use, quantity, batch]
 
-/** Usable batch stock at the planning start that expires before horizonEnd, per place, soonest first. */
+/** Usable batch stock there now that expires before horizonEnd, per place, soonest first. What has expired already is not
+ *  in the stock the plan starts from, so it is not listed. */
 export function expiringLots(ds: Data, horizonEnd: Day): Map<Node, Lot[]> {
   const out = new Map<Node, Lot[]>();
   if (!ds.batches.length || !ds.products.some((p) => ds.batchManaged(p.id))) return out;
@@ -16,7 +17,7 @@ export function expiringLots(ds: Data, horizonEnd: Day): Map<Node, Lot[]> {
   const batches = new Map(ds.batches.map((b) => [nodeKey(b.product, b.id), b]));
   const have = new Map<Node, Map<string, { batch: string; type: string; qty: number }>>();
   for (const m of ds.movements) {
-    if (m.date >= start || m.sales_order !== null || !m.batch) continue;
+    if (m.sales_order !== null || !m.batch) continue;
     const node = nodeKey(m.location, m.product);
     if (!have.has(node)) have.set(node, new Map());
     const key = nodeKey(m.batch, m.stock_type);
@@ -28,10 +29,10 @@ export function expiringLots(ds: Data, horizonEnd: Day): Map<Node, Lot[]> {
     for (const { batch, type, qty } of by.values()) {
       const rec = batches.get(nodeKey(node.slice(node.indexOf("\u0001") + 1), batch));
       const exp = rec?.expires_on;
-      if (qty <= 1e-6 || exp === null || exp === undefined || exp >= horizonEnd) continue;
+      if (qty <= 1e-6 || exp === null || exp === undefined || exp >= horizonEnd || exp < start) continue;
       if (type === "blocked" || (type === "quality" && !ds.quality_in_planning)) continue;
       if (!out.has(node)) out.set(node, []);
-      out.get(node)!.push([Math.max(exp, start - 1), qty, batch]);
+      out.get(node)!.push([exp, qty, batch]);
     }
   }
   for (const v of out.values()) v.sort((a, b) => a[0] - b[0] || a[1] - b[1] || cmp(a[2], b[2]));
