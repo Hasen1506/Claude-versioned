@@ -23,6 +23,7 @@ test("an order goes from quotation to paid invoice, and a return to its credit n
   await open(page, "selling/deliver");
   await page.getByLabel("Days ahead to ship").fill("60");
   await settled(page);
+  await expect(page.getByLabel(`Deliver ${order}/10`, { exact: true })).toBeVisible({ timeout: 30_000 });   // on a busy machine the longer list takes a moment
   for (const box of await page.locator('main input[type="checkbox"][aria-label^="Deliver "]').all()) {
     const mine = (await box.getAttribute("aria-label"))!.includes(order);
     if (await box.isChecked() !== mine) await box.setChecked(mine);
