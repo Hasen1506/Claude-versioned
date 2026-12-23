@@ -402,6 +402,20 @@ function releaseInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   return { id: inv.id, doc: inv.id, message: `${inv.id} is released for payment although ${why.join("; ")}.` };
 }
 
+/** Checked on every save, whichever way it arrives: no payment on an invoice that is blocked. `may` lets an owner load
+ *  invoices that were paid in another system. */
+export function paymentProblem(before: Dataset, after: Dataset, may: boolean): string | null {
+  const was = new Map((before.supplier_invoices ?? []).map((i) => [i.id, i]));
+  let lines: Map<string, PurchaseLine> | undefined;
+  for (const inv of after.supplier_invoices ?? []) {
+    const old = was.get(inv.id), had = new Set((old?.payments ?? []).map((p) => JSON.stringify(p)));
+    if ((!old && may) || !(inv.payments ?? []).some((p) => !had.has(JSON.stringify(p)))) continue;
+    const why = blockedNow(after, inv, lines ??= invoiceLines(after));
+    if (why.length) return `${inv.id} is blocked for payment: ${why.join("; ")}. Release it first, or put it right.`;
+  }
+  return null;
+}
+
 function payInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   const inv = invoiceOf(ds, req.po ?? ""), cur = inv.currency || currencyOf(ds), round = moneyRounder(cur), t = supplierInvoiceTotals(inv, cur), credit = isCredit(inv.kind);
   if (inv.cancelled) no(`${inv.id} is cancelled.`);

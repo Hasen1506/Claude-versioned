@@ -310,6 +310,18 @@ test("SELL-16 reworked goods are counted once: blocked while being reworked, rea
   assert.deepEqual([row().on_hand, row().blocked_qty], [100, 0]);
 });
 
+test("SELL-16b reworked goods are planned for the day the inspector names, not for a guessed one", () => {
+  // 20 of 100 go to rework, expected back on the 21st: the 20 are due on the 21st, and a day already past is refused.
+  const lot = createQmLot(shop(), { location: "P", product: "A", qty: 20 } as Parameters<typeof createQmLot>[1]).dataset!, id = lot.quality_lots![0].id;
+  const decide = (rework_ready: string) => recordQmDecision(lot, { lot_id: id, rework_qty: 20, rework_ready, date: "2026-01-12" });
+  assert.deepEqual(decide("2026-01-21").dataset!.receipts!.filter((r) => r.id.startsWith("RWK-")).map((r) => [r.qty, r.due_date]), [[20, "2026-01-21"]]);
+  for (const bad of ["2026-01-11", "2026-02-30", "soon"]) {
+    const r = decide(bad);
+    assert.equal(r.ok, false, bad);
+    assert.equal(r.dataset, lot, "nothing is posted");
+  }
+});
+
 test("SELL-18 what the warehouse picks is what the delivery ships, and nothing is picked twice", () => {
   // 25 A lie in two bins, 15 and 5: 20 can be picked, in two tasks. Confirming the first (15) puts 15 on the delivery, the second makes 20.
   const d = shop();

@@ -20,7 +20,7 @@ Studio it keeps its data in Firestore: see [docs/AI_STUDIO.md](docs/AI_STUDIO.md
 | `PORT` | `3000` | Port to listen on |
 | `SCP_DATA_DIR` | `.scp-data` | The folder where accounts and companies are kept, as plain files. Back it up. |
 | `SCP_STORE` | `firestore` on Google Cloud Run, else `file` | Where the server keeps its data |
-| `SCP_STORE_PASSWORD` | none | The password of the server's own Firebase user. Keep it with the host's secrets. |
+| `SCP_STORE_PASSWORD` | none | The password of the server's own Firebase user, 20 characters or more. Passwords for scheduled imports are locked with it, also on a server that keeps files. Keep it with the host's secrets. |
 | `SCP_PUBLIC_URL` | none | The address people use, when a proxy hides it from the server |
 | `SCP_STATE_FILE` | `state.json` in that folder | The single file earlier versions kept. It is read once, into the folder, and left as it was. |
 | `SCP_SIGNUP` | `open` (container: `invite`) | `open`, `invite` or `closed`; anything else counts as `closed`. The first account can always be made. |

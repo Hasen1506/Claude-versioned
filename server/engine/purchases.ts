@@ -188,7 +188,11 @@ export function releaseProblem(before: Dataset, after: Dataset, may: boolean): s
     }
     if (!po.approved || (!old && may)) continue;
     const missing = levelsMissing(after, po, orderValue(after, po, now));
-    if (!missing.length) continue;
+    const gone = old?.approved ? had.find((h) => !(po.approvals ?? []).some((a) => h.level === a.level && same(h.by, a.by) && h.on === a.on)) : undefined;
+    if (!missing.length || (gone && orderValue(after, po, now) <= orderValue(before, old!, then ??= purchaseLines(before)) + 0.005)) {
+      if (gone) return `${po.id} was released by ${gone.by} (${gone.level}) on ${gone.on}. That stays on record while the order is released.`;
+      continue;
+    }
     // an order that was let through before the limit was set, and has not grown since, stays as it is
     if (old?.approved && orderValue(before, old, then ??= purchaseLines(before)) >= orderValue(after, po, now) - 0.005) continue;
     return `${po.id} is worth ${says(after, orderValue(after, po, now))} and still has to be released: ${missing.map((l) => l.name).join(", ")}.`;

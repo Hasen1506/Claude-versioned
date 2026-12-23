@@ -47,6 +47,7 @@ Cloud Run service account the role *Cloud Datastore User* instead.
   save costs about five writes, so roughly 8,000 saves a day. Waking up costs about two reads for each company, and the
   first time somebody opens a company about one read for each saved revision (up to about a hundred). When the amount is used
   up, saves are refused with that reason until midnight Pacific time.
+- **Changing `SCP_STORE_PASSWORD` locks out saved import passwords.** Enter the header of each scheduled import again after it.
 - **Scheduled imports run only while the app is awake.** One that came due while it slept runs within a minute of the next
   visit.
 - **Backup**: Firestore's own export needs a paid project. Without one, an owner can download a company from the *Data* page.

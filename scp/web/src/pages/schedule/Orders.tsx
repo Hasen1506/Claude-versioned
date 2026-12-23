@@ -2,7 +2,7 @@
 import { useMemo, useState } from "react";
 import type { ScheduleResult } from "../../api/types";
 import { BucketChart } from "../../components/charts";
-import { Badge, Empty, Panel, Reading, StatTile, PickRow } from "../../components/ui";
+import { CardTable, Badge, Empty, Panel, Reading, StatTile, PickRow } from "../../components/ui";
 import { day, humanize, pct, plural, qty } from "../../lib/format";
 import { Prod, useNames } from "../../lib/names";
 import { go, href } from "../../lib/router";
@@ -56,7 +56,7 @@ export function OrderDetail({ res, id, busy, onMove }: {
       {o.frozen && <p className="small" style={{ marginTop: 0 }}><Badge>frozen</Badge> Dated by an earlier schedule and starting inside the frozen zone
         (Settings → Frozen zone): it keeps its place and machine whatever else moves.</p>}
       <Parts res={res} id={id} />
-      <table className="t nowrap">
+      <CardTable className="nowrap">
         <thead><tr><th>Op</th><th>Resource</th><th className="num">Position</th><th>Start</th><th>End</th><th className="num">Setup</th><th className="num">Run</th><th>Sequence</th></tr></thead>
         <tbody>
           {keys.map((k) => {
@@ -84,7 +84,7 @@ export function OrderDetail({ res, id, busy, onMove }: {
             );
           })}
         </tbody>
-      </table>
+      </CardTable>
     </Panel>
   );
 }
@@ -102,7 +102,7 @@ function Parts({ res, id }: { res: ScheduleResult; id: string }) {
         {o.held_for_parts > 0 ? <><b>Waited {hours(o.held_for_parts)} for parts.</b> </> : <>Parts arrive after it is released, but in time for the step that uses them. </>}
         {o.missing_parts.length > 0 && <Badge sev="error">no supply for {o.missing_parts.join(", ")}</Badge>}
       </p>
-      {o.parts_from.length > 0 && <div className="table-wrap"><table className="t nowrap">
+      {o.parts_from.length > 0 && <div className="table-wrap"><CardTable className="nowrap">
         <thead><tr><th>Part</th><th>Comes from</th><th>There from</th></tr></thead>
         <tbody>{o.parts_from.map((p) => (
           <tr key={`${p.supply}-${p.product}`}>
@@ -112,7 +112,7 @@ function Parts({ res, id }: { res: ScheduleResult; id: string }) {
             <td>{when(origin, p.available)}</td>
           </tr>))}
         </tbody>
-      </table></div>}
+      </CardTable></div>}
     </div>
   );
 }
@@ -127,7 +127,7 @@ export function Orders({ res }: { res: ScheduleResult }) {
       <Kpis res={res} />
       <Panel flush title="Orders by due date">
         <div className="table-wrap" style={{ maxHeight: 620 }}>
-          <table className="t nowrap">
+          <CardTable className="nowrap">
             <thead><tr><th>Order</th><th>Product</th><th className="num">Qty</th><th>Released</th><th>Parts</th><th>Due</th><th>Finishes</th>
               <th className="num">Lateness</th><th style={{ width: 200 }}>early ◀ │ ▶ late</th><th className="num">Against due-date order</th></tr></thead>
             <tbody>
@@ -152,7 +152,7 @@ export function Orders({ res }: { res: ScheduleResult }) {
                 );
               })}
             </tbody>
-          </table>
+          </CardTable>
         </div>
       </Panel>
       <Reading formula="Lateness = finish (last operation end + its queue time) − MRP due date; negative = time to spare. Parts: a step starts once the parts it uses are there (from stock, an incoming order, or the order on this schedule that makes them)."
@@ -171,7 +171,7 @@ export function Resources({ res }: { res: ScheduleResult }) {
     <div className="stack">
       <Panel flush title="How busy each machine is">
         <div className="table-wrap">
-          <table className="t nowrap">
+          <CardTable className="nowrap">
             <thead><tr><th>Machine or team</th><th>Kind</th><th className="num">How many</th><th className="num">Efficiency</th><th style={{ width: 220 }}>In use</th>
               <th className="num">Busy</th><th className="num">Setup</th><th className="num">Changeovers</th><th className="num">Steps</th></tr></thead>
             <tbody>
@@ -186,7 +186,7 @@ export function Resources({ res }: { res: ScheduleResult }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </CardTable>
         </div>
       </Panel>
       <div className="row between wrap"><h2 className="h3" style={{ margin: 0 }}>People</h2>{over.length ? <Badge sev="warning">{plural(over.length, "day")} with too few people</Badge> : labour.length > 0 && <Badge sev="ok">Enough people every day</Badge>}</div>

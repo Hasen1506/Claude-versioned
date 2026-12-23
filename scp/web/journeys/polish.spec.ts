@@ -92,6 +92,12 @@ test("UI-21: on a phone the page's own tab is in view and cards stay inside the 
     await open(page, hash);
     for (const tab of await page.locator('main [role="tab"][aria-selected="true"]').all()) await expect(tab).toBeInViewport({ ratio: 0.9 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth), hash).toBeLessThanOrEqual(390);
+  }
+  for (const hash of ["schedule/orders", "schedule/resources", "material/RM-SWITCH/PLT-PUNE/stock", "material/RM-SWITCH/PLT-PUNE/purchasing"]) {
+    await open(page, hash);
+    const table = page.locator("main table").first();
+    await expect(table).toBeVisible();
+    expect(await table.evaluate((t) => { const box = t.closest(".table-wrap") ?? t.parentElement!; return box.scrollWidth - box.clientWidth; }), `${hash} is not cut off`).toBeLessThanOrEqual(1);
     const out = await page.locator("main .cards td:visible, main .cards .input:visible").evaluateAll((els) => els.filter((e) => e.getBoundingClientRect().right > 391).length);
     expect(out, hash).toBe(0);
   }

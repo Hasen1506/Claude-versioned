@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api/client";
 import type { Changeover, CompareRow, Dataset, ScheduleCatalogue, ScheduleComparison, ScheduleResult } from "../../api/types";
-import { Badge, cols, Edits, Empty, Panel, Reading } from "../../components/ui";
+import { CardTable, Badge, cols, Edits, Empty, Panel, Reading } from "../../components/ui";
 import { useNames } from "../../lib/names";
 import { SchemaForm, type Obj } from "../../schema/SchemaForm";
 import { store, useStore } from "../../state/store";
@@ -62,7 +62,7 @@ export function SetupMatrix({ ds, res }: { ds: Dataset; res: ScheduleResult | nu
         <div className="row wrap">{resources.map((r) => <button key={r} className={`btn sm ${r === rid ? "primary" : ""}`} onClick={() => setRid(r)}>{nm.res(r)}</button>)}</div>
         <Panel flush title={`${nm.res(rid)}: changeover hours`}>
           <Edits><div className="table-wrap">
-            <table className="t nowrap">
+            <CardTable className="nowrap">
               <thead><tr><th>From, then to</th>{groups.map((g) => <th key={g} className="num">{nm.prod(g)}</th>)}</tr></thead>
               <tbody>
                 {groups.map((f) => (
@@ -85,7 +85,7 @@ export function SetupMatrix({ ds, res }: { ds: Dataset; res: ScheduleResult | nu
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </CardTable>
           </div></Edits>
         </Panel>
       </div>
@@ -156,7 +156,7 @@ export function Methods({ ds, res, running }: { ds: Dataset; res: ScheduleResult
         {!cmp ? <p className="small muted" style={{ padding: "0 14px 12px", margin: 0 }}>Schedules the same orders with every start rule, both searches for a better order,
           all scored by your own settings, so you can see which suits this week. Takes a few seconds.</p> : <>
           {cmpStale && <p className="small" style={{ padding: "0 14px", margin: 0 }}><Badge sev="warning">out of date</Badge> The data or settings changed since; compare again.</p>}
-          <div className="table-wrap"><table className="t nowrap">
+          <div className="table-wrap"><CardTable className="nowrap">
             <thead><tr><th>Method</th><th className="num">Late orders</th><th className="num">Hours late</th><th className="num">Changeovers</th>
               <th className="num">Hours early</th><th className="num">Score</th><th style={{ width: 160 }}>Lower is better</th><th className="num">Time taken</th><th /></tr></thead>
             <tbody>{rows.map((r) => (
@@ -172,18 +172,18 @@ export function Methods({ ds, res, running }: { ds: Dataset; res: ScheduleResult
                 <td className="num small">{r.seconds < 0.05 ? "<0.1 s" : `${r.seconds.toFixed(1)} s`}</td>
                 <td>{!inUse(r) && <Edits><button className="btn sm" disabled={running} onClick={() => pick(methodSettings(r.method), "custom")}>Use this</button></Edits>}</td>
               </tr>))}</tbody>
-          </table></div>
+          </CardTable></div>
           <p className="small muted" style={{ padding: "8px 14px 12px", margin: 0 }}>Score = {Object.entries(cmp.weights).filter(([, v]) => v > 0)
             .map(([k, v]) => `${v} × ${k === "tardiness" ? "hours late" : k === "setup" ? "changeover hours" : k === "earliness" ? "hours early" : "hours to clear the window"}`).join(" + ")}.
             The local search starts from the start rule in Settings; the optimiser starts from the local search's answer, so it is never worse.</p>
         </>}
       </Panel>
       <Panel flush title="What each method does">
-        <div className="table-wrap"><table className="t">
+        <div className="table-wrap"><CardTable>
           <thead><tr><th>Method</th><th>What it does</th><th>Good for</th></tr></thead>
           <tbody>{(cat?.heuristics ?? []).map((h) => (
             <tr key={h.id}><td style={{ minWidth: 150 }}><b>{h.name}</b></td><td className="small">{h.what}</td><td className="small">{h.good_for}</td></tr>))}</tbody>
-        </table></div>
+        </CardTable></div>
       </Panel>
       <Reading formula="Every method builds a sequence per machine and runs it through the same timing on the shift calendars (parts, queues, parallel units), so the scores compare like with like. Start rules are one pass; the local search tries moves and keeps those that lower the score; the optimiser (a constraint solver) chooses machines and order together, then its answer is timed exactly and kept only if it scores better."
         soWhat="If campaigns or the optimiser win clearly, make that your profile. If the start rules all score about the same, the capacity, not the sequence, is what makes orders late: look at Capacity levelling." />

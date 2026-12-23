@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, type QmCharacteristicClient, type QmLotClient, type QmViewClient } from "../api/client";
 import type { Dataset } from "../api/types";
 import { Badge, CardTable, Edits, Empty, Panel, PickRow, StageHeader, StatTile } from "../components/ui";
-import { day, money, plural, qty } from "../lib/format";
+import { addDays, day, money, plural, qty } from "../lib/format";
 import { useNames } from "../lib/names";
 import { href } from "../lib/router";
 import { store } from "../state/store";
@@ -90,7 +90,7 @@ export function Quality({ ds, embedded = false }: { ds: Dataset; embedded?: bool
                     <td className="num"><b>{qty(closed ? l.lot_qty : l.remaining_qty)}</b>{l.status === "partial" && <div className="faint small">of {qty(l.lot_qty)}</div>}</td>
                   </PickRow>))}</tbody></CardTable></div>}
           </Panel>
-          {lot && <div data-detail><Decide key={`${lot.id} ${lot.remaining_qty}`} lot={lot} cur={cur} busy={busy} onPost={(x) => act("decide", { lot_id: lot.id, ...x })} /></div>}
+          {lot && <div data-detail><Decide key={`${lot.id} ${lot.remaining_qty}`} lot={lot} today={view!.as_of} cur={cur} busy={busy} onPost={(x) => act("decide", { lot_id: lot.id, ...x })} /></div>}
         </div>}
 
       <div className={view?.defect_pareto.length ? "qm-split" : ""}>
@@ -146,11 +146,11 @@ const PARTS = [
 ] as const;
 
 /** One lot: what was checked, and what happens to the goods. */
-function Decide({ lot, cur, busy, onPost }: { lot: QmLotClient; cur: string; busy: boolean; onPost: (x: Record<string, unknown>) => void }) {
+function Decide({ lot, today, cur, busy, onPost }: { lot: QmLotClient; today: string; cur: string; busy: boolean; onPost: (x: Record<string, unknown>) => void }) {
   const over = lot.status === "closed";
   const [checks, setChecks] = useState<QmCharacteristicClient[]>(() => lot.characteristics.map((c) => ({ ...c })));
   const [n, setN] = useState<Record<string, string>>({ pass_qty: String(lot.remaining_qty) });
-  const [fault, setFault] = useState(lot.defect_code ?? ""), [by, setBy] = useState(lot.inspector ?? ""), [note, setNote] = useState("");
+  const [fault, setFault] = useState(lot.defect_code ?? ""), [by, setBy] = useState(lot.inspector ?? ""), [note, setNote] = useState(""), [ready, setReady] = useState(() => addDays(today, 3));
   const val = (key: string) => Math.max(0, Number(n[key]) || 0), total = round(PARTS.reduce((a, p) => a + val(p.key), 0)), rest = round(lot.remaining_qty - total);
   const bad = total - val("pass_qty") > 0;
   // what isn't good comes off the good ones, so the parts keep adding up
@@ -183,10 +183,13 @@ function Decide({ lot, cur, busy, onPost }: { lot: QmLotClient; cur: string; bus
             <label className="msme-field"><span>Checked by</span><input className="input" value={by} onChange={(e) => setBy(e.target.value)} data-testid="qm-by" /></label>
             <label className="msme-field"><span>Note (optional)</span><input className="input" value={note} onChange={(e) => setNote(e.target.value)} /></label>
           </div>
-          {val("rework_qty") > 0 && <p className="faint small">Rework opens an order for {qty(val("rework_qty"))}. They stay blocked until it is finished.</p>}
+          {val("rework_qty") > 0 && <div>
+            <label className="msme-field"><span>Rework ready on</span><input type="date" className="input" value={ready} min={today} onChange={(e) => setReady(e.target.value)} data-testid="qm-rework-ready" /></label>
+            <p className="faint small">{ready === addDays(today, 3) && "Three days is only a guess: enter the day you expect them back. "}Rework opens an order for {qty(val("rework_qty"))}, and the plan counts them from that day. They stay blocked until it is finished.</p>
+          </div>}
           <div className="row wrap" style={{ marginTop: 12, gap: 12 }}>
-            <button type="button" className="btn primary" disabled={busy || total <= 0 || rest < 0 || (bad && !fault)} data-testid="qm-record-decision-btn"
-              onClick={() => onPost({ ...Object.fromEntries(PARTS.map((p) => [p.key, val(p.key)])), defect_code: (bad && fault) || undefined, inspector: by.trim(), note: note.trim(), characteristics: checks })}>
+            <button type="button" className="btn primary" disabled={busy || total <= 0 || rest < 0 || (bad && !fault) || (val("rework_qty") > 0 && !ready)} data-testid="qm-record-decision-btn"
+              onClick={() => onPost({ ...Object.fromEntries(PARTS.map((p) => [p.key, val(p.key)])), rework_ready: val("rework_qty") > 0 ? ready : undefined, defect_code: (bad && fault) || undefined, inspector: by.trim(), note: note.trim(), characteristics: checks })}>
               {busy ? "Saving…" : "Save the decision"}</button>
             <span className={`small ${rest < 0 ? "neg-text" : "muted"}`} role="status">{rest < 0 ? `${qty(-rest)} more than the ${qty(lot.remaining_qty)} held` : bad && !fault ? "Say what is wrong" : rest > 0 ? `${qty(rest)} stay held for later` : ""}</span>
           </div>
