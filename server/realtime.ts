@@ -6,8 +6,9 @@
 import type http from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
 import { sessionOf } from "./accounts.ts";
-import { companyFor, getCompany, onCommit } from "./company/records.ts";
-import { cookie, hostOf } from "./api/request.ts";
+import { companyFor, getCompany, onCommit, type Actor, type Company } from "./company/records.ts";
+import { cookie, sameSite } from "./api/request.ts";
+import { saved } from "./files.ts";
 
 export interface PresencePeer { clientId: string; name: string; color: string; page: string; room: string; joinedAt: string; lastSeen: number }
 interface Client { ws: WebSocket; token: string | null; alive: boolean; company: string | null; peer: PresencePeer | null }
@@ -59,18 +60,20 @@ function heard(c: Client, msg: Record<string, unknown>) {
   }
 }
 
-onCommit((company, actor, summary) => {
+/** The others hear of a change once it is kept for good. */
+onCommit((company, actor, summary) => { void saved().then(() => tell(company, actor, summary), () => {}); });
+function tell(company: Company, actor: Actor, summary: string) {
   const others = inCompany(company.id).filter((c) => c.peer!.clientId !== actor.client && nameIn(c, company.id));
   if (others.length) told++;
   for (const c of others) send(c, { type: "dataset:updated", eventId: `${company.id}:${company.revision}`, room: c.peer!.room, by: actor.client, byName: actor.name, summary, rev: company.revision, at: company.updated_at });
-});
+}
 
 export function attachRealtimeServer(httpServer: http.Server): WebSocketServer {
   const from = new Map<string, number>();
   const ipOf = (req: http.IncomingMessage) => String(req.headers["x-forwarded-for"] ?? "").split(",").pop()!.trim() || req.socket.remoteAddress || "";
   const wss = new WebSocketServer({ server: httpServer, path: "/ws/collab", maxPayload: 64 * 1024,
     // another site's page would arrive with this browser's sign-in
-    verifyClient: ({ origin, req }: { origin: string; req: http.IncomingMessage }) => (!origin || hostOf(origin) === (req.headers.host ?? "").toLowerCase()) && (from.get(ipOf(req)) ?? 0) < PER_ADDRESS });
+    verifyClient: ({ req }: { req: http.IncomingMessage }) => sameSite(req.headers) && (from.get(ipOf(req)) ?? 0) < PER_ADDRESS });
 
   const beat = setInterval(() => {
     for (const c of clients) {

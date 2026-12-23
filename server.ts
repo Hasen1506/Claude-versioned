@@ -11,9 +11,10 @@ import { engineRoutes } from "./server/api/engine.ts";
 import { failureOf } from "./server/api/failure.ts";
 import { pool } from "./server/api/pool.ts";
 import { fromOurPages, headers, readBody, resolveRefs, signInFirst } from "./server/api/request.ts";
+import { holdAnswers, openFirst } from "./server/api/keeping.ts";
 import { workspaceRoutes } from "./server/api/workspace.ts";
 import { runDue } from "./server/company/messages.ts";
-import { storageTrouble } from "./server/files.ts";
+import { kind, onBroken, passingOnly, reachableAgain, saved, storageTrouble } from "./server/files.ts";
 import { attachRealtimeServer, closeRealtime, getRealtimeStats } from "./server/realtime.ts";
 
 const PORT = Number(process.env.PORT || 3000);
@@ -42,12 +43,12 @@ export function createApp() {
   app.set("trust proxy", 1);
   app.disable("x-powered-by");
   app.use(headers, noted, packed);
-  app.use("/api", fromOurPages, signInFirst, ...readBody, resolveRefs);
+  app.use("/api", fromOurPages, holdAnswers, openFirst, signInFirst, ...readBody, resolveRefs);
 
   app.get("/api/health", (_req, res) => {
     const trouble = storageTrouble();
     res.status(trouble ? 503 : 200).json({ status: trouble ? "failing" : "ok", ...(trouble ? { detail: trouble } : {}), version: "0.2.0-node", commit: process.env.SCP_COMMIT ?? "",
-      database: process.env.SCP_DISABLE_PERSIST === "1" ? "memory" : "file", up_seconds: Math.floor((Date.now() - STARTED_AT) / 1000), calculations: pool.stats(), realtime: getRealtimeStats() });
+      database: passingOnly ? "file, until this server sleeps" : kind, up_seconds: Math.floor((Date.now() - STARTED_AT) / 1000), calculations: pool.stats(), realtime: getRealtimeStats() });
   });
   app.use("/api/auth", accountRoutes());
   app.use("/api", companyRoutes(), workspaceRoutes(), engineRoutes());
@@ -82,33 +83,40 @@ function ensureWebDistBuilt(): void {
   execFileSync("npm", ["run", "build:web"], { cwd: import.meta.dirname, stdio: "inherit" });
 }
 
-/** Asked to stop: no new requests, those under way get eight seconds to finish (Docker allows ten). A save is on the disk before it is
- *  answered, so nothing that was reported as saved can be lost here. */
-export function stopOn(server: http.Server, signals: NodeJS.Signals[] = ["SIGTERM", "SIGINT"], patience = 8_000): void {
+/** Asked to stop: no new requests, those under way get eight seconds to finish (Docker allows ten). A save is kept before it
+ *  is answered, so nothing that was reported as saved can be lost here. The function returned stops for another reason. */
+export function stopOn(server: http.Server, signals: NodeJS.Signals[] = ["SIGTERM", "SIGINT"], patience = 8_000): (why: string) => void {
   let stopping = false;
   const open = new Set<Response>();
   server.on("request", (_req, res: Response) => { open.add(res); res.on("close", () => open.delete(res)); });
-  const stop = (signal: string) => {
-    if (stopping) return process.exit(1);   // asked twice
+  const stop = (signal: string, code = 0) => {
+    if (stopping) return code ? undefined : process.exit(1);   // asked twice
     stopping = true;
     console.log(`${signal}: stopping`);
-    server.close(() => { void pool.close().finally(() => process.exit(0)); });
+    server.close(() => { void Promise.allSettled([pool.close(), saved()]).then(() => process.exit(code)); });
     closeRealtime();
     for (const res of open) res.shouldKeepAlive = false;   // each line is closed once its answer is through
-    setTimeout(() => { console.error("Some requests did not finish in time"); process.exit(0); }, patience).unref();
+    setTimeout(() => { console.error("Some requests did not finish in time"); process.exit(code); }, patience).unref();
   };
   for (const s of signals) process.on(s, () => stop(s));
+  return (why) => stop(why, 1);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
-  ensureWebDistBuilt();
+export function run(): void {
   const server = createHttpServer();
-  stopOn(server);
+  const again = stopOn(server);   // whoever runs the server starts it again, from what is kept
+  onBroken(again);
+  setInterval(() => { void reachableAgain().then((yes) => { if (yes) again("The database can be reached again"); }); }, 60_000).unref();
   server.listen(PORT, HOST, () => { console.log(`Listening on http://${HOST}:${PORT}`); pool.warm(); });
   let running = false;
   setInterval(() => {
     if (running) return;
     running = true;
-    runDue().catch((e: unknown) => console.error("Scheduled imports failed:", e)).finally(() => { running = false; });
+    runDue().then(saved).catch((e: unknown) => console.error("Scheduled imports failed:", e)).finally(() => { running = false; });
   }, 60_000).unref();
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
+  ensureWebDistBuilt();
+  run();
 }

@@ -9,6 +9,10 @@
 6. **Anti-Update-Gap & Immutability:** `isValidUserProfile` and `isValidCloudCompany` run on both `create` and `update`; `uid`, `ownerId`, `id`, and `createdAt` are immutable after creation; `createdAt` and `updatedAt` MUST equal `request.time`.
 7. **Secure List Queries:** `allow list` on `/users/{userId}/companies/{companyId}` explicitly enforces `isOwner(userId) && resource.data.ownerId == request.auth.uid`.
 
+8. **The server's own data:** `/server/*` (accounts, shared companies) is open only to the server's own e-mail and password user (see `docs/AI_STUDIO.md`).
+
+These are checked by `tests/store/rules.test.ts` against the Firestore emulator (`npm run test:store`).
+
 ## 2. The "Dirty Dozen" Adversarial Payloads (All MUST fail with PERMISSION_DENIED)
 1. **Unauthenticated read of user profile:** `GET /users/uid_alice` with `auth = null`.
 2. **Cross-user PII read:** `GET /users/uid_alice` signed in as `uid_bob`.

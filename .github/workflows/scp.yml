@@ -48,12 +48,24 @@ jobs:
         if: failure()
         with: { name: browser-failures, path: scp/web/test-results, retention-days: 7 }
 
+  store:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: "${{ env.NODE_VERSION }}", cache: npm }
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: "25" }
+      - run: npm ci
+      - name: Storage and security rules, against Google's own Firestore emulator
+        run: npx -y firebase-tools@16.0.1 emulators:exec --project demo-scp --only auth,firestore --config tests/store/firebase.json "npm run test:store"
+
   container:
     runs-on: ubuntu-24.04
     needs: check
     steps:
       - uses: actions/checkout@v6
-      - run: docker build --build-arg SCP_COMMIT=${{ github.sha }} -t scp:ci .
+      - run: docker build -f docker/Dockerfile --build-arg SCP_COMMIT=${{ github.sha }} -t scp:ci .
       - name: Boot the image, wait until it is healthy, then restart it, plan an example and stop it
         run: |
           docker run -d --name scp-ci -e SCP_SIGNUP=open -p 127.0.0.1:8767:3000 scp:ci

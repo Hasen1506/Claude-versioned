@@ -282,6 +282,7 @@ export interface components {
       "signup": ("open" | "invite" | "closed");
       "require_signin": boolean;
       "first_account": boolean;
+      "notice": (string | null);
       "mail": boolean;
       "sso": (string | null);
       "password_min": number;

@@ -1,5 +1,5 @@
 # SAPINAXIS 67 in one container: Node serves the API, the live channel and the built web client.
-#   docker build -t scp . && docker run -p 3000:3000 -v scp-data:/data scp
+#   docker build -f docker/Dockerfile -t scp . && docker run -p 3000:3000 -v scp-data:/data scp
 FROM node:22.23.4-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -14,7 +14,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY scp/web/package.json scp/web/
 RUN npm ci --omit=dev --no-audit --no-fund --workspaces=false --include-workspace-root && npm cache clean --force
-COPY server.ts ./
+COPY server.ts firebase-applet-config.json ./
 COPY server ./server
 COPY scp/web/src/lib/patch.ts ./scp/web/src/lib/patch.ts
 COPY scp/examples ./scp/examples

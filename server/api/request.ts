@@ -3,11 +3,13 @@
  * pages, and the company a planning call is about when the browser sends only what changed since its last save.
  */
 import crypto from "node:crypto";
+import type { IncomingHttpHeaders } from "node:http";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { authConfig, sessionOf, type SignedIn } from "../accounts.ts";
+import { requireSignIn, sessionOf, type SignedIn } from "../accounts.ts";
 import { companyFor, datasetAt, workingCopy, type Actor, type Company, type Role } from "../company/records.ts";
 import { lenient } from "../engine/validate.ts";
 import { normalizeDataset } from "../examples.ts";
+import { passingOnly } from "../files.ts";
 import { Refused } from "../refused.ts";
 import { CALLS } from "./calls.ts";
 import { datasetIn, isObject, text } from "./reading.ts";
@@ -30,9 +32,9 @@ export function cookie(raw: string | undefined, name: string): string | null {
   }
   return null;
 }
-/** Sites that may show the app in a frame (`SCP_FRAME_ANCESTORS`, separated by spaces). A framed page only gets its
- *  cookies when they are marked for it. */
-const frames = () => (process.env.SCP_FRAME_ANCESTORS || "").trim();
+/** Sites that may show the app in a frame (`SCP_FRAME_ANCESTORS`, separated by spaces); AI Studio's own preview is one. A
+ *  framed page only gets its cookies when they are marked for it. */
+const frames = () => (process.env.SCP_FRAME_ANCESTORS || (passingOnly ? "https://aistudio.google.com https://ai.studio https://*.ai.studio" : "")).trim();
 function setCookie(req: Request, res: Response, name: string, value: string, o: { hidden: boolean; seconds: number }) {
   const where = req.secure ? (frames() ? "; SameSite=None; Secure; Partitioned" : "; SameSite=Lax; Secure") : "; SameSite=Lax";
   res.append("Set-Cookie", `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${o.seconds}${o.hidden ? "; HttpOnly" : ""}${where}`);
@@ -93,23 +95,30 @@ const alike = (a: string, b: string) => a.length === b.length && crypto.timingSa
 /** Another site's page cannot act with this browser's sign-in, nor sign it in to somebody else's account. */
 export function fromOurPages(req: Request, _res: Response, next: NextFunction) {
   if (SAFE.has(req.method)) return next();
-  const origin = req.get("origin");
-  const elsewhere = req.get("sec-fetch-site") === "cross-site" || (origin !== undefined && hostOf(origin) !== (req.get("host") ?? "").toLowerCase());
-  if (elsewhere) throw new Refused("This request came from another site, so it was not carried out.", 403);
+  if (!sameSite(req.headers)) throw new Refused("This request came from another site, so it was not carried out.", 403);
   const w = who(req);
   if (w.user && w.byCookie && !alike(req.get("x-csrf-token") ?? "", w.csrf!)) {
     throw new Refused("This page is out of date. Reload it and try again.", 403, { csrf: true });
   }
   next();
 }
-export function hostOf(origin: string): string | null {
-  try { return new URL(origin).host.toLowerCase(); } catch { return null; }
+const hostOf = (origin: string): string | null => { try { return new URL(origin).host.toLowerCase(); } catch { return null; } };
+/** Whether a request comes from a page this server sent, or from no page at all. The browser itself says so where it can
+ *  (no page can set `Sec-Fetch-Site`); by address only an older one is judged, because behind a proxy this server may see
+ *  another host name than the browser does. */
+export function sameSite(h: IncomingHttpHeaders): boolean {
+  const said = h["sec-fetch-site"], origin = h.origin;
+  if (said === "same-origin") return true;
+  if (said === "cross-site") return false;
+  if (origin === undefined) return true;
+  const ours = [h.host, String(h["x-forwarded-host"] ?? "").split(",")[0], hostOf(process.env.SCP_PUBLIC_URL ?? "")];
+  return ours.some((x) => !!x && x.trim().toLowerCase() === hostOf(origin));
 }
 
 /** With `SCP_REQUIRE_SIGNIN=1` only signing in, the server's health and a supplier's own link work signed out. */
 const OPEN = /^\/(health|auth\/|portal$|portal\/(respond|dispatch|message|order)$)|^\/companies\/[^/]+\/erp\//;
 export function signInFirst(req: Request, _res: Response, next: NextFunction) {
-  if (authConfig().require_signin && !OPEN.test(req.path)) userOf(req);
+  if (requireSignIn() && !OPEN.test(req.path)) userOf(req);
   next();
 }
 
