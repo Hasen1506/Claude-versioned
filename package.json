@@ -16,12 +16,14 @@
     "test:e2e": "npm run test:e2e --workspace=scp/web --"
   },
   "dependencies": {
+    "compression": "^1.8.2",
     "express": "^5.1.0",
     "highs": "^1.16.0",
     "ws": "^8.23.1"
   },
   "devDependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@types/compression": "^1.8.1",
     "@types/express": "^5.0.3",
     "@types/node": "^22.15.3",
     "@types/ws": "^8.18.2",

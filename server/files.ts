@@ -76,6 +76,19 @@ export function diskFiles(root: string): Files {
 export const dataDir = () => path.resolve(process.env.SCP_DATA_DIR || ".scp-data");
 export const files: Files = process.env.SCP_DISABLE_PERSIST === "1" ? memoryFiles() : diskFiles(dataDir());
 
+/** Why nothing could be saved just now, or null when it can. */
+export function storageTrouble(): string | null {
+  if (process.env.SCP_DISABLE_PERSIST === "1") return null;
+  try {
+    fs.mkdirSync(dataDir(), { recursive: true, mode: 0o700 });
+    fs.accessSync(dataDir(), fs.constants.W_OK);
+    const { bavail, bsize } = fs.statfsSync(dataDir());
+    return bavail * bsize < 64 * 1024 * 1024 ? "The disk is full." : null;
+  } catch {
+    return "The data folder can't be written to.";
+  }
+}
+
 /** A JSON file, or null when there is none. One that cannot be read stops the server: starting empty would overwrite
  *  the only copy with nothing. */
 export function readJson<T>(key: string, from: Files = files): T | null {

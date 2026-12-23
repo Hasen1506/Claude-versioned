@@ -1,8 +1,8 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// In development the engine runs on :8000 (`uvicorn scp.api.app:app`); Vite proxies /api to it.
-// In production the engine serves the built client itself (scp/web/dist).
+// The server (`npm run dev` at the root, :3000) serves the built client itself. While working on pages,
+// `npm run dev -w scp/web` beside it reloads them as they change, on :5173, and passes the API on.
 export default defineConfig(({ mode }) => ({
   base: mode === "pages" ? "/sapinaxis-67/" : "/",
   plugins: [react()],
@@ -20,5 +20,5 @@ export default defineConfig(({ mode }) => ({
       },
     },
   },
-  server: { host: "0.0.0.0", port: 3000, allowedHosts: true },
+  server: { port: 5173, proxy: { "/api": "http://localhost:3000", "/ws": { target: "ws://localhost:3000", ws: true } } },
 }));

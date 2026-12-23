@@ -258,6 +258,12 @@ export function reopenStep(s: Space, id: string, step: string, why: string): Cyc
 export function towerRecords(s: Space): ItemRecords {
   return new Map((readJson<ItemRecord[]>(`${s.dir}/tower.json`) ?? []).map((r) => [r.id, r]));
 }
+/** Keep what a run found. Somebody may have changed a problem while it was being worked out: their change stays. */
+export function mergeTowerRecords(s: Space, sent: ItemRecords, found: ItemRecords): void {
+  const now = towerRecords(s), was = (r: ItemRecord | undefined) => JSON.stringify(r);
+  for (const [id, r] of found) if (was(now.get(id)) === was(sent.get(id))) now.set(id, r);
+  saveTowerRecords(s, now);
+}
 export function saveTowerRecords(s: Space, records: ItemRecords): void {
   const next = JSON.stringify([...records.values()]);
   if (files.read(`${s.dir}/tower.json`)?.toString("utf-8") !== next) files.write(`${s.dir}/tower.json`, next);

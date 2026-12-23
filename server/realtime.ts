@@ -106,3 +106,6 @@ export function attachRealtimeServer(httpServer: http.Server): WebSocketServer {
 }
 
 export const getRealtimeStats = () => ({ rooms: new Set([...clients].map((c) => c.company).filter(Boolean)).size, active_clients: clients.size, broadcasts: told });
+
+/** The server is stopping: "come back later", which every browser does by itself. */
+export function closeRealtime(): void { for (const c of clients) c.ws.close(1012, "The server is restarting"); }

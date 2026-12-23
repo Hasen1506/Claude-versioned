@@ -431,6 +431,10 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
 .status.warn { border-color: var(--warning); background: var(--warning-soft); }
 .status.bad { border-color: var(--critical); background: var(--critical-soft); color: var(--critical-text); }
 .status.running .progress { width: 160px; height: 6px; background: var(--surface-3); }
+@media (max-width: 720px) {   /* on its lower edge, so the strip is as high running as done */
+  .status.running { position: relative; }
+  .status.running .progress { position: absolute; left: 0; right: 0; bottom: 0; width: auto; height: 4px; }
+}
 .status.running .progress i { display: block; height: 100%; background: var(--ink); transition: width 0.25s; }
 .guide-strip { display: flex; align-items: baseline; gap: 6px 14px; flex-wrap: wrap; padding: 9px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); font-size: 13px; }
 .guide-strip .guide-step { flex: 1 1 260px; min-width: 0; }
@@ -464,6 +468,8 @@ dl.work { display: grid; gap: 10px; margin: 0; font-size: 14px; }
 .work-job dt { color: var(--text-2); font-weight: 600; }
 .work-job dd { margin: 0; }
 .work-job ul.plain { margin: 0; }
+.hcard[aria-busy] { min-height: 208px; }
+.hcard.tall[aria-busy] { min-height: 300px; }
 .skeleton { display: flex; flex-direction: column; gap: 8px; padding: 4px 0 8px; }
 .skeleton span { height: 12px; background: var(--surface-3); animation: shimmer 1.2s ease-in-out infinite alternate; }
 .skeleton span:first-child { height: 20px; width: 70%; }
