@@ -1,7 +1,7 @@
 // Home: the page a dataset opens on. It answers the questions people come with (will customers get what
 // they need, what do I do this week, what does it cost, what is off track) from the results "Plan
 // everything" calculates, and links each answer to the page where you act on it.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Edits } from "../components/ui";
 import { api } from "../api/client";
 import type { Dataset, Kpi, PlannedOrder } from "../api/types";
@@ -63,11 +63,29 @@ function Guide({ planned, onHide }: { planned: boolean; onHide: () => void }) {
 
 // ---- small building blocks ---------------------------------------------------------------------------
 
-function Card({ q, attn, loading, children, links, wide }: {
-  q: string; attn?: boolean; loading?: boolean; children?: ReactNode; links?: { to: string; label: string }[]; wide?: boolean;
+/** How high each card was the last time, on a screen this wide: its place is kept that high while the answer is worked
+ *  out, so nothing jumps under the reader. `tall` is the guess for an answer that was never here. */
+const HEIGHTS = "scp.home.heights.v1";
+function heights(): Record<string, number> {
+  try { return JSON.parse(localStorage.getItem(HEIGHTS) ?? "{}") as Record<string, number>; } catch { return {}; }
+}
+function useKeptHeight(q: string, loading: boolean | undefined) {
+  const box = useRef<HTMLElement>(null), key = `${q}|${window.innerWidth <= 720 ? "phone" : "desk"}`;
+  const [kept] = useState(() => heights()[key]);
+  useEffect(() => {
+    const h = box.current?.offsetHeight;
+    if (loading || !h || h === heights()[key]) return;
+    try { localStorage.setItem(HEIGHTS, JSON.stringify({ ...heights(), [key]: h })); } catch { /* storage is full or off: it guesses again next time */ }
+  });
+  return { ref: box, style: loading && kept ? { minHeight: kept } : undefined };
+}
+
+function Card({ q, attn, loading, children, links, wide, tall }: {
+  q: string; attn?: boolean; loading?: boolean; children?: ReactNode; links?: { to: string; label: string }[]; wide?: boolean; tall?: boolean;
 }) {
+  const place = useKeptHeight(q, loading);
   return (
-    <section className={`hcard ${attn ? "attn" : ""} ${wide ? "wide" : ""}`} aria-label={q}>
+    <section {...place} className={`hcard ${attn ? "attn" : ""} ${wide ? "wide" : ""} ${tall ? "tall" : ""}`} aria-label={q} aria-busy={loading || undefined}>
       <h2 className="q">{q}</h2>
       {loading ? <div className="skeleton" role="img" aria-label="Not calculated yet"><span /><span /><span /></div> : children}
       {!loading && links && links.length > 0 && (
@@ -367,11 +385,11 @@ export function Home({ ds }: { ds: Dataset }) {
         </div>
       ) : (
         <div className="hgrid">
-          <Card q="Will customers get what they need?" attn={serveAttn} loading={loading("plan")}
+          <Card q="Will customers get what they need?" tall attn={serveAttn} loading={loading("plan")}
             links={[{ to: href("plan"), label: serveAttn && !noDemand ? "See which, and why" : "Open the supply plan" }]}>
             {staleNote(["plan"])}{serve}
           </Card>
-          <Card q="What to do this week" attn={weekAttn} loading={loading("plan")}
+          <Card q="What to do this week" tall attn={weekAttn} loading={loading("plan")}
             links={[{ to: href("plan", "orders"), label: "Review this week's orders" }]}>
             {staleNote(["plan"])}{week}
           </Card>
@@ -385,7 +403,7 @@ export function Home({ ds }: { ds: Dataset }) {
             links={[{ to: href("finance"), label: "Cost and margin" }, ...(inv?.totals && inv.totals.saving_vs_current > 0.5 ? [{ to: href("inventory"), label: "Where safety stock should sit" }] : [])]}>
             {staleNote(["plan", "finance", "inventory"])}{moneyBody}
           </Card>
-          <Card q="Work waiting, by job" wide loading={loading("purchasing") || loading("sales") || loading("actuals")}>
+          <Card q="Work waiting, by job" wide tall loading={loading("purchasing") || loading("sales") || loading("actuals")}>
             {staleNote(["plan", "purchasing", "sales", "actuals"])}<WorkList ds={ds} />
           </Card>
           <Card q="What's off track?" loading={loading("tower")}

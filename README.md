@@ -23,8 +23,24 @@ Node 22.18 or later. Or in a container: `docker build -t scp . && docker run -p 
 | `SCP_IMPORT_HOSTS` | none | Hosts scheduled imports may read, separated by commas |
 | `SCP_FRAME_ANCESTORS` | none | Sites that may show the app in a frame |
 | `SCP_TIMEZONE` | `UTC` | Time zone for scheduled imports of companies that name none |
+| `SCP_THREADS` | processors − 1, up to 4, fewer with little memory | Threads that calculate. Each needs about 200 MB, more for a large company. |
+| `SCP_CALCULATION_SECONDS` | `120` | A calculation that takes longer is stopped, and the person who asked is told |
 
 Without an account, your company stays in your browser. Signed in, it is saved on the server and can be shared.
+
+## Keep it running
+
+- **Health**: `GET /api/health` answers 503 when nothing can be saved (the data folder can't be written to, or its disk
+  is full). Point your monitor at it.
+- **Log**: one line on standard output for a request that failed on the server or took over five seconds: the time, the
+  route, the answer and how long. No names, addresses or data.
+- **Backup**: copy `SCP_DATA_DIR` at any time; every file in it is written whole. To restore, stop the server, put the
+  copy back and start it.
+- **Stop**: `SIGTERM` lets requests under way finish for up to eight seconds. A save is on the disk before it is reported
+  as saved.
+- **One process**: companies are kept in files that one server owns. Run one copy, not several behind a balancer.
+- **Size**: a company with 500 products kept in 1,000 places, a year of weekly sales and 4,500 orders is planned in under two
+  seconds and forecast in about ten; other people's requests are answered meanwhile.
 
 ## Check it
 
@@ -43,7 +59,7 @@ CI runs all three, then builds the container and restarts it to check that data 
 | `server/engine/` | Forecast, supply plan, promising, capacity, inventory, S&OP, transport and money. Pure functions over one dataset. |
 | `server/company/` | A company: rights, approval, saves, merging, imports, supplier links. `commitCompanyDataset` in `records.ts` is the one way to change it. |
 | `server/accounts.ts` | Accounts, sessions and sign-in |
-| `server/api/` | HTTP routes |
+| `server/api/` | HTTP routes. `calls.ts` lists every calculation; `pool.ts` runs them in threads. |
 | `scp/web/` | The React client |
 | `scp/examples/`, `server/industryPacks.ts` | Fictional example companies |
 | `docs/` | Audits and plans |

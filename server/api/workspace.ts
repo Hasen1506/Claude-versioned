@@ -2,9 +2,10 @@
 import { Router, type Request } from "express";
 import { Refused } from "../refused.ts";
 import * as space from "../company/workspace.ts";
-import { applyWhatIfChips, runCompare, runTower, runTowerFix, runWhatIf, runWhatIfSweep } from "../engine/analytics.ts";
-import { computeCycleFigures } from "../engine/cycle.ts";
-import { changeItem, compareFixes, ItemRefused } from "../engine/tower.ts";
+import { applyWhatIfChips } from "../engine/analytics.ts";
+import type { computeCycleFigures } from "../engine/cycle.ts";
+import { changeItem, ItemRefused } from "../engine/tower.ts";
+import { answer, workedOut } from "./answer.ts";
 import { bodyOf, companyOf, datasetIn, isObject, text } from "./request.ts";
 
 /** The company named in `X-Company` (for its members), or what this browser keeps for itself. */
@@ -39,21 +40,14 @@ export function workspaceRoutes(): Router {
   r.post("/versions/:id/promote", (req, res) => { res.json(space.promote(spaceOf(req), id(req), seen(req))); });
   r.get("/versions/:a/compare/:b", (req, res) => {
     const s = spaceOf(req), a = space.getVersion(s, id(req, "a")), b = space.getVersion(s, id(req, "b"));
-    res.json(runCompare(datasetIn(a.dataset, "drop"), datasetIn(b.dataset, "drop"), a.meta.name, b.meta.name));
+    return answer(req, res, "/compare", { a: datasetIn(a.dataset, "drop"), b: datasetIn(b.dataset, "drop"), label_a: a.meta.name, label_b: b.meta.name });
   });
 
   // ---- what-if
-  r.post("/compare", (req, res) => {
-    const b = bodyOf(req);
-    res.json(runCompare(datasetIn(b.a), datasetIn(b.b), text(b.label_a) || "Plan A", text(b.label_b) || "Plan B"));
-  });
   r.post("/whatif", (req, res) => {
     const b = bodyOf(req);
-    const scenarios = (Array.isArray(b.scenarios) ? b.scenarios : []).filter(isObject).map((x) => ({
-      label: text(x.label), chips: Array.isArray(x.chips) ? x.chips : [],
-      dataset: x.version ? datasetIn(space.datasetOf(spaceOf(req), text(x.version)), "drop") : null,
-    }));
-    res.json(runWhatIf(datasetIn(b.base), scenarios));
+    const versions = (Array.isArray(b.scenarios) ? b.scenarios : []).filter(isObject).map((x) => (x.version ? space.datasetOf(spaceOf(req), text(x.version)) : null));
+    return answer(req, res, "/whatif", b, { versions });
   });
   r.post("/whatif/keep", (req, res) => {
     const b = bodyOf(req), s = spaceOf(req);
@@ -64,10 +58,6 @@ export function workspaceRoutes(): Router {
     const version = space.branch(s, parent?.id ?? text(b.parent), text(b.label) || "What-if scenario", `Kept from What-if with ${n}`, changed);
     res.json({ version, base: parent, notes: [`Saved "${version.name}" with ${n}.`] });
   });
-  r.post("/whatif/sweep", (req, res) => {
-    const b = bodyOf(req);
-    res.json(runWhatIfSweep(datasetIn(b.base), isObject(b.chip) ? b.chip : {}, (Array.isArray(b.values) ? b.values : []).map(Number).filter(Number.isFinite)));
-  });
 
   // ---- the monthly S&OP cycle
   r.get("/sop/cycles", (req, res) => { res.json(space.listCycles(spaceOf(req))); });
@@ -75,25 +65,25 @@ export function workspaceRoutes(): Router {
   r.get("/sop/cycles/:id", (req, res) => { res.json(space.getCycle(spaceOf(req), id(req))); });
   r.delete("/sop/cycles/:id", (req, res) => { res.json(space.dropCycle(spaceOf(req), id(req))); });
   r.put("/sop/cycles/:id/steps/:step/owner", (req, res) => { res.json(space.setStepOwner(spaceOf(req), id(req), id(req, "step"), text(bodyOf(req).owner))); });
-  r.post("/sop/cycles/:id/steps/:step/sign", (req, res) => {
+  r.post("/sop/cycles/:id/steps/:step/sign", async (req, res) => {
     const ds = datasetIn(req.body), step = id(req, "step");
-    res.json(space.signStep(spaceOf(req), id(req), step, ds, computeCycleFigures(ds, step), text(bodyOf(req).note)));
+    spaceOf(req);
+    const figures = await workedOut<ReturnType<typeof computeCycleFigures>>(req, "/sop/figures", { dataset: ds, step });
+    // asked again: they may have left the company while the figures were worked out
+    res.json(space.signStep(spaceOf(req), id(req), step, ds, figures, text(bodyOf(req).note)));
   });
   r.post("/sop/cycles/:id/steps/:step/reopen", (req, res) => { res.json(space.reopenStep(spaceOf(req), id(req), id(req, "step"), text(bodyOf(req).note))); });
-  r.post("/sop/figures", (req, res) => { res.json(computeCycleFigures(datasetIn(req.body), text(bodyOf(req).step) || "data")); });
 
   // ---- the control tower: a plan is still read by someone who keeps nothing here
   r.post("/tower", (req, res) => {
-    const s = maybeSpace(req), ds = datasetIn(req.body);
-    if (!s) return res.json(runTower(ds));
+    const s = maybeSpace(req);
+    if (!s) return answer(req, res, "/tower", bodyOf(req));
     const records = space.towerRecords(s);
-    const out = runTower(ds, { records, record: s.canWrite, previous: previous(s) });
-    if (s.canWrite) space.saveTowerRecords(s, records);
-    return res.json(out);
+    return answer(req, res, "/tower", bodyOf(req), { records, record: s.canWrite, previous: previous(s) }, (seen) => { if (s.canWrite) space.mergeTowerRecords(s, records, seen); });
   });
-  const recordsOf = (req: Request) => { const s = maybeSpace(req); return s ? space.towerRecords(s) : undefined; };
-  r.post("/tower/fix", (req, res) => { res.json(runTowerFix(datasetIn(req.body), text(bodyOf(req).key), recordsOf(req))); });
-  r.post("/tower/compare", (req, res) => { res.json(compareFixes(datasetIn(req.body), 4, recordsOf(req))); });
+  for (const path of ["/tower/fix", "/tower/compare"]) {
+    r.post(path, (req, res) => { const s = maybeSpace(req); return answer(req, res, path, bodyOf(req), s ? { records: space.towerRecords(s) } : undefined); });
+  }
   const itemOf = (req: Request) => {
     const s = spaceOf(req), records = space.towerRecords(s), record = records.get(id(req));
     if (!record) throw new Refused("This problem is not on your list. Refresh the page.", 404);

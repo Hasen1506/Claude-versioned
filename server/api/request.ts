@@ -6,16 +6,17 @@ import crypto from "node:crypto";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { authConfig, sessionOf, type SignedIn } from "../accounts.ts";
 import { companyFor, datasetAt, workingCopy, type Actor, type Company, type Role } from "../company/records.ts";
-import { lenient, readDataset } from "../engine/validate.ts";
+import { lenient } from "../engine/validate.ts";
 import { normalizeDataset } from "../examples.ts";
 import { Refused } from "../refused.ts";
+import { CALLS } from "./calls.ts";
+import { datasetIn, isObject, text } from "./reading.ts";
 import { makePatch, patchIsSmall } from "../../scp/web/src/lib/patch.ts";
 import type { Dataset, User } from "../types.ts";
 
 type Json = Record<string, unknown>;
-export const isObject = (x: unknown): x is Json => x !== null && typeof x === "object" && !Array.isArray(x);
+export { datasetIn, isObject, text };
 export const bodyOf = (req: Request): Json => (isObject(req.body) ? req.body : {});
-export const text = (x: unknown): string => (typeof x === "string" ? x : typeof x === "number" ? String(x) : "");
 export const texts = (x: unknown): string[] | undefined => (Array.isArray(x) ? x.map(text) : undefined);
 
 // ---- cookies ------------------------------------------------------------------------------------------------------
@@ -145,7 +146,12 @@ export function resolveRefs(req: Request, res: Response, next: NextFunction) {
   } catch (e) {
     throw e instanceof Refused ? new Refused(e.message, 409, { ...e.extra, patch: "unfit" }) : e;   // send it whole
   }
-  if (req.path !== "/validate") ds = normalizeDataset(lenient(ds).clean);
+  if (Object.hasOwn(CALLS, req.path)) {   // its thread reads the data and says what changed
+    res.locals.kept = true;
+    req.body = whole ? ds : { ...(b as Json), dataset: ds };
+    return next();
+  }
+  ds = normalizeDataset(lenient(ds).clean);
   req.body = whole ? ds : { ...(b as Json), dataset: ds };
   const before = structuredClone(ds) as unknown as Json;
   const json = res.json.bind(res);
@@ -157,11 +163,4 @@ export function resolveRefs(req: Request, res: Response, next: NextFunction) {
     return json(out);
   };
   next();
-}
-
-/** The company's data in a request body. "refuse": anything unfinished is a 422; "keep": as sent; "drop": unfinished
- *  records are left out. */
-export function datasetIn(body: unknown, unfinished: "refuse" | "keep" | "drop" = "refuse"): Dataset {
-  const raw = readDataset(body, unfinished);
-  return unfinished === "keep" ? (raw as Dataset) : normalizeDataset(raw);
 }

@@ -4,7 +4,7 @@ import { getExample } from "../server/examples";
 import { clearEngineCache, getEngineCacheStats, memoizeEngine } from "../server/engine/cache";
 import { runPlan } from "../server/engine/core";
 import { runForecast } from "../server/engine/forecast";
-import { generateScaleDataset, solverPool } from "../server/engine/scalePool";
+import { generateScaleDataset } from "./scale";
 
 test("the engine cache answers again for the same content and recalculates after any edit", () => {
   clearEngineCache();
@@ -24,20 +24,10 @@ test("the engine cache answers again for the same content and recalculates after
   assert.equal(runPlan(base).ok, true);
 });
 
-test("Phase 8.1: Enterprise 1,000-SKU scale benchmark solves cleanly via AsyncSolverPool", async () => {
-  const big = generateScaleDataset(1000);
+test("a company with 1,000 products is planned whole, within a few seconds", () => {
+  const big = generateScaleDataset(1000), t0 = performance.now(), plan = runPlan(big, false), ms = performance.now() - t0;
   assert.equal(big.products.length, 1010); // 1000 finished + 10 raw
-
-  const t0 = performance.now();
-  const [resA, resB] = await Promise.all([
-    solverPool.enqueue("scale-plan-1", () => runPlan(big, false)),
-    solverPool.enqueue("scale-plan-2", () => runPlan(big, false)),
-  ]);
-  const elapsedMs = performance.now() - t0;
-
-  assert.equal(resA.ok, true);
-  assert.equal(resB.ok, true);
-  assert.ok((resA.orders ?? []).length >= 1000, `Expected >=1000 planned orders, got ${(resA.orders ?? []).length}`);
-  assert.ok(elapsedMs < 10000, `1,000-SKU dual solve took too long: ${elapsedMs.toFixed(0)}ms`);
-  assert.ok(solverPool.stats().completed >= 2);
+  assert.equal(plan.ok, true);
+  assert.ok((plan.orders ?? []).length >= 1000, `${(plan.orders ?? []).length} planned orders`);
+  assert.ok(ms < 10_000, `${ms.toFixed(0)} ms`);
 });
