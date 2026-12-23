@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { ChallanRow, Dataset, OutsideAction, OutsideActionInput, OutsideView, ThirdPartyRow } from "../api/types";
-import { Badge, Edits, Empty, Panel, StageHeader, StatTile, Tabs } from "../components/ui";
+import { Badge, CardTable, Edits, Empty, Panel, StageHeader, StatTile, Tabs } from "../components/ui";
 import { challanDocument } from "../lib/challandoc";
 import { openPrintPreview } from "../components/PrintPreviewModal";
 import { day, exactMoney, money, plural, qty } from "../lib/format";
@@ -114,7 +114,7 @@ function SendParts({ ds, v, step }: { ds: Dataset; v: OutsideView; step: Step })
   const [worker, setWorker] = useState(hint?.job_worker ?? "");
   const [charge, setCharge] = useState("");
   const [vehicle, setVehicle] = useState("");
-  const [parts, setParts] = useState<{ product: string; qty: number; location: string }[] | null>(null);
+  const [parts, setParts] = useState<{ product: string; qty: number; location: string; capital?: boolean }[] | null>(null);
   const [partsErr, setPartsErr] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
@@ -144,19 +144,25 @@ function SendParts({ ds, v, step }: { ds: Dataset; v: OutsideView; step: Step })
           onChange={(e) => setVehicle(e.target.value)} aria-label="Vehicle" /></label>
     </div>
     {partsErr && <div className="banner warning" style={{ marginTop: 10 }}><Badge sev="warning">Nothing to send</Badge>{partsErr}</div>}
-    {parts && parts.length > 0 && <div className="table-wrap" style={{ marginTop: 10 }}><table className="t" aria-label="Parts to send">
-      <thead><tr><th>Part</th><th>From</th><th className="num">Quantity</th></tr></thead>
+    {parts && parts.length > 0 && <div className="table-wrap" style={{ marginTop: 10 }}><CardTable label="Parts to send">
+      <thead><tr><th>Part</th><th>From</th><th className="num">Quantity</th><th>Tool or mould</th></tr></thead>
       <tbody>{parts.map((p, i) => <tr key={p.product}><td>{nm.prod(p.product)}</td><td>{nm.loc(p.location)}</td>
         <td className="num"><Edits><input className="input num" type="number" min={0} step="any" style={{ width: 110 }} value={p.qty}
           aria-label={`Send ${p.product}`} onChange={(e) => setParts(parts.map((x, j) => j === i ? { ...x, qty: Number(e.target.value) } : x))} /></Edits>
-          {" "}{(ds.products ?? []).find((x) => x.id === p.product)?.base_uom ?? ""}</td></tr>)}</tbody>
-    </table></div>}
+          {" "}{(ds.products ?? []).find((x) => x.id === p.product)?.base_uom ?? ""}</td>
+        <td><Edits><label className="row small" style={{ gap: 4 }}><input type="checkbox" checked={!!p.capital} aria-label={`capital goods: ${nm.prod(p.product)}`}
+          onChange={(e) => setParts(parts.map((x, j) => j === i ? { ...x, capital: e.target.checked } : x))} />capital goods</label></Edits></td></tr>)}</tbody>
+    </CardTable></div>}
+    {rc && <Edits><label className="field" style={{ marginTop: 10, maxWidth: 320 }}><span className="label">Send something else along</span>
+      <select value="" aria-label="Send something else along" onChange={(e) => e.target.value && setParts([...(parts ?? []), { product: e.target.value, qty: 1, location: rc.location, capital: true }])}>
+        <option value="">A die, a mould, another part…</option>
+        {(ds.products ?? []).filter((p) => p.id !== rc.product && !parts?.some((x) => x.product === p.id)).map((p) => <option key={p.id} value={p.id}>{p.name || p.id}</option>)}</select></label></Edits>}
     <p className="faint small">What the bill of materials needs for the {rc ? qty(rc.qty) : ""} still to make, less what is at job workers
       already; parts counted in whole units are rounded up. They leave {rc ? nm.loc(rc.location) : "the plant"} on the challan and stay the order's.</p>
     <Edits><button className="btn accent" disabled={step.busy || !parts?.length || (!worker && !hint?.job_worker)}
       onClick={() => step.run("send_parts", {
         production_order: order, supplier: worker || null, vehicle, charge: charge === "" ? null : Number(charge),
-        parts: (parts ?? []).filter((p) => p.qty > 0).map((p) => ({ product: p.product, qty: p.qty, capital_goods: false })),
+        parts: (parts ?? []).filter((p) => p.qty > 0).map((p) => ({ product: p.product, qty: p.qty, capital_goods: !!p.capital })),
       }, () => { setVehicle(""); setCharge(""); })}>Send on a challan</button></Edits>
   </Panel>;
 }
@@ -175,6 +181,7 @@ function ChallanActions({ c, step }: { c: ChallanRow; step: Step }) {
   const out = c.lines.filter((l) => l.at_job_worker > 1e-6);
   const [part, setPart] = useState(out[0]?.product ?? "");
   const [pq, setPq] = useState("");
+  const [fin, setFin] = useState(false);
   if (["closed", "cancelled"].includes(c.status)) return null;
   const id = c.id;
   return <Edits><div className="stack" style={{ gap: 6 }}>
@@ -183,8 +190,9 @@ function ChallanActions({ c, step }: { c: ChallanRow; step: Step }) {
         value={n} onChange={(e) => setN(e.target.value)} />
       <input className="input" style={{ width: 90 }} placeholder="their no." maxLength={64} aria-label={`Their challan ${id}`}
         value={ref} onChange={(e) => setRef(e.target.value)} />
+      <label className="row small" style={{ gap: 4 }}><input type="checkbox" checked={fin} onChange={(e) => setFin(e.target.checked)} aria-label={`last of ${id}: close the production order even if short`} />last</label>
       <button className="btn sm accent" disabled={step.busy || !(Number(n) > 0)} aria-label={`Goods back ${id}`}
-        onClick={() => step.run("back_processed", { id, qty: Number(n), reference: ref }, () => { setN(""); setRef(""); })}>Goods back</button>
+        onClick={() => step.run("back_processed", { id, qty: Number(n), reference: ref, final: fin }, () => { setN(""); setRef(""); setFin(false); })}>Goods back</button>
     </div>}
     {out.length > 0 && <div className="row wrap" style={{ gap: 4 }}>
       <select value={part} onChange={(e) => setPart(e.target.value)} aria-label={`Part of ${id}`}>
@@ -196,7 +204,7 @@ function ChallanActions({ c, step }: { c: ChallanRow; step: Step }) {
       <button className="btn sm ghost" disabled={step.busy} aria-label={`Write off ${id}`}
         onClick={() => step.run("write_off", { id, product: part, qty: pq === "" ? null : Number(pq) }, () => setPq(""))}>Write off</button>
     </div>}
-    {c.returns.length === 0 && <button className="btn sm ghost" disabled={step.busy} aria-label={`Cancel ${id}`}
+    {c.returns.length === 0 && <button className="btn sm ghost" disabled={step.busy} aria-label={`Cancel challan ${id}`}
       onClick={() => step.run("cancel_challan", { id })}>Cancel challan</button>}
   </div></Edits>;
 }
@@ -219,41 +227,41 @@ function JobWork({ ds, v, step }: { ds: Dataset; v: OutsideView; step: Step }) {
       <StatTile label="Tax on overdue parts" value={money(j.deemed_tax, cur)} sub="treated as supplied" tone={j.deemed_tax > 0 ? "hl" : undefined} />
     </div>
     {j.to_send.length > 0 && <Panel flush title="Production orders with work done outside">
-      <div className="table-wrap"><table className="t" aria-label="Orders to send">
+      <div className="table-wrap"><CardTable label="Orders to send">
         <thead><tr><th>Order</th><th>Makes</th><th>Starts</th><th>Job worker</th><th>Parts still to send</th><th>On challans</th></tr></thead>
         <tbody>{j.to_send.map((o) => <tr key={o.order}><td><b>{o.order}</b></td><td>{qty(o.qty)} {o.product_name}</td><td>{day(o.start)}</td>
           <td>{o.job_worker_name || <span className="faint">not in the routing</span>}</td>
           <td className="small">{o.parts.map((p) => `${qty(p.qty as number)} ${nm.prod(String(p.product))}`).join(", ")}</td>
           <td>{o.on_challans.join(", ") || "—"}</td></tr>)}</tbody>
-      </table></div></Panel>}
+      </CardTable></div></Panel>}
     <SendParts key={v.job_work.as_of} ds={ds} v={v} step={step} />
     <Panel flush title="Challans, latest first">
       {j.challans.length === 0 ? <Empty title="No challans yet">Send a production order's parts to a job worker above.</Empty> :
-        <div className="table-wrap"><table className="t" aria-label="Challans">
-          <thead><tr><th>Challan</th><th>Job worker</th><th>For</th><th>Parts: sent · used · back · lost · there</th>
-            <th className="num">Value there</th><th>Back by</th><th>Status</th><th>Next</th></tr></thead>
+        <div className="table-wrap"><CardTable label="Challans">
+          <thead><tr><th>Challan</th><th>Job worker</th><th>For</th><th>Parts</th>
+            <th className="num">Value there</th><th>Back by</th><th>Status</th><th><span className="sr">Next</span></th></tr></thead>
           <tbody>{j.challans.map((c) => <tr key={c.id}>
             <td><b>{c.id}</b><div className="faint small">{day(c.sent_on)}{c.vehicle ? ` · ${c.vehicle}` : ""}</div>
-              <button className="btn sm ghost" onClick={() => printChallan(c, ds)} aria-label={`Print ${c.id}`}
+              <button className="btn sm ghost" onClick={() => printChallan(c, ds)} aria-label={`Print challan ${c.id}`}
                 title="The challan in three copies: original, duplicate, triplicate">Print challan</button></td>
             <td>{c.job_worker_name}<div className="faint small">{c.job_worker_gstin ? `GSTIN ${c.job_worker_gstin}` : "no GSTIN"}</div></td>
             <td>{c.order}<div className="faint small">{c.order_product_name}{c.processed ? ` · ${qty(c.processed)} back` : ""}</div></td>
-            <td className="small">{c.lines.map((l) => <div key={l.product}>{l.product_name}: {qty(l.qty)} · {qty(l.used)} · {qty(l.unused)} · {qty(l.lost)} · <b>{qty(l.at_job_worker)}</b> {l.unit.toLowerCase()}
-              {l.capital_goods && <span className="faint"> (capital goods)</span>}</div>)}</td>
+            <td className="small">{c.lines.map((l) => <div key={l.product}><b>{l.product_name}</b>{l.capital_goods && <span className="faint"> (capital goods)</span>}: {qty(l.at_job_worker)} {l.unit.toLowerCase()} there
+              <div className="faint">{[`${qty(l.qty)} sent`, l.used > 0 && `${qty(l.used)} used`, l.unused > 0 && `${qty(l.unused)} back`, l.lost > 0 && `${qty(l.lost)} written off`].filter(Boolean).join(", ")}</div></div>)}</td>
             <td className="num">{exactMoney(c.value_out, cur)}</td>
             <td>{c.due ? <>{day(c.due)}<div className="faint small">{c.days_left! >= 0 ? `${c.days_left} days left` : `${-c.days_left!} days over`}</div></> : "—"}</td>
             <td><Badge sev={CHALLAN[c.status]}>{c.status}</Badge></td>
             <td><ChallanActions c={c} step={step} /></td>
           </tr>)}</tbody>
-        </table></div>}
+        </CardTable></div>}
     </Panel>
     <Panel flush title="Stock at job workers">
-      {j.stock.length === 0 ? <Empty title="Nothing at job workers" /> : <div className="table-wrap"><table className="t" aria-label="Stock at job workers">
+      {j.stock.length === 0 ? <Empty title="Nothing at job workers" /> : <div className="table-wrap"><CardTable label="Stock at job workers">
         <thead><tr><th>Job worker</th><th>Part</th><th className="num">Quantity</th><th className="num">Value</th><th>Challans</th><th>First due back</th></tr></thead>
         <tbody>{j.stock.map((s) => <tr key={`${s.job_worker}|${s.product}`}><td>{s.job_worker_name}</td><td>{s.product_name}</td>
           <td className="num">{qty(s.qty)} {s.unit.toLowerCase()}</td><td className="num">{exactMoney(s.value, cur)}</td>
           <td>{s.challans.join(", ")}</td><td>{day(s.first_due)}</td></tr>)}</tbody>
-      </table></div>}
+      </CardTable></div>}
     </Panel>
     <Panel title="Job-work limits">
       <SchemaForm defName="JobWorkSettings" value={(ds.job_work ?? {}) as unknown as Obj}
@@ -292,10 +300,10 @@ function NewOrder({ ds, step }: { ds: Dataset; step: Step }) {
         <select value={supplier} onChange={(e) => setSupplier(e.target.value)} aria-label="Shipped by">
           {sups.map((l) => <option key={l.id} value={l.id}>{l.name || l.id}</option>)}</select></label>
       <label className="field"><span className="label">Sale price</span>
-        <input className="input num" type="number" min={0} step="any" style={{ width: 100 }} value={price} placeholder="customer's"
+        <input className="input num" type="number" min={0} step="any" style={{ width: 140 }} value={price} placeholder="customer's"
           onChange={(e) => setPrice(e.target.value)} aria-label="Sale price" /></label>
       <label className="field"><span className="label">Purchase price</span>
-        <input className="input num" type="number" min={0} step="any" style={{ width: 100 }} value={cost} placeholder="supplier's"
+        <input className="input num" type="number" min={0} step="any" style={{ width: 140 }} value={cost} placeholder="supplier's"
           onChange={(e) => setCost(e.target.value)} aria-label="Purchase price" /></label>
       <label className="field"><span className="label">Their order number</span>
         <input className="input" maxLength={64} style={{ width: 130 }} value={ref} onChange={(e) => setRef(e.target.value)} aria-label="Their order number" /></label>
@@ -314,14 +322,14 @@ function DispatchActions({ o, step }: { o: ThirdPartyRow; step: Step }) {
   const [fin, setFin] = useState(false);
   const id = o.id;
   if (o.status === "to send") return <Edits><div className="row wrap" style={{ gap: 4 }}>
-    <button className="btn sm accent" disabled={step.busy} aria-label={`Send ${id}`} onClick={() => step.run("send_order", { id })}>Sent to supplier</button>
+    <button className="btn sm accent" disabled={step.busy} aria-label={`Sent to supplier ${id}`} onClick={() => step.run("send_order", { id })}>Sent to supplier</button>
     <button className="btn sm ghost" disabled={step.busy} aria-label={`Cancel ${id}`} onClick={() => step.run("cancel_order", { id })}>Cancel</button></div></Edits>;
   if (o.status === "sent" || o.status === "partly dispatched") return <Edits><div className="row wrap" style={{ gap: 4 }}>
-    <input className="input num" style={{ width: 80 }} type="number" min={0} step="any" placeholder={qty(o.qty - o.shipped)} aria-label={`Dispatched ${id}`}
+    <input className="input num" style={{ width: 80 }} type="number" min={0} step="any" placeholder={qty(o.qty - o.shipped)} aria-label={`Quantity dispatched ${id}`}
       value={n} onChange={(e) => setN(e.target.value)} />
     <input className="input" style={{ width: 90 }} placeholder="their LR no." maxLength={64} aria-label={`Dispatch note ${id}`} value={ref} onChange={(e) => setRef(e.target.value)} />
-    <label className="row small" style={{ gap: 4 }}><input type="checkbox" checked={fin} onChange={(e) => setFin(e.target.checked)} aria-label={`Last dispatch ${id}`} />last</label>
-    <button className="btn sm accent" disabled={step.busy} aria-label={`Dispatch ${id}`}
+    <label className="row small" style={{ gap: 4 }}><input type="checkbox" checked={fin} onChange={(e) => setFin(e.target.checked)} aria-label={`last of ${id}: close it even if short`} />last</label>
+    <button className="btn sm accent" disabled={step.busy} aria-label={`Dispatched ${id}`}
       onClick={() => step.run("dispatch", { id, qty: n === "" ? null : Number(n), reference: ref, final: fin }, () => { setN(""); setRef(""); setFin(false); })}>Dispatched</button>
     {o.status === "sent" && <button className="btn sm ghost" disabled={step.busy} aria-label={`Cancel ${id}`} onClick={() => step.run("cancel_order", { id })}>Cancel</button>}
   </div></Edits>;
@@ -345,21 +353,21 @@ function DropShip({ ds, v, step }: { ds: Dataset; v: OutsideView; step: Step }) 
     <NewOrder ds={ds} step={step} />
     <Panel flush title="Third-party orders, latest first">
       {d.orders.length === 0 ? <Empty title="No third-party orders yet">Take one above.</Empty> :
-        <div className="table-wrap"><table className="t" aria-label="Third-party orders">
-          <thead><tr><th>Order</th><th>Customer</th><th>Product</th><th>Shipped by</th><th className="num">Quantity</th><th>Wanted</th>
-            <th className="num">Sale · purchase</th><th className="num">Margin</th><th className="num">Dispatched · billed · their invoice</th><th>Status</th><th>Next</th></tr></thead>
+        <div className="table-wrap"><CardTable label="Third-party orders">
+          <thead><tr><th>Order</th><th>Goods</th><th>Shipped by</th><th>Wanted</th>
+            <th className="num">Sale · purchase</th><th className="num">Margin</th><th>Progress</th><th>Status</th><th><span className="sr">Next</span></th></tr></thead>
           <tbody>{d.orders.map((o) => <tr key={o.id}>
             <td><b>{o.id}</b>{o.customer_ref && <div className="faint small">their {o.customer_ref}</div>}</td>
-            <td>{o.customer_name}</td><td>{o.product_name}</td><td>{o.supplier_name}</td><td className="num">{qty(o.qty)}</td>
+            <td>{qty(o.qty)} {o.product_name}<div className="faint small">for {o.customer_name}</div></td><td>{o.supplier_name}</td>
             <td>{day(o.date)}{o.late && <div><Badge sev="warning">late</Badge></div>}</td>
             <td className="num">{exactMoney(o.price, cur)}<div className="faint small">{exactMoney(o.cost, o.currency)}</div></td>
             <td className="num">{o.margin != null ? exactMoney(o.margin, cur) : "—"}</td>
-            <td className="num">{qty(o.shipped)} · {qty(o.billed)} · {qty(o.supplier_invoiced)}
+            <td className="small"><div>{qty(o.shipped)} dispatched</div>{o.shipped > 0 && <div>{qty(o.billed)} billed, {qty(o.supplier_invoiced)} invoiced to us</div>}
               {o.shipments.length > 0 && <div className="faint small">{o.shipments.map((s) => `${day(s.date)} ${qty(s.qty)}${s.reference ? ` (${s.reference})` : ""}`).join(", ")}</div>}</td>
             <td><Badge sev={ORDER[o.status]}>{o.status}</Badge></td>
             <td><DispatchActions o={o} step={step} /></td>
           </tr>)}</tbody>
-        </table></div>}
+        </CardTable></div>}
     </Panel>
   </>;
 }
@@ -376,19 +384,19 @@ function Itc04({ ds, v }: { ds: Dataset; v: OutsideView }) {
   ]), [j.itc04]);
   const missing = j.itc04.filter((x) => !x.hsn || !x.job_worker_gstin);
   const table = (rows: typeof sent, title: string, label: string, valued: boolean) => <Panel flush title={title}>
-    {rows.length === 0 ? <Empty title="Nothing in this period" /> : <div className="table-wrap"><table className="t" aria-label={label}>
+    {rows.length === 0 ? <Empty title="Nothing in this period" /> : <div className="table-wrap"><CardTable label={label}>
       <thead><tr><th>Challan</th><th>Date</th><th>Job worker GSTIN</th><th>State</th>{!valued && <th>Their challan</th>}<th>Goods</th><th>HSN</th>
         <th>UQC</th><th className="num">Quantity</th>{valued && <th className="num">Taxable value</th>}<th>Type</th></tr></thead>
       <tbody>{rows.map((x, i) => <tr key={`${x.challan}|${x.product}|${i}`}><td>{x.challan}</td><td>{day(x.date)}</td><td>{x.job_worker_gstin || "—"}</td>
         <td>{x.job_worker_state || "—"}</td>{!valued && <td>{x.their_challan || "—"}</td>}<td>{x.description}</td><td>{x.hsn || "—"}</td><td>{x.uqc}</td>
         <td className="num">{qty(x.qty)}</td>{valued && <td className="num">{x.value != null ? exactMoney(x.value, cur) : "—"}</td>}<td>{x.goods}</td></tr>)}</tbody>
-    </table></div>}
+    </CardTable></div>}
   </Panel>;
   return <>
     <Panel title={`ITC-04 for ${j.period}`} actions={<button className="btn sm" disabled={!j.itc04.length}
       onClick={() => download(`ITC-04 ${j.period}.csv`, csv)}>Download for the return</button>}>
       <p className="small">What went to job workers and what came back from {day(j.period_start)} to {day(j.period_end)}, the half
-        year the return is filed for{j.company_gstin ? `, under GSTIN ${j.company_gstin}` : ""}. Parts written off are not returns: they are
+        year the return is filed for (once a year for firms with a turnover of up to ₹5 crore){j.company_gstin ? `, under GSTIN ${j.company_gstin}` : ""}. Parts written off are not returns: they are
         supplies to the job worker.</p>
       {missing.length > 0 && <div className="banner warning"><Badge sev="warning">Fill in</Badge><span>
         {[...new Set(missing.map((x) => !x.hsn ? `the HSN code of ${x.description}` : `the GSTIN of ${(ds.locations ?? []).find((l) => l.id === x.job_worker)?.name ?? x.job_worker}`))].join("; ")}

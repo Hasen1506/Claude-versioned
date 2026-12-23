@@ -59,13 +59,12 @@ import {
 } from "./engine/analytics.ts";
 import {
   buildPickList,
-  executeIntercompanyAction,
-  executeOutsideAction,
   executeWarehouseAction,
-  getOutsideParts,
   proposePutaway,
   proposeRefill,
 } from "./engine/operations.ts";
+import { executeIntercompanyAction } from "./engine/intercompany.ts";
+import { getOutsideParts, outsideAction } from "./engine/outside.ts";
 import { executeTransportAction } from "./engine/transport.ts";
 import { clearEngineCache, getEngineCacheStats } from "./engine/cache.ts";
 import { branch, promote, saveBase, updateScenario, type Space } from "./company/workspace.ts";
@@ -470,7 +469,7 @@ test("Company 4 [Apex Precision Group]: Multi-Entity Intercompany + EWM + TMS + 
   const ic1 = runIntercompany(ds);
   assert.equal(ic1.due, 0, "C4-08: Billing clears intercompany due list");
   assert.ok((ic1.invoices[0] as unknown as Record<string, number>).igst > 0, "C4-09: Cross-state MH->GJ invoice charges IGST (not CGST/SGST)");
-  ds = executeIntercompanyAction(ds, "settle", { id: icBill.invoices[0], date: start }).dataset;
+  ds = executeIntercompanyAction(ds, "pay", { id: icBill.invoices[0], date: start }).dataset;
   const ic2 = runIntercompany(ds);
   assert.equal(ic2.entities.reduce((s, e) => s + e.receivable, 0), 0, "C4-10: Settlement clears intercompany receivables to 0");
 
@@ -531,17 +530,17 @@ test("Company 4 [Apex Precision Group]: Multi-Entity Intercompany + EWM + TMS + 
   // --- PART D: OUTSIDE WORK (Job-Work GST Sec 143 / ITC-04 / Deemed Supply & Drop-Ship) (6 cases) ---
   const parts = getOutsideParts(ds, "MO-JW-001");
   assert.equal(parts.length, 2, "C4-27: Job-work BOM explosion computes exact components needed for MO-JW-001");
-  const jwSend = executeOutsideAction(ds, "send_parts", { production_order: "MO-JW-001", supplier: "SUP-JW", vehicle: "MH12AB1234", charge: 40 });
+  const jwSend = outsideAction(ds, "send_parts", { production_order: "MO-JW-001", supplier: "SUP-JW", vehicle: "MH12AB1234", charge: 40 });
   ds = jwSend.dataset;
   const out0 = runOutside(ds, start);
   assert.equal(out0.job_work.challans.length, 1, "C4-28: GST delivery challan created");
   assert.equal(out0.job_work.itc04.length, 2, "C4-29: ITC-04 Table 4 rows populated for sent components");
   const outOverdue = runOutside(ds, addDays(start, 400));
   assert.ok(outOverdue.job_work.deemed.length === 2 && outOverdue.job_work.deemed_tax > 0, "C4-30: Inputs unreturned >365 days trigger GST Sec 143 deemed-supply tax");
-  ds = executeOutsideAction(ds, "back_processed", { id: jwSend.id, qty: 30, reference: "JW-RET-1" }).dataset;
+  ds = outsideAction(ds, "back_processed", { id: jwSend.id, qty: 30, reference: "JW-RET-1" }).dataset;
   const outClosed = runOutside(ds, start);
   assert.equal(outClosed.job_work.challans[0].status, "closed", "C4-31: Returning all processed units closes job-work challan");
-  const tpCreate = executeOutsideAction(ds, "create_third_party", { customer: "CUST-1", product: "VALVE-PRO", supplier: "SUP-JW", qty: 10, price: 950, cost: 650 });
+  const tpCreate = outsideAction(ds, "order", { wanted: addDays(start, 10), customer: "CUST-1", product: "VALVE-PRO", supplier: "SUP-JW", qty: 10, price: 950, cost: 650 });
   ds = tpCreate.dataset;
   const outTp = runOutside(ds, start);
   assert.equal(outTp.drop_ship.margin, 3000, "C4-32: Third-party drop-ship order tracks exact gross margin");

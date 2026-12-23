@@ -8,7 +8,7 @@ import { canonicalPlanInput } from "./plan/input.ts";
 import { scheduleBuy } from "./plan/leadtime.ts";
 import { toDay, toIso } from "./plan/time.ts";
 import { whyOrders } from "./plan/why.ts";
-import { agreedPrice, blockedReason, invoicedOn, isCredit, isFixed, levelsFor, levelsMissing, lotOf, minimumOf, orderValue, packOf, purchaseLines, releaseLevels, replacementsDue, supplierInvoiceTotals, supplierTerms, validOn, vendorOf,
+import { agreedPrice, blockedReason, invoicedOn, invoiceLines, isCredit, isFixed, levelsFor, levelsMissing, lotOf, minimumOf, orderValue, packOf, purchaseLines, releaseLevels, replacementsDue, supplierInvoiceTotals, supplierTerms, validOn, vendorOf,
   type PurchaseLine, type PurchaseOrder, type Source } from "./purchases.ts";
 import { count, currencyOf, EPS, nameOf, r6, sum, today } from "./say.ts";
 
@@ -123,15 +123,15 @@ function orderRows(ds: Dataset, all: Map<string, PurchaseLine>): Order[] {
 }
 
 // ------------------------------------------------------------------------------------------------ invoices and what is owed
-function invoiceRows(ds: Dataset, lines: Map<string, PurchaseLine>): S["SupplierInvoiceView"][] {
-  const day = today(ds), net = invoicedOn(ds).net;
+function invoiceRows(ds: Dataset): S["SupplierInvoiceView"][] {
+  const day = today(ds), net = invoicedOn(ds).net, billable = invoiceLines(ds);
   return (ds.supplier_invoices ?? []).map((i) => {
-    const cur = i.currency || currencyOf(ds), t = supplierInvoiceTotals(i, cur), round = moneyRounder(cur), now = invoiceBlocks(ds, i, lines), released = !!(i.released_on || i.released_by), still = released ? [] : now, credit = isCredit(i.kind);
+    const cur = i.currency || currencyOf(ds), t = supplierInvoiceTotals(i, cur), round = moneyRounder(cur), now = invoiceBlocks(ds, i, billable), released = !!(i.released_on || i.released_by), still = released ? [] : now, credit = isCredit(i.kind);
     const stood = (i.blocks ?? []).filter((b) => !now.some((x) => x.split(":")[0] === b.split(":")[0]));
     const status: S["SupplierInvoiceView"]["status"] = i.cancelled ? "cancelled" : credit ? (t.open > 0 ? "credit open" : "credited") : t.open <= 0 ? "paid" : still.length ? "blocked" : released ? "released" : "to pay";
     return { id: i.id, kind: i.kind, supplier: i.supplier, reference: i.reference ?? "", date: i.date, due_date: i.due_date, discount_date: i.discount_date ?? null, discount: i.discount ?? 0, currency: cur, net: t.net, delivery_costs: round(i.delivery_costs ?? 0), tax: t.tax, total: t.total,
       settled: t.settled, open: t.open, status, blocks: [...now, ...stood], still, released_by: i.released_by ?? "", released_on: i.released_on ?? null, days_overdue: !credit && t.open > 0 ? Math.max(0, diffDays(i.due_date, day)) : 0,
-      lines: (i.lines ?? []).map((l) => ({ order: l.order, product: l.product, qty: l.qty, price: l.price, amount: round(l.qty * l.price), order_price: lines.get(l.order)?.price ?? null, received: lines.get(l.order)?.received ?? 0, invoiced: net.get(l.order) ?? 0 })),
+      lines: (i.lines ?? []).map((l) => ({ order: l.order, product: l.product, qty: l.qty, price: l.price, amount: round(l.qty * l.price), order_price: billable.get(l.order)?.price ?? null, received: billable.get(l.order)?.received ?? 0, invoiced: net.get(l.order) ?? 0 })),
       payments: i.payments ?? [], return_id: i.return_id ?? null, note: i.note ?? "" };
   });
 }
@@ -157,7 +157,7 @@ function returnRows(ds: Dataset): S["SupplierReturnView"][] {
 }
 
 function payablesOf(ds: Dataset, lines: Map<string, PurchaseLine>): S["PayablesView"] {
-  const day = today(ds), round = moneyRounder(currencyOf(ds)), invoices = invoiceRows(ds, lines), waiting = toInvoice(ds, lines), rows = new Map<string, S["PayableRow"]>();
+  const day = today(ds), round = moneyRounder(currencyOf(ds)), invoices = invoiceRows(ds), waiting = toInvoice(ds), rows = new Map<string, S["PayableRow"]>();
   const at = (supplier: string) => {
     if (!rows.has(supplier)) rows.set(supplier, { supplier, name: nameOf(ds, supplier), open: 0, overdue: 0, due_soon: 0, blocked: 0, not_invoiced: 0, next_due: null, terms: supplierTerms(ds, supplier).text, kind: "supplier", company: ds.settings?.company_name ?? "" });
     return rows.get(supplier)!;

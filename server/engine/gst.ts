@@ -17,10 +17,8 @@ const CODE = new Map(Object.entries(STATES).flatMap(([code, names]) => [...names
 
 /** The state code of a place: its region when one is written, else the first two digits of its GSTIN; "" when neither says. */
 export function supplyPlace(taxId?: string | null, region?: string | null): string {
-  const r = (region ?? "").trim();
-  if (r) return CODE.get(plain(r)) ?? plain(r);
-  const t = (taxId ?? "").trim();
-  return /^\d\d/.test(t) ? t.slice(0, 2) : "";
+  const r = (region ?? "").trim(), t = (taxId ?? "").trim(), named = CODE.get(plain(r));
+  return named ?? (/^\d\d/.test(t) ? t.slice(0, 2) : plain(r));   // "West" is no state: the GSTIN says it better
 }
 
 interface Place { tax_id?: string | null; region?: string | null }
@@ -34,4 +32,9 @@ export function splitBetween(ours: Place, theirs: Place | undefined): "cgst_sgst
 export function hsnOf(product: object | undefined): string {
   const p = product as { hsn_code?: string | null; hsn?: string | null } | undefined;
   return (p?.hsn_code || p?.hsn || "").trim();
+}
+/** The state as returns write it, e.g. "27-Maharashtra"; "" when the place doesn't say. */
+export function stateName(taxId?: string | null, region?: string | null): string {
+  const code = supplyPlace(taxId, region);
+  return STATES[code] ? `${code}-${STATES[code][0]}` : "";
 }

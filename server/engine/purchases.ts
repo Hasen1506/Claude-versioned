@@ -3,6 +3,7 @@
 import type { Dataset } from "../types.ts";
 import { fxRateOf, toCompanyCurrency } from "./core.ts";
 import { moneyRounder } from "./money.ts";
+import { outsideLines } from "./outsideRecords.ts";
 import { count, currencyOf, EPS, nameOf, r6, says, sum } from "./say.ts";
 
 type List<K extends keyof Dataset> = NonNullable<Dataset[K]> extends (infer T)[] ? T : never;
@@ -80,6 +81,13 @@ export function purchaseLines(ds: Dataset): Map<string, PurchaseLine> {
     const l = line(c.id, c.po ?? was.po ?? null, was.source ?? c.counterparty, c, c.price ?? was.price, c.ordered_qty, c.delivered_qty);
     out.set(c.id, { ...l, closed: true, contract: was.contract ?? null, last_receipt: l.last_receipt ?? c.last_delivery ?? c.closed_on, done: c });
   }
+  return out;
+}
+
+/** Everything a supplier can invoice: the purchase order lines, job workers' charges and third-party dispatches. */
+export function invoiceLines(ds: Dataset): Map<string, PurchaseLine> {
+  const out = purchaseLines(ds);
+  for (const l of outsideLines(ds)) out.set(l.id, l);
   return out;
 }
 

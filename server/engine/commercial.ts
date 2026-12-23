@@ -5,7 +5,7 @@ import { Refused } from "../refused.ts";
 import { hsnOf, splitBetween } from "./gst.ts";
 import { moneyRounder } from "./money.ts";
 import { toInvoice } from "./buying.ts";
-import { isCredit, purchaseLines, supplierInvoiceTotals } from "./purchases.ts";
+import { invoiceLines, isCredit, supplierInvoiceTotals } from "./purchases.ts";
 import { buildSalesView, invoiceTotals } from "./selling.ts";
 import { ACCOUNT, stockLedger, type Posting } from "./stockbooks.ts";
 import type { AccountingView, Dataset, S } from "../types.ts";
@@ -91,10 +91,11 @@ export function buildAccountingView(ds: Dataset): AccountingView {
     issue: ["production_issue", (p) => `${-p.qty} ${p.product} issued for ${p.reference || "production"}`], sale: ["cogs", (p) => `Cost of ${-p.qty} ${p.product} shipped from ${p.location}`],
     scrap: ["scrap", (p) => `${-p.qty} ${p.product} scrapped at ${p.location}`], opening: ["opening", (p) => `Opening stock of ${p.qty} ${p.product} at ${p.location}`],
     "count difference": ["count_adjustment", (p) => `Count of ${p.product} at ${p.location}: ${p.qty > 0 ? "+" : ""}${p.qty}`], returned: ["supplier_return", (p) => `${-p.qty} ${p.product} sent back from ${p.location}`],
-  };
+    "job charge": ["goods_receipt", (p) => `Job work on ${p.qty} ${p.product} for ${p.reference}`], "third-party dispatch": ["cogs", (p) => `${p.qty} ${p.product} sent by the supplier straight to the customer`],
+  }, BOOKED = new Set(["job charge", "third-party dispatch"]);   // no stock moved
   const said = new Map<string, [string, string]>();
   for (const p of ledger.postings) {
-    if (!p.movement) continue;
+    if (!p.movement && !BOOKED.has(p.what)) continue;
     const at = { location: p.location, product: p.product }, onWip = p.rest.find((r) => r.account === ACCOUNT.wip), first = p.reverses ? said.get(p.reverses) : undefined, kind = VOUCHER[p.what] ?? VOUCHER["count difference"];
     const [type, text]: [string, string] = first ? [first[0], `Reversal of: ${first[1]}`] : [kind[0], kind[1](p)];
     said.set(p.doc, [type, text]);
@@ -103,7 +104,7 @@ export function buildAccountingView(ds: Dataset): AccountingView {
       if (onWip.amount > 0) w.issued += onWip.amount; else w.received -= onWip.amount;
       wipByOrder.set(p.reference, w);
     }
-    addVoucher(p.date, type, p.doc, text, [both("1400", p.amount, at), ...p.rest.map((r) => both(r.account, r.amount, r.account === ACCOUNT.wip ? { ...at, production_order: p.reference ?? "" } : at))]);
+    addVoucher(p.date, type, p.doc, text, [...(p.movement ? [both("1400", p.amount, at)] : []), ...p.rest.map((r) => both(r.account, r.amount, r.account === ACCOUNT.wip ? { ...at, production_order: p.reference ?? "" } : at))]);
   }
 
   // 2. Customer Invoices & Payments -> AR / Revenue / Tax / Bank
@@ -239,7 +240,7 @@ export function buildAccountingView(ds: Dataset): AccountingView {
     const expected = round2(other), ok = Math.abs(journal - expected) <= 0.05 + 0.005 * vouchers.length;
     return { company, what, journal: round2(journal), expected, ok, why: ok ? `The account agrees with ${words}.` : `The account stands at ${round2(journal)}, but ${words} ${words.startsWith("the open") ? "are" : "is"} ${expected}.` };
   };
-  const lines = purchaseLines(ds), awaited = toInvoice(ds, lines).reduce((s, w) => s + w.value, 0);
+  const lines = invoiceLines(ds), awaited = toInvoice(ds, lines).reduce((s, w) => s + w.value, 0);
   const owing = (ds.supplier_invoices ?? []).filter((i) => !i.cancelled).reduce((s, i) => s + (isCredit(i.kind) ? -1 : 1) * toCompanyCurrency(ds, supplierInvoiceTotals(i, i.currency || currency).open, i.currency || currency), 0);
 
   return {
