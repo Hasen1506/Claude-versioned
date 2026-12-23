@@ -1,0 +1,113 @@
+/* Focus, touch sizes, high contrast, tables that become cards. */
+/* A row's own button: looks like the text it is, in the colour of a link */
+.row-pick { all: unset; cursor: pointer; color: var(--accent-text); font-weight: 600; border-radius: 3px; }
+.row-pick:hover { text-decoration: underline; }
+.row-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.back-to-list { position: fixed; right: 16px; bottom: 16px; z-index: 40; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22); }
+[data-detail]:focus, .split > :focus { outline: none; }
+.split > *, [data-detail] { scroll-margin-top: 12px; }
+/* A page's heading takes the focus when the page opens; it isn't something to press, so it shows no ring */
+main h1:focus { outline: none; }
+.stat-tile-link { min-width: 0; }
+.stat-tile-link > * { flex: 1 1 100%; min-width: 0; }
+@media (max-width: 700px) {
+  .stage-head-actions { flex: 1 1 100%; flex-wrap: wrap; min-width: 0; }
+  .stage-head-actions .btn { white-space: normal; max-width: 100%; text-align: left; }
+  .stage-how-toggle { padding-left: 0; }
+  .stage-head-answer { font-size: 14px; }
+  /* two figures side by side, so the table under them is in reach */
+  .grid-auto { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .grid-auto > :nth-child(odd):last-child { grid-column: 1 / -1; }
+  .grid-auto .tile { padding: 10px 12px; }
+  .grid-auto .tile .value { font-size: 20px; overflow-wrap: anywhere; }
+  /* a table scrolls sideways with its first column in place, instead of squeezing every word onto its own line */
+  .table-wrap table.t td, .table-wrap table.t th { white-space: nowrap; }
+  .table-wrap table.t td { max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+  .table-wrap table.t tr > :first-child { position: sticky; left: 0; z-index: 1; background: var(--surface); max-width: 46vw; }
+  .table-wrap table.t thead tr > :first-child { z-index: 3; }
+}
+
+/* What can be pressed is big enough to hit: 24px with a mouse, 40px with a finger */
+button.save-chip, .save-chip, .seg button, .stage-how-toggle { min-height: 24px; }
+@media (pointer: coarse) {
+  .btn, .tab, .seg button, .section-tabs a, .rail-item, .linkish, .stage-how-toggle, .save-chip, select.input, input.input { min-height: 40px; }
+  .hcard .links a, .sit-actions a, .sit-items a { display: inline-block; padding-block: 6px; }
+}
+/* Windows high contrast drops backgrounds and shadows: what is on or chosen gets an outline instead */
+@media (forced-colors: active) {
+  [aria-current], [aria-selected="true"], [aria-checked="true"], [aria-pressed="true"], .seg .on, tr.selected { outline: 2px solid Highlight; outline-offset: -2px; }
+  .btn, .badge, .panel, .hcard, .input { border: 1px solid ButtonBorder; }
+  .gantt *, svg.chart * { forced-color-adjust: none; }
+}
+
+.var-split > * { min-width: 0; }
+@media (max-width: 700px) { .row.wrap .btn.primary { white-space: normal; } }
+
+/* A link inside a sentence is underlined: colour alone does not mark it */
+main :is(p, li, .reading, .banner, .sub, td .small) a:not(.btn, .tab, [class*="card"]) { text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
+
+/* Things to fix, one per line */
+.fixlist { list-style: none; margin: 0; padding: 0; }
+.fixlist li { display: grid; grid-template-columns: 130px minmax(0, 1fr) minmax(120px, auto); gap: 6px 16px; align-items: baseline; padding: 11px 0; border-top: 1px solid var(--border); }
+.fixlist li:first-child { border-top: 0; }
+@media (max-width: 720px) { .fixlist li { grid-template-columns: minmax(0, 1fr); } }
+
+/* Why a planned quantity is what it is */
+.why { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 32px; padding: 6px 4px 10px; white-space: normal; max-width: 900px; }
+.why h4 { margin: 0 0 4px; font-size: 13px; }
+.why p { margin: 0 0 4px; }
+.why ul { margin: 0 0 6px; padding-left: 18px; }
+/* A table whose rows become cards on a phone: the first cells are the heading, the rest carry their column's name */
+.grid-auto + .table-wrap { margin-top: 12px; }
+@media (max-width: 720px) {
+  .why { grid-template-columns: minmax(0, 1fr); }
+  table.t.cards, table.t.cards > tbody { display: block; }
+  .table-wrap table.t.cards > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .table-wrap table.t.cards > tbody > tr { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; padding: 12px 14px 12px 44px; position: relative; border-bottom: 1px solid var(--border); }
+  .table-wrap table.t.cards > tbody > tr > :is(td, th), .table-wrap table.t.cards > tbody > tr:is(.selected, .picked, :hover) > td { display: block; border: 0; padding: 0; text-align: left; white-space: normal; min-width: 0; max-width: none; overflow: visible; background: none; box-shadow: none; }
+  .table-wrap table.t.cards > tbody > tr > td * { white-space: normal; }
+  .table-wrap table.t.cards > tbody > tr > td:first-child:has(input[type="checkbox"]) { position: absolute; left: 14px; top: 13px; }
+  .table-wrap table.t.cards > tbody > tr > td:nth-child(2) { grid-column: 1 / -1; }
+  .table-wrap table.t.cards > tbody > tr > [data-label]::before { font-family: var(--font); content: attr(data-label); display: block; font-size: 12px; color: var(--text-3); font-weight: 400; }
+  table.t.cards > tbody > tr.selected { background: var(--accent-soft); }
+  table.t.cards > tbody > tr.selected > td { background: none !important; }
+  .table-wrap:has(> table.t.cards) { max-height: none !important; }
+  .table-wrap table.t.cards > tbody > tr.why-row { grid-template-columns: minmax(0, 1fr); padding-top: 0; }
+  .table-wrap table.t.cards > tbody > tr:not(:has(> td:first-child input[type="checkbox"])) { padding-left: 14px; }
+  .table-wrap table.t.cards > tbody > tr:not(:has(> td:first-child input[type="checkbox"])) > :nth-child(-n+2):not(.num)::before { display: none; }
+  .table-wrap table.t.cards > tbody > tr > [colspan], .table-wrap table.t.cards > tbody > tr > td:has(> .chips), .table-wrap table.t.cards > tbody > tr:not(:has(> td:first-child input[type="checkbox"])) > :first-child { grid-column: 1 / -1; }
+  .table-wrap table.t.cards > tbody > tr > td:has(> .edits .input) { grid-column: 1 / -1; }
+  .table-wrap table.t.cards > tbody > tr > :is(td, th):empty, .table-wrap table.t.cards > tbody > tr > td.none, table.t.cards > tfoot > tr > td:empty { display: none; }
+  table.t.cards > tfoot { display: block; }
+  table.t.cards > tfoot > tr { display: flex; align-items: center; gap: 10px; padding: 8px 14px; }
+  table.t.cards > tfoot > tr > td { border: 0; padding: 0; background: none; }
+  table.t.cards > tfoot > tr > td.num.faint { margin-left: auto; }
+  .cards :is(.input, .select) { width: 100%; }
+}
+
+/* Risk test */
+.risk-causes { display: grid; gap: 14px; }
+.risk-causes .bar-track { margin: 5px 0; }
+@media (max-width: 640px) { .exec-action-row { flex-direction: column; align-items: stretch; } .exec-action-row > .btn { align-self: flex-start; } .exec-sim-bars { grid-template-columns: minmax(0, 1fr); } }
+
+/* The pages of a section: one row that slides on a phone, with the open page in view */
+@media (max-width: 700px) {
+  .section-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 0 12px; }
+  .section-tabs a { flex: none; }
+  .section-tabs .opt { display: none; }
+}
+.content:not(.stack) > .panel + :is(.panel, .row, .reading), .content:not(.stack) > .row + .panel { margin-top: 18px; }
+/* Five figures: one row, not four and one left over */
+@media (min-width: 1180px) { .grid-auto:has(> :nth-child(5):last-child) { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+@media (min-width: 701px) and (max-width: 1179px) { .grid-auto:has(> :nth-child(5):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+/* A wide table of words: the figures' notes may wrap, so the words get the room */
+@media (min-width: 721px) {
+  table.t.wide td .small { white-space: normal; }
+  table.t.wide td.num .small { font-family: var(--font); max-width: 150px; margin-left: auto; }
+  table.t.wide td:nth-child(2) { min-width: 190px; }
+  table.t.wide td:is(:nth-child(3), :nth-child(4)) { min-width: 140px; }
+}
+
+.group-list { margin: 0 0 10px; padding-left: 20px; display: grid; gap: 8px; }
+.level-name { padding-left: calc(var(--depth, 0) * 16px); }
+@media (max-width: 720px) { .level-name { padding-left: 0; } }

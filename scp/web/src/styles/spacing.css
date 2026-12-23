@@ -1,0 +1,108 @@
+/* Room between things. */
+/* ---- 100x Spacious Modern SaaS Polish (inspired by calm airy workspace aesthetic) ---- */
+.hcard {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.hcard.attn {
+  border-color: var(--warning);
+  box-shadow: 0 1px 3px rgba(217, 119, 6, 0.08);
+}
+.hcard .q {
+  font: 700 16px/1.35 var(--display);
+  letter-spacing: -0.015em;
+  color: var(--text);
+  margin: 0;
+}
+.rail-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--text-3);
+  transition: color 140ms ease;
+}
+.rail-item:hover .rail-icon,
+.rail-item.active .rail-icon {
+  color: var(--text);
+}
+
+.cmdk-modal {
+  border-radius: 14px;
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 24px 56px rgba(15, 23, 42, 0.18);
+}
+.cmdk-row {
+  border-radius: var(--radius);
+}
+.cmdk-row.active {
+  background: var(--surface-2);
+  box-shadow: none;
+}
+
+.section-tabs {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 0 28px;
+  gap: 6px;
+}
+.section-tabs a {
+  padding: 11px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2);
+  border-bottom: 2px solid transparent;
+}
+.section-tabs a.on {
+  color: var(--text);
+  font-weight: 600;
+  border-bottom-color: var(--ink);
+}
+
+.banner {
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+}
+
+.msme-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+@media (max-width: 1080px) {
+  .msme-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .msme-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.msme-mode-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 16px 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.qm-decision-box,
+.var-choice,
+.exec-kpi,
+.exec-shock-card,
+.exec-action-row,
+.exec-job-card,
+.setup-card {
+  border-radius: var(--radius);
+}
+
+/* ---- Verticals Intelligence Hub ---- */
+.tile-delta.warn { color: var(--warning-text); }

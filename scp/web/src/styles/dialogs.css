@@ -1,0 +1,181 @@
+/* Home focus, clickable figures and the forecast release dialog. */
+/* ---------------------------------------------------------------------------------------------
+   SAP Industry-Adaptive Blueprint Controls, Home Focus Strip & Responsive Executive KPI Grid
+   ------------------------------------------------------------------------------------------- */
+.rail-hidden-toggle {
+  padding: 8px 12px 4px;
+}
+.rail-hidden-toggle button {
+  width: 100%;
+  text-align: left;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.rail-hidden-toggle button:hover {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.twin-menu-create-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.twin-menu-create-link {
+  flex: 1;
+  text-align: center;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.twin-menu-create-link:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-3);
+  text-decoration: none;
+}
+
+button.save-chip {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.exec-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 1024px) {
+  .exec-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .exec-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Clickable KPI tiles on Supply Plan */
+.stat-tile-link {
+  display: flex;
+  text-decoration: none;
+  color: inherit;
+  border-radius: var(--radius);
+  transition: transform 120ms ease;
+}
+.stat-tile-link .tile {
+  flex: 1;
+}
+.stat-tile-link:hover {
+  text-decoration: none;
+}
+.stat-tile-link:hover .tile {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+/* Demand Plan horizon Total column */
+.dp-total-col {
+  background: var(--surface-2);
+  border-right: 1px solid var(--border-strong);
+  white-space: nowrap;
+}
+
+/* PIR Release Preview Dialog */
+.pir-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(15, 23, 42, 0.48);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.pir-modal {
+  width: min(540px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow-pop);
+  padding: 20px 22px;
+}
+.pir-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.pir-delta-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 560px) {
+  .pir-delta-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.pir-delta-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.pir-delta-cell strong {
+  font-size: 16px;
+  color: var(--text);
+}
+.pir-delta-cell.is-warn {
+  background: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+}
+.pir-delta-cell.is-warn strong {
+  color: var(--warning-text);
+}
+.pir-recalc-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+}
+.pir-recalc-check input {
+  margin-top: 2px;
+}
+.pir-modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+}

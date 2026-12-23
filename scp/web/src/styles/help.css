@@ -1,0 +1,443 @@
+/* Appearance, safety stock methods, field help, impact bar, passwords and what-if. */
+/* Appearance popover & stacked menu controls */
+.appearance-pop {
+  min-width: 396px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.app-pop-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.app-pop-label {
+  font: 600 12px var(--font);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-3);
+}
+.appearance-pop .seg {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 3px;
+  width: 100%;
+}
+.appearance-pop .seg button {
+  flex: 1 1 auto;
+  white-space: nowrap;
+  padding: 5px 8px;
+}
+
+/* Interactive Safety Stock Method Selector (Products at Places) */
+.safety-method-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.safety-method-card {
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+.safety-method-card:hover {
+  border-color: var(--border-strong);
+  background: var(--surface);
+}
+.safety-method-card.on {
+  border-color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--ink), var(--shadow);
+}
+.safety-method-card b {
+  font: 700 13px/1.3 var(--font);
+  color: var(--text);
+}
+.safety-method-card span {
+  font: 400 12px/1.4 var(--font);
+  color: var(--text-2);
+}
+.safety-params-box {
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+.safety-param-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.safety-param-field label {
+  font: 600 12px var(--font);
+  color: var(--text-2);
+}
+.safety-param-hint {
+  font: 400 12px/1.4 var(--font);
+  color: var(--text-3);
+}
+
+/* Field (i) Info Tooltip Button & Popover */
+.field-label-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.field-info-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.field-info-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: 700 12px/1 var(--mono);
+  font-style: italic;
+  cursor: pointer;
+  flex: none;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.field-info-btn:hover,
+.field-info-btn.on {
+  background: var(--ink);
+  color: var(--surface);
+  border-color: var(--ink);
+}
+.field-info-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  width: min(340px, 82vw);
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--ink);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-pop);
+  text-align: left;
+  font-weight: 400;
+}
+.field-info-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.field-info-pop-head b {
+  font: 700 13px/1.3 var(--font);
+  color: var(--text);
+}
+.field-info-close {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.field-info-close:hover { color: var(--text); }
+.field-info-pop-body {
+  margin: 0 0 8px;
+  font: 400 13px/1.5 var(--font);
+  color: var(--text-2);
+}
+.field-info-meta {
+  font: 600 12px/1.4 var(--mono);
+  color: var(--accent-text);
+  margin-bottom: 4px;
+}
+.field-info-opts ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 3px;
+  font: 400 12px/1.4 var(--font);
+  color: var(--text-2);
+}
+
+/* Material Live Impact Preview Bar */
+.impact-preview-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 15px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+}
+.impact-preview-bar.has-changes {
+  border-color: var(--warning);
+  background: color-mix(in srgb, var(--warning-soft) 55%, var(--surface));
+}
+.impact-preview-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.impact-delta-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.impact-delta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  font: 500 12px/1.3 var(--font);
+  color: var(--text);
+}
+.impact-delta-chip .old-v {
+  color: var(--text-3);
+  text-decoration: line-through;
+}
+.impact-delta-chip .new-v {
+  color: var(--accent-text);
+  font-weight: 700;
+}
+
+/* Master Data Field Definitions Guide */
+.md-field-guide {
+  margin-bottom: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: 14px 16px;
+}
+.md-field-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px 14px;
+  margin-top: 10px;
+}
+.md-field-guide-item {
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.md-field-guide-item b {
+  font: 600 13px/1.3 var(--font);
+  color: var(--text);
+}
+.md-field-guide-item p {
+  margin: 0;
+  font: 400 12px/1.45 var(--font);
+  color: var(--text-2);
+}
+.md-field-guide-opts {
+  font: 500 12px/1.35 var(--mono);
+  color: var(--accent-text);
+}
+
+/* Engine Messages Spacious Table */
+.engine-msg-table td {
+  vertical-align: top;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+/* Password Visibility Eye Toggle & Google Sign-In */
+.pw-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 100%;
+  max-width: 100%;
+}
+.inline-form .pw-wrap {
+  width: auto;
+}
+.pw-wrap .input {
+  width: 100%;
+  padding-right: 36px;
+}
+.pw-toggle {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease;
+}
+.pw-toggle:hover {
+  color: var(--text);
+  background: var(--surface-2);
+}
+.google-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  font-weight: 600;
+  padding: 0 16px;
+  height: 38px;
+}
+.google-btn:hover {
+  background: var(--surface-2);
+  border-color: var(--ink);
+}
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-3);
+  font-size: 12px;
+  margin: 4px 0;
+}
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+/* Upgraded What-If Side-by-Side Scenario Lab */
+.whatif-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 960px) {
+  .whatif-presets { grid-template-columns: 1fr; }
+}
+.whatif-preset-card {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.whatif-preset-title {
+  font: 600 14px/1.35 var(--font);
+  color: var(--text);
+}
+.whatif-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.whatif-card {
+  padding: 12px;
+  cursor: pointer;
+}
+.whatif-levers {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.whatif-outcomes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 12px; align-items: start; }
+.whatif-bars {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 1120px) {
+  .whatif-bars { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .whatif-bars { grid-template-columns: 1fr; }
+}
+.whatif-bar-card {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.whatif-bar-title {
+  font: 700 12px/1.2 var(--font);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+.whatif-bar-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.whatif-bar-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.whatif-bar-name {
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.whatif-bar-val {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--text);
+  flex: none;
+}
+.whatif-bar-track {
+  height: 7px;
+  border-radius: 99px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.whatif-bar-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--text-3);
+  transition: width 260ms ease;
+}
+.whatif-bar-fill.base {
+  background: var(--text-2);
+}

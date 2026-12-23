@@ -1,0 +1,97 @@
+/* Maps, charts and the planning board. */
+/* ---- network map ---- */
+.net svg { display: block; width: 100%; height: auto; }
+.net .node rect { fill: var(--surface); stroke: var(--ink); stroke-width: 1.5; }
+.net .node.sel rect { stroke: var(--ink); stroke-width: 3; fill: var(--hl); }
+.net .node.sel text { fill: var(--on-hl); }
+.net .node.dim { opacity: 0.25; }
+.net .node text { fill: var(--text); font: 700 12px var(--display); }
+.net .node text.sub { fill: var(--text-2); font: 12px var(--mono); }
+.net .edge { fill: none; stroke-width: 1.5; }
+.net .edge.lane { stroke: var(--text-3); }
+.net .edge.purchase { stroke: var(--series-2); }
+.net .edge.dim { opacity: 0.12; }
+.net .edge.hot { stroke-width: 3; }
+.net .edge-hit { fill: none; stroke: transparent; stroke-width: 12; cursor: pointer; }
+.net .col-label { fill: var(--text-3); font: 700 12px var(--mono); text-transform: uppercase; letter-spacing: 0.12em; }
+.tooltip {
+  position: fixed; z-index: 50; pointer-events: none; background: var(--surface); border: var(--rule) solid var(--ink);
+  padding: 8px 10px; box-shadow: var(--shadow); font-size: 12px; max-width: 320px;
+}
+
+/* ---- charts ---- */
+.chart text { fill: var(--text-2); font: 12px var(--font); }
+.chart .gridline { stroke: var(--grid); stroke-width: 1; }
+.chart .axis { stroke: var(--ink); stroke-width: 1.5; }
+.chart .band { opacity: 0.16; }
+.chart .today { stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 3 3; }
+.chart .event-span { fill: var(--hl); opacity: 0.22; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font: 12px var(--mono); color: var(--text-2); }
+.legend .key { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 6px; }
+.legend .key.box { height: 10px; width: 10px; }
+.legend .key.dot { height: 10px; width: 10px; border-radius: 50%; }
+.legend .key.ring { height: 10px; width: 10px; border-radius: 50%; border: 2px solid var(--ink); background: var(--surface); box-sizing: border-box; }
+.legend .key.dash { background: repeating-linear-gradient(90deg, currentColor 0 4px, transparent 4px 7px) !important; }
+
+.empty { padding: 48px 24px; text-align: center; color: var(--text-2); }
+.empty h2 { color: var(--text); margin-bottom: 6px; }
+.banner { display: flex; align-items: center; gap: 10px; padding: 9px 12px; margin-bottom: 14px; font-size: 13px; border: var(--rule) solid; border-left-width: 6px; flex-wrap: wrap; }
+.banner.warning { background: var(--warning-soft); color: var(--warning-text); border-color: var(--warning); }
+.banner.error { background: var(--critical-soft); color: var(--critical-text); border-color: var(--critical); }
+.field-error { color: var(--critical-text); }
+.banner.ok { background: var(--good-soft); color: var(--good-text); border-color: var(--good); }
+.banner.info { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent); }
+.bar-list .bar-row { display: grid; grid-template-columns: 130px minmax(0, 1fr) 90px; gap: 10px; align-items: center; padding: 4px 0; font-size: 13px; }
+.bar-track { height: 10px; background: var(--surface-3); border: 1px solid var(--border); }
+.bar-fill { height: 100%; background: var(--series-1); }
+.peg-tree { font-size: 13px; }
+.peg-tree ul { list-style: none; margin: 0; padding-left: 18px; border-left: 1.5px solid var(--ink); }
+.peg-tree li { padding: 3px 0; }
+.matrix { display: grid; gap: 0; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; width: fit-content; }
+.matrix > div { padding: 7px 10px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); font: 600 13px var(--mono); text-align: center; min-width: 64px; transition: background 120ms ease; }
+.matrix .h { background: var(--surface-2); color: var(--text-2); font-size: 12px; font-weight: 700; letter-spacing: 0.06em; }
+
+@media (max-width: 900px) {
+  .app { grid-template-columns: minmax(0, 1fr); }
+  .topbar { padding: 0 10px; gap: 6px; }
+  .company, .version-chip { display: none; }
+  .topbar .save-chip { flex: none; }        /* the save state is never cut to "Sav" */
+  .brand { min-width: auto; }
+  .topbar .nav-toggle { display: inline-flex; padding: 0 8px; }
+  .rail { display: none; }
+  .app.nav-open .rail {
+    display: flex; position: fixed; z-index: 30; left: 0; top: 54px; bottom: 0; width: min(300px, 86vw);
+    border-right: 1.5px solid var(--ink); box-shadow: var(--shadow); padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .nav-scrim { position: fixed; inset: 54px 0 0 0; z-index: 29; background: color-mix(in srgb, var(--ink) 35%, transparent); }
+  .rail-item { padding: 10px 16px; font-size: 16px; }
+  .split { grid-template-columns: minmax(0, 1fr); }
+  .split .editor { position: static; max-height: none; }
+  .main .content { padding: 14px 16px 0; }
+  .stage-head { padding: 12px 16px; }
+  .stage-head .kicker:has(+ .answer) { display: none; }   /* on a phone the answer is the page's first line */
+  .stage-head .answer { margin-top: 4px; }
+  .field { grid-template-columns: 1fr; }
+  .field .help, .field .err { grid-column: 1; }
+  .grid-2, .hgrid, .welcome-grid { grid-template-columns: 1fr; }
+  .md-layout { grid-template-columns: 1fr; }
+  .md-index { border-right: 0; border-bottom: 1px solid var(--border); padding: 10px 16px; }
+  .md-list { display: none; }
+  .md-select { display: block; }
+}
+
+/* ---- detailed-scheduling planning board ---- */
+.gantt { display: flex; border-top: 1px solid var(--border); }
+.gantt-labels { flex: none; border-right: 1px solid var(--border); background: var(--surface); }
+.gantt-lane-label { display: flex; align-items: center; gap: 4px; padding: 0 10px; font: 12px var(--mono); white-space: nowrap; overflow: hidden; }
+.gantt-lane-label.first { border-top: 1.5px solid var(--ink); }
+.gantt-labels > .gantt-lane-label:nth-child(2) { border-top: 0; }
+.gantt-scroll { overflow-x: auto; flex: 1; min-width: 0; }
+.gantt-scroll svg { display: block; }
+.gantt-setup-key { background: repeating-linear-gradient(135deg, var(--text-2) 0 2px, var(--surface) 2px 5px); }
+.gantt-off-key { background: repeating-linear-gradient(45deg, var(--surface-3) 0 3px, var(--surface-2) 3px 6px); }
+
+/* ---- compact forms (order simulation) ---- */
+.form { display: flex; flex-direction: column; gap: 2px; }
+.form .field > .label { padding-top: 7px; color: var(--text-2); font-size: 13px; font-weight: 600; }
+.form > .btn { margin-top: 10px; align-self: flex-start; }

@@ -1,0 +1,236 @@
+/* What keeps wide tables, tabs, dialogs and print inside the page. */
+/* 2. MD04 / Section sub-tabs: compact single-row fit on desktop (1280px+), wrap cleanly on narrow viewports */
+.section-tabs {
+  flex-wrap: wrap;
+  overflow-x: visible;
+  gap: 2px;
+  row-gap: 0;
+  padding: 0 20px;
+}
+.section-tabs a {
+  padding: 8px 8px;
+  font-size: 12px;
+  gap: 4px;
+}
+.section-tabs .opt {
+  font-size: 12px;
+}
+
+/* 3. MD04 left column & ledger table: generous first column + tabular nowrap */
+.md04-table td:first-child,
+.md04-table th:first-child {
+  min-width: 92px;
+  white-space: nowrap;
+}
+
+/* 5. MSME Home buying & production two-column tables: prevent clipping at desktop widths */
+.msme-two-col table.t th,
+.msme-two-col table.t td {
+  padding: 8px 8px;
+  font-size: 12px;
+}
+.msme-two-col table.t .num {
+  white-space: nowrap;
+}
+@media (max-width: 1180px) {
+  .msme-two-col { grid-template-columns: 1fr; }
+}
+
+/* 6. MasterData Status column & inline inputs */
+.md-grid-table td:last-child,
+.md-grid-table th:last-child {
+  white-space: nowrap;
+}
+.md-inline-input {
+  min-width: 84px;
+  width: 100%;
+  max-width: 168px;
+}
+
+/* 7. TopBar SaveStatus chip never clips to "Sav" */
+.topbar .save-chip {
+  flex-shrink: 0;
+  max-width: none;
+  white-space: nowrap;
+}
+
+/* 8. Skip-to-content keyboard accessibility landmark */
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: 14px;
+  z-index: 9999;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--surface);
+  font: 600 13px/1.2 var(--font);
+  text-decoration: none;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  transition: top 120ms ease;
+}
+.skip-link:focus {
+  top: 12px;
+  outline: 2px solid var(--accent, #06b6d4);
+  outline-offset: 2px;
+}
+
+/* 9. Global iframe-safe ConfirmDialog & PrintPreviewModal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(9, 13, 25, 0.58);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.modal-card {
+  width: 100%;
+  max-width: 460px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.34);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.modal-title {
+  margin: 0;
+  font: 700 16px/1.3 var(--display, var(--font));
+  color: var(--text);
+}
+.confirm-msg {
+  margin: 0;
+  padding: 16px 18px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.print-modal {
+  max-width: 920px;
+  height: min(86vh, 820px);
+}
+.print-modal-frame {
+  flex: 1;
+  width: 100%;
+  border: 0;
+  background: #ffffff;
+}
+
+@media (max-width: 768px) {
+  .topbar {
+    padding: 0 10px;
+    gap: 6px;
+    max-width: 100vw;
+    overflow-x: clip;
+  }
+  .topbar .nav-toggle {
+    padding: 0 8px;
+    font-size: 13px;
+    flex-shrink: 0;
+  }
+  .topbar .brand {
+    flex-shrink: 0;
+  }
+  .topbar .brand .sx-logo-svg {
+    width: 24px;
+    height: 24px;
+  }
+  .topbar .brand .sx-logo-text {
+    font-size: 13px;
+  }
+  .topbar .brand .sx-logo-num {
+    display: none;
+  }
+  .topbar .crumb-trail {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+  }
+  .topbar .save-chip,
+  .topbar .version-chip,
+  .topbar .topbar-search,
+  .topbar .presence-bar,
+  .topbar .icon-btn[aria-label="Undo"],
+  .topbar .icon-btn[aria-label="Redo"],
+  .topbar [data-testid="appearance-btn"] {
+    display: none !important;
+  }
+  .topbar .spacer {
+    display: none;
+  }
+  .topbar .twin-switcher-wrap {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .topbar .twin-switcher-btn {
+    max-width: 112px;
+    padding: 4px 8px;
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .topbar .twin-switcher-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .topbar .twin-switcher-menu {
+    right: -40px;
+    left: auto;
+    width: min(320px, calc(100vw - 20px));
+  }
+  .topbar .plan-btn {
+    padding: 0 10px;
+    height: 30px;
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+  .topbar .plan-more {
+    display: none;
+  }
+  /* Keep sub-navigation in a sleek single horizontally scrollable row on phones */
+  .section-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 0 12px;
+    gap: 2px;
+    scrollbar-width: none;
+  }
+  .section-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .section-tabs a {
+    flex: none;
+    white-space: nowrap;
+    padding: 8px 10px;
+    font-size: 12px;
+  }
+  .print-modal .modal-head {
+    flex-wrap: wrap;
+  }
+}

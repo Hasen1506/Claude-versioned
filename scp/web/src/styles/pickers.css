@@ -1,0 +1,219 @@
+/* Pick lists and quick add. */
+/* Custom Swiss-Editorial Combobox & Master Data Quick-Add */
+.entity-ac-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+}
+.entity-ac-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.entity-ac-input {
+  padding-right: 28px !important;
+}
+.entity-ac-caret {
+  position: absolute;
+  right: 2px;
+  top: 2px;
+  bottom: 2px;
+  width: 24px;
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.entity-ac-caret:hover { color: var(--text); }
+.entity-ac-menu {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 2px);
+  min-width: 100%;
+  width: max-content;
+  max-width: 340px;
+  max-height: 256px;
+  overflow-y: auto;
+  z-index: 75;
+  background: var(--surface);
+  border: var(--rule) solid var(--ink);
+  box-shadow: var(--shadow);
+  padding: 4px 0;
+}
+.entity-ac-opt {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 11px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font: 500 13px/1.3 var(--font);
+}
+.entity-ac-opt.hi, .entity-ac-opt:hover {
+  background: var(--surface-2);
+}
+.entity-ac-opt.sel {
+  background: color-mix(in srgb, var(--hl) 28%, var(--surface));
+  font-weight: 700;
+}
+.entity-ac-opt-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.entity-ac-opt-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.entity-ac-opt-id {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.entity-ac-opt-meta {
+  font: 600 12px var(--mono);
+  text-transform: uppercase;
+  color: var(--text-3);
+  flex: none;
+}
+.entity-ac-empty {
+  padding: 10px 12px;
+  font-size: 13px;
+  color: var(--text-3);
+}
+.entity-ac-hint {
+  font-size: 12px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.entity-ac-warn {
+  font-size: 12px;
+  color: var(--warning-text);
+  font-weight: 600;
+}
+
+.md-quick-add {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 14px 12px;
+  margin-bottom: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.md-quick-add-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.md-quick-add-label {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-2);
+}
+.md-quick-add-err {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--critical-text);
+}
+.md-quick-add-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 12px;
+}
+.md-qa-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 100px;
+}
+.md-qa-lbl {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.md-qa-action {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+}
+.md-qa-action .btn { height: 34px; }
+
+.promo-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+@media (max-width: 960px) {
+  .promo-grid { grid-template-columns: 1fr; }
+}
+.promo-box {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.promo-box-title {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-2);
+  margin-bottom: 8px;
+}
+.promo-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.promo-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 168px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.promo-check-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.promo-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.promo-impact-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+}

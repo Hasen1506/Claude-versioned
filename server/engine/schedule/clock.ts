@@ -1,0 +1,157 @@
+// The working hours of each machine, and moving through them.
+import { addDays, isWorkday, weekdayMon0 } from "../core.ts";
+import type { Dataset } from "../../types.ts";
+
+interface ShiftWindow {
+  start: number; // hours from origin 00:00
+  end: number;
+  overtimeEnd: number;
+}
+
+export interface MachineClock {
+  resourceId: string;
+  units: number;
+  efficiency: number;
+  finite: boolean;
+  windows: ShiftWindow[];
+  otRate: number;
+  availableRegularHours: number;
+}
+
+export function buildResourceClock(
+  ds: Dataset,
+  res: NonNullable<Dataset["resources"]>[number],
+  origin: string,
+  horizonDays: number,
+  dayStartHour: number,
+): MachineClock {
+  const units = Math.max(1, Math.round(res.units ?? 1));
+  const eff = Math.max(0.1, res.efficiency ?? 1);
+  const finite = res.finite !== false;
+  const otRate = res.overtime_cost_per_hour ?? 0;
+  const otPerDay = Math.max(0, res.overtime_hours_per_day ?? 0);
+  const totalDays = horizonDays + 60; // extra buffer so late jobs always complete cleanly
+  const windows: ShiftWindow[] = [];
+  let availReg = 0;
+
+  const shiftWeekdays = res.shifts?.[0]?.weekdays ?? null;
+  const calId = res.calendar ?? null;
+
+  for (let d = 0; d < totalDays; d++) {
+    const iso = addDays(origin, d);
+    // Determine effective units / shifts for this date via capacity_changes
+    let dayUnits = units;
+    let dayShiftsPerDay = res.shifts_per_day ?? 1;
+    let dayEff = eff;
+    for (const ch of res.capacity_changes ?? []) {
+      if (iso >= ch.valid_from && (!ch.valid_to || iso <= ch.valid_to)) {
+        if (ch.units != null) dayUnits = ch.units;
+        if (ch.shifts_per_day != null) dayShiftsPerDay = ch.shifts_per_day;
+        if (ch.efficiency != null) dayEff = Math.max(0.1, ch.efficiency);
+      }
+    }
+    if (dayUnits <= 0) continue;
+
+    // Check calendar / weekdays
+    const dow = weekdayMon0(iso);
+    let working = true;
+    if (shiftWeekdays && shiftWeekdays.length > 0) {
+      working = shiftWeekdays.includes(dow);
+    } else {
+      working = isWorkday(ds, calId, iso);
+    }
+    if (!working) continue;
+
+    const baseHrsPerUnit = Math.min(24, Math.max(1, (res.hours_per_shift ?? 8) * Math.max(1, dayShiftsPerDay)));
+    const wStart = d * 24 + dayStartHour;
+    const wEnd = Math.min((d + 1) * 24, wStart + baseHrsPerUnit);
+    const wOtEnd = Math.min((d + 1) * 24, wEnd + otPerDay);
+    if (wEnd > wStart) {
+      windows.push({ start: wStart, end: wEnd, overtimeEnd: wOtEnd });
+      if (d < horizonDays) {
+        availReg += (wEnd - wStart) * dayUnits * dayEff;
+      }
+    }
+  }
+
+  return {
+    resourceId: res.id,
+    units,
+    efficiency: eff,
+    finite,
+    windows,
+    otRate,
+    availableRegularHours: Math.round(availReg * 100) / 100,
+  };
+}
+
+/**
+ * Advance `workHours` on a machine's shift clock starting at or after `earliestHr`.
+ * Returns exact `{ startHr, endHr, overtimeUsed }` respecting non-working night/weekend/holiday gaps.
+ */
+export function advanceOnClock(
+  clock: MachineClock | undefined,
+  earliestHr: number,
+  workHours: number,
+  allowOvertime: boolean,
+): { startHr: number; endHr: number; overtimeUsed: number } {
+  if (!clock || !clock.finite || clock.windows.length === 0) {
+    const startHr = Math.max(0, earliestHr);
+    return { startHr, endHr: startHr + workHours, overtimeUsed: 0 };
+  }
+  const effWork = workHours / Math.max(0.1, clock.efficiency);
+  if (effWork <= 1e-9) {
+    // Snap to next working window start if currently outside shift
+    for (const w of clock.windows) {
+      const capEnd = allowOvertime ? w.overtimeEnd : w.end;
+      if (capEnd > earliestHr + 1e-9) {
+        const s = Math.max(earliestHr, w.start);
+        return { startHr: s, endHr: s, overtimeUsed: 0 };
+      }
+    }
+    return { startHr: earliestHr, endHr: earliestHr, overtimeUsed: 0 };
+  }
+
+  let rem = effWork;
+  let actualStart: number | null = null;
+  let endHr = earliestHr;
+  let otUsed = 0;
+
+  for (const w of clock.windows) {
+    const capEnd = allowOvertime ? w.overtimeEnd : w.end;
+    if (capEnd <= earliestHr + 1e-9) continue;
+    const segStart = Math.max(earliestHr, w.start);
+    if (segStart >= capEnd - 1e-9) continue;
+
+    if (actualStart === null) actualStart = segStart;
+
+    const regAvail = Math.max(0, w.end - segStart);
+    if (rem <= regAvail + 1e-9) {
+      endHr = segStart + rem;
+      rem = 0;
+      break;
+    }
+    rem -= regAvail;
+    endHr = w.end;
+
+    if (allowOvertime && w.overtimeEnd > w.end + 1e-9) {
+      const otStart = Math.max(segStart, w.end);
+      const otAvail = Math.max(0, w.overtimeEnd - otStart);
+      if (rem <= otAvail + 1e-9) {
+        otUsed += rem;
+        endHr = otStart + rem;
+        rem = 0;
+        break;
+      }
+      rem -= otAvail;
+      otUsed += otAvail;
+      endHr = w.overtimeEnd;
+    }
+  }
+
+  if (actualStart === null) actualStart = earliestHr;
+  if (rem > 1e-9) {
+    endHr = Math.max(endHr, actualStart) + rem;
+  }
+  return { startHr: actualStart, endHr, overtimeUsed: otUsed };
+}
