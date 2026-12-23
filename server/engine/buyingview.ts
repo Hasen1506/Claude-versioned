@@ -98,10 +98,14 @@ function orderRows(ds: Dataset, all: Map<string, PurchaseLine>): Order[] {
     const lines = own.map(lineView).sort((a, b) => a.id.localeCompare(b.id, "en", { numeric: true })), open = lines.filter((l) => !l.closed), first = own[0], supplier = po?.supplier ?? first.supplier, v = vendorOf(ds, supplier), agreement = po?.kind === "scheduling_agreement";
     const cur = po?.currency || first?.currency || currencyOf(ds), round = moneyRounder(cur), need = po ? levelsFor(ds, orderValue(ds, po, all)) : [], next = po && !po.approved ? levelsMissing(ds, po, orderValue(ds, po, all))[0] : undefined, attention: string[] = [];
     const release = next && releaseLevels(ds).length > 1 ? `release it at level ${next.name}` : "approve it before it is sent";
+    const now = new Map(lines.map((l) => [l.id, l])), differs = (po?.sent_before?.lines ?? []).filter((s) => now.has(s.id)).flatMap((s) => { const l = now.get(s.id)!;
+      const what = [Math.abs(s.qty - l.ordered) > EPS && `${s.qty}, now ${l.ordered}`, s.price !== l.price && `at ${s.price ?? "no price"}, now ${l.price ?? "none"}`, s.due_date && s.due_date !== l.due_date && `due ${s.due_date}, now ${l.due_date}`].filter(Boolean);
+      return what.length ? [`${s.id} ${what.join(", ")}`] : []; });
+    const before = po?.sent_before && !po.sent_on ? `they have the order as sent on ${po.sent_before.on}${differs.length ? ` (${differs.join("; ")})` : ""}` : "";
     let status: Order["status"];
-    if (po && !po.approved && (agreement || open.length)) { status = "awaiting approval"; attention.push(release); }
+    if (po && !po.approved && (agreement || open.length)) { status = "awaiting approval"; attention.push(before ? `${release}: ${before}. What they have can still be received; tell them about the change once it is released` : release); }
     else if (!open.length && (!agreement || lines.length)) status = !lines.length || lines.every((l) => l.invoiced >= l.received - EPS) || !own.some((l) => l.posted) ? "closed" : "received";
-    else if (po && !po.sent_on) { status = "to send"; attention.push(agreement && lines.length ? "send the changed delivery schedule" : "send it to the supplier"); }
+    else if (po && !po.sent_on) { status = "to send"; attention.push(agreement && lines.length ? "send the changed delivery schedule" : before ? `tell the supplier about the change: ${before}` : "send it to the supplier"); }
     else if (lines.some((l) => l.received > EPS)) status = "partly received";
     else if (open.some((l) => l.status === "awaiting confirmation" || (v?.confirmation_required && po && !l.confirmed_date))) {
       status = "awaiting confirmation";

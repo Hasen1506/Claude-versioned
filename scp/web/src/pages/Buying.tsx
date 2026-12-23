@@ -410,6 +410,7 @@ function OrderDetail({ po, ds }: { po: PoView; ds: Dataset }) {
   const set = (id: string, patch: Partial<(typeof edit)[string]>) => setEdit({ ...edit, [id]: { ...edit[id], ...patch } });
   const hasOpen = open.some((x) => x.open > 1e-6);
   const agreement = po.kind === "scheduling_agreement";
+  const before = ds.purchase_orders?.find((x) => x.id === po.id)?.sent_before?.on;
   const levels = (ds.purchasing?.release_levels?.length ?? 0) > 0;
   const toBill = po.lines.some((x) => x.received - x.invoiced > 1e-6);
   const received = po.lines.some((x) => x.received > 1e-6);
@@ -430,7 +431,7 @@ function OrderDetail({ po, ds }: { po: PoView; ds: Dataset }) {
       <div className="row wrap small muted" style={{ gap: 16, marginBottom: 10 }}>
         <span>To <Loc id={po.location} /></span>
         {po.order_date && <span>Ordered {day(po.order_date)}</span>}
-        <span>{po.sent_on ? `Sent ${day(po.sent_on)}` : po.header ? "Not sent yet" : "Imported open order"}</span>
+        <span>{po.sent_on ? `Sent ${day(po.sent_on)}` : before ? `Sent ${day(before)}, changed since` : po.header ? "Not sent yet" : "Imported open order"}</span>
         {po.vendor_reference && <span>Supplier ref. {po.vendor_reference}</span>}
         <span>{money(po.value, po.currency)}</span>
         {agreement && <span>Scheduling agreement for <Prod id={po.product ?? ""} />{po.valid_to ? ` until ${day(po.valid_to)}` : ""}

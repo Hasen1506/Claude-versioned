@@ -24,10 +24,15 @@ function supplierOf(ds: Dataset, r: Receipt): string {
     ?? (ds.purchasing_sources ?? []).find((s) => s.id === r.source)?.supplier ?? "";
 }
 
-/** The open lines of the orders sent to a supplier. An order not sent yet is not theirs to see. */
+/** The open lines of the orders sent to a supplier. An order not sent yet is not theirs to see, nor is a change to one
+ *  that is not released and sent yet: until then they have what was sent before. */
 function linesOf(ds: Dataset, supplier: string): Receipt[] {
-  const sent = new Set((ds.purchase_orders ?? []).filter((p) => p.supplier === supplier && p.sent_on).map((p) => p.id));
-  return (ds.receipts ?? []).filter((r) => r.kind === "purchase" && r.po && sent.has(r.po));
+  const orders = new Map((ds.purchase_orders ?? []).filter((p) => p.supplier === supplier && (p.sent_on || p.sent_before)).map((p) => [p.id, p]));
+  return (ds.receipts ?? []).filter((r) => { const po = r.kind === "purchase" && r.po ? orders.get(r.po) : undefined; return po && (po.sent_on || po.sent_before!.lines.some((l) => l.id === r.id)); });
+}
+function asTheyHaveIt(ds: Dataset, r: Receipt): Receipt {
+  const po = (ds.purchase_orders ?? []).find((p) => p.id === r.po), had = po?.sent_on ? undefined : po?.sent_before?.lines.find((l) => l.id === r.id);
+  return had ? { ...r, ordered_qty: had.qty, qty: r3(Math.max(0, had.qty - gotOf(r))), price: had.price, due_date: had.due_date ?? r.due_date } : r;
 }
 const comingNotices = (ds: Dataset) => (ds.shipping_notices ?? []).filter((n) => !n.received_on && !n.cancelled);
 const onTheWay = (ds: Dataset, line: string): Part[] => comingNotices(ds).flatMap((n) => n.lines.filter((l) => l.order === line).map((l) => ({ date: n.arrives_on, qty: l.qty })));
@@ -48,7 +53,7 @@ export interface PortalView {
 export interface SupplierView extends PortalView { link: string; expires_at: string }
 
 export function buildPortalView(ds: Dataset, supplier: string, asOf?: string | null): PortalView {
-  const lines = linesOf(ds, supplier).map((r): PortalLine => {
+  const lines = linesOf(ds, supplier).map((r) => asTheyHaveIt(ds, r)).map((r): PortalLine => {
     const way = sum(onTheWay(ds, r.id)), ordered = targetOf(r);
     const confirmed = r.confirmed_date != null || r.confirmed_qty != null;
     const changed = confirmed && ((r.confirmed_date ?? r.due_date) !== r.due_date || Math.abs((r.confirmed_qty ?? ordered) - ordered) > EPS || (r.confirmations ?? []).length > 1);
@@ -142,11 +147,11 @@ function dispatch(input: Dataset, supplier: string, b: PortalActionBody): Portal
     const r = own.get(String(l.order ?? "")) ?? refuse(`${l.order || "A line with no number"} is not an open line of an order sent to ${nameOf(ds, supplier)}.`);
     if (seen.has(r.id)) refuse(`${r.id} is on the notice twice.`);
     seen.add(r.id);
-    const coming = onTheWay(ds, r.id), way = sum(coming), left = r3((r.confirmed_qty ?? targetOf(r)) - gotOf(r) - way);
+    const coming = onTheWay(ds, r.id), way = sum(coming), most = targetOf(asTheyHaveIt(ds, r)), left = r3((r.confirmed_qty ?? most) - gotOf(r) - way);
     const qty = l.qty == null ? left : Number(l.qty);
     if (!Number.isFinite(qty) || qty <= EPS) refuse(l.qty == null ? `${r.id}: nothing is left to send.` : `${r.id}: the quantity sent must be above zero.`);
     const total = r3(gotOf(r) + way + qty);
-    if (total > targetOf(r) * (1 + over) + EPS) refuse(`${r.id}: ${qty} more makes ${total} of the ${targetOf(r)} ordered, more than the order allows.`);
+    if (total > most * (1 + over) + EPS) refuse(`${r.id}: ${qty} more makes ${total} of the ${most} ordered, more than the order allows.`);
     if (l.expires_on && !isDay(l.expires_on)) refuse(`${r.id}: the expiry date is written 2026-01-31.`);
     const modes = ds.lanes?.find((x) => x.origin === supplier && x.destination === r.location && (!x.products?.length || x.products.includes(r.product)))?.modes ?? [];
     const transit = (modes.find((m) => m.default) ?? modes[0])?.transit_days ?? 0;
@@ -267,10 +272,10 @@ export function applyPortalAction(ds: Dataset, b: PortalActionBody): PortalOutco
 
 export function generateUblOrderXml(ds: Dataset, poId: string, expectedSupplier?: string): string {
   const po = (ds.purchase_orders ?? []).find((p) => p.id === poId);
-  const lines = (ds.receipts ?? []).filter((r) => r.kind === "purchase" && (r.po === poId || r.id === poId));
+  const lines = expectedSupplier ? linesOf(ds, expectedSupplier).filter((r) => r.po === poId).map((r) => asTheyHaveIt(ds, r)) : (ds.receipts ?? []).filter((r) => r.kind === "purchase" && (r.po === poId || r.id === poId));
   if (!po && !lines.length) throw new Refused(`There is no purchase order ${poId}.`, 404);
   if (expectedSupplier) {
-    if (!po || po.supplier !== expectedSupplier || !po.sent_on) throw new Refused(`There is no purchase order ${poId}.`, 404);
+    if (!po || po.supplier !== expectedSupplier || !(po.sent_on || po.sent_before)) throw new Refused(`There is no purchase order ${poId}.`, 404);
   }
 
   const locById = new Map((ds.locations ?? []).map((l) => [l.id, l]));

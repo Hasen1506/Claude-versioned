@@ -10,6 +10,7 @@ import { buildAccountingView } from "../../server/engine/commercial.ts";
 import { runPlan } from "../../server/engine/core.ts";
 import { postActual } from "../../server/engine/execution.ts";
 import { runValuationEngine } from "../../server/engine/operations.ts";
+import { buildPortalView, generateUblOrderXml } from "../../server/engine/portal.ts";
 import { runPurchasing } from "../../server/engine/planning.ts";
 import { createQmLot, recordQmDecision } from "../../server/engine/quality.ts";
 import type { Dataset } from "../../server/types.ts";
@@ -346,6 +347,35 @@ test("BUY-22 an order that grows after its release goes back to be released", ()
 
 // 20 controllers at 20.15 dollars (euros here), as an importer buys them.
 const chips = (rate: number, qty = 20) => { const ds = euros(rate); Object.assign(ds.purchasing_sources![0], { price: 20.15 }); return order(ds, qty); };
+
+test("BUY-28 an order raised after it was sent: what was sent before still comes in, and the page says to tell the supplier", () => {
+  // The limit is 1,00,000. 150 tins at 800 are 1,20,000: released and sent. 200 are 1,60,000: nobody released the 50 more.
+  const dear = shop({ purchasing: { approval_limit: 100000 } }, { over_delivery_tolerance: 0 }); dear.purchasing_sources![0] = { ...dear.purchasing_sources![0], price: 800, price_scales: [] };
+  const line = "PO-00001-10", sent = must(must(order(dear, 150), "approve", { po: "PO-00001", by: "boss@x.in" }), "send", { po: "PO-00001", date: "2026-01-06" });
+  const supplier = sent.purchase_orders![0].supplier, raise = act(sent, "change", { po: "PO-00001", lines: [{ id: line, qty: 200 } as never] }), grown = raise.dataset!;
+  assert.match(raise.report.message, /released again.*as sent on 2026-01-06.*Tell them/);
+  assert.equal(po(grown).status, "awaiting approval");
+  assert.match(po(grown).attention.join(), /PO-00001-10 150, now 200.*tell them about the change/);
+  // the 150 on the road come in, in two lots, and not one more
+  const some = receive(grown, 100), all = receive(some, 50);
+  assert.deepEqual([some.receipts![0].qty, all.receipts![0].qty], [100, 50]);
+  assert.throws(() => receive(some, 51), /150 were released and sent on 2026-01-06, and 151 would be received/);
+  // raised once more, they still have the first one; the supplier's link shows that order, not the one nobody released
+  const twice = must(grown, "change", { po: "PO-00001", lines: [{ id: line, qty: 220 } as never] });
+  assert.deepEqual(buildPortalView(twice, supplier).lines.map((l) => [l.order, l.ordered, l.open]), [[line, 150, 150]]);
+  assert.match(generateUblOrderXml(twice, "PO-00001", supplier), />150<\/cbc:Quantity>/);
+  refused(twice, "confirm", { po: "PO-00001", lines: [{ id: line, qty: 200 } as never] }, /150 ordered when it was sent/);
+  const said = must(twice, "confirm", { po: "PO-00001", lines: [{ id: line, qty: 150 } as never] });
+  // released: to send, and what they said about the old order no longer counts
+  const again = must(said, "approve", { po: "PO-00001", by: "boss@x.in" });
+  assert.deepEqual([po(again).status, again.receipts![0].confirmed_qty], ["to send", null]);
+  assert.match(po(again).attention.join(), /tell the supplier about the change: they have the order as sent on 2026-01-06 \(PO-00001-10 150, now 220\)/);
+  const told = must(again, "send", { po: "PO-00001", date: "2026-01-07" });
+  assert.deepEqual([buildPortalView(told, supplier).lines[0].ordered, receive(told, 220).receipts!.length, /change/.test(po(told).attention.join())], [220, 0, false]);
+  // an order that was never sent still waits for its release
+  const never = must(must(order(dear, 150), "approve", { po: "PO-00001", by: "boss@x.in" }), "change", { po: "PO-00001", lines: [{ id: line, qty: 200 } as never] });
+  assert.throws(() => receive(never, 10), /not released yet/);
+});
 
 test("BUY-23 an invoice dated before the goods came is matched with them, whatever the rate does after", () => {
   // In on the 11th at 84; the invoice is dated the 5th, at 86: 20 x 20.15 x 86 = 34,658. The goods cost what was billed, and nothing waits for a bill.

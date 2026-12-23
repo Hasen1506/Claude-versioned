@@ -4023,6 +4023,7 @@ export interface components {
       "fx_rate"?: (number | null);
       "approved": boolean;
       "sent_on"?: (string | null);
+      "sent_before"?: ({ "on": string; "lines": { "id": string; "qty": number; "price": (number | null); "due_date": (string | null) }[] } | null);
       "vendor_reference": string;
       "note": string;
       "approvals"?: (components["schemas"]["Approval"])[];

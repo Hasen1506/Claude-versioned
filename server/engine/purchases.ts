@@ -205,11 +205,23 @@ export function releaseProblem(before: Dataset, after: Dataset, may: boolean): s
   return null;
 }
 
+type Sent = NonNullable<PurchaseOrder["sent_before"]>;
+/** The order as the supplier has it: what was released and sent, kept while a change to it still has to be released or sent. */
+export function asSent(ds: Dataset, po: PurchaseOrder): Sent | null {
+  return !po.sent_on ? po.sent_before ?? null
+    : { on: po.sent_on, lines: [...purchaseLines(ds).values()].filter((l) => l.po === po.id).map((l) => ({ id: l.id, qty: l.ordered, price: l.price, due_date: l.rec?.due_date ?? null })) };
+}
+
 /** Said when goods arrive for a line: over the supplier's tolerance is refused, and just short of the order closes it. */
 export function deliveryLimits(ds: Dataset, r: Receipt, qty: number): { refused: string | null; closes: boolean } {
   const po = orderOf(ds, r.po), v = vendorOf(ds, supplierOf(ds, r.po, r.source)), ordered = r.ordered_qty ?? r.qty, total = r6(ordered - r.qty + qty);
-  if (po && !po.approved) return { refused: `${po.id} is not released yet. Approve it before goods are received on it.`, closes: false };
   const over = v?.over_delivery_tolerance;
+  if (po && !po.approved) {
+    // what was released and sent before the order was raised is on its way, and comes in as ordered then
+    const had = po.sent_before?.lines.find((l) => l.id === r.id);
+    if (!had) return { refused: `${po.id} is not released yet. Approve it before goods are received on it.`, closes: false };
+    if (total > had.qty * (1 + (over ?? 0)) + EPS) return { refused: `${r.id}: ${had.qty} were released and sent on ${po.sent_before!.on}, and ${total} would be received. ${po.id} was raised since: approve it before more than the ${had.qty} are received on it.`, closes: false };
+  }
   if (over != null && total > ordered * (1 + over) + EPS) return { refused: `${r.id}: receiving ${qty} makes ${total} of ${ordered} ordered, more than the supplier's over-delivery tolerance of ${Math.round(over * 1000) / 10}%.`, closes: false };
   return { refused: null, closes: (v?.under_delivery_tolerance ?? 0) > 0 && total < ordered - EPS && total >= ordered * (1 - v!.under_delivery_tolerance) - EPS };
 }
