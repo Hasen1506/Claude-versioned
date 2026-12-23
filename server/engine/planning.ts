@@ -1,3 +1,4 @@
+import { whyOrders } from "./plan/why.ts";
 import {
   addDays,
   diffDays,
@@ -48,10 +49,11 @@ export function runPromise(
 // ---------------------------------------------------------------------------
 
 export function runPurchasing(ds: Dataset): PurchasingView {
-  const plan = runPlan(ds);
+  const plan = runPlan(ds, true);
   const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
   const purById = new Map((ds.purchasing_sources ?? []).map((p) => [p.id, p]));
   const buyOrders = plan.orders.filter((o) => o.kind === "buy");
+  const why = whyOrders(ds, buyOrders, plan.requirements, plan.pegs);
 
   let dueNow = 0;
   let dueNowVal = 0;
@@ -101,7 +103,8 @@ export function runPurchasing(ds: Dataset): PurchasingView {
       late: o.start_in_past,
       wanted_order_date: o.wanted_start ?? o.start_date,
       choices,
-      open_later: [],
+      open_later: o.open_later,
+      why: why.get(o.id),
       contract: null,
       agreement: null,
     };

@@ -52,19 +52,19 @@ export const CASES: Record<string, CaseInfo> = {
 
 const FILE_INDUSTRY: Record<string, { industry: string; tagline: string; highlights: string[] }> = {
   kitchenware_network: {
-    industry: "Consumer Manufacturing",
-    tagline: "Multi-echelon appliances network: Pune plant, regional DCs, distributors & 2-year sales history",
-    highlights: ["Multi-echelon MRP", "52w ML forecast", "BOM & capacity", "Control tower"],
+    industry: "Kitchenware",
+    tagline: "One plant, regional warehouses and distributors, with a year of weekly sales.",
+    highlights: [],
   },
   chennai_port_pumps: {
-    industry: "Industrial & Maritime",
-    tagline: "Pump manufacturer facing north-east monsoon port delays & imported seal disruption",
-    highlights: ["Port disruption", "What-if shocks", "Export & domestic", "Overtime trade-off"],
+    industry: "Pumps",
+    tagline: "Farm and export pumps. Imported seals and exports share one port, which the monsoon slows.",
+    highlights: [],
   },
   single_product_plant: {
-    industry: "Beverage & Bottling",
-    tagline: "Focused single-plant bottling starter twin ideal for learning MRP & lot sizing",
-    highlights: ["Starter twin", "Alternative lines", "Fixed/Min-Max lots", "Fast onboarding"],
+    industry: "Drinks",
+    tagline: "The smallest example: one drink, one plant. Good for following every number by hand.",
+    highlights: [],
   },
 };
 
@@ -121,6 +121,21 @@ export function getExample(name: string): Dataset | null {
   if (!fs.existsSync(filePath)) return null;
   const raw = JSON.parse(fs.readFileSync(filePath, "utf-8")) as Dataset;
   return normalizeDataset(raw);
+}
+
+/** An example as if it were kept today: every date moves by the same whole number of weeks, so the plan starts this week
+ *  and the weekdays, gaps and lead times stay as they were made. */
+export function datedNow(ds: Dataset, today = new Date().toISOString().slice(0, 10)): Dataset {
+  const DAY = 86_400_000, at = (iso: string) => Date.parse(iso.slice(0, 10) + "T00:00:00Z");
+  const weeks = Math.floor((at(today) - at(ds.settings.planning_start)) / (7 * DAY));
+  if (!Number.isFinite(weeks) || weeks === 0) return ds;
+  const move = (v: unknown): unknown => {
+    if (typeof v === "string") return /^\d{4}-\d{2}-\d{2}($|T)/.test(v) && !Number.isNaN(at(v)) ? new Date(at(v) + weeks * 7 * DAY).toISOString().slice(0, 10) + v.slice(10) : v;
+    if (Array.isArray(v)) return v.map(move);
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, move(x)]));
+    return v;
+  };
+  return move(ds) as Dataset;
 }
 
 /** Ensure optional collections exist as arrays so UI components never trip over undefined collections. */

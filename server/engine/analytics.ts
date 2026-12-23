@@ -639,6 +639,9 @@ function evaluateScenarioRow(
     else verdict = "trade-off";
   }
 
+  // service counts work the machines cannot do as done, unless the plan is held to their hours
+  const over = ds.settings?.capacity_constrained || k.max_utilization <= 1.005 ? null
+    : p.resources.reduce((a, b) => (Math.max(...b.buckets.map((x) => x.utilization)) > Math.max(...a.buckets.map((x) => x.utilization)) ? b : a));
   return {
     row: {
       label,
@@ -665,7 +668,7 @@ function evaluateScenarioRow(
           ? Math.round(costDelta / (serviceDelta * 100))
           : null,
       verdict,
-      note: "",
+      note: over ? `${over.resource} would have to work ${Math.round(k.max_utilization * 100)}% of its hours in the busiest week. On-time service here assumes it can: plan within machine capacity (Capacity page) to see what really fits.` : "",
     },
     plan: p,
   };

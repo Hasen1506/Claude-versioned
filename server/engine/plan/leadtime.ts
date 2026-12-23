@@ -69,6 +69,8 @@ export interface OpWindow {
   machine_hours: number;
   labor_hours: number;
   tools: string[];
+  /** Hours by day on each machine, crew and tool, when the free hours decided them; else they are spread evenly. */
+  daily?: Map<string, [Day, number][]>;
 }
 
 export interface Schedule {
@@ -275,6 +277,13 @@ const roundHalfEven = (x: number): number => {
   return x - f === 0.5 ? f + (f % 2) : Math.round(x);
 };
 
+/** When each component is needed: at the start of the step that uses it, else when production starts. */
+export function componentDates(ds: Data, ps: ProductionSource, windows: OpWindow[], prod: Day): Map<string, Day> {
+  const bySeq = new Map(windows.map((w) => [w.seq, w.start]));
+  const first = windows.length ? windows[0].start : prod;
+  return new Map(needs(ds, ps).map((n) => [n.product, (n.operation ? bySeq.get(n.operation) : undefined) ?? first]));
+}
+
 /** Backward from available, or forward from start (give exactly one). The order's start is its release: float
  *  before production, the operations, float after, goods receipt. */
 export function scheduleMake(ds: Data, ps: ProductionSource, good: number, at: { available?: Day; start?: Day }): Schedule {
@@ -284,10 +293,7 @@ export function scheduleMake(ds: Data, ps: ProductionSource, good: number, at: {
   let windows: OpWindow[] = [];
   let st: Day, prod: Day, end: Day, due: Day;
   const done = (): Schedule => {
-    const bySeq = new Map(windows.map((w) => [w.seq, w.start]));
-    const first = windows.length ? windows[0].start : prod;
-    const component_dates = new Map(needs(ds, ps).map((n) => [n.product, (n.operation ? bySeq.get(n.operation) : undefined) ?? first]));
-    return { start_date: st, due_date: due, available_date: grAfter(ds, ps.location, ps.product, due), ops: windows, component_dates };
+    return { start_date: st, due_date: due, available_date: grAfter(ds, ps.location, ps.product, due), ops: windows, component_dates: componentDates(ds, ps, windows, prod) };
   };
   if (ps.fixed_lead_time_workdays !== null || !ps.operations.length) {
     const lt = ps.fixed_lead_time_workdays ?? 0;

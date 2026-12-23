@@ -12,12 +12,12 @@
 // products is rounded up, stock on hand without batch records expires with the product's shelf life, and overdue
 // receipts and missing exchange rates are reported.
 import type { PlanResult } from "../../types.ts";
-import { cmp, nodeKey, nodeLoc, nodeProd, type Data, type LocationProduct, type Node, type Resource,
+import { cmp, nodeKey, nodeLoc, nodeProd, type Data, type LocationProduct, type Node, type ProductionSource, type Resource,
   type ScheduledReceipt, type TransportLane } from "./model.ts";
 import { buildGraph, type NetworkGraph, type SupplyOption } from "./network.ts";
 import { Buckets, dayCapacity, hoursBetween, NoWorkingTime, overtimeBetween, toIso, type Day } from "./time.ts";
-import { batchMultiple, grAfter, leadTimeStdDays, locationCalendar, nominalLeadTimeDays, planningMode, resourceCalendar,
-  schedule, scheduleMake, supplierLane, type Schedule } from "./leadtime.ts";
+import { batchMultiple, componentDates, grAfter, leadTimeStdDays, locationCalendar, nominalLeadTimeDays, planningMode, resourceCalendar,
+  schedule, scheduleMake, supplierLane, type OpWindow, type Schedule } from "./leadtime.ts";
 import { applyModifiers, baseLot, dynamicPeriods } from "./lotsize.ts";
 import { coOutput, needQty, needs, startedFactor } from "./structure.ts";
 import * as costing from "./costing.ts";
@@ -1282,6 +1282,10 @@ class Planner {
       }
       for (const w of sch.ops) {
         if (w.resource === null) continue; // done outside by a supplier
+        if (w.daily) {
+          for (const [r, daily] of w.daily) this.load(r, w.start, w.end, 0, oid, prod, false, daily);
+          continue;
+        }
         this.load(placed?.[w.seq] ?? w.resource, w.start, w.end, w.machine_hours, oid, prod, false);
         if (w.labor_resource && w.labor_hours > 0) this.load(w.labor_resource, w.start, w.end, w.labor_hours, oid, prod, false);
         for (const t of w.tools) this.load(t, w.start, w.end, w.machine_hours, oid, prod, false);
@@ -1307,7 +1311,8 @@ class Planner {
     return days.map((d) => [d, hours / days.length]);
   }
 
-  private load(resource: string, start: Day, end: Day, hours: number, order: string, product: string, firm: boolean): void {
+  private load(resource: string, start: Day, end: Day, hours: number, order: string, product: string, firm: boolean,
+    daily = this.spread(resource, start, end, hours)): void {
     if (!this.ds.resourceById.has(resource)) return;
     if (!this.resDaily.has(resource)) {
       this.resDaily.set(resource, new Map());
@@ -1316,7 +1321,7 @@ class Planner {
     const key = `${order}\u0002${product}\u0002${firm}`;
     let by = this.resOrders.get(resource)!.get(key);
     if (!by) this.resOrders.get(resource)!.set(key, (by = { order, product, firm, hours: new Map() }));
-    for (const [d, h] of this.spread(resource, start, end, hours)) {
+    for (const [d, h] of daily) {
       add(this.resDaily.get(resource)!, d, h);
       add(by.hours, d, h);
     }
@@ -1405,6 +1410,14 @@ class Planner {
       if (got) return [sch, got];
     }
     const ways = s.capacity_direction === "earlier" ? ["earlier", "later"] : ["later", "earlier"];
+    if (sch.ops.every((w, i) => !i || w.start >= sch.ops[i - 1].end)) {
+      for (const way of ways) for (const ot of way === "earlier" && s.capacity_overtime ? [false, true] : [s.capacity_overtime]) {
+        const found = this.fill(opt, sch, way === "later", ot);
+        if (found) return found;
+      }
+      return [sch, null];
+    }
+    // steps that overlap (parts sent ahead) keep their shape: the whole order moves to where it fits
     for (const ot of s.capacity_overtime ? [false, true] : [false]) {
       for (const way of ways) {
         const found = way === "earlier" ? this.earlier(opt, qty, target, sch, ot) : this.later(opt, qty, sch, ot);
@@ -1412,6 +1425,91 @@ class Planner {
       }
     }
     return [sch, null];
+  }
+
+  /** The order loaded into the hours its machines, crews and tools have left: backward from when it is needed, or forward
+   *  from the first day. A day takes what is still free on it, so a large order runs over as many days as its hours
+   *  need, in between the orders planned before it. Null when that would start before today or run past the horizon. */
+  private fill(opt: SupplyOption, sch: Schedule, forward: boolean, overtime: boolean, by?: Day): [Schedule, Record<number, string>] | null {
+    const ds = this.ds, ps = ds.productionSourceById.get(opt.source_id)!, cal = locationCalendar(ds, ps.location);
+    const was = sch.ops, n = was.length;
+    const width = was.map((w) => cal.workdaysBetween(w.start, w.end)), gap = was.map((w, i) => (i ? cal.workdaysBetween(was[i - 1].end, w.start) : 0));
+    const before = cal.workdaysBetween(sch.start_date, was[0].start), after = cal.workdaysBetween(was[n - 1].end, sch.due_date);
+    const extra = new Map<string, number>(), choice: Record<number, string> = {}, out: OpWindow[] = [];
+    const used = (rid: string, d: Day) => (this.resDaily.get(rid)?.get(d) ?? 0) + (extra.get(`${rid}\u0002${d}`) ?? 0);
+    const last = this.b.end + 31;
+    this.otUsed = new Map();
+
+    /** One step on one machine from a day on (or back from it); null when the hours are not there. */
+    const run = (w: OpWindow, rid: string, from: Day, days: number) => {
+      const load: [string, number][] = ([[rid, w.machine_hours], ...(w.labor_resource ? [[w.labor_resource, w.labor_hours]] : []), ...w.tools.map((t) => [t, w.machine_hours])] as [string, number][])
+        .filter(([r, h]) => h > 0 && ds.resourceById.has(r));
+      const finite = load.filter(([r]) => ds.resourceById.get(r)!.finite);
+      const daily = new Map<string, [Day, number][]>(load.map(([r]) => [r, []]));
+      let left = load.length ? 1 : 0, d = forward ? from : from - 1, first = d, end = d;
+      for (; left > 1e-9; d += forward ? 1 : -1) {
+        if (d < this.start || d > last) return null;
+        let part = finite.length ? left : cal.isWorkday(d) ? Math.min(left, 1 / Math.max(1, days)) : 0;
+        for (const [r, h] of finite) {
+          const cap = this.cap(r, d);
+          const free = cap > 0 ? Math.max(0, cap + (overtime ? this.ot(r, d) : 0) - used(r, d)) : 0;
+          // the last minutes of a day are no start: a tenth of the day, or what is left of the work, is
+          part = Math.min(part, free >= Math.min(left * h, 0.1 * cap) - 1e-9 ? free / h : 0);
+        }
+        if (part <= 1e-9) continue;
+        if (left === 1) first = d;
+        end = d;
+        left -= part;
+        for (const [r, h] of load) daily.get(r)!.push([d, part * h]);
+      }
+      return { rid, daily, lo: Math.min(first, end), hi: Math.max(first, end) };
+    };
+
+    for (let k = 0; k < n; k++) {
+      const i = forward ? k : n - 1 - k, w = was[i], shares = width[i] === 0 && i < n - 1;
+      let from: Day;
+      if (k === 0) from = forward ? was[0].start : by ?? w.end;
+      else if (forward) from = width[i - 1] === 0 ? out[i - 1].end - 1 : gap[i] ? cal.addWorkdays(out[i - 1].end, gap[i]) : out[i - 1].end;
+      else from = shares ? out[i + 1].start + 1 : gap[i + 1] ? cal.addWorkdays(out[i + 1].start, -gap[i + 1]) : out[i + 1].start;
+      if (forward && k === 0 && this.ds.settings.capacity_direction === "earlier" && this.ds.settings.capacity_max_early_days === null) {
+        from = Math.min(from, before ? cal.addWorkdays(cal.nextWorkday(this.start), before) : cal.nextWorkday(this.start));
+      }
+      let best: ReturnType<typeof run> = null;
+      if (w.resource !== null) {
+        for (const rid of [w.resource, ...ps.operations.find((op) => op.seq === w.seq)!.alternatives]) {
+          const got = ds.resourceById.has(rid) ? run(w, rid, from, width[i]) : null;
+          if (got && (!best || (forward ? got.hi < best.hi : got.lo > best.lo))) best = got;
+        }
+        if (!best) return null;
+        choice[w.seq] = best.rid;
+        for (const [r, spread] of best.daily) for (const [d, h] of spread) {
+          const c = this.cap(r, d), was = used(r, d), over = Math.max(0, was + h - c) - Math.max(0, was - c);
+          if (ds.resourceById.get(r)!.finite && over > 1e-9) add(this.otUsed, r, over);
+          add(extra, `${r}\u0002${d}`, h);
+        }
+      }
+      const whole = width[i] ? cal.addWorkdays(from, forward ? width[i] : -width[i]) : from;   // never shorter than its lead time
+      if (forward) out[i] = { ...w, start: best ? Math.min(from, best.lo) : from, end: shares ? (best?.hi ?? from) + 1 : Math.max(whole, best ? cal.nextWorkday(best.hi + 1) : whole), daily: best?.daily };
+      else out[i] = { ...w, start: Math.min(width[i] ? whole : from, best?.lo ?? whole), end: shares ? (best?.hi ?? from) + 1 : from, daily: best?.daily };
+    }
+    const early = !forward && out[n - 1].daily ? cal.nextWorkday(Math.max(...[...out[n - 1].daily!.values()].flat().map(([d]) => d)) + 1) : null;
+    const end = early !== null && early < out[n - 1].end ? early : out[n - 1].end;
+    out[n - 1].end = Math.max(end, out[n - 1].start);
+    const limit = ds.settings.capacity_max_early_days;
+    if (!forward && by === undefined && limit !== null && was[n - 1].end - end > limit) return null;
+    const start = before ? cal.addWorkdays(out[0].start, -before) : out[0].start;
+    if (start < this.start) return null;
+    const due = by === undefined && end === was[n - 1].end ? sch.due_date : after ? cal.addWorkdays(cal.nextWorkday(end), after) : end;
+    // The first free hour may be long before the rest of the work: starting there would call for the parts too early. The
+    // finish is what counts; from it the order is loaded back, to start as late as it can.
+    if (forward) return this.fill(opt, sch, false, overtime, end) ?? [this.schedOf(ps, start, due, out), choice];
+    return [this.schedOf(ps, start, due, out), choice];
+  }
+
+  private schedOf(ps: ProductionSource, start: Day, due: Day, ops: OpWindow[]): Schedule {
+    const ds = this.ds;
+    return { start_date: start, due_date: due, available_date: grAfter(ds, ps.location, ps.product, due), ops,
+      component_dates: componentDates(ds, ps, ops, ops[0].start) };
   }
 
   private earlier(opt: SupplyOption, qty: number, target: Day, sch: Schedule, ot: boolean): [Schedule, Record<number, string>] | null {
