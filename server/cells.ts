@@ -137,6 +137,19 @@ export function readHeading(text: string): Heading {
   return { full: plain(text), key: words.join("").replace(/[^a-z0-9]/g, ""), words: whole, unit, per };
 }
 
+/** How many a recipe's title says it makes: "RECIPE - for 100 kg batch", "Batch size: 250 L", "BOM per 12 nos". */
+export function readBatch(title: string): { qty: number; unit: Unit } | null {
+  const said = /\b(?:for|per|makes|making|yields?|output|basis|(?:batch|lot)(?:\s+(?:size|qty|quantity|weight|of))?|(?:base|std|standard)\s+(?:qty|quantity|batch))\s*[:=\u2013-]?\s*(?:of\s+|each\s+|every\s+)?(\d[\d,.]*)\s*([a-z]+)\b(?=\s*(?:batch|lot|mix|output|yield|product|finished|of\b|[^\sa-z0-9]|$))/gi;
+  for (const re of [said, /\b(\d[\d,.]*)\s*([a-z]+)\s+(?:batch|lot|mix)\b/gi]) for (const m of title.replace(/[_()[\]]/g, " ").matchAll(re)) {
+    const qty = readNumber(m[1].replace(/[.,]$/, "")), unit = readUnit(m[2]);
+    if (qty && qty > 0 && unit && ["piece", "pack", "mass", "volume", "length"].includes(unit.of)) return { qty, unit };
+  }
+  return null;
+}
+
+/** A recipe that puts this many times as much into something as comes out is one for a larger quantity, unless they say so. */
+export const FAR_MORE = 3;
+
 const WORTH = /^(value|values|amount|amt|revenue|turnover|worth|valuation)$/, PRICED = /^(price|cost|rate|mrp|cogs)$/;
 /** A heading of money for the whole row ("Stock Value (Rs)", "Sales Amount"), which is neither a quantity nor a price. */
 export const isWorth = (h: Heading) => h.words.some((w) => WORTH.test(w)) || (h.words.includes("total") && h.words.some((w) => PRICED.test(w)));
@@ -146,8 +159,11 @@ export const canCount = (h: Heading) => !isWorth(h) && !h.words.some((w) => PRIC
 // ---- totals --------------------------------------------------------------------------------------------------------
 const TOTAL = /^(?:grand|sub|net|overall|all)?[\s-]*totals?\s*[:.]?$/i;
 export const isTotalHeading = (text: string) => TOTAL.test(text.trim()) || /\btotals?$|^(?:grand |sub[- ]?)?totals?\b/i.test(text.trim()) || /^(average|avg)$/i.test(text.trim());
-/** A row that adds up the ones above: "Total" with nothing but numbers beside it, or "MG-750 Total" under MG-750's rows. */
-export function isTotalRow(cells: string[], above: (value: string, column: number) => boolean): boolean {
+/** A row that adds up the ones above: "Total" with nothing but numbers beside it, or "MG-750 Total" under MG-750's rows.
+ *  "Total" alone is no item, place or customer either, whatever else stands in the row: `names` says which columns hold
+ *  which of them, and a row with "Total" as its item's name but a code of its own is an item. */
+export function isTotalRow(cells: string[], above: (value: string, column: number) => boolean, names: number[][] = []): boolean {
+  if (names.some((cols) => { const said = cols.map((i) => (cells[i] ?? "").trim()).filter(Boolean); return said.length > 0 && said.every((c) => TOTAL.test(c)); })) return true;
   const filled = cells.map((c, i) => [c.trim(), i] as const).filter(([c]) => c);
   const at = filled.find(([c, i]) => TOTAL.test(c) || (/\S\s+total$/i.test(c) && above(c.replace(/\s+total$/i, "").trim(), i)));
   return !!at && filled.every(([c, i]) => i === at[1] || readNumber(c) !== null || !/[a-z0-9]/i.test(c));

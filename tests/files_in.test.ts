@@ -178,6 +178,49 @@ test("11: a recipe for 100 kg is one for 100 kg", () => {
   assert.match(upload(small(), "production_sources", "plant,product,component,Qty per batch\nPune,FG,RM,60", "bom").problems.join(), /makes/);
 });
 
+test("11: a title that says “for 100 kg batch” is read, and a recipe that can't be for 1 kg is asked", () => {
+  const files = (name: string, bom: string) => [csv("products", "Item Code,Item Name,Unit,Type\nMIX,Mix,kg,FG\nRM,Powder,kg,RM\nOIL,Oil,kg,RM"), csv("stock", "Item,Plant,Qty\nMIX,Works,0\nRM,Works,0"), csv(name, bom)];
+  const recipe = (r: ReturnType<typeof start>) => r.dataset.production_sources!.map((s) => [s.output_qty, s.components!.map((c) => c.qty)]);
+  const lines = "Parent,Component,Qty,Plant\nMIX,RM,60,Works\nMIX,OIL,42,Works";
+  for (const title of ["RECIPE - for 100 kg batch", "Recipe (Batch size: 100 kg)", "BOM per 100 kg", "Shree Foods\n100 KGS BATCH", "Recipe,for 0.1 MT"]) assert.deepEqual(recipe(start(files("bom", `${title}\n${lines}`))), [[100, [60, 42]]], title);
+  // a title about something else changes nothing: 60 + 42 = 102 kg into 1 kg is asked, and not kept until it is answered
+  for (const title of ["Recipe for 500 ml bottle", "As on 20/12/2026", "Plan for 12 weeks"]) {
+    const r = start(files("bom", `${title}\n${lines}`)), q = asked(r, "batch");
+    assert.deepEqual([recipe(r), q.length, q[0].unit], [[], 1, "kg"], title);
+    assert.match(q[0].why!, /102 kg into 1 kg/);
+    const f = r.files.find((x) => x.name === "bom")!;
+    assert.equal(f.used + f.skipped.length, f.rows);
+  }
+  assert.deepEqual(recipe(start(files("bom", lines), { other: { "batch|MIX": "100" } } as Answers)), [[100, [60, 42]]]);
+  assert.deepEqual(recipe(start(files("bom", lines), { other: { "batch|MIX": "1" } } as Answers)), [[1, [60, 42]]]);
+  // an ordinary recipe for 1 kg is not asked
+  const one = start(files("bom", "Parent,Component,Qty,Plant\nMIX,RM,0.6,Works\nMIX,OIL,0.42,Works"));
+  assert.deepEqual([recipe(one), asked(one, "batch").length], [[[1, [0.6, 0.42]]], 0]);
+
+  // the same in a table's own upload
+  const ds = () => ({ ...small(), products: [{ id: "MIX", type: "FG", base_uom: "kg" }, { id: "RM", type: "RM", base_uom: "kg" }] }) as unknown as Dataset;
+  const up = (text: string) => { const d = ds(), t = tableFor(parseDelimited(text), columnsFor(schema, "production_sources", "bom"), "production_sources", true);
+    const res = readRows(t.grid, columnsFor(schema, "production_sources", "bom"), d, "production_sources", "bom", { dayFirst: true, lines: t.lines, above: t.above } as never);
+    applyRows(d, "production_sources", "bom", res.rows, false); return [d.production_sources?.[0]?.output_qty, res.rows.flatMap((r) => r.problems).join()]; };
+  assert.deepEqual(up("Recipe for 100 kg batch\nplant,product,component,qty\nPune,MIX,RM,60"), [100, ""]);
+  assert.match(String(up("plant,product,component,qty\nPune,MIX,RM,60")[1]), /60 kg go into 1 kg/);
+  assert.deepEqual(up("plant,product,component,qty,makes\nPune,MIX,RM,60,1"), [1, ""]);
+});
+
+test("7: “Total” is no item, whatever else its row says", () => {
+  const r = start([csv("stock", "Item,Plant,Qty\nMG,Pune Plant,10\nTOTAL-LUBE,Pune Plant,25\nTotal,Pune Plant,35\nGrand Total,All plants,35"), csv("bom", "Parent,Component,Qty per\nMG,TOTAL-LUBE,2\nMG,Total,2"),
+    csv("sales", "Item,Branch,Date,Qty\nMG,Pune Depot,2026-10-05,100\nMG,Total,2026-10-05,100")]);
+  assert.deepEqual(r.dataset.products!.map((p) => p.id), ["MG", "TOTAL-LUBE"]);
+  assert.deepEqual(onHand(r.dataset).filter((x) => x[2]), [["MG", "PUNE-PLANT", 10], ["TOTAL-LUBE", "PUNE-PLANT", 25]]);
+  assert.deepEqual(r.files.map((f) => f.skipped.map((s) => s.line)), [[4, 5], [3], [3]]);
+  assert.deepEqual([r.dataset.production_sources![0].components!.length, r.dataset.history!.length, r.dataset.locations!.some((l) => /total/i.test(l.name ?? ""))], [1, 1, false]);
+  // an item with a code of its own may be called that
+  assert.deepEqual(start([csv("products", "Item Code,Item Name,Unit\nT-1,Total,kg")]).dataset.products!.map((p) => p.id), ["T-1"]);
+  const ds = small();
+  assert.deepEqual(upload(ds, "location_products", "Item,Plant,Qty\nFG,Pune,10\nTotal,Pune,10").problems, []);
+  assert.equal(ds.location_products!.length, 1);
+});
+
 test("12: the day an order was placed is not the day it is due", () => {
   const r = start([STOCK, csv("orders", "SO No,Customer,Item,Order Date,Deliver by,Qty\nSO-1,Zenith,MG,20/12/2026,15/01/2027,12")]);
   assert.deepEqual(r.dataset.demand!.map((d) => d.date), ["2027-01-15"]);

@@ -41,7 +41,7 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
   const unplaced = useMemo(() => !!table && cols.some((c) => c.path === "location" && c.ref === "location" && c.required)
     && !matchHeaders(table[0], cols).some((c) => c?.path === "location") && places.length > 0, [table, cols, places]);
   const at = unplaced ? (places.length === 1 ? places[0].id : place) : "";
-  const opt = useMemo(() => ({ dayFirst, autoBootstrap, lines: read?.lines, ...(at ? { place: at } : {}) }), [dayFirst, autoBootstrap, read, at]);
+  const opt = useMemo(() => ({ dayFirst, autoBootstrap, lines: read?.lines, above: [...(read?.above ?? []), file], ...(at ? { place: at } : {}) }), [dayFirst, autoBootstrap, read, file, at]);
 
   const preview = useMemo(
     () => (table && cols.length ? previewImportWithBootstrap(ds, table, cols, ckey, kind, opt) : null),

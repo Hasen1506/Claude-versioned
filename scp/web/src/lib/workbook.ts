@@ -3,7 +3,7 @@
 // the files leave open (is 01/07 the first of July? where do purchases arrive?) comes back as a question with the answer
 // assumed so far, for the planner to confirm or change before anything is saved.
 import type { Dataset } from "../api/types";
-import { canCount, DUE, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY, PERIOD, plain, PLACE, QTY, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
+import { canCount, DUE, FAR_MORE, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY, PERIOD, plain, PLACE, QTY, readBatch, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
   unitsIn, unpivotPeriods, UOM, type Heading } from "./columns";
 import type { Grid, WorkbookSheet } from "./tabular";
 
@@ -276,12 +276,12 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     return lp;
   };
 
-  type Reading = FileReading & { grid: Grid; lines: number[]; heads: Heading[] };
+  type Reading = FileReading & { grid: Grid; lines: number[]; heads: Heading[]; titles: string[] };
   const said$ = (id: string, subject: string) => answers.other?.[`${id}|${subject}`];
   const readings: Reading[] = files.map(({ sh, table, kind, headers }) => {
     const wide = kind === "sales" || kind === "forecast" ? unpivotPeriods(table.grid, dayFirst, table.lines) : null;
     const grid = wide?.grid ?? table.grid, heads = wide ? grid[0] : headers, notes: string[] = [];
-    if (table.above.length) notes.push(`The headings are in row ${table.lines[0]}: what stands above them was not read`);
+    if (table.above.length) notes.push(`The headings are in row ${table.lines[0]}: ${table.above.some(readBatch) ? "of what stands above them, only how much a recipe makes is" : "what stands above them was not"} read`);
     const columns = { ...mapColumns(kind, heads), ...(wide ? { date: heads.length - 2, qty: heads.length - 1 } : {}), ...answers.columns?.[sh.name] };
     for (const f of Object.keys(columns) as Field[]) if ((columns[f] ?? -1) < 0) delete columns[f];
     // two headings that can be read two ways: which day a plain “Date” is, and whether “Sales” are pieces or money
@@ -297,7 +297,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
       if (v === "money") delete columns.qty;
     }
     const usedCols = new Set(Object.values(columns));
-    return { name: sh.name, kind, headers: heads, columns, rows: kind === "skip" ? 0 : table.totals.length, used: 0, skipped: kind === "skip" ? [] : [...table.totals], changed: [], notes, grid, lines: wide?.lines ?? table.lines, heads: heads.map(readHeading),
+    return { name: sh.name, kind, headers: heads, columns, rows: kind === "skip" ? 0 : table.totals.length, used: 0, skipped: kind === "skip" ? [] : [...table.totals], changed: [], notes, grid, lines: wide?.lines ?? table.lines, heads: heads.map(readHeading), titles: [...table.above, sh.name],
       ignored: kind === "skip" ? [] : [...heads.filter((h, i) => h && !usedCols.has(i)), ...(wide?.left ?? [])], missing: kind === "skip" ? [] : NEEDS[kind].filter((f) => columns[f] === undefined) };
   });
 
@@ -652,7 +652,14 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
       return typeof n === "number" && n > 0 ? n : typeof n === "string" ? n : `“${r.get("output")}” is not how many it makes`;
     }
     const per = r.head("qty")?.per;
-    if (!per) return 1;
+    if (!per) {
+      const title = file.titles.find((t) => readBatch(t)), batch = title === undefined ? null : readBatch(title)!;
+      if (!batch) return 1;
+      const size = each$(batch.unit.name, p);
+      if (typeof size === "string") return size;
+      noteOnce(file, `“${title}”: the quantities are for ${tidyNumber(batch.qty * size)} ${p.base_uom || "EA"}`);
+      return tidyNumber(batch.qty * size);
+    }
     if (/^(batch|lot)$/.test(per.word)) {
       const n = Number(said$("batch", p.id) || NaN);
       ask({ id: "batch", subject: p.id, ask: `How many ${unitWord(p.base_uom || "EA")} of ${p.name} does one batch make?`, why: `“${file.headers[file.columns.qty!]}” is for a batch.`, value: n > 0 ? String(n) : "", unit: unitWord(p.base_uom || "EA") });
@@ -675,6 +682,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     if (v === null || v < 0 || v >= 1) { file.changed.push({ line: r.line, what: `scrap “${t}”: left empty` }); return undefined; }
     return tidyNumber(v);
   };
+  const puts = new Map<string, { file: Reading; line: number; qty: number }[]>();
   each(["parts"], (r, file) => {
     if (!r.get("parent") || !r.get("component")) return "no product or part";
     if (!r.get("qty")) return "no quantity";
@@ -686,6 +694,8 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     if (q <= 0) return `quantity ${q}`;
     const makes$ = madeBy(r, p, file);
     if (typeof makes$ === "string") return makes$;
+    const into = unitsIn(c.base_uom || "EA", p.base_uom || "EA"), kindOf = readUnit(p.base_uom || "EA")?.of;
+    if (!r.get("output") && makes$ === 1 && into !== null && (kindOf === "mass" || kindOf === "volume")) puts.set(key, [...(puts.get(key) ?? []), { file, line: r.line, qty: q * into }]);
     let src = makes.get(key);
     if (src && src.output_qty !== undefined && src.output_qty !== makes$) return `the rows above are for ${src.output_qty} ${p.base_uom} of ${p.id}, this one for ${makes$}`;
     if (!src) {
@@ -700,6 +710,19 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     src.components!.push({ product: c.id, qty: q, ...(scrap ? { scrap } : {}) } as NonNullable<typeof src.components>[number]);
     stockAt(at.id, p.id); stockAt(at.id, c.id);
   });
+  // far more goes into 1 kg than comes out of it: the quantities are for a batch, and the file doesn't say of how much
+  for (const [key, rows] of puts) {
+    const inside = tidyNumber(rows.reduce((t, x) => t + x.qty, 0)), src = makes.get(key)!, p = prods.find((x) => x.id === src.product)!, unit = p.base_uom!;
+    if (inside <= FAR_MORE) continue;
+    const n = Number(said$("batch", p.id) || NaN);
+    ask({ id: "batch", subject: p.id, ask: `How many ${unit} of ${p.name} does this recipe make?`, why: `It puts ${inside} ${unit} into 1 ${unit}. Answer 1 if that is right.`, value: n > 0 ? String(n) : "", unit });
+    if (n > 0) { src.output_qty = n; if (n !== 1) src.full_batches ??= false; continue; }
+    // nothing is kept of a recipe that is probably a hundred times too large
+    const list = ds.production_sources!, was = base.production_sources?.find((x) => x.id === src.id), at = list.indexOf(src);
+    if (was && !answers.replace) list[at] = structuredClone(was); else list.splice(at, 1);
+    makes.delete(key);
+    for (const { file, line } of rows) { file.used--; file.skipped.push({ line, why: `${inside} ${unit} go into 1 ${unit} of ${p.name}: say how many ${unit} the recipe makes` }); }
+  }
   each(["machines"], (r, file) => {
     const id = r.get("id") || r.get("name");
     if (!id) return "no code or name";
