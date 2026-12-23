@@ -1,12 +1,8 @@
 name: Publish SCP web to GitHub Pages
 
+# By hand only. The client needs a server of its own version, and this server answers only pages it serves itself, so a
+# copy published here on every push would show screens that cannot plan, sign in or save.
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/pages.yml"
-      - "scp/web/**"
-      - "package-lock.json"
   workflow_dispatch:
 
 permissions:
