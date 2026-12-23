@@ -1495,6 +1495,7 @@ export interface components {
       "qty": number;
       "reference": string;
       "final": boolean;
+      "short"?: (number | null);
       "fx_rate"?: (number | null);
       "reversed_on"?: (string | null);
       "reversal_reason"?: string;

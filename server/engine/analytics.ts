@@ -45,6 +45,8 @@ import type {
 } from "../types.ts";
 import { unitValueOf } from "./unitvalue.ts";
 import { transferOrigin } from "./execution.ts";
+import { toInvoice } from "./buying.ts";
+import { thirdPartyOf, toDispatch } from "./outsideRecords.ts";
 import { orderCost } from "./plan/costing.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
 import { scheduleMake, scheduleTransfer } from "./plan/leadtime.ts";
@@ -322,6 +324,18 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
       const isCredit = si.kind === "credit_memo" || si.kind === "subsequent_credit";
       addCashFlow("supplier_invoices", si.due_date, isCredit ? -amt : amt, true);
     }
+  }
+  // Outflows: goods that came, or went straight to the customer, and are not billed yet: billed now. What was billed
+  // before it came is taken off the open order, which counts it below.
+  for (const w of toInvoice(ds)) {
+    const rec = w.qty < 0 ? (ds.receipts ?? []).find((r) => r.id === w.order) : undefined, from = rec ? rec.confirmed_date || rec.due_date : w.last_receipt && w.last_receipt > cashStart ? w.last_receipt : cashStart;
+    addCashFlow(rec ? "purchase_orders" : "to_invoice", addDays(from, vendorTermsDays(w.supplier)), w.price === null ? w.qty * unitValueOf(ds, w.location, w.product).value : w.value, true);
+  }
+  // What suppliers still have to send straight to customers: owed to them, and owed to us.
+  for (const o of thirdPartyOf(ds)) {
+    const left = toDispatch(o), day = o.date > cashStart ? o.date : cashStart;
+    addCashFlow("purchase_orders", addDays(day, vendorTermsDays(o.supplier)), left * toCompanyCurrency(ds, o.cost, o.currency), true);
+    addCashFlow("orders", addDays(day, custTermsDays(o.customer)), left * o.price, false);
   }
   // Outflows: firm orders cost what they cost as planned ones, so making an order firm never moves the cash. One that
   // started before the plan's first day has been paid for.

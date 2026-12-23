@@ -4,6 +4,7 @@
 // The order used throughout: 50 A at 40 = 2,000, with tax 2,200.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { runFinance } from "../../server/engine/analytics.ts";
 import { createOneOffPo, createPurchaseOrders, purchasingAction, type BuyingRequest } from "../../server/engine/buying.ts";
 import { buildAccountingView } from "../../server/engine/commercial.ts";
 import { runPlan } from "../../server/engine/core.ts";
@@ -12,6 +13,7 @@ import { runValuationEngine } from "../../server/engine/operations.ts";
 import { runPurchasing } from "../../server/engine/planning.ts";
 import { createQmLot, recordQmDecision } from "../../server/engine/quality.ts";
 import type { Dataset } from "../../server/types.ts";
+import { dice } from "./random.ts";
 
 const START = "2026-01-05"; // a Monday
 const near = (a: number | null | undefined, b: number) => assert.ok(a != null && Math.abs(a - b) <= 0.005, `${a} is not ${b}`);
@@ -339,4 +341,85 @@ test("BUY-22 an order that grows after its release goes back to be released", ()
   const old = structuredClone(ready); delete old.purchase_orders![0].approvals![0].value;
   assert.equal(po(must(old, "change", change({ date: "2026-01-26" }))).status, "to send");
   assert.equal(po(must(old, "change", change({ qty: 151 }))).status, "awaiting approval");
+});
+
+// 20 controllers at 20.15 dollars (euros here), as an importer buys them.
+const chips = (rate: number, qty = 20) => { const ds = euros(rate); Object.assign(ds.purchasing_sources![0], { price: 20.15 }); return order(ds, qty); };
+
+test("BUY-23 an invoice dated before the goods came is matched with them, whatever the rate does after", () => {
+  // In on the 11th at 84; the invoice is dated the 5th, at 86: 20 x 20.15 x 86 = 34,658. The goods cost what was billed, and nothing waits for a bill.
+  const got = receive(chips(84), 20, "2026-01-11"), billed = bill(got, 20, undefined, "2026-01-05", { fx_rate: 86 });
+  for (const rate of [84, 90, 70]) {
+    const later = euro(billed, rate);
+    near(account(later, "2110"), 0); near(account(later, "1400"), 100 * 40 + 34658); near(account(later, "5250"), 0); booksAgree(later);
+  }
+  // Billed for all 20 when 12 are here (at 84): 8 are on their way, billed at 86. They come at 95 and take that bill's rate: 0 left.
+  const some = bill(receive(chips(84), 12), 20, undefined, "2026-01-13", { fx_rate: 86 });
+  near(account(some, "2110"), 8 * 20.15 * 86);
+  const all = receive(euro(some, 95), 8, "2026-01-14");
+  near(account(all, "2110"), 0); near(account(all, "1400"), 100 * 40 + 34658); booksAgree(all);
+});
+
+test("BUY-24 a credit memo at a new rate is an exchange gain, and the goods that were kept cost what they did", () => {
+  // 20 at 84 are 33,852, billed at 84. 10 go back: 16,926. Credited at 95: 10 x 20.15 x 95 = 19,142.50, a gain of 2,216.50.
+  // The shop's 100 older A at 40 would mix into the average, so there are none here.
+  const empty = chips(84); Object.assign(empty.location_products![0], { on_hand: 0 });
+  const billed = bill(receive(empty, 20), 20, undefined, "2026-01-12", { fx_rate: 84 });
+  near(account(billed, "1400"), 33852);
+  for (const rate of [84, 95]) {   // the rate on the day they go back has no part in it
+    const back = must(euro(billed, rate), "return_goods", { date: "2026-01-14", lines: [{ id: "PO-00001-10", qty: 10 } as never], stock_type: "unrestricted", note: "dented" });
+    near(account(back, "1400"), 16926); near(account(back, "2110"), 16926); near(account(back, "5220"), 0);
+    const credited = must(back, "enter_invoice", { return_id: "RS-00001", date: "2026-01-15", fx_rate: 95 });
+    near(account(credited, "1400"), 16926); near(account(credited, "5250"), -2216.5); near(account(credited, "2110"), 0); near(account(credited, "5220"), 0); booksAgree(credited);
+  }
+  // Replaced instead of credited: ten come again when the dollar is at 95. They are the ten that were paid for: 33,852 again, and nothing is owed.
+  const swap = must(billed, "return_goods", { date: "2026-01-14", replace: true, lines: [{ id: "PO-00001-10", qty: 10 } as never], stock_type: "unrestricted", note: "dented" });
+  const again = receive(euro(swap, 95), 10, "2026-01-20");
+  near(account(again, "1400"), 33852); near(account(again, "2110"), 0); booksAgree(again);
+});
+
+test("BUY-25 goods received stay in cash by week until they are paid for", () => {
+  // 10 castings at 650: 6,500 go out while they are ordered, received, billed, and billed.
+  const ds = shop({}, { tax_rate: 0 }); Object.assign(ds.purchasing_sources![0], { price: 650, price_scales: [] });
+  const out = (d: Dataset) => { const c = runFinance(d).cash!; return c.payments - c.receipts; };   // nothing is sold: what comes in is a supplier's credit
+  const ordered = order(ds, 10), got = receive(ordered, 10), billed = bill(got, 10);
+  assert.deepEqual([ordered, receive(ordered, 4), got, billed].map(out), [6500, 6500, 6500, 6500]);
+  // Billed before they came, they are not counted twice.
+  near(out(bill(receive(ordered, 4), 10)), 6500);
+  const back = must(billed, "return_goods", { date: "2026-01-14", lines: [{ id: "PO-00001-10", qty: 3 } as never], stock_type: "unrestricted", note: "cracked" });
+  // Only the 7 that were kept are paid for: 4,550.
+  near(out(back), 4550); near(out(must(back, "enter_invoice", { return_id: "RS-00001", date: "2026-01-15" })), 4550);
+});
+
+test("BUY-26 whatever comes, goes back and is billed in any order and at any rate, what is billed in full leaves nothing owed for goods", () => {
+  // 150 random orders of 40 at 5 euros. In the end every unit that stayed is billed and every one that went back is credited, so "received,
+  // not invoiced" is 0, and the stock is never worth less than 0. Under a standard price the stock is always the 100 and what stayed at 40.
+  for (let seed = 1; seed <= 150; seed++) {
+    const { int } = dice(seed), day = (n: number) => `2026-01-${String(6 + n).padStart(2, "0")}`, standard = seed % 3 === 0;
+    let ds = order(euros(90, shop({}, { under_delivery_tolerance: 0 })), 40), n = 0, here = 0, billed = 0;
+    if (standard) ds = { ...ds, execution: { price_control: "standard" } } as unknown as Dataset;
+    const line = (qty: number) => [{ id: "PO-00001-10", qty } as never], rate = () => ({ fx_rate: int(70, 110) });
+    const step = (kind: number) => {
+      ds = euro(ds, int(70, 110));
+      const date = day(n++);
+      if (kind === 0 && here < 40) { const q = int(1, 40 - here); ds = receive(ds, q, date); here += q; }
+      else if (kind === 1 && billed < 40) { const q = int(1, 40 - billed); ds = must(ds, "enter_invoice", { date: day(int(0, n)), lines: line(q), ...rate() }); billed += q; }
+      else if (kind === 2) {   // the last receipt never happened
+        const undone = new Set((ds.movements ?? []).map((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1])), m = (ds.movements ?? []).filter((x) => x.type === "receipt" && !undone.has(x.id)).pop();
+        if (m) { const r = postActual(ds, { action: "reverse", movement: m.id, date }); if (r.report.ok) { ds = r.dataset!; here -= m.qty; } }
+      }
+      const checks = buildAccountingView(ds).checks.filter((c) => !c.ok);
+      assert.deepEqual(checks.map((c) => `${c.what}: ${c.why}`), [], `seed ${seed}, step ${n}`);
+    };
+    for (let i = 0; i < 8; i++) step(int(0, 2));
+    if (here < 40) { ds = receive(ds, 40 - here, day(n++)); here = 40; }
+    if (billed < 40) { ds = must(ds, "enter_invoice", { date: day(n++), lines: line(40 - billed), ...rate() }); billed = 40; }
+    near(account(ds, "2110"), 0);
+    const back = int(1, 40);
+    ds = must(euro(ds, int(70, 110)), "return_goods", { date: day(n++), lines: line(back), stock_type: "unrestricted", note: "dented" });
+    ds = must(ds, "enter_invoice", { return_id: ds.supplier_returns![0].id, date: day(n++), ...rate() });
+    assert.ok(Math.abs(account(ds, "2110")) <= 0.02, `seed ${seed}: ${account(ds, "2110")} left`);
+    if (standard) near(account(ds, "1400"), (140 - back) * 40);
+    booksAgree(ds);
+  }
 });

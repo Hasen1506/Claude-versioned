@@ -36,8 +36,11 @@ export const thirdPartyOf = (ds: Dataset): ThirdParty[] => (ds.third_party_order
 /** The dispatches that still count, with their number from 0: a reversed one keeps its place, so the others keep their key. */
 export const standing = (o: ThirdParty) => (o.shipments ?? []).map((s, n) => ({ ...s, n })).filter((s) => !s.reversed_on);
 export const shippedOn = (o: ThirdParty) => r6(sum(standing(o), (s) => s.qty));
-/** What the supplier still has to dispatch. */
-export const toDispatch = (o: ThirdParty) => (o.cancelled || standing(o).some((s) => s.final) ? 0 : Math.max(0, r6(o.qty - shippedOn(o))));
+/** What was given up when a dispatch was called the last one. Earlier versions kept no number: what was missing that day. */
+const closedShort = (o: ThirdParty, s: ReturnType<typeof standing>[number]) => (!s.final ? 0
+  : s.short ?? Math.max(0, r6(o.qty - sum(o.shipments!.slice(0, s.n + 1).filter((x) => !x.reversed_on || x.reversed_on >= s.date), (x) => x.qty))));
+/** What the supplier still has to dispatch: a dispatch taken back is to come again, also when a later one filled the order. */
+export const toDispatch = (o: ThirdParty) => (o.cancelled ? 0 : Math.max(0, r6(o.qty - shippedOn(o) - sum(standing(o), (s) => closedShort(o, s)))));
 /** Each dispatch is billed once: an invoice line keeps this key where other lines keep their goods movement. */
 export const dispatchKey = (id: string, n: number) => `${id}#${n + 1}`;
 

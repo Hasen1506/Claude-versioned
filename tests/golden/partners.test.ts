@@ -2,6 +2,7 @@
 // P makes FG from 2 RM each (RM costs 10) and JOB does the outside step at 40 a unit. Today is Monday 4 January 2027.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { runFinance } from "../../server/engine/analytics.ts";
 import { purchasingAction, toInvoice } from "../../server/engine/buying.ts";
 import { buildAccountingView } from "../../server/engine/commercial.ts";
 import { runPlan, validateDataset } from "../../server/engine/core.ts";
@@ -213,6 +214,45 @@ test("SHIP-06 a dispatch bought in euros is owed at the rate of the day it left"
   const gone = sentOff(act(take(ds), "send_order", { id: "TP-00001" }).dataset, 4), later = { ...gone, settings: { ...gone.settings, fx_rates: { EUR: 100 } } };
   assert.equal(balance(later, "2110"), -21600);
   for (const c of buildAccountingView(later).checks) assert.ok(c.ok, `${c.what}: ${c.why}`);
+});
+
+test("SHIP-07 a dispatch taken back is to come again, also when a later one had filled the order", () => {
+  // 10 ordered, 4 and then 6 dispatched: all of it. The 4 never left: 4 to come, and 4 more fill the order again.
+  const sent = act(take(drop()), "send_order", { id: "TP-00001" }).dataset, undo = (d: any, n: number) => act(d, "reverse_dispatch", { id: "TP-00001", dispatch_number: n, note: "never left", date: "2027-01-06" }).dataset as any;
+  const back = undo(sentOff(sentOff(sent, 4), 6), 1);
+  assert.deepEqual([row(back).shipped, row(back).status, outsideView(back).drop_ship.open_value], [6, "partly dispatched", 400]);
+  assert.throws(() => sentOff(back, 5, { date: "2027-01-07" }), /4 left/);
+  assert.equal(row(sentOff(back, 4, { date: "2027-01-07" })).status, "dispatched");
+  // Called the last one with 1 short: 4 + 5. The 4 taken back are to come again, the 1 given up is not. Without the 5, all of the rest is.
+  const short = sentOff(sentOff(sent, 4), 5, { final: true });
+  assert.deepEqual([outsideView(undo(short, 1)).drop_ship.open_value, outsideView(undo(short, 2)).drop_ship.open_value], [400, 600]);
+  // Kept by an earlier version, which wrote no number down for what was given up: the same.
+  for (const s of short.third_party_orders[0].shipments) delete s.short;
+  assert.equal(outsideView(undo(short, 1)).drop_ship.open_value, 400);
+});
+
+test("SHIP-08 the supplier's invoice is matched with the dispatch it bills, so one entered by mistake leaves nothing behind", () => {
+  // At $310.50: 4 dispatched at 85, 5 more by mistake at 100, the invoice for the 4 at 90. The 5 are taken back: 4 are dispatched and 4 billed.
+  const ds = drop({ purchasing_sources: [buy({ price: 310.5, currency: "USD" })] }), at = (d: any, rate: number) => ({ ...d, settings: { ...d.settings, fx_rates: { USD: rate } } });
+  const sent = act(take(at(ds, 85), { cost: 310.5 }), "send_order", { id: "TP-00001" }).dataset;
+  const bill = (d: any) => { const r = purchasingAction(d, { action: "enter_invoice", supplier: "SUP", reference: "S-1", date: "2027-01-06", fx_rate: 90, lines: [{ id: "TP-00001", qty: 4 }] } as any); assert.ok(r.report.ok, r.report.message); return r.dataset as any; };
+  const undo = (d: any, n: number) => act(d, "reverse_dispatch", { id: "TP-00001", dispatch_number: n, note: "not ours", date: "2027-01-07" }).dataset as any;
+  const right = undo(bill(sentOff(at(sentOff(sent, 4), 100), 5, { date: "2027-01-05" })), 2);
+  // The 4 cost 4 x 310.50 x 85 = 105,570 and were billed at 90: 6,210 more.
+  assert.deepEqual([balance(right, "2110"), balance(right, "5100"), balance(right, "5220")], [0, 105570, 6210]);
+  // Entered the other way round, and with the quantities 4 by mistake and then 3 and 1, the bill finds what is left at the end.
+  const wrongFirst = undo(bill(sentOff(at(sentOff(at(sent, 100), 5), 85), 4, { date: "2027-01-05" })), 1);
+  assert.deepEqual([balance(wrongFirst, "2110"), balance(wrongFirst, "5100"), balance(wrongFirst, "5220")], [0, 105570, 6210]);
+  const split = undo(bill(sentOff(sentOff(at(sentOff(at(sent, 100), 4), 85), 3, { date: "2027-01-05" }), 1, { date: "2027-01-05" })), 1);
+  assert.deepEqual([balance(split, "2110"), balance(split, "5100") + balance(split, "5220")], [0, 4 * 310.5 * 90]);
+  for (const d of [right, wrongFirst, split]) for (const c of buildAccountingView(d).checks) assert.ok(c.ok, `${c.what}: ${c.why}`);
+});
+
+test("SHIP-09 what a supplier sends straight to the customer stays in cash by week, before and after it goes", () => {
+  // 10 at 60 to the supplier, at 100 from the customer: 600 out and 1,000 in, whether 0, 4 or 10 have gone, and once the 4 are billed.
+  const sent = act(take(drop()), "send_order", { id: "TP-00001" }).dataset, four = sentOff(sent, 4), cash = (d: any) => { const c = runFinance({ ...d, settings: { ...d.settings, horizon_days: 182 } }).cash!; return [c.payments, c.receipts]; };
+  const billed = purchasingAction(four, { action: "enter_invoice", supplier: "SUP", reference: "S-1", lines: [{ id: "TP-00001", qty: 4, price: 60 }] } as any).dataset;
+  assert.deepEqual([sent, four, sentOff(four, 6), billed].map(cash), Array(4).fill([600, 1000]));
 });
 
 // Two companies: P (Maharashtra) belongs to this one, DC (Gujarat) to WEST. FG costs 500 and moves at cost plus 25%: 625.
