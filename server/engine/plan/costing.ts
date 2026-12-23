@@ -93,6 +93,14 @@ export function productionOrderCost(ds: Data, srcId: string, good: number,
   return [conversion, setup];
 }
 
+/** What the job workers of a run charge for it: paid on their bill, when the work is back, not when the run starts. */
+export function outsideCharge(ds: Data, srcId: string, good: number): { supplier: string; amount: number } | null {
+  const ps = ds.productionSourceById.get(srcId), steps = (ps?.operations ?? []).filter((op) => op.subcontract);
+  if (!steps.length) return null;
+  const enter = entering(ps!);
+  return { supplier: steps[0].subcontract!.supplier, amount: steps.reduce((t, op) => t + good * enter.get(op.seq)! * op.subcontract!.cost_per_unit, 0) };
+}
+
 /** What an order costs, planned or firm, by kind of cost: buying it, bringing it, making it, moving it. A firm purchase
  *  is at its own price; a planned one at the contract's or the source's price for the quantity on the day it is ordered. */
 export function orderCost(ds: Data, o: { kind: "buy" | "make" | "transfer"; source: string; product: string; qty: number; on: Day; price?: number | null; steps?: Record<number, string> }): { costs: Record<string, number>; shipments: number | null } {

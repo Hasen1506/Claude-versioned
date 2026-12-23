@@ -5,6 +5,7 @@
  */
 import type { Dataset, TransportView } from "../types.ts";
 import { addDays } from "./core.ts";
+import { stillToCome } from "./purchases.ts";
 import { PostingRefused, issueDelivery, movedOn, postActual, transferOrigin } from "./execution.ts";
 
 type FreightOrder = NonNullable<Dataset["freight_orders"]>[number];
@@ -85,7 +86,7 @@ function toLoad(ds: Dataset, on: string): { items: Item[]; unplanned: TransportV
     } else if (r.kind === "purchase") {
       const po = (ds.purchase_orders ?? []).find((p) => p.id === r.po);
       const terms = (ds.vendors ?? []).find((v) => v.supplier === po?.supplier)?.incoterms?.trim().split(/\s+/)[0];
-      const open = r.confirmed_qty ?? r.qty;
+      const open = stillToCome(r);
       if (!po?.sent_on || !terms || !COLLECT.has(terms.toUpperCase()) || open <= EPS) continue;
       const lane = laneFor(ds, po.supplier, r.location);
       if (!lane) unplanned.push({ kind: "purchase", id: r.id, why: `collected from ${placeName(ds, po.supplier)}, but no lane goes from there to ${placeName(ds, r.location)}` });

@@ -57,7 +57,7 @@ const POINTS_AT: Record<string, string[]> = {
   destination: ["locations"], ship_from: ["locations"], ship_to: ["locations"], supplier: ["locations"], customer: ["locations"],
   resource: ["resources"], calendar: ["calendars"], order: ["demand", "sales_orders", "receipts"], source_order: ["receipts", "demand"],
   reference: ["receipts", "demand", "inventory_docs", "returns", "supplier_returns", "challans"], order_ref: ["receipts", "demand"], sales_order: ["demand"], po: ["purchase_orders"], purchase_order: ["purchase_orders"], delivery: ["deliveries"],
-  invoice: ["invoices", "supplier_invoices"], movement: ["movements"], movements: ["movements"],
+  invoice: ["invoices", "supplier_invoices"], movement: ["movements"], movements: ["movements"], booked_after: ["movements"],
 };
 const REVERSAL = /^(Reversal of )(.+)$/;
 

@@ -126,6 +126,10 @@ export function invoicedOn(ds: Dataset) {
   return { net, credited, price };
 }
 
+/** What is still to come of a purchase: the supplier's promise is for the whole order, so what is here of it comes off. */
+export const stillToCome = (r: Pick<Receipt, "qty"> & Partial<Pick<Receipt, "ordered_qty" | "confirmed_qty">>): number =>
+  r.confirmed_qty == null ? r.qty : Math.max(0, Math.min(r.qty, r6(r.confirmed_qty - Math.max(0, (r.ordered_qty ?? r.qty) - r.qty))));
+
 /** Goods sent back that still wait for their replacement (per return), the first sent back being the first replaced. */
 export function replacementsDue(ds: Dataset): Map<string, number> {
   const due = new Map<string, number>(), wants = (ds.supplier_returns ?? []).filter((r) => r.replace);

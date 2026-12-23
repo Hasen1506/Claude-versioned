@@ -4,7 +4,7 @@ import { hsnOf, splitBetween, supplyPlace } from "./gst.ts";
 import { moneyRounder } from "./money.ts";
 import { invoicedOn, invoiceLines, isCredit, supplierInvoiceTotals } from "./purchases.ts";
 import { buildSalesView, invoiceTotals } from "./selling.ts";
-import { ACCOUNT, stockLedger, type Posting } from "./stockbooks.ts";
+import { ACCOUNT, bookedOn, stockLedger, type Posting } from "./stockbooks.ts";
 import type { AccountingView, Dataset, S } from "../types.ts";
 
 /** The books: a journal voucher for everything that happened, the trial balance, and the files an accountant takes away. */
@@ -29,6 +29,18 @@ const CHART_OF_ACCOUNTS: S["AccountRow"][] = [
   { code: "5240", name: "Goods In and Out Without an Order", group: "Expenses", nature: "expense", ledger: "general" },
   { code: "5250", name: "Exchange Gain or Loss", group: "Expenses", nature: "expense", ledger: "general" },
 ];
+
+/** A number for each payment of a document: the bank's reference, or which payment it is. Two of one reference are still two. */
+function paymentNumbers(doc: string, payments: { reference?: string | null }[]): string[] {
+  const named = new Set(payments.map((p) => (p.reference ?? "").trim().toUpperCase())), used = new Set<string>();
+  return payments.map((p, i) => {
+    const own = (p.reference ?? "").trim();
+    let ref = own || String(i + 1);
+    for (let n = own ? 2 : i + 1; used.has(ref.toUpperCase()) || (ref !== own && named.has(ref.toUpperCase())); n++) ref = own ? `${own}/${n}` : `${i + 1}/${n}`;
+    used.add(ref.toUpperCase());
+    return `${doc}:${ref}`;
+  });
+}
 
 /** The books. With a period, the vouchers and the debit and credit columns are those of the period; balances, and what the
  *  parties owe, are as they stood at its end. The checks compare the documents as they are now, so they always read every voucher. */
@@ -83,7 +95,7 @@ export function buildAccountingView(ds: Dataset, from?: string, to?: string): Ac
   const ledger = stockLedger(ds, "group"), wipByOrder = new Map<string, { order: string; product: string; location: string; issued: number; received: number }>();
   const both = (account: string, amount: number, extra?: Parameters<typeof makeLine>[3]) => makeLine(account, Math.max(0, amount), Math.max(0, -amount), extra);
   const opening = ledger.opening.filter((b) => b.value > 0).map((b) => makeLine("1400", b.value, 0, { location: b.location, product: b.product }));
-  const firstDay = ledger.postings.reduce((d, p) => (p.date < d ? p.date : d), start);
+  const firstDay = ledger.postings.reduce((d, p) => (d && d <= p.date ? d : p.date), "") || start;   // the first posting's day: it stays when the plan moves on
   if (opening.length) addVoucher(firstDay, "opening", "OPEN-STOCK", "Opening stock valuation", [...opening, makeLine(ACCOUNT.opening, 0, opening.reduce((s, l) => s + l.debit, 0))]);
   const VOUCHER: Record<string, [string, (p: Posting) => string]> = {
     "goods receipt": ["goods_receipt", (p) => `${p.qty} ${p.product} received at ${p.location}`], "returned to supplier": ["supplier_return", (p) => `${-p.qty} ${p.product} sent back from ${p.location}`],
@@ -128,17 +140,18 @@ export function buildAccountingView(ds: Dataset, from?: string, to?: string): Ac
         ]);
       }
     }
-    for (const p of inv.payments ?? []) {
+    const paidAs = paymentNumbers(inv.id, inv.payments ?? []);
+    for (const [n, p] of (inv.payments ?? []).entries()) {
       const off = round2(p.discount ?? 0), amt = round2(p.amount + off);
       if (amt <= 0.005) continue;
       if (inv.kind === "credit_note") {
-        addVoucher(p.date, "customer_payment", `${inv.id}:${p.reference}`, `Paid out to ${inv.customer} on ${inv.id}`, [
+        addVoucher(p.date, "customer_payment", paidAs[n], `Paid out to ${inv.customer} on ${inv.id}`, [
           makeLine("1200", amt, 0, { party: inv.customer }),
           makeLine("1100", 0, amt, { party: inv.customer }),
         ]);
         continue;
       }
-      addVoucher(p.date, "customer_payment", `${inv.id}:${p.reference}`, `Receipt from ${inv.customer} on ${inv.id}`, [
+      addVoucher(p.date, "customer_payment", paidAs[n], `Receipt from ${inv.customer} on ${inv.id}`, [
         makeLine("1100", p.amount, 0, { party: inv.customer }),
         ...(off > 0 ? [makeLine("4100", off, 0, { party: inv.customer })] : []),   // cash discount: less was earned
         makeLine("1200", 0, amt, { party: inv.customer }),
@@ -152,10 +165,11 @@ export function buildAccountingView(ds: Dataset, from?: string, to?: string): Ac
     const cur = si.currency || currency, credit = isCredit(si.kind), sign = credit ? -1 : 1, rate = bookedRate(ds, { currency: cur, fx_rate: si.fx_rate }), own = (n: number) => round2(n * rate), party = { party: si.supplier };
     const goods = ledger.postings.filter((p) => !p.movement && p.doc === si.id).flatMap((p) => [...(p.amount ? [both("1400", p.amount, { ...party, location: p.location, product: p.product })] : []), ...p.rest.map((r) => both(r.account, r.amount, { ...party, location: p.location, product: p.product }))]);
     const tax = sign * own(si.tax ?? 0), owed = round2(goods.reduce((s, l) => s + l.debit - l.credit, 0) + tax);
-    addVoucher(si.date, credit ? "supplier_credit" : "supplier_invoice", si.id, `${si.kind === "invoice" ? "Supplier invoice" : credit ? "Supplier credit" : "Supplier debit"} ${si.id} (${si.supplier})`, [...goods, both("1250", tax, party), both("2100", -owed, party)]);
+    addVoucher(bookedOn(si), credit ? "supplier_credit" : "supplier_invoice", si.id, `${si.kind === "invoice" ? "Supplier invoice" : credit ? "Supplier credit" : "Supplier debit"} ${si.id} (${si.supplier})${bookedOn(si) === si.date ? "" : `, dated ${si.date}`}`, [...goods, both("1250", tax, party), both("2100", -owed, party)]);
+    const paidAs = paymentNumbers(si.id, si.payments ?? []);
     for (const [n, p] of (si.payments ?? []).entries()) {   // a refund, or a payment taken back, is the same turned round
       const owed = sign * own(p.amount), off = sign * own(p.discount ?? 0), cash = p.fx_rate ? sign * round2(p.amount * bookedRate(ds, { currency: cur, fx_rate: p.fx_rate })) : owed;
-      addVoucher(p.date, "supplier_payment", `${si.id}:${p.reference || n + 1}`, `${p.reverses ? "Payment taken back from" : credit ? "Refund from" : "Payment to"} ${si.supplier} on ${si.id}`, [both("2100", round2(owed + off), party), both("1100", -cash, party), both("5230", -off, party), both("5250", round2(cash - owed), party)]);
+      addVoucher(p.date, "supplier_payment", paidAs[n], `${p.reverses ? "Payment taken back from" : credit ? "Refund from" : "Payment to"} ${si.supplier} on ${si.id}`, [both("2100", round2(owed + off), party), both("1100", -cash, party), both("5230", -off, party), both("5250", round2(cash - owed), party)]);
     }
   }
 
@@ -247,8 +261,8 @@ export function buildAccountingView(ds: Dataset, from?: string, to?: string): Ac
   };
   // what is here and not billed, less what is billed or paid for and not here: goods to be replaced are owed to us until they come
   const lines = invoiceLines(ds), billed = invoicedOn(ds).net, awaited = [...lines.values()].filter((l) => l.posted || billed.has(l.id)).reduce((s, l) => {
-    const qty = l.received - (billed.get(l.id) ?? 0), booked = (l.currency ?? currency) === currency ? null : ledger.openFor(l.id);   // bought in another currency: at the rate of the day it came in
-    return s + (booked?.qty ? qty * (booked.value / booked.qty) : round2(toCompanyCurrency(ds, qty * (l.price ?? 0), l.currency)));
+    const qty = l.received - (billed.get(l.id) ?? 0), booked = ledger.openFor(l.id);   // at what it came in for: the order's price and the rate may have changed since
+    return s + (Math.abs(booked.qty - qty) <= 1e-6 ? booked.value : booked.qty ? qty * (booked.value / booked.qty) : round2(toCompanyCurrency(ds, qty * (l.price ?? 0), l.currency)));
   }, 0);
   const owing = (ds.supplier_invoices ?? []).filter((i) => !i.cancelled).reduce((s, i) => s + (isCredit(i.kind) ? -1 : 1) * supplierInvoiceTotals(i, i.currency || currency).open * bookedRate(ds, i), 0);
 
@@ -275,7 +289,7 @@ export function buildAccountingView(ds: Dataset, from?: string, to?: string): Ac
           : `Out of balance: debits ${round2(totalDebit)} vs credits ${round2(totalCredit)}.`,
       },
       check("Stock", balanceOf("1400"), [...ledger.stock.values()].reduce((s, b) => s + b.value, 0), "the value of the stock at every place"),
-      check("Goods received, not invoiced", -balanceOf(ACCOUNT.received), awaited, "what is received and not billed yet, at the order's price and the rate of the day it came in"),
+      check("Goods received, not invoiced", -balanceOf(ACCOUNT.received), awaited, "what is received and not billed yet, at the price it was booked at"),
       check("Suppliers", -balanceOf("2100"), owing, "the open amounts of the supplier invoices"),
     ],
     production_wip: productionWip,

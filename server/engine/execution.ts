@@ -514,6 +514,15 @@ function post(
     }
     if (orig.type === "status") throw new PostingRefused(`${orig.id} changed what the stock may be used for, not how much there is. Release or block that stock instead.`);
     const kind = heldAs(next, orig), was = signedQty(orig), more: More = { reference: orig.reference ?? null, note: `Reversal of ${orig.id}` };
+    if (orig.type === "transfer_out" && orig.reference) {   // what has arrived can't go back to where it left from as well
+      const way = stillOnTheWay(next, orig.reference, orig.product), left = Math.min(way.all, way.of.get(orig.batch ?? "") ?? 0);
+      if (left < orig.qty - 1e-6) throw new PostingRefused(`${r3(orig.qty - Math.max(0, left))} of the ${orig.qty} that ${orig.id} sent have arrived on ${orig.reference}. Reverse the receipt there first. Nothing was posted.`);
+    }
+    if (orig.type === "sale" && orig.reference) {   // nor what the customer has sent back already
+      const sent = movedOn(next, orig.reference, "sale", orig.location, orig.product) - orig.qty, others = (next.movements ?? []).filter((m) => m.reference === orig.reference && m.type === "sale" && m.location !== orig.location && !reversedMoves(next).has(m.id)).reduce((t, m) => t + m.qty, 0);
+      const back = (next.returns ?? []).filter((r) => r.order === orig.reference && r.product === orig.product && r.received_on), came = back.reduce((t, r) => t + (r.received_qty ?? 0), 0);
+      if (came > sent + others + 1e-6) throw new PostingRefused(`${came} of ${orig.reference} came back from the customer already (${back.map((r) => r.id).join(", ")}). Reverse that receipt first. Nothing was posted.`);
+    }
     if (orig.type === "return") undoReturn(next, orig.id, postDate);
     undoDocuments(next, orig, own.challan);
     if (was > 0) {   // those goods leave again, from wherever they are kept now
@@ -541,6 +550,18 @@ const USED = "Parts used, as entered";
 export const usageEntered = (m: Moves[number]): boolean => m.type === "issue" && m.note === USED;
 
 const expiryOf = (ds: Dataset, product: string, batch: string): string => { const on = (ds.batches ?? []).find((b) => b.product === product && b.id === batch)?.expires_on; return on ? `, good until ${on}` : ""; };
+
+/** What of a transfer has left and not arrived, by batch and in all. */
+function stillOnTheWay(ds: Dataset, order: string, product: string): { all: number; of: Map<string, number> } {
+  const back = reversedMoves(ds), of = new Map<string, number>();
+  let all = 0;
+  for (const m of ds.movements ?? []) {
+    if (m.reference !== order || m.product !== product || back.has(m.id)) continue;
+    const n = m.type === "transfer_out" ? m.qty : m.type === "receipt" ? -m.qty : 0;
+    if (n) { all = r3(all + n); of.set(m.batch ?? "", r3((of.get(m.batch ?? "") ?? 0) + n)); }
+  }
+  return { all, of };
+}
 
 /** The batches of a transfer that have left and not arrived, for the quantity that comes in. */
 function onTheWay(ds: Dataset, order: string, from: string, to: string, product: string, qty: number): Piece[] {
