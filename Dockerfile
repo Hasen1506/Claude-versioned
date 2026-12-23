@@ -1,0 +1,29 @@
+# SAPINAXIS 67 in one container: Node serves the API, the live channel and the built web client.
+#   docker build -t scp . && docker run -p 3000:3000 -v scp-data:/data scp
+FROM node:22.23.4-bookworm-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY scp/web/package.json scp/web/
+RUN npm ci --no-audit --no-fund
+COPY . .
+RUN npm run build:web
+
+FROM node:22.23.4-bookworm-slim
+ENV NODE_ENV=production PORT=3000 SCP_STATE_FILE=/data/state.json SCP_REQUIRE_SIGNIN=1 SCP_SIGNUP=invite
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY scp/web/package.json scp/web/
+RUN npm ci --omit=dev --no-audit --no-fund --workspaces=false --include-workspace-root && npm cache clean --force
+COPY server.ts ./
+COPY server ./server
+COPY scp/examples ./scp/examples
+COPY --from=build /app/scp/web/dist ./scp/web/dist
+RUN mkdir -p /data && chown node /data
+USER node
+VOLUME ["/data"]
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
+  CMD node -e "fetch('http://127.0.0.1:'+process.env.PORT+'/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+ARG SCP_COMMIT=""
+ENV SCP_COMMIT=$SCP_COMMIT
+CMD ["node", "server.ts"]

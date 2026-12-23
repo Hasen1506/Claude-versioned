@@ -330,7 +330,7 @@ export function createApp() {
     res.json({
       status: "ok",
       version: "0.2.0-node",
-      commit: "",
+      commit: process.env.SCP_COMMIT ?? "",
       database: process.env.SCP_DISABLE_PERSIST === "1" ? "memory" : "file",
       up_seconds: Math.floor((Date.now() - STARTED_AT) / 1000),
       cache: getEngineCacheStats(),

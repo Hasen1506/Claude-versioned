@@ -878,18 +878,20 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
 
   // True Low-Level Code (LLC) topological ordering via Kahn's algorithm:
   // Every BOM parent and lane destination is planned strictly BEFORE its components and supplying origins.
-  const rankNode = (locId: string, prodId: string): number => {
+  const typeOf = new Map((ds.products ?? []).map((p) => [p.id, p.type]));
+  const ranks = new Map<string, number>();
+  const rankNode = (key: string): number => {
+    const known = ranks.get(key);
+    if (known !== undefined) return known;
+    const [locId, prodId] = key.split("|");
     const l = locById.get(locId);
-    const p = (ds.products ?? []).find((x) => x.id === prodId);
+    const type = typeOf.get(prodId);
     const locRank = l?.type === "customer" ? 0 : l?.type === "store" ? 1 : l?.type === "dc" || l?.type === "warehouse" ? 2 : l?.type === "plant" ? 3 : 4;
-    const prodRank = p?.type === "FG" ? 0 : p?.type === "SFG" ? 1 : 2;
+    const prodRank = type === "FG" ? 0 : type === "SFG" ? 1 : 2;
+    ranks.set(key, prodRank * 10 + locRank);
     return prodRank * 10 + locRank;
   };
-  const cmpNodeKey = (a: string, b: string) => {
-    const [la, pa] = a.split("|");
-    const [lb, pb] = b.split("|");
-    return rankNode(la, pa) - rankNode(lb, pb) || a.localeCompare(b);
-  };
+  const cmpNodeKey = (a: string, b: string) => rankNode(a) - rankNode(b) || a.localeCompare(b);
 
   const allNodeKeys = new Set<string>([
     ...net.nodes.map((n) => `${n.location}|${n.product}`),
@@ -948,8 +950,12 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
       const deg = (inDeg.get(nxt) ?? 1) - 1;
       inDeg.set(nxt, deg);
       if (deg === 0) {
-        ready.push(nxt);
-        ready.sort(cmpNodeKey);
+        let lo = 0, hi = ready.length;   // the list is in order: put the new one in its place
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (cmpNodeKey(ready[mid], nxt) <= 0) lo = mid + 1; else hi = mid;
+        }
+        ready.splice(lo, 0, nxt);
       }
     }
   }
@@ -1400,7 +1406,6 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
 
           const needDate = buckets[bi].start;
           const calId = loc?.calendar ?? null;
-          const lt = leadTimeDays ?? 1;
 
           for (const spec of rawSpecs) {
             const qtys = sizeLotList(spec.net);
@@ -1696,7 +1701,7 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
     nodePlans.push({
       location: locId,
       product: prodId,
-      llc: rankNode(locId, prodId),
+      llc: rankNode(`${locId}|${prodId}`),
       strategy: lp?.strategy ?? "MTS",
       mrp_type: lp?.mrp_type ?? "deterministic",
       lot_policy: lotPolicy,
@@ -1755,7 +1760,7 @@ function computePlanBundleUncached(ds: Dataset): PlanBundle {
   // ---- Pass 3: Bottom-Up Upstream Delay Propagation (Suppliers -> Plants -> DCs -> Customers) ----
   // Process orders from highest LLC (RM/buy) up to lowest LLC (FG/customer transfer)
   const sortedOrdersBottomUp = [...orders].sort(
-    (a, b) => rankNode(b.location, b.product) - rankNode(a.location, a.product),
+    (a, b) => rankNode(`${b.location}|${b.product}`) - rankNode(`${a.location}|${a.product}`),
   );
   const receiptAvail = new Map((ds.receipts ?? []).map((r) => [r.id, r.confirmed_date || r.due_date]));
 

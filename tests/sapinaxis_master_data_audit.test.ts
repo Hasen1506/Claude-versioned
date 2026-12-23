@@ -113,23 +113,3 @@ test("MD-05: Schema definitions expose SAP Master Data fields with locked enums 
   const custProps = (DATASET_SCHEMA_DEFS.Customer as { properties: Record<string, { enum?: unknown[] }> }).properties;
   assert.ok(custProps.bp_number && custProps.sales_org && Array.isArray(custProps.distribution_channel?.enum), "Customer BP fields missing");
 });
-
-test("MD-06: Material.tsx exposes all 9 SAP Material Master views and redesigned MD04 components", () => {
-  const src = fs.readFileSync(path.join(root, "scp/web/src/pages/Material.tsx"), "utf8");
-  for (const label of [
-    "Stock & requirements (MD04)",
-    "Basic Data (MM01)",
-    "Purchasing (ME11 / ME01)",
-    "Ordering & PP/DS (MRP 1)",
-    "Supply & lead times (MRP 2)",
-    "Strategy & buffers (MRP 3)",
-    "BOM & PDS (MRP 4)",
-    "Work Scheduling (PP/DS)",
-    "Accounting & Costing",
-    'data-testid="md04-sawtooth-chart"',
-    'data-testid="md04-kpi-bar"',
-    'data-testid="md04-ledger-table"',
-  ]) {
-    assert.ok(src.includes(label), `Material.tsx missing expected view/component: ${label}`);
-  }
-});

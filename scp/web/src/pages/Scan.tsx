@@ -34,13 +34,13 @@ function useCamera(onCode: (code: string) => void) {
     let stream: MediaStream | null = null;
     let timer = 0;
     let live = true;
-    (async () => {
+    void (async () => {
       try {
         stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
         if (!live || !video.current) return;
         video.current.srcObject = stream;
         await video.current.play();
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+         
         const det = new (window as any).BarcodeDetector();
         const look = async () => {
           if (!live || !video.current) return;
@@ -48,7 +48,7 @@ function useCamera(onCode: (code: string) => void) {
           if (found.length) { onCode(String(found[0].rawValue)); setOn(false); return; }
           timer = window.setTimeout(look, 250);
         };
-        look();
+        void look();
       } catch (e) {
         setErr(`The camera could not be opened: ${String(e)}`);
         setOn(false);
@@ -78,7 +78,7 @@ export function Scan({ route }: { route: string[] }) {
   const [busy, setBusy] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => { setStep("bin"); setCode(""); setBinRead(null); setProdRead(null); setCount(task ? String(task.qty) : ""); },
-    [task?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    [task?.id]);  
   useEffect(() => { field.current?.focus(); }, [step, task?.id]);
 
   const product = task ? (ds.products ?? []).find((p) => p.id === task.product) : undefined;
@@ -177,7 +177,7 @@ export function Scan({ route }: { route: string[] }) {
                       {cam.err && <p className="faint">{cam.err}</p>}
                     </form>
                   ) : (
-                    <form onSubmit={(e) => { e.preventDefault(); confirm(); }} className="stack">
+                    <form onSubmit={(e) => { e.preventDefault(); void confirm(); }} className="stack">
                       <label htmlFor="scan-qty">How many did you {task.kind === "pick" ? "pick" : "put there"}?</label>
                       <input id="scan-qty" ref={field} className="input scan-input" type="number" inputMode="decimal" min={0} max={task.qty}
                         value={count} onChange={(e) => setCount(e.target.value)} aria-label="Quantity moved" />

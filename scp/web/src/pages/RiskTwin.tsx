@@ -229,15 +229,15 @@ export function RiskTwin({ ds }: { ds: Dataset }) {
   };
 
   useEffect(() => {
-    runSim(PRESETS[0].cfg);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    void runSim(PRESETS[0].cfg);
+     
   }, [ds.settings.company_name]);
 
   const cur = res?.currency ?? ds.settings.currency;
   const applyPreset = (p: (typeof PRESETS)[number]) => {
     setActivePreset(p.id);
     setCfg(p.cfg);
-    runSim(p.cfg);
+    void runSim(p.cfg);
   };
 
   return (

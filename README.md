@@ -1,28 +1,46 @@
-# SCP: supply chain planning for small and mid-sized organisations
+# SAPINAXIS 67
 
-An SAP S/4HANA / IBP / Kinaxis-style planning system for a network you design yourself: locations, products,
-bills of material, routings, suppliers and transport lanes, planned end to end from demand to delivery.
+Supply planning for small and mid-sized makers and distributors. Load your products, stock, orders and sales history
+from spreadsheets, and it works out what to buy, make and move, when, and why.
 
-Everything lives in [`scp/`](scp/README.md):
-
-| Path | What it is |
-|---|---|
-| [`scp/README.md`](scp/README.md) | How to run it, the stages, the API and how it is verified |
-| [`scp/docs/BLUEPRINT.md`](scp/docs/BLUEPRINT.md) | Scope, data model, planning flow, correctness proofs and the phased roadmap (P0–P10) |
-| `scp/engine` | Python engine and FastAPI service: validation, demand, inventory, S&OP LP, MRP/DRP, scheduling, promising, actuals, versions, finance, control tower |
-| `scp/web` | React + TypeScript client: network designer and one numbered stage per planning step |
-| `scp/examples` | Example networks (kitchenware, single-product plant) and the script that builds them |
-
-## Quick start
+## Run it
 
 ```bash
-python -m pip install --upgrade 'pip>=26.2.2'
-cd scp/engine && pip install -e ".[dev]" && uvicorn scp.api.app:app --port 8000
-cd scp/web && npm install && npm run build   # Node 22.23.4, 24.22.1, or 26.12.1; then open http://localhost:8000
+npm ci
+npm run build:web
+npm start            # http://localhost:3000
 ```
 
-CI (`.github/workflows/scp.yml`) runs ruff, pytest, the example reproducibility check, the API-type drift check,
-the web typecheck and build, and the Playwright end-to-end suite.
+Node 22.18 or later. Or in a container: `docker build -t scp . && docker run -p 3000:3000 -v scp-data:/data scp`
 
-The legacy Enterprise Simulator (Flask solvers, `app_v2/`, `index.html`, `design/`) was retired in favour of
-`scp/`. It remains in git history at commit `176b26f`.
+| Setting | Default | Meaning |
+|---|---|---|
+| `PORT` | `3000` | Port to listen on |
+| `SCP_STATE_FILE` | `.scp-data/state.json` | Where accounts and companies are kept. Back this file up. |
+| `SCP_SIGNUP` | `open` (container: `invite`) | `open`, `invite` or `closed`. The first account can always be made. |
+| `SCP_REQUIRE_SIGNIN` | `0` (container: `1`) | `1` refuses everything except sign-in to signed-out visitors |
+
+Without an account, your company stays in your browser. Signed in, it is saved on the server and can be shared.
+
+## Check it
+
+```bash
+npm run lint         # types and lint
+npm test             # engine and API tests, including hand-worked planning cases in tests/golden
+npm run test:e2e     # a planner's journeys in a real browser
+```
+
+CI runs all three, then builds the container and restarts it to check that data survives.
+
+## Where things are
+
+| Path | What |
+|---|---|
+| `server/engine/` | Forecast, supply plan, promising, capacity, inventory, S&OP, transport and money. Pure functions over one dataset. |
+| `server/state.ts` | Accounts, companies, revisions and storage |
+| `server.ts` | HTTP routes |
+| `scp/web/` | The React client |
+| `scp/examples/`, `server/industryPacks.ts` | Fictional example companies |
+| `docs/` | Audits and plans |
+
+An earlier Python version of the engine was replaced by this one. It is in git history at commit `fa5de81` (`scp/engine`).

@@ -1,0 +1,9 @@
+.git
+**/node_modules
+**/dist
+.scp-data
+docs
+public
+src
+tests
+scp/web/e2e

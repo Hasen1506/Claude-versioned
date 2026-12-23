@@ -11,22 +11,27 @@
     "build": "npm run build:web && tsc --noEmit -p tsconfig.server.json",
     "dev": "node server.ts",
     "start": "node server.ts",
-    "lint": "tsc --noEmit -p tsconfig.server.json && npm run typecheck --workspace=scp/web",
-    "test": "tsx --test server/engine.test.ts"
+    "lint": "tsc --noEmit -p tsconfig.server.json && npm run typecheck --workspace=scp/web && eslint .",
+    "test": "SCP_DISABLE_PERSIST=1 tsx --test --test-concurrency=4 \"server/**/*.test.ts\" \"tests/**/*.test.ts\"",
+    "test:e2e": "npm run test:e2e --workspace=scp/web --"
   },
   "dependencies": {
-    "@firebase/eslint-plugin-security-rules": "^0.0.2",
-    "@types/ws": "^8.18.2",
-    "eslint": "^10.16.0",
     "express": "^5.1.0",
-    "firebase": "^13.4.0",
     "highs": "^1.16.0",
     "ws": "^8.23.1"
   },
   "devDependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@types/express": "^5.0.3",
     "@types/node": "^22.15.3",
+    "@types/ws": "^8.18.2",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "tsx": "^4.19.4",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.77.0"
+  },
+  "engines": {
+    "node": ">=22.18"
   }
 }

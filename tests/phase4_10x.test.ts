@@ -199,7 +199,7 @@ test("Phase 4.2: RBAC Members, 4-Eyes Approval Held Changes, 3-Way Structural Me
   assert.equal(pub?.status, "applied");
 });
 
-test("Phase 4.3: Scoped API Keys, Live Bidirectional ERP Connectors, Scheduled Imports, Mail & ISO 20022 Export", () => {
+test("Phase 4.3: Scoped API Keys, Live Bidirectional ERP Connectors, Scheduled Imports, Mail & ISO 20022 Export", async () => {
   const ds = structuredClone(getExample("kitchenware_network")!) as Dataset;
   const owner = signUp(`p4_erp_${Date.now()}@example.com`, "IT Director", "SuperSecurePass123!").session.user;
   const meta = createCompany(owner, ds, "ERP Connector Corp");
@@ -248,12 +248,12 @@ test("Phase 4.3: Scoped API Keys, Live Bidirectional ERP Connectors, Scheduled I
   );
   assert.equal(tried?.rows.length, 1);
   assert.deepEqual(tried?.columns, ["id", "location", "product", "date", "qty"]);
-  const ran = runImportJob(meta.id, jobsState!.jobs[0].id, owner.name, false);
+  const ran = await runImportJob(meta.id, jobsState!.jobs[0].id, owner.name, false);
   assert.ok(Array.isArray(ran) && ran.length === 1);
 
   // Mail & Digest Reminders
   const sent = sendCompanyMail(meta.id, { kind: "po", ref: "PO-1", to: ["vendor@example.com"], subject: "PO Dispatch" }, owner.name);
-  assert.equal(sent?.status, "sent");
+  assert.equal(sent?.status, "preview", "with no mail server set up, nothing is claimed as sent");
   const rem = sendRemindersNow(meta.id, owner.name);
   assert.equal(rem?.length, 1);
 

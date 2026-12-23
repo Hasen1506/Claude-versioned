@@ -1165,7 +1165,7 @@ export function usePlanTrace(what: { order: string } | { location: string; produ
     api.planTrace(on, what).then((data) => { if (live) setGot({ key, data, error: null }); },
       (e) => { if (live) setGot({ key, data: null, error: String(e) }); });
     return () => { live = false; };
-  }, [key]);   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key]);    
   return got.key === key ? got : { key, data: null, error: null };
 }
 

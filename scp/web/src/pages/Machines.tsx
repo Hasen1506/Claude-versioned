@@ -127,7 +127,7 @@ function ResourceDetail({ ds, r }: { ds: Dataset; r: Resource }) {
   const changes = r.capacity_changes ?? [];
   const setChange = (i: number, patch: Partial<Change>) => set({ capacity_changes: changes.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
   const [preset, setPreset] = useState("");
-  const usePreset = (p: string) => {
+  const applyPreset = (p: string) => {
     const S = (name: string, start: string, end: string, br = 30): Shift => ({ name, start, end, break_minutes: br } as Shift);
     const map: Record<string, Shift[]> = {
       one: [S("Day", "08:00", "16:30")],
@@ -182,7 +182,7 @@ function ResourceDetail({ ds, r }: { ds: Dataset; r: Resource }) {
         </div>
       </Panel>
 
-      <Panel title="Shifts" actions={<select className="select" style={{ width: "auto" }} value={preset} onChange={(e) => usePreset(e.target.value)} aria-label="Use a pattern">
+      <Panel title="Shifts" actions={<select className="select" style={{ width: "auto" }} value={preset} onChange={(e) => applyPreset(e.target.value)} aria-label="Use a pattern">
         <option value="">Use a pattern…</option><option value="one">One day shift</option><option value="two">Two shifts</option><option value="three">Three shifts, round the clock</option></select>}>
         {!shifts.length ? (
           <div className="row wrap">

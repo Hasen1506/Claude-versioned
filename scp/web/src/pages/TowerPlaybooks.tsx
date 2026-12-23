@@ -87,7 +87,7 @@ export function TowerPlaybooks({ ds, cur }: { ds: Dataset; cur: string }) {
 
   useEffect(() => {
     void solve(ds);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+     
   }, [ds.settings.company_name]);
 
   const commitOption = async (opt: PlaybookOption) => {
