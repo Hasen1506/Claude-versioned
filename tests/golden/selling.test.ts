@@ -54,7 +54,7 @@ test("SELL-01 an order of two lines is priced by quantity scale and discount, an
   near(line(ds, "SO-00001/10").price, 76);
   near(line(ds, "SO-00001/20").price, 19);
   for (const [id, qty] of [["SO-00001/10", 25], ["SO-00001/20", 10]] as const) near(ds.confirmations!.filter((c) => c.order === id).reduce((s, c) => s + c.qty, 0), qty);
-  assert.match(report.message, /SO-00001 taken for Kumar Stores: 2 lines, INR 2,299\.00 with tax/);
+  assert.match(report.message, /SO-00001 taken for Kumar Stores: 2 lines, ₹2,299\.00 with tax/);
   const v = buildSalesView(ds).orders[0];
   assert.deepEqual([v.status, v.lines.map((l) => l.id), v.payment_terms], ["open", ["SO-00001/10", "SO-00001/20"], "2 % within 10 days, net 30 days"]);
   near(v.lines[0].list_price, 80);
@@ -66,7 +66,7 @@ test("SELL-01 an order of two lines is priced by quantity scale and discount, an
 test("SELL-02 an order over the credit limit is promised but cannot leave until someone releases it", () => {
   const { ds, report } = taken(1000);
   assert.ok(report.credit_block);
-  assert.match(report.message, /Kumar Stores would owe INR 2,299\.00 against a credit limit of INR 1,000\.00/);
+  assert.match(report.message, /Kumar Stores would owe ₹2,299\.00 against a credit limit of ₹1,000\.00/);
   near(ds.confirmations!.reduce((s, c) => s + c.qty, 0), 35);
   assert.deepEqual(buildSalesView(ds).to_deliver.map((t) => [t.order, t.credit_block]), [["SO-00001/10", true], ["SO-00001/20", true]]);
   refused(ds, "create_deliveries", {}, /held by the credit check/);
@@ -129,7 +129,7 @@ test("SELL-04 picked short, packed, shipped, signed for, billed for what left, a
   // 98 % of 2,257.20 = 2,212.056 -> 2,212.06; the discount is the rest, 45.14
   refused(ds, "pay", { id: "INV-00001", date: "2026-01-15", amount: 2257.3 }, /2,257\.20 left to pay/);
   const paid = step(ds, "pay", { id: "INV-00001", date: "2026-01-15", reference: "UTR123" });
-  assert.match(paid.report.message, /cash discount INR 45\.14; settled/);
+  assert.match(paid.report.message, /cash discount ₹45\.14; settled/);
   near(paid.ds.invoices![0].payments![0].amount, 2212.06);
   assert.equal(buildSalesView(paid.ds).invoices[0].status, "paid");
   refused(paid.ds, "pay", { id: "INV-00001", date: "2026-01-16" }, /already paid/);

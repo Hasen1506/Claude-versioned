@@ -2,7 +2,7 @@ import { Fragment, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, PoLineInput, PoView, PurchasingView, Requisition, ShortOrder, VendorRow } from "../api/types";
 import {
-  Badge, Edits, Empty, Panel, Provenance, Reading, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term,
+  Badge, CardTable, Edits, Empty, Panel, Provenance, Reading, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term,
   MoreRows, ROW_LIMIT, PickRow } from "../components/ui";
 import { day, hasMoney, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { Loc, Prod, namesOf } from "../lib/names";
@@ -59,7 +59,7 @@ export function Buying({ route }: { route: string[] }) {
   return body(<>
     {stale && <StaleMark what="purchasing view" onRerun={() => store.run("purchasing")} busy={run.running} />}
     <Tabs<View> value={view} onChange={(v) => go("buying", v)} tabs={[
-      { id: "order", label: "To order", count: res.totals.requisitions },
+      { id: "order", label: "To order", count: res.totals.due_now },
       { id: "orders", label: "Purchase orders", count: res.totals.open_orders },
       { id: "invoices", label: "Supplier invoices", count: (res.payables?.invoices.filter((i) => hasMoney(i.open, i.currency)
         && i.status !== "cancelled").length ?? 0) + res.totals.to_invoice },
@@ -173,14 +173,14 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
         <label className="row small" htmlFor="po-date">Order date <input id="po-date" type="date" className="input" style={{ width: 150 }} value={orderDate}
           min={ds.settings.planning_start} onChange={(e) => setOrderDate(e.target.value || ds.settings.planning_start)} /></label>
         <button className="btn" disabled={!rows.length} onClick={() => download(`to-buy-${ds.settings.planning_start}.csv`, toCsv(buyListRows(ds, rows, res.currency)))}>Export CSV</button>
-        <Edits><button className="btn accent" disabled={busy || !basis || picked.length === 0} onClick={create}>
+        <Edits><button className="btn accent" style={{ marginLeft: "auto" }} disabled={busy || !basis || picked.length === 0} onClick={create}>
           {busy ? "Ordering…" : `Create purchase orders (${picked.length})`}</button></Edits>
       </>}>
         {rows.length === 0 ? <Empty title={res.requisitions.length ? "Nothing due this week" : "Nothing to buy"}>
           {res.requisitions.length ? <>The next purchase is due to be ordered on {day(res.requisitions[0].order_date)}. Tick “Show later ones too” to order ahead.</>
             : <>The supply plan buys nothing in its horizon: stock and open orders cover demand.</>}</Empty> : (
           <div className="table-wrap" style={{ maxHeight: 520 }}>
-            <table className="t cards">
+            <CardTable>
               <thead><tr><th aria-label="Order" /><th>Product</th><th>To</th><th className="num">Qty</th><th>Needed</th><th>Order by</th>
                 <th>Supplier</th><th className="num">Price</th><th className="num">Value</th><th>Arrives</th></tr></thead>
               <tbody>
@@ -215,7 +215,7 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
                   );
                 })}
               </tbody>
-            </table>
+            </CardTable>
             <MoreRows shown={ROW_LIMIT} total={rows.length} what="requisitions"
               how={`${picked.length === rows.length ? "All of them are ticked" : `${picked.length} are ticked`}: find a product, place or supplier to see the rest.`} />
           </div>
@@ -331,7 +331,7 @@ function Orders({ res, ds, sel }: { res: PurchasingView; ds: Dataset; sel?: stri
         <button className="btn sm" disabled={!list.length} onClick={() => download(`purchase-orders-${ds.settings.planning_start}.csv`, toCsv(purchaseOrderRows(ds, list)))}>Export CSV</button></>}>
         {list.length === 0 ? <Empty title="No open purchase orders">Create them from <a href={href("buying")}>To order</a>, or make a one-off with <b>New purchase order</b>.</Empty> : (
           <div className="table-wrap" style={{ maxHeight: 380 }}>
-            <table className="t">
+            <CardTable>
               <thead><tr><th>Order</th><th>Supplier</th><th>To</th><th>Status</th><th className="num">Lines</th><th className="num">Value</th>
                 <th className="num">Still to come</th><th>Next delivery</th><th>Needs</th></tr></thead>
               <tbody>
@@ -350,7 +350,7 @@ function Orders({ res, ds, sel }: { res: PurchasingView; ds: Dataset; sel?: stri
                   );
                 })}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         )}
       </Panel>
@@ -453,7 +453,7 @@ function OrderDetail({ po, ds }: { po: PoView; ds: Dataset }) {
         </div>
       )}
       <div className="table-wrap">
-        <table className="t">
+        <CardTable>
           <thead><tr>{mode && <th aria-label="Include" />}<th>Line</th><th>Product</th><th className="num">Ordered</th>
             <th className="num">Received</th><th className="num">Open</th><th className="num">Price</th><th>Asked for</th><th>Confirmed</th><th>Status</th></tr></thead>
           <tbody>
@@ -513,7 +513,7 @@ function OrderDetail({ po, ds }: { po: PoView; ds: Dataset }) {
               );
             })}
           </tbody>
-        </table>
+        </CardTable>
       </div>
     </Panel>
   );
@@ -559,24 +559,24 @@ function Spend({ res, ds }: { res: PurchasingView; ds: Dataset }) {
   return (
     <div className="stack">
       <div className="grid-auto">
-        <StatTile label="Spend" value={money(v.total, cur)} sub={`${money(v.spent, cur)} spent since ${day(v.since)}, ${money(v.committed, cur)} on order, ${money(v.planned, cur)} planned`} />
+        <StatTile label="Spend" value={money(v.total, cur)} sub={`${money(v.spent, cur)} invoiced since ${day(v.since)}, ${money(v.committed, cur)} on order, ${money(v.planned, cur)} planned`} />
         <StatTile label="Biggest supplier" value={pct(v.top_share, 0)} sub={v.top_supplier ? nm.loc(v.top_supplier) : ""} />
         <StatTile label="Bought from one source" value={`${v.single_products} of ${v.products}`} tone={v.single_products ? "hl" : undefined}
           sub={`${pct(v.single_share, 0)} of the spend`} />
       </div>
-      <Panel flush title="By supplier" actions={<span className="small faint">spent in the last year, on order and planned, at the supplier's price</span>}>
-        <div className="table-wrap"><table className="t" aria-label="Spend by supplier">
-          <thead><tr><th>Supplier</th><th>Class</th><th className="num">Spent</th><th className="num">On order</th><th className="num">Planned</th>
+      <Panel flush title="By supplier" actions={<span className="small faint">invoiced, on order and planned, at the supplier's price</span>}>
+        <div className="table-wrap"><CardTable label="Spend by supplier">
+          <thead><tr><th>Supplier</th><th>Class</th><th className="num">Invoiced</th><th className="num">On order</th><th className="num">Planned</th>
             <th className="num">Share</th><th className="num">Only source for</th><th className="num">On time</th></tr></thead>
           <tbody>{v.suppliers.map((s) => <tr key={s.supplier}>
             <td>{nm.loc(s.supplier)}</td><td><b>{s.abc}</b></td><td className="num">{money(s.spent, cur)}</td><td className="num">{money(s.committed, cur)}</td>
             <td className="num">{money(s.planned, cur)}</td><td className="num">{pct(s.share, 1)}</td>
             <td className="num">{s.sole_for ? `${s.sole_for} of ${s.products}` : <span className="faint">none</span>}</td>
             <td className="num">{s.on_time != null ? pct(s.on_time, 0) : <span className="faint">—</span>}</td></tr>)}</tbody>
-        </table></div>
+        </CardTable></div>
       </Panel>
       <Panel flush title="Sourcing" actions={<span className="small faint">the products with one usable source first</span>}>
-        <div className="table-wrap"><table className="t" aria-label="Sourcing">
+        <div className="table-wrap"><CardTable label="Sourcing">
           <thead><tr><th>Product at a place</th><th>Sources</th><th className="num">Spend</th><th className="num">Lead time</th><th className="num">Its supplier on time</th></tr></thead>
           <tbody>{v.sourcing.map((s) => <tr key={`${s.location}|${s.product}`}>
             <td><Prod id={s.product} /> <span className="faint small"><Loc id={s.location} /></span></td>
@@ -584,7 +584,7 @@ function Spend({ res, ds }: { res: PurchasingView; ds: Dataset }) {
               : `${s.sources}: ${s.suppliers.map((x) => nm.loc(x)).join(", ")}`}</td>
             <td className="num">{money(s.total, cur)}</td><td className="num">{s.lead_time_days != null ? `${qty(s.lead_time_days)} d` : "—"}</td>
             <td className="num">{s.on_time != null ? pct(s.on_time, 0) : <span className="faint">—</span>}</td></tr>)}</tbody>
-        </table></div>
+        </CardTable></div>
         {v.notes.map((n) => <p key={n} className="small faint" style={{ margin: "8px 14px" }}>{n}</p>)}
       </Panel>
     </div>
@@ -600,14 +600,14 @@ function Suppliers({ res, ds }: { res: PurchasingView; ds: Dataset }) {
         <a className="btn sm ghost" href={href("data", "vendors")}>Edit purchasing data</a>
         <a className="btn sm ghost" href={href("data", "purchasing_sources")}>Edit sources and prices</a></>}>
         <div className="table-wrap">
-          <table className="t">
+          <CardTable>
             <thead><tr><th>Supplier</th><th>Buying</th><th className="num">Open lines</th><th className="num">Still to come</th><th className="num">Delivered lines</th>
               <th className="num">On time</th><th className="num">In full</th><th className="num">Avg late</th><th className="num">Sent back</th><th>Last delivery</th></tr></thead>
             <tbody>
               {res.vendors.map((v) => (
                 <PickRow key={v.supplier} selected={open === v.supplier} onPick={() => setOpen(open === v.supplier ? null : v.supplier)}>
                   <td><b>{v.name}</b><div className="faint small">{v.supplier}</div></td>
-                  <td>{v.blocked ? <Badge sev="error">blocked</Badge> : <Badge sev="ok">open</Badge>}
+                  <td>{v.blocked ? <Badge sev="error">blocked</Badge> : <Badge sev="ok">active</Badge>}
                     <span className="small"> {v.confirmation_required ? "confirms orders · " : ""}{v.terms || `${v.payment_terms_days} d terms`} · {v.info_records.length} source{v.info_records.length === 1 ? "" : "s"}</span></td>
                   <td className="num">{v.open_lines || ""}</td><td className="num">{v.open_value ? money(v.open_value, res.currency) : ""}</td>
                   <td className="num">{v.closed_lines || ""}</td>
@@ -618,7 +618,7 @@ function Suppliers({ res, ds }: { res: PurchasingView; ds: Dataset }) {
                 </PickRow>
               ))}
             </tbody>
-          </table>
+          </CardTable>
         </div>
       </Panel>
       {open && <div data-detail><SupplierDetail v={res.vendors.find((x) => x.supplier === open)!} currency={res.currency} ds={ds} /></div>}
@@ -671,7 +671,7 @@ function SupplierDetail({ v, currency, ds }: { v: VendorRow; currency: string; d
       </div>
       {v.info_records.length === 0 ? <Empty title="Sells nothing yet">Add a purchasing source for this supplier.</Empty> : (
         <div className="table-wrap">
-          <table className="t">
+          <CardTable>
             <thead><tr><th>Source</th><th>Product</th><th>To</th><th className="num">Price</th><th>Price scales</th><th className="num">Min</th>
               <th className="num">Lead time</th><th className="num">Spread planned</th><th>Spread measured</th><th>Valid</th><th>Source list</th><th>Scheduling agreement</th></tr></thead>
             <tbody>
@@ -698,7 +698,7 @@ function SupplierDetail({ v, currency, ds }: { v: VendorRow; currency: string; d
                 </tr>
               ))}
             </tbody>
-          </table>
+          </CardTable>
         </div>
       )}
       {banners}

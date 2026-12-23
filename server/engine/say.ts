@@ -12,7 +12,15 @@ export const isDay = (s: unknown): s is string => typeof s === "string" && /^\d{
 export const nameOf = (ds: Dataset, id: string) => ds.locations?.find((l) => l.id === id)?.name || ds.products?.find((p) => p.id === id)?.name || id;
 export const today = (ds: Dataset) => ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
 export const currencyOf = (ds: Dataset) => ds.settings?.currency ?? "INR";
-export const money = (v: number, currency: string) => `${currency} ${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+/** An amount as the screens write it: ₹2,299.00, and in lakhs for rupees. */
+export function money(v: number, currency: string): string {
+  const digits = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
+  try {
+    return v.toLocaleString(currency === "INR" ? "en-IN" : "en-US", { style: "currency", currency, currencyDisplay: "narrowSymbol", ...digits }).replace(/\u00a0/g, " ");
+  } catch {
+    return `${currency} ${v.toLocaleString("en-US", digits)}`;
+  }
+}
 export const says = (ds: Dataset, v: number) => money(v, currencyOf(ds));
 export const swap = <T>(items: T[] | undefined, old: T, next: T): T[] => (items ?? []).map((x) => (x === old ? next : x));
 /** The next number of a series (QT-00007), as wide as the last one was. */

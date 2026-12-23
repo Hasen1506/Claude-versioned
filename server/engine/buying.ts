@@ -310,7 +310,7 @@ export function invoiceBlocks(ds: Dataset, inv: SupplierInvoice, lines = purchas
     if (!o) { out.push(`${l.order}: there is no such order line`); continue; }
     if (o.price === null) out.push(`${l.order}: the order has no price to check against`);
     else if (extra > o.price * pct + 1e-9 && toCompanyCurrency(ds, extra * l.qty, cur) > amount + 0.005)
-      out.push(inv.kind === "subsequent_debit" ? `${l.order}: ${money(l.price, cur)} a unit is added to the order price of ${money(o.price, cur)}` : `${l.order}: price ${money(l.price, cur)} is over the order's ${money(o.price, cur)}`);
+      out.push(inv.kind === "subsequent_debit" ? `${l.order}: ${money(l.price, cur)} a unit is added to the order price of ${money(o.price, cur)}` : `${l.order}: price ${money(l.price, cur)} is over the order's ${money(o.price, cur)}${o.price ? ` (${Math.round((l.price / o.price - 1) * 1000) / 10}% more)` : ""}`);
     if (inv.kind !== "invoice") continue;
     const billed = r6((mine.get(l.order) ?? 0) + l.qty), before = sum(earlier, (x) => sum(x.lines.filter((y) => y.order === l.order), (y) => y.qty));
     mine.set(l.order, billed);

@@ -44,7 +44,7 @@ export function Edits({ children }: { children: ReactNode }) {
 }
 
 /** A table whose rows become cards on a phone. Each cell carries its column's heading, so nothing has to be labelled twice. */
-export function CardTable({ children, className }: { children: ReactNode; className?: string }) {
+export function CardTable({ children, className, label }: { children: ReactNode; className?: string; label?: string }) {
   const table = useRef<HTMLTableElement>(null);
   useLayoutEffect(() => {
     const heads = [...(table.current?.tHead?.rows[0]?.cells ?? [])].map((c) => c.textContent?.trim() ?? "");
@@ -53,7 +53,7 @@ export function CardTable({ children, className }: { children: ReactNode; classN
       [...row.cells].forEach((cell, i) => { if (heads[i] && cell.dataset.label !== heads[i]) cell.dataset.label = heads[i]!; });
     }
   });
-  return <table ref={table} className={`t cards ${className ?? ""}`}>{children}</table>;
+  return <table ref={table} aria-label={label} className={`t cards ${className ?? ""}`}>{children}</table>;
 }
 
 export function Panel({ title, actions, children, flush, className }: {
