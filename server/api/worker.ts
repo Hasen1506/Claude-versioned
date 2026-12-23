@@ -46,3 +46,4 @@ parentPort!.on("message", async (job: Job) => {
   const reply: Reply = { id: job.id, status, type, body, gzipped, records: job.ask.kept?.records, cache: { hits, misses } };
   parentPort!.postMessage(reply, [body.buffer]);
 });
+parentPort!.postMessage("ready");

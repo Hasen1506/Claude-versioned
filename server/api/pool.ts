@@ -20,7 +20,7 @@ const usualThreads = () => Math.max(1, Math.min(4, os.availableParallelism() - 1
 /** `who`: the person, or a signed-out address; `about`: the company or browser whose data it is. */
 export interface From { who: string; about: string }
 interface Waiting { job: Job; from: From; resolve: (r: Reply) => void; reject: (e: Error) => void }
-interface Thread { worker: Worker; last: string; now: Waiting | null; timer: NodeJS.Timeout | null; cache: Reply["cache"] }
+interface Thread { worker: Worker; ready: boolean; last: string; now: Waiting | null; timer: NodeJS.Timeout | null; cache: Reply["cache"] }
 
 export class Pool {
   private readonly size: number;
@@ -77,9 +77,12 @@ export class Pool {
 
   private open(): Thread {
     const worker = new Worker(new URL("./worker.ts", import.meta.url), { resourceLimits: { maxOldGenerationSizeMb: Math.min(4096, Math.max(384, Math.floor(memory() / MB / (this.size + 1)))) } });
-    const t: Thread = { worker, last: "", now: null, timer: null, cache: { hits: 0, misses: 0 } };
+    const t: Thread = { worker, ready: false, last: "", now: null, timer: null, cache: { hits: 0, misses: 0 } };
     worker.unref();   // a thread with nothing to do keeps no process alive
-    worker.on("message", (r: Reply) => { const w = t.now; t.cache = r.cache; this.free(t); w?.resolve(r); this.start(); });
+    worker.on("message", (r: Reply | "ready") => {
+      if (r === "ready") { t.ready = true; this.time(t); return; }
+      const w = t.now; t.cache = r.cache; this.free(t); w?.resolve(r); this.start();
+    });
     worker.on("error", (e: Error & { code?: string }) => {
       const full = e.code === "ERR_WORKER_OUT_OF_MEMORY";
       if (!full) console.error("A calculation thread failed:", e);
@@ -95,12 +98,19 @@ export class Pool {
     w.resolve = (r) => { this.done++; this.busyMs += performance.now() - began; resolve(r); };
     t.now = w; t.last = w.from.about;
     t.worker.ref();
+    this.time(t);
+    t.worker.postMessage(w.job);
+  }
+
+  /** The limit is for the calculation: a new thread's own start, seconds on a slow machine, doesn't count. */
+  private time(t: Thread): void {
+    const w = t.now;
+    if (!t.ready || !w) return;
     t.timer = setTimeout(() => {
       this.stopped++;
       console.error(`${w.job.path} was stopped after ${this.seconds} seconds`);
       this.lose(t, new Refused(`This calculation took longer than ${this.seconds} seconds and was stopped. Nothing was changed.`, 503));
     }, this.seconds * 1000);
-    t.worker.postMessage(w.job);
   }
 
   private free(t: Thread): void { if (t.timer) clearTimeout(t.timer); t.timer = null; t.now = null; t.worker.unref(); }

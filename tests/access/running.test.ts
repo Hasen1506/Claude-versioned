@@ -142,10 +142,18 @@ const folder = () => fs.mkdtempSync(path.join(os.tmpdir(), "scp-"));
 test("OP-01: asked to stop, the server finishes what it is doing and takes nothing new", async () => {
   const s = await serve(folder());
   try {
-    const plan = fetch(`${s.url}/api/plan`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(big) });
+    // not fetch: the one in Node 22.23 falls over when a line closes behind an answer it is still reading
+    const plan = new Promise<string>((done, failed) => {
+      const r = http.request(`${s.url}/api/plan`, { method: "POST", headers: { "content-type": "application/json" } }, (res) => {
+        const parts: Buffer[] = [];
+        res.on("data", (d: Buffer) => parts.push(d)); res.on("error", failed); res.on("end", () => done(Buffer.concat(parts).toString("utf-8")));
+      });
+      r.on("error", failed);
+      r.end(JSON.stringify(big));
+    });
     for (let i = 0; i < 200 && !(await (await fetch(`${s.url}/api/health`)).json()).calculations?.active; i++) await new Promise((r) => setTimeout(r, 5));
     s.child.kill("SIGTERM");
-    assert.equal((await (await plan).json()).ok, true);
+    assert.equal(JSON.parse(await plan).ok, true);
     assert.equal(await s.exit, 0);
     await assert.rejects(fetch(`${s.url}/api/health`));
   } finally { s.child.kill("SIGKILL"); }
