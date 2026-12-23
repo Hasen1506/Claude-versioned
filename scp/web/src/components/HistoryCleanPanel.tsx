@@ -43,7 +43,7 @@ export function HistoryCleanPanel({
     if (preview.changes.length === 0) return;
     const count = preview.changes.length;
     store.update((d) => applyHistoryCleaning(d, preview));
-    setDone(`Applied ${count} data substitution${count === 1 ? "" : "s"} to sales history and queued a fresh forecast. Undo (Ctrl+Z) reverts all changes.`);
+    setDone(`${count} change${count === 1 ? "" : "s"} made to the sales history; the forecast is being worked out again. Undo brings the old history back.`);
     void store.run("forecast");
     onApplied?.(count);
   };
@@ -53,12 +53,12 @@ export function HistoryCleanPanel({
       className="clean-panel"
       title={
         <div className="row wrap" style={{ gap: 8 }}>
-          <h3>Clean & impute sales history</h3>
+          <h3>Clean the sales history</h3>
           <Badge sev={audit.healthScore >= 90 ? "ok" : audit.healthScore >= 70 ? "warning" : "error"}>
             Health {audit.healthScore}/100
           </Badge>
           <span className="faint small">
-            {qty(audit.totalRows)} rows · {audit.seriesCount} series · detected {audit.cadence}ly cadence
+            {qty(audit.totalRows)} rows · {audit.seriesCount} series · read as {audit.cadence === "day" ? "daily" : `${audit.cadence}ly`}
           </span>
         </div>
       }
@@ -79,22 +79,22 @@ export function HistoryCleanPanel({
             <strong className="clean-stat-val">{audit.negativeCount}</strong>
           </div>
           <div className={`clean-stat ${audit.stockoutCount > 0 ? "is-warn" : ""}`}>
-            <span className="clean-stat-lbl">Stockouts</span>
+            <span className="clean-stat-lbl">Out-of-stock periods</span>
             <strong className="clean-stat-val">{audit.stockoutCount}</strong>
           </div>
           <div className={`clean-stat ${audit.outlierCount > 0 ? "is-warn" : ""}`}>
-            <span className="clean-stat-lbl">Outliers (&gt;3.5σ)</span>
+            <span className="clean-stat-lbl">Unusual peaks</span>
             <strong className="clean-stat-val">{audit.outlierCount}</strong>
           </div>
           <div className="clean-stat">
-            <span className="clean-stat-lbl">Zero periods</span>
+            <span className="clean-stat-lbl">Periods with zero</span>
             <strong className="clean-stat-val">{audit.zeroCount}</strong>
           </div>
         </div>
 
         <div className="clean-controls">
           <div className="clean-method">
-            <label className="small" htmlFor="clean-impute-method"><b>Missing-value substitution method</b></label>
+            <label className="small" htmlFor="clean-impute-method"><b>Estimate a value by</b></label>
             <select
               id="clean-impute-method"
               className="select select-inline"
@@ -114,27 +114,27 @@ export function HistoryCleanPanel({
           <div className="clean-checks">
             <label className="clean-check">
               <input type="checkbox" checked={opts.fillMissing} onChange={() => toggle("fillMissing")} />
-              <span>Fill missing calendar periods ({audit.missingCount})</span>
+              <span>Estimate periods that have no row ({audit.missingCount})</span>
             </label>
             <label className="clean-check">
               <input type="checkbox" checked={opts.mergeDuplicates} onChange={() => toggle("mergeDuplicates")} />
-              <span>Merge duplicate date rows ({audit.duplicateCount})</span>
+              <span>Add up rows for the same date ({audit.duplicateCount})</span>
             </label>
             <label className="clean-check">
               <input type="checkbox" checked={opts.fixNegatives} onChange={() => toggle("fixNegatives")} />
-              <span>Replace negative quantities ({audit.negativeCount})</span>
+              <span>Replace negative quantities with an estimate ({audit.negativeCount})</span>
             </label>
             <label className="clean-check">
               <input type="checkbox" checked={opts.imputeStockouts} onChange={() => toggle("imputeStockouts")} />
-              <span>Restore stockout-suppressed sales ({audit.stockoutCount})</span>
+              <span>Estimate what would have sold while out of stock ({audit.stockoutCount})</span>
             </label>
             <label className="clean-check">
               <input type="checkbox" checked={opts.capOutliers} onChange={() => toggle("capOutliers")} />
-              <span>Winsorize statistical spikes &gt;3.5σ MAD ({audit.outlierCount})</span>
+              <span>Cut unusual peaks down ({audit.outlierCount})</span>
             </label>
             <label className="clean-check">
               <input type="checkbox" checked={opts.imputeZeros} onChange={() => toggle("imputeZeros")} />
-              <span>Substitute zero-sales periods ({audit.zeroCount})</span>
+              <span>Replace zeros with an estimate ({audit.zeroCount})</span>
             </label>
           </div>
         </div>
@@ -151,13 +151,13 @@ export function HistoryCleanPanel({
         {preview.changes.length === 0 ? (
           <div className="banner info" style={{ margin: 0 }}>
             <Badge sev="ok">Clean</Badge>
-            <span>No substitutions needed under the current rules — all {qty(audit.totalRows)} history rows pass checks.</span>
+            <span>Nothing to change with these choices: {qty(audit.totalRows)} rows stay as they are.</span>
           </div>
         ) : (
           <>
             <div className="row wrap" style={{ justifyContent: "space-between", alignItems: "center" }}>
               <span className="small">
-                <b>{preview.changes.length} substitution{preview.changes.length === 1 ? "" : "s"}</b> ready to apply
+                <b>{preview.changes.length} change{preview.changes.length === 1 ? "" : "s"}</b> suggested. Estimated values are not sales you recorded.
                 {preview.summary.filledMissing > 0 ? ` · ${preview.summary.filledMissing} missing filled` : ""}
                 {preview.summary.cappedOutliers > 0 ? ` · ${preview.summary.cappedOutliers} outliers capped` : ""}
                 {preview.summary.imputedStockouts > 0 ? ` · ${preview.summary.imputedStockouts} stockouts restored` : ""}
@@ -167,12 +167,12 @@ export function HistoryCleanPanel({
               </span>
               <Edits>
                 <button className="btn sm primary" onClick={apply} data-testid="apply-history-cleaning">
-                  Apply {preview.changes.length} substitution{preview.changes.length === 1 ? "" : "s"} & re-forecast
+                  Make {preview.changes.length} change{preview.changes.length === 1 ? "" : "s"} and forecast again
                 </button>
               </Edits>
             </div>
             <div className="table-wrap" style={{ maxHeight: 240 }}>
-              <table className="t nowrap" aria-label="Proposed data cleaning substitutions">
+              <table className="t nowrap" aria-label="Suggested changes">
                 <thead>
                   <tr>
                     <th>Location</th>
@@ -180,8 +180,8 @@ export function HistoryCleanPanel({
                     <th>Period</th>
                     <th>Issue</th>
                     <th className="num">Original</th>
-                    <th className="num">Substituted</th>
-                    <th>Method / reason</th>
+                    <th className="num">New</th>
+                    <th>Why</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -204,7 +204,7 @@ export function HistoryCleanPanel({
               </table>
             </div>
             {preview.changes.length > 60 && (
-              <p className="small faint" style={{ margin: 0 }}>Showing first 60 of {preview.changes.length} proposed substitutions.</p>
+              <p className="small faint" style={{ margin: 0 }}>Showing first 60 of {preview.changes.length} suggested changes.</p>
             )}
           </>
         )}

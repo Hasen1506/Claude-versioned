@@ -10,6 +10,7 @@ import { collab } from "../lib/realtime";
 import { makePatch, patchIsSmall, type Patch } from "../lib/patch";
 import { leavingScreen } from "../lib/router";
 import { keepSteps, stepsFor } from "./undoStore";
+import { shelve } from "./shelf";
 import { capturePlanMetrics, computeImpactDelta, type ImpactDelta, type PlanMetricsSnapshot } from "../lib/impact";
 import type { CompanyCommand, CompanyDoc, CompanyMeta, PlanTrace, User, ActualsView, PurchasingView, SalesView, Dataset, FinanceResult, TowerResult, ForecastResult, InventoryResult, NetworkView, PlanResult, PromiseResult, ScheduleResult, SopResult, SchemaError, ValidationResult } from "../api/types";
 
@@ -654,8 +655,24 @@ function refused(): boolean {
   return true;
 }
 
+/** An example nobody has touched is the one thing that may be replaced without keeping it. */
+const EXAMPLE_KEY = "scp.example";
+let untouchedExample = (() => { try { return localStorage.getItem(EXAMPLE_KEY) === "1"; } catch { return false; } })();
+function markExample(yes: boolean) {
+  if (untouchedExample === yes) return;
+  untouchedExample = yes;
+  try { if (yes) localStorage.setItem(EXAMPLE_KEY, "1"); else localStorage.removeItem(EXAMPLE_KEY); } catch { /* kept for this visit only */ }
+}
+/** Before another company takes this one's place: what exists only in this browser goes on the shelf. */
+function keepReplaced() {
+  if (state.dataset && !state.company && !untouchedExample) {
+    void shelve(state.dataset).catch(() => set({ save: { ...state.save, localError: "This browser could not keep the company that was open before" } }));
+  }
+}
+
 function commit(next: Dataset) {
   if (refused()) return;
+  markExample(false);
   past.push(state.dataset!);
   pastWhere.push(screen());
   if (past.length > HISTORY) { past.shift(); pastWhere.shift(); }
@@ -710,7 +727,9 @@ export const store = {
    *  result; `version` names the stored version it came from (none for an example or a file). An example, a file
    *  or a blank company leaves the open server company (the working copy is then this browser's own); a plan
    *  version of the open company keeps it, but is not its live data. */
-  load(ds: Dataset, version: Omit<WorkingVersion, "savedRevision"> | null = null) {
+  load(ds: Dataset, version: Omit<WorkingVersion, "savedRevision"> | null = null, example = false) {
+    if (!version) keepReplaced();
+    markExample(example);
     loadEpoch++;
     past.length = 0;
     future.length = 0;
@@ -747,8 +766,10 @@ export const store = {
   },
 
   /** Open a company kept on the server: its latest save becomes the working copy. */
-  openCompany(doc: CompanyDoc, before: WorkingContext) {
+  openCompany(doc: CompanyDoc, before: WorkingContext, moved = false) {
     store.assertWorking(before, true);
+    if (!moved) keepReplaced();   // the one open now is this very company, just put on the server
+    markExample(false);
     loadEpoch++;
     past.length = 0;
     future.length = 0;
@@ -877,6 +898,8 @@ export const store = {
   },
 
   clear() {
+    keepReplaced();
+    markExample(false);
     loadEpoch++;
     clearTimeout(saveTimer);
     setAside = new Map();

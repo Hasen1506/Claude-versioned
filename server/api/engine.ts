@@ -1,6 +1,6 @@
 /** The planning calls: each reads a company's data from the request and answers what the engine works out. They keep nothing. */
 import { Router } from "express";
-import { CASES, FORECAST_MODELS, getExample, getJsonSchema, listExamples, SCENARIO_EXAMPLES, SCENARIOS, SCHEDULE_CATALOGUE } from "../examples.ts";
+import { CASES, datedNow, FORECAST_MODELS, getExample, getJsonSchema, listExamples, SCENARIO_EXAMPLES, SCENARIOS, SCHEDULE_CATALOGUE } from "../examples.ts";
 import { buildNetworkView, runLevelPreview, runPlan, runPlanTrace, validateDataset } from "../engine/core.ts";
 import { RULES } from "../engine/validate.ts";
 import { buildVerticalsHub, computeExpiryAndRma, computeSupplierScorecard } from "../engine/verticals.ts";
@@ -35,7 +35,7 @@ export function engineRoutes(): Router {
   r.get("/examples/:name", (req, res) => {
     const ds = getExample(String(req.params.name));
     if (!ds) return res.status(404).json({ detail: `No example '${req.params.name}'` });
-    return res.json(ds);
+    return res.json(datedNow(ds));
   });
   r.get("/rules", (_req, res) => res.json(RULES));
   r.get("/schema", (_req, res) => res.json(getJsonSchema()));

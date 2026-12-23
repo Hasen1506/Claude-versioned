@@ -39,9 +39,11 @@ export function createApp() {
 
   // the web client: hashed files keep, the page itself is always asked for again
   app.use(express.static(path.dirname(INDEX), { index: false, setHeaders: (res, file) => { res.setHeader("Cache-Control", file.includes(`${path.sep}assets${path.sep}`) ? "public, max-age=31536000, immutable" : "no-cache"); } }));
-  app.get("/{*splat}", (_req, res) => {
+  // the app lives at "/" only (its pages are after the #): any other address is a mistyped one, and says so to search engines
+  app.get("/{*splat}", (req, res) => {
     if (!fs.existsSync(INDEX)) return res.status(503).send("The web client is not built yet. Run `npm run build:web` first.");
-    return res.set("Cache-Control", "no-cache").sendFile(INDEX);
+    if (/\.\w+$/.test(req.path) && req.path !== "/index.html") return res.status(404).type("text").send("There is no such file.");
+    return res.status(req.path === "/" || req.path === "/index.html" ? 200 : 404).set("Cache-Control", "no-cache").sendFile(INDEX);
   });
 
   app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {

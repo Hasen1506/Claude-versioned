@@ -149,7 +149,7 @@ test("auditHistoryQuality and previewHistoryCleaning detect & fix missing weeks,
   assert.equal(audit.outlierCount, 1, "detects 1 MAD outlier spike");
   assert.ok(audit.healthScore < 70, `expected degraded health score, got ${audit.healthScore}`);
 
-  const preview = previewHistoryCleaning(ds, { ...DEFAULT_CLEANING_OPTIONS, imputeMethod: "linear" });
+  const preview = previewHistoryCleaning(ds, { ...DEFAULT_CLEANING_OPTIONS, fillMissing: true, capOutliers: true, imputeMethod: "linear" });
   assert.equal(preview.summary.filledMissing, 1);
   assert.equal(preview.summary.mergedDuplicates, 1);
   assert.equal(preview.summary.fixedNegatives, 1);

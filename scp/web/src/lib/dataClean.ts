@@ -13,13 +13,15 @@ export interface CleaningOptions {
   imputeStockouts: boolean;
 }
 
+/** On by default is only what a planner would call a mistake. A day with no sales row is usually a day without sales, and
+ *  a peak is usually a real order: filling or cutting those is a choice. */
 export const DEFAULT_CLEANING_OPTIONS: CleaningOptions = {
-  fillMissing: true,
+  fillMissing: false,
   imputeMethod: "linear",
   imputeZeros: false,
   fixNegatives: true,
   mergeDuplicates: true,
-  capOutliers: true,
+  capOutliers: false,
   imputeStockouts: true,
 };
 

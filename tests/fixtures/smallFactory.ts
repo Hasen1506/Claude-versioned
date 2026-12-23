@@ -1,10 +1,6 @@
-/**
- * Pure 10-Minute MSME Onboarding Transformer (Section 3).
- * Turns a plain-English company profile + product rows + stock/sales into a complete,
- * schema-valid Dataset with zero blocking errors so MSMEs get a live plan immediately.
- */
-import type { Dataset } from "../api/types";
-import type { IndustryType } from "./industryProfile";
+// A small appliance factory, for the tests of GST invoices and the plain-words home page.
+import type { Dataset } from "../../scp/web/src/api/types.ts";
+import type { IndustryType } from "../../scp/web/src/lib/industryProfile.ts";
 
 export interface MsmeProductRow {
   sku: string;
@@ -122,49 +118,6 @@ function addDaysIso(iso: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** Parse tab-separated Excel/Sheets paste or comma-separated CSV rows into MSME product rows. */
-export function parsePastedProducts(text: string): MsmeProductRow[] {
-  const lines = text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (!lines.length) return [];
-  const sep = lines[0].includes("\t") ? "\t" : ",";
-  const firstCols = lines[0].split(sep).map((c) => c.trim().toLowerCase());
-  const hasHeader = firstCols.some((c) => /sku|name|product|item|stock|price|cost|sales/.test(c));
-  const dataLines = hasHeader ? lines.slice(1) : lines;
-  const rows: MsmeProductRow[] = [];
-
-  for (let i = 0; i < dataLines.length; i++) {
-    const cols = dataLines[i].split(sep).map((c) => c.trim().replace(/^"|"$/g, ""));
-    if (cols.length < 2) continue;
-    const sku = cols[0] || `SKU-${i + 1}`;
-    const name = cols[1] || sku;
-    const kindRaw = (cols[2] || "").toLowerCase();
-    const kind: "finished" | "raw" = /raw|rm|mat|comp|part/.test(kindRaw) ? "raw" : "finished";
-    const sellingPrice = Math.max(0, Number(cols[3]) || 0);
-    const unitCost = Math.max(0, Number(cols[4]) || Math.round(sellingPrice * 0.6));
-    const onHand = Math.max(0, Number(cols[5]) || 0);
-    const weeklySales = Math.max(0, Number(cols[6]) || 0);
-    const leadTimeDays = Math.max(1, Number(cols[7]) || (kind === "raw" ? 7 : 2));
-    const supplierName = cols[8] || (kind === "raw" ? "Primary Supplier" : "In-house Plant");
-    rows.push({
-      sku,
-      name,
-      kind,
-      uom: "EA",
-      sellingPrice,
-      unitCost,
-      onHand,
-      weeklySales,
-      leadTimeDays,
-      supplierName,
-    });
-  }
-  return rows;
-}
-
-/** Build a complete, schema-valid Dataset ready for immediate live MRP, forecasting, and GST billing. */
 export function buildMsmeDataset(input: MsmeOnboardingInput): Dataset {
   const start = input.planningStart || new Date().toISOString().slice(0, 10);
   const currency = (input.currency || "INR").trim().toUpperCase();

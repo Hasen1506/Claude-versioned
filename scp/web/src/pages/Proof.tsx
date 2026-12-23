@@ -181,10 +181,10 @@ function Scenario({ info, n, report, running, busy, onRun }: {
   const openData = async () => {
     if (open && !(await confirmAction({
       title: "Load scenario dataset?",
-      message: `Replace the open dataset with ${info.company}'s starting data? Export it first if you want to keep it.`,
+      message: `Open ${info.company}'s starting data? The company open now stays in the company menu.`,
       confirmLabel: "Open starting data",
     }))) return;
-    store.load(await api.scenarioDataset(info.id));
+    store.load(await api.scenarioDataset(info.id), null, true);
     go(info.stages.find((s) => stageById[s]) ?? "network");
     void store.planAll();
   };

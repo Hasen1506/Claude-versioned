@@ -1,3 +1,5 @@
+import { planRows } from "../lib/sheets";
+import { download, toCsv } from "../lib/tabular";
 import { useMemo, useState } from "react";
 import type { Dataset, Peg, PlanResult, PlannedOrder, Requirement } from "../api/types";
 import { BucketChart } from "../components/charts";
@@ -433,6 +435,7 @@ function OrdersView({ plan, sel }: { plan: PlanResult; sel?: string }) {
   const [kind, setKind] = useState("");
   const [q, setQ] = useState("");
   const [late, setLate] = useState(false);
+  const ds = useStore((s) => s.dataset);
   const nm = useNames();
   // by id or by name: "White base" finds WHITE-BASE-BULK
   const rows = plan.orders.filter((o) => (!kind || o.kind === kind) && (!late || (o.delay_days ?? 0) !== 0)
@@ -448,7 +451,7 @@ function OrdersView({ plan, sel }: { plan: PlanResult; sel?: string }) {
         </select>
         <label className="row small"><input type="checkbox" checked={late} onChange={(e) => setLate(e.target.checked)} /> late only</label>
         <span className="faint small">{rows.length} orders</span>
-      </div>}>
+      </div>} actions={<button className="btn sm" disabled={!rows.length || !ds} onClick={() => download(`supply-plan-${ds!.settings.planning_start}.csv`, toCsv(planRows(ds!, rows, plan.currency)))}>Export CSV</button>}>
         <div className="table-wrap" style={{ maxHeight: "calc(100vh - 260px)" }}>
           <OrderTable plan={plan} orders={rows.slice(0, LIMIT)} sel={sel ?? null} onSelect={(id) => go("plan", "orders", id)} />
           {rows.length > LIMIT && <div className="faint small" style={{ padding: 10 }}>Showing the first {LIMIT} of {rows.length} by start date. Filter to narrow the list.</div>}

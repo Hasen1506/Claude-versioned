@@ -19,7 +19,7 @@ import { store, useStore } from "../state/store";
 import { applyCompany, CompanyPanel, coverLabel } from "./Company";
 import { resolveIndustryProfile } from "../lib/industryProfile";
 import { MasterHygiene } from "./MasterHygiene";
-import { ErpOnboarding } from "./ErpOnboarding";
+import { Start } from "./Start";
 
 /** A stable empty list: a fresh `[]` from a store selector would re-render forever. */
 const NO_SETUP: NonNullable<ValidationResult["setup"]> = [];
@@ -108,7 +108,7 @@ export function Setup({ route }: { route: string[] }) {
   if (sub === "products") return <Edits><Products ds={ds} /></Edits>;
   if (sub === "product") return <Edits><ProductWizard ds={ds} product={route[2]} place={route[3]} how={route[4]} /></Edits>;
   if (sub === "hygiene") return <MasterHygiene ds={ds} />;
-  if (sub === "erp-import") return <ErpOnboarding ds={ds} />;
+  if (sub === "erp-import") return <Start ds={ds} />;
   return <Edits><SetupHome ds={ds} /></Edits>;
 }
 
@@ -138,8 +138,8 @@ function SetupHome({ ds }: { ds: Dataset }) {
           <a className="setup-card" href={href("demand")}><b>4. Demand</b>
             <span>What customers will buy: type it in, paste it from a spreadsheet, or forecast it from sales history.</span>
             <span className="faint small">{n("demand")} demand rows · {n("history")} history rows</span></a>
-          <a className="setup-card" href={href("setup", "erp-import")} data-testid="setup-erp-card"><b>Bring in a workbook</b>
-            <span>Bring everything in at once from one Excel workbook or several CSV files.</span>
+          <a className="setup-card" href={href("start")} data-testid="setup-erp-card"><b>Bring in files</b>
+            <span>Everything at once from Excel or CSV: the first time, or each week's stock and sales.</span>
             <span className="faint small">You see what will change before it is saved</span></a>
           <a className="setup-card" href={href("setup", "hygiene")} data-testid="setup-hygiene-card"><b>Check and repair data</b>
             <span>Missing prices, lead times, parts lists and suppliers, with a fix for each.</span>

@@ -1407,18 +1407,21 @@ function checklist(ds: Rec, found: ReturnType<typeof runRules>, aside: SetAside[
   }
   const coMade = new Set(sources.flatMap((ps) => list(ps.co_products).map((c) => key(ps.location, c.product))));
   let missing = 0;
+  const unsupplied = new Set<string>();
   for (const [k, why] of needed) {
     const [loc, prod] = k.split("\u0000");
     const t = ix.type(loc);
     if (!t || t === "supplier" || t === "customer" || coMade.has(k)) continue;
     if ((graph.options.get(k) ?? supplyOptions(ix, loc, prod)).length) continue;
     missing++;
+    unsupplied.add(prod);
     const stock: number = ix.lps.get(k)?.on_hand ?? 0;
     add("supply", "todo", `${prodName(prod)} at ${locName(loc)}${why ? ` (${why})` : ""} has no way to be supplied: it is not made there, bought for there, or shipped there${stock ? `, so only the ${num(stock)} on hand can be used.` : "."}`,
       "Set up how it is supplied", ["setup", "product", prod, loc]);
   }
   for (const p of sold) {
-    if (demanded.has(p.id) && !sources.some((ps) => ps.product === p.id || list(ps.co_products).some((c) => c.product === p.id))
+    // said already for the place that needs it
+    if (demanded.has(p.id) && !unsupplied.has(p.id) && !sources.some((ps) => ps.product === p.id || list(ps.co_products).some((c) => c.product === p.id))
       && !ix.l("purchasing_sources").some((pu) => pu.product === p.id)) {
       missing++;
       add("supply", "todo", `${prodName(p.id)} is neither made nor bought anywhere.`, "Set up how it is supplied", ["setup", "product", p.id]);

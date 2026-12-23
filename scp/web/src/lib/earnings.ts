@@ -1,5 +1,5 @@
 // Revenue and margin only where a selling price exists (Q10): demand without a price is listed, never valued.
-import type { ServeRow } from "../api/types";
+import type { Dataset, ServeRow } from "../api/types";
 
 export interface Earnings { revenue: number; margin: number; unpriced: string[] }
 
@@ -15,6 +15,16 @@ export function earnings(rows: ServeRow[]): Earnings {
     margin += r.margin;
   }
   return { revenue, margin, unpriced: [...unpriced].sort() };
+}
+
+/** Products nobody has given a cost: no value of their own, no purchase price, and not made from parts. Every money
+ *  figure that includes them would be too low, so a page says "not known" instead of showing it. */
+export function uncosted(ds: Dataset): string[] {
+  const known = new Set((ds.products ?? []).filter((p) => (p.standard_cost ?? 0) > 0).map((p) => p.id));
+  for (const lp of ds.location_products ?? []) if ((lp.unit_cost ?? 0) > 0) known.add(lp.product);
+  for (const s of ds.purchasing_sources ?? []) if ((s.price ?? 0) > 0) known.add(s.product);
+  for (const s of ds.production_sources ?? []) known.add(s.product);
+  return (ds.products ?? []).map((p) => p.id).filter((id) => !known.has(id));
 }
 
 /** "A, B and 3 more" from product names. */

@@ -4232,6 +4232,10 @@ export interface components {
       "due_now": boolean;
       "late": boolean;
       "wanted_order_date": (string | null);
+      /** What the quantity is made of and whom it serves; absent when the plan is not in reach. */
+      "why"?: { stock: number; on_order: number; for_need: number; for_buffer: number; for_lot_size: number;
+        lot_rule: { kind: "moq" | "rounding" | "min" | "fixed" | "period" | "other"; qty: number | null } | null;
+        serves: { kind: "sales_order" | "forecast"; id: string; product: string; location: string; date: string; qty: number }[]; serves_count: number };
       "choices": (components["schemas"]["SourceChoice"])[];
       "open_later": (string)[];
       "contract": (string | null);

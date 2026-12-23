@@ -99,7 +99,7 @@ export function useWorkWaiting(ds: Dataset): JobWork[] {
   if (buy) {
     const t = buy.totals;
     add("buying", [
-      t.due_now > 0 && { text: `${plural(t.due_now, "purchase")} to order this week, worth ${money(t.due_now_value, cur)}`, to: href("buying", "order") },
+      t.due_now > 0 && { text: `${plural(t.due_now, "purchase")} to order this week${t.due_now_value > 0 ? `, worth ${money(t.due_now_value, cur)}` : ""}`, to: href("buying", "order") },
       t.awaiting_approval > 0 && { text: `${plural(t.awaiting_approval, "purchase order")} to release`, to: href("buying", "orders") },
       t.to_send > 0 && { text: `${plural(t.to_send, "purchase order")} to send`, to: href("buying", "orders") },
       t.confirmations_overdue > 0 && { text: `${plural(t.confirmations_overdue, "confirmation")} to chase`, to: href("buying", "orders") },

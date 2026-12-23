@@ -80,15 +80,31 @@ export function flushSteps() {
 
 if (typeof window !== "undefined") window.addEventListener("pagehide", flushSteps);
 
+/** One kept value; throws when this browser keeps nothing. */
+export async function readKept<T>(key: string): Promise<T | undefined> {
+  const db = await open();
+  return new Promise<T | undefined>((resolve, reject) => {
+    const r = db.transaction(STORE, "readonly").objectStore(STORE).get(key);
+    r.onsuccess = () => resolve(r.result as T | undefined);
+    r.onerror = () => reject(r.error);
+  });
+}
+
+/** Writes several values together, or none of them; `undefined` removes one. */
+export async function writeKept(entries: [string, unknown][]): Promise<void> {
+  const db = await open();
+  return new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, "readwrite");
+    for (const [k, v] of entries) { if (v === undefined) tx.objectStore(STORE).delete(k); else tx.objectStore(STORE).put(v, k); }
+    tx.oncomplete = () => resolve();
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  });
+}
+
 /** The steps kept for this working copy, or null. */
 export async function stepsFor(current: unknown): Promise<UndoSteps | null> {
   try {
-    const db = await open();
-    const got = await new Promise<UndoSteps | undefined>((resolve, reject) => {
-      const r = db.transaction(STORE, "readonly").objectStore(STORE).get(KEY);
-      r.onsuccess = () => resolve(r.result as UndoSteps | undefined);
-      r.onerror = () => reject(r.error);
-    });
+    const got = await readKept<UndoSteps>(KEY);
     return got && got.at === fingerprint(current) ? got : null;
   } catch {
     return null;

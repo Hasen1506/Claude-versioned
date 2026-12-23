@@ -5,7 +5,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { Clash } from "../api/types";
-import { saveCloudCompany, useFirebaseAuth } from "../lib/firebase";
 import { href, go } from "../lib/router";
 import { confirmAction } from "./ConfirmDialog";
 import { store, unsaved, useStore } from "../state/store";
@@ -23,50 +22,14 @@ export function when(iso: string | null | undefined): string {
 
 export function SaveChip() {
   const company = useStore((s) => s.company);
-  const ds = useStore((s) => s.dataset);
   const save = useStore((s) => s.save);
   const dirty = useStore(unsaved);
   const version = useStore((s) => s.version);
-  const { user: gUser } = useFirebaseAuth();
-  const [cloudState, setCloudState] = useState<"idle" | "saving" | "saved" | "err">("idle");
   const label = (long: string, short: string) => <><span className="save-long">{long}</span><span className="save-short" aria-hidden>{short}</span></>;
   if (!company) {
-    if (gUser && !save.localError) {
-      const quickSave = async () => {
-        if (!ds || cloudState === "saving") return;
-        setCloudState("saving");
-        try {
-          await saveCloudCompany(gUser, ds);
-          setCloudState("saved");
-          setTimeout(() => setCloudState("idle"), 3500);
-        } catch {
-          setCloudState("err");
-          setTimeout(() => setCloudState("idle"), 4000);
-        }
-      };
-      return (
-        <button
-          type="button"
-          className={`save-chip ${cloudState === "err" ? "bad" : "ok"}`}
-          onClick={() => void quickSave()}
-          disabled={cloudState === "saving"}
-          data-testid="topbar-cloud-save-btn"
-          title={`Signed in with Google (${gUser.email}). Click to save "${ds?.settings.company_name ?? "workspace"}" directly to your private Firestore cloud database.`}
-        >
-          <span className="save-dot" aria-hidden />
-          {cloudState === "saving"
-            ? label("Saving to Cloud…", "Saving…")
-            : cloudState === "saved"
-              ? label("Saved to Cloud ✓", "Synced")
-              : cloudState === "err"
-                ? label("Cloud save failed", "Retry")
-                : label("Save to Cloud", "Cloud")}
-        </button>
-      );
-    }
     return <a className={`save-chip ${save.localError ? "bad" : ""}`} href={href("account")}
-      title="Saved locally in this browser's storage. Sign in with Google (Firestore Cloud) or a team account to persist across devices.">
-      {save.localError ? label("Not saved · storage full", "Not saved") : label("Local draft · Sign in", "Local draft")}</a>;
+      title="Kept in this browser only. Sign in to keep it on the server, open it on another computer or share it.">
+      {save.localError ? label("Not saved · storage full", "Not saved") : label("In this browser only · Sign in", "This browser")}</a>;
   }
   if (!company.live) {
     return <a className="save-chip warn" href={href("versions")} title="A plan version is open, not the company's live data">

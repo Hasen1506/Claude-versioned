@@ -1,5 +1,6 @@
 // Hand-worked planning cases. The working is in the comment above each case; the expected value comes from the working.
 // 2027-01-04 is a Monday. Weekly buckets: W1 01-04..10, W2 01-11..17, W3 01-18..24, W4 01-25..31. Weekends don't work.
+import { levelPreview } from "../../server/engine/plan/level.ts";
 import test from "node:test";
 import * as an from "../../server/engine/analytics.ts";
 import * as com from "../../server/engine/commercial.ts";
@@ -162,3 +163,45 @@ T("PL-13-FXMISSING", true, () => { const p = runPlan(std({ purchasing_sources: [
 // Policy: SAP alternative-based confirmation needs a configured rule; picked: no lane, no promise.
 // no lane from P to DC -> P stock cannot be promised to DC
 T("PL-14-NOLANE", 0, () => (planning as any).runPromise(base({ location_products: [lp({ location: "DC" }), lp({ on_hand: 100 })], demand: [dem(100, "2027-01-18", { id: "S1", location: "DC" })] }), "entry").orders[0].on_time);
+// Why an order is there. Stock 60 + open order 20 = 80; the customer order takes 100: short 20 (need). Back up to the
+// safety stock of 40: +40 (buffer). 60 is bought in steps of 25: 75, so +15 (lot size). 20 + 40 + 15 = 75.
+const reqs = (ds: any) => (planning as any).runPurchasing(ds).requisitions;
+T("PL-15-WHY", { qty: 75, stock: 60, on_order: 20, for_need: 20, for_buffer: 40, for_lot_size: 15, lot_rule: { kind: "rounding", qty: 25 }, serves: ["S9 100 2027-01-18"] }, () => {
+  const [r] = reqs(std({ location_products: [lp({ on_hand: 60, safety_stock: { method: "fixed", qty: 40 } })], purchasing_sources: [buy({ rounding_qty: 25 })],
+    receipts: [{ id: "R1", kind: "purchase", location: "P", product: "FG", qty: 20, due_date: "2027-01-08" }], demand: [dem(100, "2027-01-18", { id: "S9" })] }));
+  const w = r.why;
+  return { qty: r.qty, stock: w.stock, on_order: w.on_order, for_need: w.for_need, for_buffer: w.for_buffer, for_lot_size: w.for_lot_size, lot_rule: w.lot_rule, serves: w.serves.map((s: any) => `${s.id} ${s.qty} ${s.date}`) };
+});
+// Ordered two weeks at a time: 30 for Mon 01-18 and the 50 of the week after come in one order of 80; 50 is for later.
+T("PL-15-WHYPERIOD", [80, 30, 50, { kind: "period", qty: 2 }], () => {
+  const [r] = reqs(std({ location_products: [lp({ lot_sizing: { policy: "POQ", periods: 2 } })], demand: [dem(30, "2027-01-18"), dem(50, "2027-01-25")] }));
+  return [r.qty, r.why.for_need, r.why.for_lot_size, r.why.lot_rule];
+});
+// A part is bought for the customer orders of the product it goes into: 2 RM for each of 100 FG on order S9.
+T("PL-15-WHYPART", [200, "RM", "S9 FG 100"], () => { const [r] = reqs(bom({}, {}, { demand: [dem(100, "2027-01-18", { id: "S9" })] })); const s = r.why.serves[0]; return [r.why.for_need, r.product, `${s.id} ${s.product} ${s.qty}`]; });
+// Ordering what is due leaves nothing to order again, even when it can only arrive late: needed today, 7 days away.
+T("PR-01-ORDERTWICE", [1, 1, 0], () => {
+  const ds = std({ demand: [dem(100, "2027-01-04")] }), first = reqs(ds);
+  const made = (exe as any).createPurchaseOrders(ds, first.map((r: any) => ({ id: r.id })), "2027-01-04");
+  return [first.length, made.report.created.length, reqs(made.dataset).length];
+});
+// Fixed lead time 1 working day, 40 units x 1 h on one 8 h machine = 40 h = 5 machine days. Within capacity the order cannot be
+// made in its one day: it needs Mon 01-18 to Fri 01-22 for Mon 01-25, 8 h each day (100%), not 40 h on Friday (500%).
+// 8 units = 8 h fit the one day: Fri 01-22 as before.
+for (const [n, start] of [[40, "2027-01-18"], [8, "2027-01-22"]] as const) T("PL-16-FIXEDLT-" + n, [start, "2027-01-25", 1], () => {
+  const p = runPlan(base({ settings: { capacity_constrained: true }, location_products: [lp()], resources: [res()], production_sources: [route({ lead_time_days: 1 })], demand: [dem(n, "2027-01-25")] }));
+  const day = levelPreview(base({ settings: { capacity_constrained: true }, location_products: [lp()], resources: [res()], production_sources: [route({ lead_time_days: 1 })], demand: [dem(n, "2027-01-25")] }), runPlan as any).resources[0].peak_after;
+  return [p.orders[0].start_date, p.orders[0].available_date, day];
+});
+// A1 takes 10 h for every Monday: Thu and Fri before it, 5 h each, leaving 3 h. B1 needs 40 h for Mon 02-01 on the same 8 h
+// machine. Back from there: Fri 29 3, Thu 28 3, Wed 27 8, Tue 26 8, Mon 25 8 (30 h), Fri 22 3, Thu 21 3 (36 h), Wed 20 4 (40 h).
+// It starts Wed 01-20 and is on time; it must not wait for five empty days in a row, which never come.
+T("PL-17-FREEHOURS", ["2027-01-20", "2027-02-01", 1, 8], () => {
+  const p = runPlan(base({ settings: { capacity_constrained: true, horizon_days: 56 }, products: ["A1", "B1"].map((id) => ({ id, type: "FG" })), location_products: ["A1", "B1"].map((product) => lp({ product })),
+    resources: [res()], production_sources: ["A1", "B1"].map((product) => route({ id: "MK-" + product, product })),
+    demand: [...["01-18", "01-25", "02-01"].map((d) => dem(10, "2027-" + d, { product: "A1" })), dem(40, "2027-02-01", { product: "B1" })] }));
+  const b = p.orders.find((o: any) => o.product === "B1");
+  return [b.start_date, b.available_date, p.kpis.on_time_fill_rate, Math.max(...Object.values(p.resources[0].daily_load as Record<string, number>))];
+});
+// 200 h within a 5-day lead time on a 40 h week = 500%. Not held to capacity, the what-if row says its service counts on that.
+T("PL-18-WHATIFNOTE", [true, false], () => [false, true].map((held) => (an as any).runWhatIf(base({ settings: { capacity_constrained: held }, resources: [res()], location_products: [lp()], production_sources: [route({ lead_time_days: 5 })], demand: [dem(200, "2027-01-25")] }), [{ label: "a", chips: [] }]).scenarios[0].note !== ""));

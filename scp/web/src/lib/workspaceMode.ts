@@ -1,11 +1,4 @@
-/**
- * Phase 5 — Role-Adaptive Workspace Mode & Executive Digest / Command Palette Pure Logic
- * Supports three end-user personas:
- *   - "executive": Non-technical leadership (CEO / VP Ops / CFO) — plain-English boardroom KPIs,
- *                  1-click shock simulator, 6-item simplified navigation.
- *   - "guided":    Day-to-day Ops / Buyers / Managers — task-oriented guidance & streamlined rail.
- *   - "expert":    Full SAP IBP / Kinaxis power-user workbench (all 30+ modules).
- */
+// Which pages the rail shows for whom. Every page stays reachable by search and by its address in every view.
 import { useEffect, useState } from "react";
 import type { Dataset, FinanceResult, PlanResult, PromiseResult, TowerResult } from "../api/types";
 import type { NavGroup } from "./nav";
@@ -17,30 +10,10 @@ export type WorkspaceMode = "msme" | "executive" | "guided" | "expert";
 const STORAGE_KEY = "scp.workspace_mode.v1";
 
 export const MODE_META: Record<WorkspaceMode, { label: string; short: string; audience: string; summary: string }> = {
-  msme: {
-    label: "MSME Simple",
-    short: "MSME",
-    audience: "Factory Owners, Distributors & SMB Teams",
-    summary: "6 plain-English screens: Today's Actions, GST Billing & Tally XML, Buy, Make, Forecast, and 10-Min Setup.",
-  },
-  executive: {
-    label: "Executive Brief",
-    short: "Exec",
-    audience: "Leadership, VP Ops & Finance",
-    summary: "Plain-English service, cash & risk overview with 1-click scenario testing — zero MRP jargon.",
-  },
-  guided: {
-    label: "Guided Ops",
-    short: "Guided",
-    audience: "Buyers, Ops Managers & New Users",
-    summary: "Daily workflow organized around plain-English jobs: orders, buying, stock, and data hygiene.",
-  },
-  expert: {
-    label: "Expert Planner",
-    short: "Expert",
-    audience: "Supply Chain & S&OP Planners",
-    summary: "Every page: capacity plan, shop-floor schedule, buffers, forecasting and all master data.",
-  },
+  guided: { label: "Everyday planning", short: "Everyday", audience: "Planners and buyers", summary: "The weekly round: forecast, plan, buy, stock, orders and problems." },
+  expert: { label: "All pages", short: "All pages", audience: "Specialists", summary: "Adds capacity, scheduling, buffers, transport, finance, what-ifs and all master data." },
+  executive: { label: "Overview", short: "Overview", audience: "Managers", summary: "Service, cash and risk, with the decisions that wait." },
+  msme: { label: "Small business", short: "Small", audience: "Owners who do it all", summary: "What to buy, make, ship and collect this week, and GST invoices." },
 };
 
 const listeners = new Set<(m: WorkspaceMode) => void>();
@@ -52,7 +25,7 @@ export function getWorkspaceMode(): WorkspaceMode {
   } catch {
     /* ignore storage errors */
   }
-  return "expert";
+  return "guided";
 }
 
 export function setWorkspaceMode(mode: WorkspaceMode) {
@@ -95,7 +68,7 @@ export function filterNavForMode(nav: NavGroup[], mode: WorkspaceMode): NavGroup
         items: [
           { id: "demand", label: "Sales Forecast", question: "Check upcoming weekly sales demand by product", run: "forecast" },
           { id: "verticals", label: "Verticals Hub", question: "D2C channels, working capital CCC, FEFO expiry, spares & carbon traceability" },
-          { id: "msme/onboarding", label: "Quick Setup", question: "10-minute plain-English company, product, stock & supplier setup" },
+          { id: "start", label: "Bring in files", question: "Bring in this week's stock, sales and open orders" },
         ],
       },
     ];
@@ -128,7 +101,7 @@ export function filterNavForMode(nav: NavGroup[], mode: WorkspaceMode): NavGroup
     ];
   }
   // Guided Ops: keep core operational sections with clear plain-English labels
-  const keepIds = new Set(["home", "demand", "plan", "whatif", "selling", "buying", "execution", "finance", "tower", "verticals", "setup"]);
+  const keepIds = new Set(["home", "demand", "plan", "buying", "execution", "selling", "tower", "setup"]);
   return nav
     .map((g) => ({
       ...g,
@@ -366,14 +339,6 @@ export function buildCommandItems(ds: Dataset | null, mode: WorkspaceMode): Comm
       route: "msme/billing",
     },
     {
-      id: "nav-msme-onboarding",
-      group: "Workbenches",
-      title: "10-Minute MSME Quick Setup Wizard",
-      subtitle: "4-step guided factory setup with Excel/CSV paste and starter template",
-      keywords: "onboarding setup wizard msme quick start excel paste",
-      route: "msme/onboarding",
-    },
-    {
       id: "nav-quality",
       group: "Workbenches",
       title: "Quality Management (QM) Inspection Lots",
@@ -464,10 +429,10 @@ export function buildCommandItems(ds: Dataset | null, mode: WorkspaceMode): Comm
     {
       id: "nav-erp",
       group: "Workbenches",
-      title: "Bring in a workbook",
-      subtitle: "Upload Excel (.xlsx) or CSV batch with auto-mapping & auto-heal",
-      keywords: "erp import onboarding excel xlsx csv upload wizard",
-      route: "setup/erp-import",
+      title: "Bring in files",
+      subtitle: "Stock, sales and orders from Excel or CSV, for a new company or this week's update",
+      keywords: "erp import onboarding setup new company quick start excel xlsx csv upload paste wizard weekly update refresh",
+      route: "start",
     },
     {
       id: "nav-network",
