@@ -25,6 +25,7 @@ Studio it keeps its data in Firestore: see [docs/AI_STUDIO.md](docs/AI_STUDIO.md
 | `SCP_STATE_FILE` | `state.json` in that folder | The single file earlier versions kept. It is read once, into the folder, and left as it was. |
 | `SCP_SIGNUP` | `open` (container: `invite`) | `open`, `invite` or `closed`; anything else counts as `closed`. The first account can always be made. |
 | `SCP_REQUIRE_SIGNIN` | `0` (container: `1`) | `1` refuses everything except sign-in to signed-out visitors |
+| `SCP_GUEST_MB` | `100` | What one address may save in a day without an account. `0` keeps nothing for people who aren't signed in. |
 | `SCP_IMPORT_HOSTS` | none | Hosts scheduled imports may read, separated by commas |
 | `SCP_FRAME_ANCESTORS` | none | Sites that may show the app in a frame |
 | `SCP_TIMEZONE` | `UTC` | Time zone for scheduled imports of companies that name none |

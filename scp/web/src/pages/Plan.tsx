@@ -2,6 +2,7 @@ import { planRows } from "../lib/sheets";
 import { download, toCsv } from "../lib/tabular";
 import { useMemo, useState } from "react";
 import type { Dataset, Peg, PlanResult, PlannedOrder, Requirement } from "../api/types";
+import { NewWeek } from "../components/NewWeek";
 import { BucketChart } from "../components/charts";
 import {
   Badge, cols, Empty, Panel, Provenance, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, type Severity, PickRow } from "../components/ui";
@@ -38,7 +39,7 @@ export function Plan({ route }: { route: string[] }) {
     <StageHeader title="Supply plan" kicker="What to make, buy and move, when and where, so every customer need is met."
       how={<>Each place's needs (forecast and customer orders) are met first from stock, then from orders already on their way, and what is
         still missing becomes a new order, dated back by its lead time (<Term t="MRP" /> for making and buying, <Term t="DRP" /> for moving).
-        The plan does not hold orders back when a machine is full: it shows the overload. Use the <a href={href("sop")}>capacity plan</a> to
+        {ds?.settings.capacity_constrained ? "Orders are held to the machines' hours, and what is needed first gets them first." : "The plan does not hold orders back when a machine is full: it shows the overload."} Use the <a href={href("sop")}>capacity plan</a> to
         spread load between weeks and the <a href={href("schedule")}>shop-floor schedule</a> to put orders in sequence.</>}
       answer={plan && <>{pct(plan.kpis.on_time_fill_rate)} of demand is covered on time, with {qty((plan.kpis.orders_make ?? 0) + (plan.kpis.orders_buy ?? 0) + (plan.kpis.orders_transfer ?? 0))} orders
         to make, buy and move costing {money(plan.kpis.total_cost, plan.currency)} over {plural(plan.buckets.length, "week")}.
@@ -65,6 +66,7 @@ export function Plan({ route }: { route: string[] }) {
     return body(<div className="banner error"><Badge sev="error">Not planned</Badge>Some data must be put right before a plan can be made. <a href={href("readiness")}>See what is wrong</a>.</div>);
   }
   return body(<>
+    {ds && <NewWeek ds={ds} />}
     {stale && <StaleMark what="plan" onRerun={() => store.run("plan")} busy={run.running} />}
     <Tabs<View> value={view} onChange={(v) => go("plan", v)} tabs={[
       { id: "overview", label: "Overview" },

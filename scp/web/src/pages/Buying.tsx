@@ -7,6 +7,7 @@ import {
 import { day, hasMoney, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { Loc, Prod, namesOf } from "../lib/names";
 import { poAddresses, poDocument, poEmail } from "../lib/podoc";
+import { NewWeek } from "../components/NewWeek";
 import { ServerSend } from "../components/ServerSend";
 import { openPrintPreview } from "../components/PrintPreviewModal";
 import { buyListRows, purchaseOrderRows } from "../lib/sheets";
@@ -57,6 +58,7 @@ export function Buying({ route }: { route: string[] }) {
     </>);
   }
   return body(<>
+    <NewWeek ds={ds} />
     {stale && <StaleMark what="purchasing view" onRerun={() => store.run("purchasing")} busy={run.running} />}
     <Tabs<View> value={view} onChange={(v) => go("buying", v)} tabs={[
       { id: "order", label: "To order", count: res.totals.due_now },

@@ -2,10 +2,11 @@
 import type { NextFunction, Request, Response } from "express";
 import { openFolders, saved, storageTrouble, storesElsewhere } from "../files.ts";
 import { getCompany, listCompanies, memberOf } from "../company/records.ts";
+import { guestKey } from "../company/guests.ts";
 import { browserSpace } from "../company/workspace.ts";
 import { Refused } from "../refused.ts";
 import { failureOf } from "./failure.ts";
-import { cookie, text, who } from "./request.ts";
+import { cookie, ipOf, text, who } from "./request.ts";
 
 /** An answer waits until everything written so far is kept for good; when that fails, the answer is that it failed. */
 export function holdAnswers(req: Request, res: Response, next: NextFunction) {
@@ -41,8 +42,11 @@ export async function openFirst(req: Request, _res: Response, next: NextFunction
     if (c && user && memberOf(c, user)) folders.add(`companies/${c.id}`);
   }
   if (!text(req.get("x-company")) && WORKSPACE.test(req.path)) {
-    const s = browserSpace(text(req.get("x-browser-key")));
-    if (s) folders.add(s.dir);
+    const key = text(req.get("x-browser-key")), s = browserSpace(key, ipOf(req));
+    if (s) {
+      if (!user) guestKey(ipOf(req), key);
+      folders.add(s.dir);
+    }
   }
   if (user && req.path === "/auth/account/export") for (const c of listCompanies(user)) folders.add(`companies/${c.id}`);
   await openFolders([...folders]);

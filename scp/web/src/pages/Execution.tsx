@@ -6,6 +6,8 @@ import {
   Badge, CardTable, Edits, Empty, MoreRows, Panel, Provenance, Reading, ROW_LIMIT, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, PickRow } from "../components/ui";
 import { day, pct, plural, qty } from "../lib/format";
 import { Loc, Msg, namesOf, Prod, useNames } from "../lib/names";
+import { localToday } from "../lib/today";
+import { weeklyReminder, weekUnderWay } from "../lib/newWeek";
 import { go, href } from "../lib/router";
 import { isStale, store, useFreshResult, useReadOnly, useStore } from "../state/store";
 import { Batches } from "./Batches";
@@ -668,9 +670,9 @@ function WithoutOrder({ ds, close }: { ds: Dataset; close: () => void }) {
 function Roll({ ds }: { ds: Dataset }) {
   const start = ds.settings.planning_start;
   // the date picked belongs to the planning start it was picked from: another company, an undo or a roll made
-  // elsewhere starts again a week after its own start (the page may stay mounted through all of them)
-  const [pick, setPick] = useState({ start, to: addDays(start, 7) });
-  const to = pick.start === start ? pick.to : addDays(start, 7);
+  // elsewhere starts again at the week under way (the page may stay mounted through all of them)
+  const [pick, setPick] = useState({ start, to: weekUnderWay(start, localToday()) });
+  const to = pick.start === start ? pick.to : weekUnderWay(start, localToday());
   const setTo = (v: string) => setPick({ start, to: v });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -686,12 +688,17 @@ function Roll({ ds }: { ds: Dataset }) {
       lastRoll = { report: out.report, on: out.dataset };
       setSnapshot(lastRoll);
       await store.run("actuals");
-      setPick({ start: out.dataset.settings.planning_start, to: addDays(to, 7) });
+      setPick({ start: out.dataset.settings.planning_start, to: weekUnderWay(out.dataset.settings.planning_start, localToday()) });
     } catch (e) {
       setErr(String(e));
     } finally {
       setBusy(false);
     }
+  };
+  const remind = () => {
+    const url = URL.createObjectURL(new Blob([weeklyReminder(ds.settings.company_name || "your company", start, localToday(), `${location.origin}/${href("execution", "roll")}`)], { type: "text/calendar;charset=utf-8" }));
+    Object.assign(document.createElement("a"), { href: url, download: "new-planning-week.ics" }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
   };
   return (
     <div className="stack">
@@ -703,6 +710,7 @@ function Roll({ ds }: { ds: Dataset }) {
           <span className="faint small">{pending.length ? `${plural(pending.length, "movement")} posted in these days.` : "Nothing is posted in these days yet: post what came in, went out and was sold first."} You can undo it.</span>
         </div>
         {err && <div className="banner error" style={{ marginTop: 10 }}><Badge sev="error">Not moved</Badge>{err}</div>}
+        <p className="small muted" style={{ marginTop: 10 }}>This app sends no e-mail. <button type="button" className="linkish" onClick={remind}>Add a weekly reminder to your calendar</button></p>
       </Panel>
       {rep && <RollResult rep={rep} />}
       <Reading formula="Forecast for days that are over is dropped; a week under way keeps its remaining days' share. Each week that is over is logged as forecast against what was sold."

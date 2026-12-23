@@ -73,3 +73,31 @@ test("a batch is found, traced, held back and scrapped when it has expired", asy
   await page.getByRole("button", { name: "Scrap what has expired" }).click();
   await expect.poll(() => onHand(page, "PLT-PUNE", "RM-HEATER")).toBe(10000);
 });
+
+test("three weeks later, the pages people work on say a new week should start, and offer the right one", async ({ page }) => {
+  await openExample(page, "kitchenware_network", "home");
+  await expect(page.getByTestId("plan-age")).toHaveCount(0);   // the example starts this week
+  await page.evaluate(() => {
+    const ds = JSON.parse(localStorage.getItem("scp.dataset.v1")!), d = new Date();
+    ds.settings.planning_start = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate() - 23)).toISOString().slice(0, 10);
+    ds.movements = [];
+    localStorage.setItem("scp.dataset.v1", JSON.stringify(ds));
+  });
+  await page.reload();
+  await settled(page);
+  for (const hash of ["home", "plan", "buying"]) {
+    await open(page, hash);
+    await expect(page.getByTestId("plan-age")).toContainText("this plan is from 23 days ago");
+  }
+  await open(page, "execution/roll");
+  const start = (await company(page)).settings.planning_start as string;
+  // 23 days is three whole weeks and two days: the week under way began 21 days after the start
+  await expect(page.getByLabel("Roll forward to")).toHaveValue(new Date(Date.parse(start) + 21 * 864e5).toISOString().slice(0, 10));
+  const file = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Add a weekly reminder to your calendar" }).click();
+  expect((await file).suggestedFilename()).toBe("new-planning-week.ics");
+  await page.getByRole("button", { name: "Move the plan to this date" }).click();
+  await expect.poll(async () => (await company(page)).settings.planning_start).not.toBe(start);
+  await open(page, "home");
+  await expect(page.getByTestId("plan-age")).toHaveCount(0);
+});
