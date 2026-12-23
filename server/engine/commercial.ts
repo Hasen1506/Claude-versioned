@@ -328,6 +328,17 @@ export function exportAccountingTallyXml(ds: Dataset, start?: string, end?: stri
     for (const p of invoiceTotals({ ...inv, tax_split: split }, currency).parts) by.set(p.name, round2((by.get(p.name) ?? 0) + p.amount));
     return [...by].map(([name, amount]) => ({ ledger: ledgers[name]?.trim() || `Output ${name}`, debit: l.debit > 0 ? amount : 0, credit: l.debit > 0 ? 0 : amount }));
   });
+  // Tally takes a second voucher of one number for the first sent again: a document's later vouchers (its reversal, a second
+  // payment of one reference) carry a number of their own. Counted over the whole journal, so a period's file has the same numbers.
+  const whole = start || end ? buildAccountingView(ds).vouchers : view.vouchers, key = (n: string) => n.trim().toUpperCase();
+  const numbers = new Map<string, string>(), named = new Set(whole.map((v) => key(v.document))), used = new Set<string>();
+  for (const v of whole) {
+    const back = v.narration.startsWith("Reversal of: "), next = (n: number) => (n === 1 ? v.document : back && n === 2 ? `${v.document}/R` : `${v.document}/${n}`);
+    let n = 1;
+    while (used.has(key(next(n))) || (n > 1 && named.has(key(next(n))))) n++;
+    used.add(key(next(n)));
+    numbers.set(v.number, next(n));
+  }
   const messages = view.vouchers.map((v) => {
     const vtype = tallyVoucherType(v), party = v.lines.find(isParty);
     const dt = tallyDate(v.date);
@@ -345,7 +356,7 @@ export function exportAccountingTallyXml(ds: Dataset, start?: string, end?: stri
           <VOUCHER VCHTYPE="${escXml(vtype)}" ACTION="Create">
             <DATE>${dt}</DATE>
             <VOUCHERTYPENAME>${escXml(vtype)}</VOUCHERTYPENAME>
-            <VOUCHERNUMBER>${escXml(v.document)}</VOUCHERNUMBER>${party ? `
+            <VOUCHERNUMBER>${escXml(numbers.get(v.number)!)}</VOUCHERNUMBER>${party ? `
             <PARTYLEDGERNAME>${escXml(nameOf(party.party.trim()))}</PARTYLEDGERNAME>` : ""}
             <REFERENCE>${escXml(v.document)}</REFERENCE>
             <NARRATION>${escXml(v.narration)}</NARRATION>

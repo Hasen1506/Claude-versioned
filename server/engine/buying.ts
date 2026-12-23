@@ -219,7 +219,7 @@ export function receiveLines(ds: Dataset, poId: string, lines: LineInput[] | nul
     const qty = l.qty == null ? r.qty : Number(l.qty);
     if (!(qty > 0)) no(`${r.id}: the quantity received must be more than 0.`);
     const note = deliveryNote && `Delivery note ${deliveryNote}`;
-    const res = postActual(next, { action: "receive", order: r.id, qty, date: l.date ?? day, final: l.final, note: note || undefined, batch: l.batch, expires_on: l.expires_on, supplier_batch: l.supplier_batch, serials: l.serials });
+    const res = postActual(next, { action: "receive", order: r.id, qty, date: l.date ?? day, final: l.final, over_reason: l.over_reason, note: note || undefined, batch: l.batch, expires_on: l.expires_on, supplier_batch: l.supplier_batch, serials: l.serials });
     if (!res.report.ok || !res.dataset) no(res.report.message.startsWith(r.id) ? res.report.message : `${r.id}: ${res.report.message}`);
     next = res.dataset!;
     movements.push(...res.report.movements);
@@ -497,10 +497,13 @@ export function sendBack(ds: Dataset, line: { order: string; qty: number; batch?
   const cost = l.price === null ? null : r6(toCompanyCurrency(ds, l.price, l.currency));
   const pieces = takeOut(ds, l.location, l.product, q, { from: [o.stock_type], batch: line.batch || null, expired: true, on: o.day, order: l.id, ...o.take });
   const movements = pieces.map((p) => record(ds, { type: "return", date: o.day, location: l.location, product: l.product, qty: p.qty, ...(cost ? { unit_cost: cost } : {}), reference: l.id, counterparty: l.supplier, ...pieceFields(p), stock_type: o.stock_type, note: o.reason }));
+  // goods that came on top of the order go back first: the order itself then counts for no less
+  let above = l.done && !o.replace ? Math.max(0, r6(l.received - l.ordered)) : 0;
+  const cut = pieces.map((p) => { const n = Math.min(above, p.qty); above = r6(above - n); return n; }), less = r6(q - sum(cut, (n) => n));
   // a return is one batch: goods of several batches go back as a return each
   const ids = pieces.map((p, i) => {
     const id = numbered((ds.supplier_returns ?? []).map((r) => r.id), "RS");
-    (ds.supplier_returns ??= []).push({ id, supplier: l.supplier, order: l.id, product: l.product, location: l.location, qty: p.qty, date: o.day, reason: o.reason, stock_type: o.stock_type, batch: p.batch ?? line.batch ?? null, replace: o.replace, movement: movements[i], credit_memo: null });
+    (ds.supplier_returns ??= []).push({ id, supplier: l.supplier, order: l.id, product: l.product, location: l.location, qty: p.qty, date: o.day, reason: o.reason, stock_type: o.stock_type, batch: p.batch ?? line.batch ?? null, replace: o.replace, movement: movements[i], credit_memo: null, ...(cut[i] > EPS ? { extra: cut[i] } : {}) });
     return id;
   });
   if (l.rec && o.replace) Object.assign(l.rec, { ordered_qty: l.ordered, qty: r6(l.rec.qty + q) });
@@ -511,9 +514,9 @@ export function sendBack(ds: Dataset, line: { order: string; qty: number; batch?
     (ds.receipts ??= []).push({ scheduled: false, erp_ref: "", erp_sent: "", erp_generation: "", ...was, id: l.id, kind: "purchase", location: l.location, product: l.product, qty: q, ordered_qty: l.received, due_date: o.day > l.done.due_date ? o.day : l.done.due_date,
       source: was.source ?? l.done.counterparty ?? null, po: l.po, price: l.price, confirmed_date: null, confirmed_qty: null, confirmations: [] } as Receipt);
   } else if (l.done) {
-    Object.assign(l.done, { ordered_qty: r6(l.done.ordered_qty - q), delivered_qty: r6(l.done.delivered_qty - q) });
+    Object.assign(l.done, { ordered_qty: r6(l.done.ordered_qty - less), delivered_qty: r6(l.received - q) });
     const was = l.done.source_order as { ordered_qty?: number } | null | undefined;
-    if (was?.ordered_qty != null) was.ordered_qty = r6(was.ordered_qty - q);
+    if (was?.ordered_qty != null) was.ordered_qty = r6(was.ordered_qty - less);
   }
   return { ids, movements };
 }
@@ -529,9 +532,10 @@ export function undoReturn(ds: Dataset, movement: string, day: string): void {
   if (l?.rec && r.replace) { l.rec.ordered_qty = l.ordered; l.rec.qty = r6(l.rec.qty - r.qty); if (l.rec.qty <= EPS) closeLine(ds, l.rec, day); }
   else if (l?.rec) l.rec.ordered_qty = r6(l.ordered + r.qty);
   else if (l?.done && !r.replace) {
-    Object.assign(l.done, { ordered_qty: r6(l.done.ordered_qty + r.qty), delivered_qty: r6(l.done.delivered_qty + r.qty) });
+    const more = r6(r.qty - (r.extra ?? 0));
+    Object.assign(l.done, { ordered_qty: r6(l.done.ordered_qty + more), delivered_qty: r6(l.done.delivered_qty + r.qty) });
     const was = l.done.source_order as { ordered_qty?: number } | null | undefined;
-    if (was?.ordered_qty != null) was.ordered_qty = r6(was.ordered_qty + r.qty);
+    if (was?.ordered_qty != null) was.ordered_qty = r6(was.ordered_qty + more);
   }
   ds.supplier_returns = ds.supplier_returns!.filter((x) => x !== r);
 }

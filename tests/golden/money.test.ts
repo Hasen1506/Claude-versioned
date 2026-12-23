@@ -135,3 +135,26 @@ test("MONEY-08 stock can't be counted, received or issued on a day still to come
   }
   assert.equal(must(ds, "count", { location: "P", product: "FG", qty: 60 }).location_products[0].on_hand, 60);
 });
+
+test("MONEY-32 every voucher of the Tally file has a number of its own, the same in a month's file as in the whole one", () => {
+  // INV-1 is paid twice under one reference, once in January and once in February: a sale, two receipts, and INV-2's sale, so 4 numbers.
+  // A dispatch straight to the customer (5 at 60) is reversed the next day: 2 more vouchers, 2 more numbers.
+  const [one, two] = pumps().invoices, paid = { ...one, payments: [{ date: "2027-01-06", amount: 100, reference: "UTR7" }, { date: "2027-02-06", amount: 36, reference: "utr7" }] };
+  const ds = pumps({ invoices: [paid, two], locations: [...pumps().locations, { id: "MAK", name: "Maker", type: "supplier" }],
+    third_party_orders: [{ id: "TP-1", supplier: "MAK", customer: "FAR", product: "P", qty: 5, price: 100, cost: 60, currency: "INR", order_date: START, wanted: START, sent_on: START, shipments: [{ date: START, qty: 5, reversed_on: "2027-01-05" }] }] });
+  const all = tally(ds);
+  assert.equal(all.length, 6);
+  assert.equal(new Set(all.map((v) => v.number.toUpperCase())).size, 6, all.map((v) => v.number).join(", "));
+  const february = [...exportAccountingTallyXml(ds, "2027-02-01", "2027-02-28").text.matchAll(/<VOUCHERNUMBER>([^<]*)</g)].map((m) => m[1]);
+  assert.equal(february.length, 1);
+  assert.ok(all.some((v) => v.number === february[0] && v.lines["Near Traders"] === -36), "February's receipt has the number it has in the whole file");
+});
+
+test("MONEY-31 a run that made more than it was asked for says so, and undone it asks for no more than before", () => {
+  // 20 asked for, 28 made: 28 in stock and on the closed order. Undone: 0 in stock and 20 to make, not 28.
+  const ds = base({ location_products: [lp({ on_hand: 0 })], receipts: [{ id: "WO-1", kind: "production", location: "P", product: "FG", qty: 20, due_date: START }] }) as any;
+  const made = must(ds, "receive", { order: "WO-1", qty: 28 }), stock = (d: any) => d.location_products.find((l: any) => l.location === "P" && l.product === "FG").on_hand;
+  assert.deepEqual([stock(made), made.closed_orders[0].ordered_qty, made.closed_orders[0].delivered_qty], [28, 20, 28]);
+  const undone = must(made, "reverse", { movement: made.movements.find((m: any) => m.type === "receipt").id });
+  assert.deepEqual([stock(undone), undone.receipts[0].qty], [0, 20]);
+});

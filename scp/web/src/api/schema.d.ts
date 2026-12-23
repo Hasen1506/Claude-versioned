@@ -3549,6 +3549,8 @@ export interface components {
       "qty"?: (number | null);
       "date"?: (string | null);
       "price"?: (number | null);
+      /** Why more than was ordered is kept. */
+      "over_reason"?: (string | null);
       "final"?: boolean;
       "parts"?: ((components["schemas"]["ConfirmPart"])[] | null);
       "batch"?: (string | null);
@@ -3758,6 +3760,8 @@ export interface components {
       "order"?: (string | null);
       "qty"?: (number | null);
       "date"?: (string | null);
+      /** Why more than was ordered is kept. */
+      "over_reason"?: (string | null);
       "final"?: boolean;
       "usage"?: ((components["schemas"]["UsageInput"])[] | null);
       "counts"?: ((components["schemas"]["CountInput"])[] | null);
@@ -5467,6 +5471,8 @@ export interface components {
       "batch"?: (string | null);
       "replace": boolean;
       "movement"?: (string | null);
+      /** Units of it that had come on top of the order. */
+      "extra"?: number;
       "credit_memo"?: (string | null);
     };
     "SupplierReturnView": {

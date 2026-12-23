@@ -6,7 +6,7 @@ import { attachQmLotInPlace, getQualityLots } from "./quality.ts";
 import { sellingPriceOf } from "./core.ts";
 import { signedQty } from "./stockbooks.ts";
 import { undoReturn } from "./buying.ts";
-import { deliveryLimits, receivedCost, supplierOf } from "./purchases.ts";
+import { cameIn, deliveryLimits, receivedCost, supplierOf } from "./purchases.ts";
 import { Refused } from "../refused.ts";
 import type { Dataset, S } from "../types.ts";
 import { partsList } from "./firm.ts";
@@ -93,6 +93,8 @@ function post(
     qty?: number | null;
     date?: string | null;
     final?: boolean;
+    /** Why more than was ordered is kept. */
+    over_reason?: string | null;
     usage?: S["UsageInput"][] | null;
     counts?: S["CountInput"][] | null;
     ship_from?: string | null;
@@ -166,10 +168,12 @@ function post(
       };
     }
     const rQty = Math.round(rawQty * 1000) / 1000;
-    const bought = rec.kind === "purchase", limits = bought ? deliveryLimits(next, rec, rQty) : null, supplier = bought ? supplierOf(next, rec.po, rec.source) : "", cost = bought ? receivedCost(next, rec) : null;
+    const bought = rec.kind === "purchase", limits = bought ? deliveryLimits(next, rec, rQty, req.over_reason ?? "") : null, supplier = bought ? supplierOf(next, rec.po, rec.source) : "", cost = bought ? receivedCost(next, rec) : null;
     if (limits?.refused) throw new PostingRefused(`${limits.refused} Nothing was posted.`);
 
     let note = "";
+    const kept = limits && limits.extra > 1e-6 ? [req.note, `${limits.extra} more than ordered${req.over_reason?.trim() ? `: ${req.over_reason.trim()}` : ""}`].filter(Boolean).join(". ") : null;
+    if (kept) note += ` ${limits!.extra} more than ordered came in and count on the supplier's invoice.`;
     const from = rec.kind === "transfer" ? transferOrigin(next, rec) : null;
     if (from) {
       const missing = r3(movedOn(next, rec.id, "receipt", rec.location, rec.product) + rQty - movedOn(next, rec.id, "transfer_out", from, rec.product));
@@ -181,7 +185,7 @@ function post(
     }
 
     const inspect = !!(next.products ?? []).find((p) => p.id === rec.product)?.inspect_on_receipt;
-    const more = { reference: rec.id, ...(cost ? { unit_cost: cost } : {}), ...(supplier ? { counterparty: supplier } : {}) };
+    const more = { reference: rec.id, ...(cost ? { unit_cost: cost } : {}), ...(supplier ? { counterparty: supplier } : {}), ...(kept ? { note: kept } : {}) };
     const spawned: string[] = [];
     if (rec.id.startsWith("RWK-")) {   // reworked goods never left the stock count: they only stop being blocked
       createdMovIds.push(...recordKind(next, changeKind(next, rec.location, rec.product, rQty, "blocked", "unrestricted", { batch: rec.batch }), "unrestricted", { date: postDate, location: rec.location, product: rec.product, reference: rec.id, note: "Rework done: blocked stock is ready again" }));
@@ -232,7 +236,7 @@ function post(
         counterparty: bought ? supplier : from ?? rec.source ?? null,
         ...(bought ? { po: rec.po ?? null, price: rec.price ?? null, confirmed_date: rec.confirmed_date ?? null } : {}),
         ordered_qty: rec.ordered_qty ?? rec.qty,
-        delivered_qty: Math.round(((rec.ordered_qty ?? rec.qty) - remaining) * 1000) / 1000,
+        delivered_qty: r3((rec.ordered_qty ?? rec.qty) - rec.qty + rQty),
         due_date: rec.due_date,
         last_delivery: postDate,
         closed_on: postDate,
@@ -628,18 +632,21 @@ function reopen(ds: Dataset, m: Moves[number]): void {
   if (!m.reference || !(sale || m.type === "receipt" || m.type === "issue" || m.type === "transfer_out")) return;
   const list = (sale ? (ds.demand ??= []) : (ds.receipts ??= [])) as (OpenReceipt & { id?: string | null })[];
   const main = (o: { product: string; location: string }) => o.product === m.product && (sale || o.location === m.location);
-  let order = list.find((o) => o.id === m.reference);
+  let order = list.find((o) => o.id === m.reference), extra = 0;
   if (!order && (sale || m.type === "receipt")) {
     const at = (ds.closed_orders ?? []).findIndex((c) => c.id === m.reference && c.source_order && main(c));
     if (at < 0) {
       if (movedElsewhere(ds, m)) throw new PostingRefused(`${m.reference}, the transfer these goods came on, is not on record any more, so they would be neither here nor on the way. Post what is really in stock as a count instead. Nothing was posted.`);
       return;
     }
+    const c = ds.closed_orders![at], left = cameIn(ds).get(`${c.id}|${c.product}`) ?? 0;   // the reversal is in the journal already
+    if (!sale) extra = Math.max(0, r3(Math.max(c.delivered_qty, left + m.qty) - c.ordered_qty));
+    if (extra >= m.qty - 1e-6) { c.delivered_qty = r3(c.ordered_qty + extra - m.qty); return; }   // as much as was ordered is still here
     order = ds.closed_orders!.splice(at, 1)[0].source_order as unknown as OpenReceipt;
     list.push(order);
   }
   if (!order) return;
-  if ((sale || m.type === "receipt") && main(order)) order.qty = r3(order.qty + m.qty);
+  if ((sale || m.type === "receipt") && main(order)) order.qty = r3(order.qty + m.qty - extra);
   else if (!sale && m.type !== "receipt") drawReservation(order, m.location, m.product, -m.qty);
   if (sale) {
     const ship_date = m.date;
