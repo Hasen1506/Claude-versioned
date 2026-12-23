@@ -86,7 +86,11 @@ function entry(ds: Dataset, P: Promiser, last: string | null = null): OrderPromi
     out.set(key, finish(value(ds, d, r)));
   }
   // which persisted promises does the current supply no longer cover on their day?
-  for (const line of P.uncovered()) for (const r of out.values()) if (r.lines.includes(line)) r.at_risk = true;
+  const uncovered = new Set(P.uncovered());
+  for (const [key, d] of orders) {
+    const r = out.get(key);
+    if (r) r.at_risk = !(P.keeps(d, key, r) ?? !r.lines.some((x) => uncovered.has(x)));
+  }
   const together = singleDelivery(ds);
   const groups = new Map<string, Pair[]>();
   // not promised yet: in the plan's order, what is needed first before what matters more, so both name the same late ones
@@ -96,6 +100,7 @@ function entry(ds: Dataset, P: Promiser, last: string | null = null): OrderPromi
   const checked = P.checkAll(open);
   for (const [i, [d, key]] of open.entries()) {
     const r = value(ds, d, checked[i]);
+    P.asPlanned(d, key, r);
     out.set(key, r);
     if (d.order && together.has(d.order)) {
       const g = groups.get(d.order);

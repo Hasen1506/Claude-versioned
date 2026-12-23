@@ -174,6 +174,7 @@ export class Promiser {
   private promised = new Map<Node, number[]>();
   allocUsed = new Map<string, number>();
   private ordersById: Map<string, Planned>;
+  private requirementIds: Set<string>;
   private rltMemo = new Map<Node, number>();
   private boundMemo = new Map<Node, boolean>();
   private sources = new Map<Node, Source[]>(); // what flows into each node and when, for "why this date"
@@ -200,6 +201,7 @@ export class Promiser {
     this.origin = data.settings.planning_start;
     this.days = data.settings.horizon_days + 400;
     this.ordersById = new Map(plan.orders.map((o) => [o.id, o]));
+    this.requirementIds = new Set(plan.requirements.map((r) => r.id));
     for (const rp of plan.resources) {
       if (!rp.finite) continue;
       const r = data.resourceById.get(rp.resource)!;
@@ -370,9 +372,11 @@ export class Promiser {
         // the customer demand itself: promised by this check, not reserved
         if (rq.kind === "transfer" && this.data.locationType(parent.location) === "customer") continue;
       }
-      const d = this.clamp(this.day(toDay(rq.date)));
-      s.addOut(d, rq.qty);
-      other[d] += rq.qty;
+      for (const [on, q] of this.planned.used(rq.id)) {
+        const d = this.clamp(this.day(on));
+        s.addOut(d, q);
+        other[d] += q;
+      }
     }
     this.series.set(node, s);
     this.other.set(node, other);
@@ -597,19 +601,81 @@ export class Promiser {
         const sh = this.ships(d).find((s) => nodeLoc(s.node) === x.ship_from);
         if (toDay(x.date) >= last || !sh) return x;
         changed = true;
-        this.release(d, x);
-        const day = Math.max(this.shipDay(sh, d.product, last), this.day(toDay(x.ship_date)));
-        const node = nodeKey(x.ship_from, d.product);
-        this.claim(d, node, day, x.qty);
-        this.addPromised(node, day, x.qty);
-        this.useAlloc(this.allocations(d), day, x.qty);
-        const [gi, delivery] = this.outbound(sh, d.product, day);
-        const when = Math.max(delivery, last);
-        return { ...x, ship_date: this.iso(day), date: toIso(when), goods_issue: gi === null ? null : toIso(gi), on_time: when <= d.date };
+        return this.moved(d, sh, x, last, x.qty);
       });
       if (changed) r.reason ||= `Ships with the rest of its order: every line is delivered on ${toIso(last)}`;
       finish(r);
     }
+  }
+
+  /** `qty` of a line delivered on a later day instead. */
+  private moved(d: Order, sh: Ship, x: ScheduleLine, to: Day, qty: number): ScheduleLine {
+    this.release(d, { ...x, qty });
+    const day = Math.max(this.shipDay(sh, d.product, to), this.day(toDay(x.ship_date))), node = nodeKey(x.ship_from, d.product);
+    this.claim(d, node, day, qty);
+    this.addPromised(node, day, qty);
+    this.useAlloc(this.allocations(d), day, qty);
+    const [gi, delivery] = this.outbound(sh, d.product, day), when = Math.max(delivery, to);
+    return { ...x, qty, ship_date: this.iso(day), date: toIso(when), goods_issue: gi === null ? null : toIso(gi), on_time: when <= d.date };
+  }
+
+  /** When the plan brings what it plans for an order, by the day the customer has it; null when it doesn't know the
+   *  order or part of it ships from another place than the plan's. */
+  private planFor(d: Order, key: string, lines: { ship_from: string }[]): [Day, number][] | null {
+    const first = this.ships(d)[0], got = this.planned.used(`D:${key}`);
+    if (!first || !this.requirementIds.has(`D:${key}`) || lines.some((x) => x.ship_from !== nodeLoc(first.node))) return null;
+    return got.sort((a, b) => a[0] - b[0]);
+  }
+
+  /** An order is promised no earlier than the plan delivers it: what the plan has go to somebody else first is not free. */
+  asPlanned(d: Order, key: string, r: OrderPromise): void {
+    const got = this.planFor(d, key, r.lines), sh = this.ships(d)[0];
+    if (!got || !sh) return;
+    const left = got.map(([day, q]): [Day, number] => [day, q]), lines: ScheduleLine[] = [];
+    let waits = 0;
+    for (const x of [...r.lines].sort((a, b) => a.date.localeCompare(b.date))) {
+      let need = x.qty;
+      const parts = new Map<Day, number>();
+      while (need > EPS && left.length) {
+        const q = Math.min(need, left[0][1]), on = Math.max(left[0][0], toDay(x.date));
+        parts.set(on, (parts.get(on) ?? 0) + q);
+        need -= q;
+        if ((left[0][1] -= q) <= EPS) left.shift();
+      }
+      if (d.complete_delivery && parts.size > 1) {
+        const last = Math.max(...parts.keys()), all = x.qty - Math.max(0, need);
+        parts.clear();
+        parts.set(last, all);
+      }
+      for (const [on, q] of parts) {
+        if (on <= toDay(x.date)) lines.push({ ...x, qty: q });
+        else {
+          lines.push(this.moved(d, sh, x, on, q));
+          waits += q;
+        }
+      }
+      if (need > EPS) lines.push({ ...x, qty: need }); // the plan ends before it comes
+    }
+    if (waits <= EPS) return;
+    r.lines = lines;
+    r.reason ||= `What is needed sooner goes first: the plan has ${num(round6(waits))} of it only by ${lines.reduce((m, x) => (x.date > m ? x.date : m), "")}`;
+    finish(r);
+  }
+
+  /** Whether the plan still brings what was promised when it was promised; null when the plan can't say. Counts only what
+   *  the plan has by the day asked as on time. */
+  keeps(d: Order, key: string, r: OrderPromise): boolean | null {
+    const got = this.planFor(d, key, r.lines);
+    if (!got) return null;
+    const by = (day: Day) => got.reduce((s, [on, q]) => s + (on <= day ? q : 0), 0);
+    let cum = 0;
+    const kept = [...r.lines].sort((a, b) => a.date.localeCompare(b.date)).every((x) => by(toDay(x.date)) >= (cum += x.qty) - 1e-6);
+    if (kept) return true;
+    r.on_time = Math.min(r.on_time, by(d.date));
+    if (r.status === "on_time" && r.on_time < r.qty - EPS) r.status = "late";
+    const last = got.at(-1)?.[0];
+    r.reason ||= `The plan has ${num(round6(Math.max(0, r.qty - by(d.date))))} of it after ${toIso(d.date)}${last !== undefined && last > d.date ? `, the last on ${toIso(last)}` : ""}`;
+    return false;
   }
 
   /** Give a committed line's supply (and allocation) back. */

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { computePlanBundle } from "../server/engine/core.ts";
-import { runEntry } from "../server/engine/promise/run.ts";
+import { commit, runEntry } from "../server/engine/promise/run.ts";
 import { applySchedule, runSchedule } from "../server/engine/schedule.ts";
 import { company, dice, mixed, shuffled } from "./golden/random.ts";
 
@@ -125,4 +125,16 @@ test("RANDOM-PROMISE Promise dates never promises more than was asked, nor more 
       assert.ok(work <= hours + 0.01, `seed ${seed}: ${work} h of ${m.id} promised by ${by}, ${hours} h there`);
     }
   }
+});
+
+test("RANDOM-SAME Promise dates and the plan name the same orders late, and a saved promise is nearly always kept by the plan", () => {
+  let orders = 0, broken = 0;
+  for (const [seed, ds] of both(150)) {
+    const { reqCoverage } = computePlanBundle(ds), [saved, now] = commit(ds);
+    for (const o of now.orders) assert.equal(o.status !== "on_time", reqCoverage.get(`D:${o.order}`)!.lateQty > 1e-6, `${seed} ${o.order}: ${o.status}, ${JSON.stringify(reqCoverage.get(`D:${o.order}`))}`);
+    const later = runEntry(saved).orders;
+    orders += later.length;
+    broken += later.filter((o) => o.at_risk).length;
+  }
+  assert.ok(broken <= 0.04 * orders, `${broken} of ${orders} saved promises are at risk at once`);
 });

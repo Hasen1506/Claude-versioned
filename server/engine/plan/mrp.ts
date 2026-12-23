@@ -95,6 +95,8 @@ export interface Planned {
   ready: Map<string, Chunk[]>;
   /** When how much of each firm receipt comes in, before goods receipt. */
   arrivals: Map<string, Chunk[]>;
+  /** When how much of what an order needs is there to be used: a load whose goods come late leaves late. */
+  used: (requirement: string) => Chunk[];
 }
 
 const nf1 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -209,7 +211,8 @@ interface Kpis {
 type Urgency = [need: Day, reserve: 0 | 1, priority: number, work: number];
 
 /** Part of a requirement: the day it is due where it is and the last day that still does, and the day and priority of the customer it is for. */
-interface Piece { r: Req; on: Day; by: Day; need: number; wanted: Day; priority: number }
+/** `kept`: promised to the customer for that day. */
+interface Piece { r: Req; on: Day; by: Day; need: number; wanted: Day; priority: number; kept?: boolean }
 
 /** Machine hours kept for a node that is planned later, and what it needs made in turn. */
 interface Hold { node: Node; qty: number; took: number; need: Day; ready: Day; hours: [string, Day, number][]; parts: Hold[] }
@@ -2050,7 +2053,8 @@ class Planner {
   }
 
   /** Once it is known when everything really comes, the parts of loads and runs that come late included: who goes short
-   *  swaps with part of a load or run that can come later and be in time all the same. Nobody else loses by it. */
+   *  swaps with part of a load or run that can come later and be in time all the same. Nobody else loses by it, except
+   *  that what a customer was promised goes before what nobody was promised. */
   private swap(node: Node, on: (id: string, r: Req, d: Day) => Day): void {
     const st = this.state.get(node)!, [a, b] = this.pegAt.get(node) ?? [0, 0], mine = this.pegs.slice(a, b);
     if (!mine.some((p) => this.pegChunks(p).some(([d]) => on(p.supply_id, this.reqById.get(p.requirement_id)!, d) > this.reqById.get(p.requirement_id)!.date))) return;
@@ -2069,16 +2073,24 @@ class Planner {
       }
     }
     const inTime = (from: Take, u: Piece) => on(from.p.supply_id, u.r, from.d) <= u.by;
+    const gives = (u: Piece) => !u.kept && (u.r.parent_order === null || this.ds.locationType(this.orderById.get(u.r.parent_order)!.location) === "customer");
     let swapped = false;
-    const urgent = [...takes].filter((t) => !inTime(t, t.u)).sort((x, y) => x.u.wanted - y.u.wanted || x.u.priority - y.u.priority || x.u.r.date - y.u.r.date || this.tie(x.u.r, y.u.r) || x.u.on - y.u.on);
-    for (const late of urgent) for (const other of [...takes]) {
-      if (late.q <= EPS) break;
-      if (other.q <= EPS || !inTime(other, late.u) || !inTime(late, other.u)) continue;
-      const q = Math.min(late.q, other.q);
-      takes.push({ ...other, u: late.u, q }, { ...late, u: other.u, q });
-      late.q -= q;
-      other.q -= q;
-      swapped = true;
+    for (const kept of mine.length && takes.some((t) => t.u.kept) ? [true, false] : [false]) {
+      const urgent = takes.filter((t) => t.q > EPS && !inTime(t, t.u) && (!kept || t.u.kept))
+        .sort((x, y) => x.u.wanted - y.u.wanted || x.u.priority - y.u.priority || x.u.r.date - y.u.r.date || this.tie(x.u.r, y.u.r) || x.u.on - y.u.on);
+      // nobody loses, if that is enough; else the one wanted last gives way
+      for (const late of urgent) for (const others of kept ? [[...takes], takes.filter((t) => gives(t.u)).sort((x, y) => y.u.wanted - x.u.wanted || y.u.priority - x.u.priority)] : [[...takes]]) {
+        const giving = kept && others.length > 0 && others.every((t) => gives(t.u));
+        for (const other of others) {
+          if (late.q <= EPS) break;
+          if (other.q <= EPS || !inTime(other, late.u) || (!giving && !inTime(late, other.u))) continue;
+          const q = Math.min(late.q, other.q);
+          takes.push({ ...other, u: late.u, q }, { ...late, u: other.u, q });
+          late.q -= q;
+          other.q -= q;
+          swapped = true;
+        }
+      }
     }
     if (!swapped) return;
     const pegs = new Map<string, Peg>(), got = new Map<Peg, Chunk[]>(), serves = new Map<string, Piece[]>();
@@ -2129,7 +2141,7 @@ class Planner {
    *  the day it is needed here. One load or run covers a week of a customer's forecast, and what is wanted on Friday must
    *  not take what another customer wants on Monday. Work for stock comes after all customers. */
   private piecesOf(r: Req): Piece[] {
-    if (r.parent_order === null) return [{ r, on: r.date, by: r.date, need: r.qty, wanted: r.date, priority: r.priority }];
+    if (r.parent_order === null) return this.promisedOf(r);
     const parent = this.orderById.get(r.parent_order), used = this.usedOn(r), served = this.serves.get(r.parent_order) ?? [];
     const size = Math.max(parent?.qty ?? 0, sum(served, (p) => p.need));
     const wants = served.length ? [...served].sort((a, b) => a.wanted - b.wanted || a.priority - b.priority || a.on - b.on).map((p) => ({ ...p, need: (p.need / size) * r.qty })) : [];
@@ -2145,11 +2157,24 @@ class Planner {
         const q = k < used.length - 1 ? Math.min(left, upTo - given) : upTo - given;
         // part of a load can leave later and still be in time for what is needed later
         const on = used[k][0], by = parent?.kind === "transfer" && want.wanted < this.b.end ? Math.max(on, schedule(this.ds, this.optOf(parent), parent.qty, { available: want.by }).start_date) : on;
-        out.push({ r, on, by, need: q, wanted: want.wanted, priority: want.priority });
+        out.push({ r, on, by, need: q, wanted: want.wanted, priority: want.priority, kept: want.kept });
         given += q;
         left -= q;
       }
     });
+    return out;
+  }
+  /** A customer's requirement: what was promised is needed on the day it was promised for, the rest on the day asked. */
+  private promisedOf(r: Req): Piece[] {
+    const customer = this.ds.locationType(r.location) === "customer", out: Piece[] = [];
+    let left = r.qty;
+    for (const c of r.kind === "sales_order" ? this.ds.promises.get(r.id.replace(/^D:/, "")) ?? [] : []) {
+      const need = Math.min(left, c.qty), on = Math.max(r.date, customer ? c.date : c.ship_date);
+      if (need <= EPS || (!customer && c.ship_from !== r.location)) continue;
+      out.push({ r, on, by: on, need, wanted: on, priority: r.priority, kept: true });
+      left -= need;
+    }
+    if (left > EPS || !out.length) out.push({ r, on: r.date, by: r.date, need: left, wanted: r.date, priority: r.priority });
     return out;
   }
   /** What each supply is for, piece by piece. */
@@ -2452,7 +2477,11 @@ class Planner {
     }
     const plan = this.result();
     const coverage = () => new Map([...this.state.values()].flatMap((st) => st.reqs.map((r) => [r.id, this.coverage(r)] as [string, Coverage])));
-    return { plan, coverage, ready: this.readyBy, arrivals: this.arrivals };
+    const used = (id: string): Chunk[] => {
+      const r = this.reqById.get(id);
+      return r ? this.pegsOn(r).flatMap((p) => this.pegChunks(p)).filter(([d]) => d < this.b.end + 3650).map(([d, q]) => [Math.max(r.date, d), q]) : [];
+    };
+    return { plan, coverage, ready: this.readyBy, arrivals: this.arrivals, used };
   }
 
   // ------------------------------------------------------------------ outputs

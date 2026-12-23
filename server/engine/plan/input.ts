@@ -247,6 +247,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
     })),
     stock_targets: list(d.stock_targets).map((t) => ({ location: t.location, product: t.product, date: toDay(t.date), qty: or(t.qty, 0) })),
     batches: list(d.batches).map((b) => ({ product: b.product, id: b.id, expires_on: day(b.expires_on) })),
+    confirmations: list(d.confirmations).filter((c) => str(c.ship_date) && str(c.date)).map((c) => ({ order: c.order, ship_from: c.ship_from, ship_date: toDay(c.ship_date), date: toDay(c.date), qty: Math.max(0, or(c.qty, 0)) })),
     movements: list(d.movements).filter((m) => str(m.date)).map((m) => ({
       date: toDay(m.date), type: m.type, location: m.location, product: m.product, qty: m.reversal_of ? -or(m.qty, 0) : or(m.qty, 0),
       batch: str(m.batch), stock_type: m.stock_type ?? "unrestricted", sales_order: str(m.sales_order),

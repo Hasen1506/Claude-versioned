@@ -143,6 +143,9 @@ export interface Movement {
   stock_type: string; sales_order: string | null;
 }
 
+/** What a customer was promised: how much of an order, from where and when. */
+export interface Promised { order: string; ship_from: string; ship_date: Day; date: Day; qty: number }
+
 export interface CanonicalData {
   settings: Settings;
   calendars: Calendar[];
@@ -163,6 +166,7 @@ export interface CanonicalData {
   stock_targets: StockTarget[];
   batches: Batch[];
   movements: Movement[];
+  confirmations: Promised[];
   inventory: InventorySettings;
   processing_workdays: number; // purchasing.processing_workdays
   day_start_hour: number; // scheduling.day_start_hour
@@ -218,6 +222,8 @@ export class Data {
   readonly planningBase = new Map<string, [string, number]>();
   /** Planning material → its variants, each with its factor. */
   readonly variantsOf = new Map<string, [string, number][]>();
+  /** What was promised on each sales order, the first to go out first. */
+  readonly promises: Map<string, Promised[]>;
   private vendorBySupplier: Map<string, Vendor>;
   private lpMemo = new Map<string, LocationProduct>();
 
@@ -233,6 +239,7 @@ export class Data {
     this.purchaseOrderById = index(d.purchase_orders, (x) => x.id);
     this.vendorBySupplier = index(d.vendors, (x) => x.supplier);
     this.locationProductByKey = index(d.location_products, (x) => nodeKey(x.location, x.product));
+    this.promises = group([...d.confirmations].sort((a, b) => a.ship_date - b.ship_date), (x) => x.order);
     this.lanesInto = group(d.lanes, (x) => x.destination);
     this.makesAt = group(d.production_sources, (x) => nodeKey(x.location, x.product));
     this.buysAt = group(d.purchasing_sources, (x) => nodeKey(x.location, x.product));
