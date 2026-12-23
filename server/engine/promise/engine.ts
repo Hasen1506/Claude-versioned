@@ -20,6 +20,7 @@ import {
   scheduleMake, scheduleTransfer, transitWholeDays,
 } from "../plan/leadtime.ts";
 import { changeOn, dayCapacity, NoWorkingTime, toDay, toIso, type Day } from "../plan/time.ts";
+import { expiringLots, type Lot } from "../plan/lots.ts";
 import { AtpSeries, EPS } from "./atp.ts";
 import { CUSTOMER_GROUPS } from "./groups.ts";
 
@@ -174,6 +175,8 @@ export class Promiser {
   private rltMemo = new Map<Node, number>();
   private sources = new Map<Node, Source[]>(); // what flows into each node and when, for "why this date"
   private quality: Map<Node, number> | null = null;
+  private lots: Map<Node, Lot[]> | null = null;
+  private batched: Set<Node> | null = null;
   // sales-order stock (S/4 §16.2): held for one order, kept out of the shared supply picture
   private held = new Map<string, AtpSeries>();
   private heldSources = new Map<string, Source[]>();
@@ -291,25 +294,45 @@ export class Promiser {
     return Math.max(0, q);
   }
 
+  /** Batches at the start with their last day of use, the first to expire first. */
+  private expiring(node: Node): Lot[] {
+    this.lots ??= expiringLots(this.data, Infinity, this.cfg.quality_in_promise);
+    return this.lots.get(node) ?? [];
+  }
+
+  /** Are batches kept for this place's stock? What has none then came before they were, and has no date. */
+  private tracked(node: Node): boolean {
+    this.batched ??= new Set(this.data.movements.filter((m) => m.batch).map((m) => nodeKey(m.location, m.product)));
+    return this.batched.has(node);
+  }
+
   seriesFor(node: Node): AtpSeries {
     const hit = this.series.get(node);
     if (hit) return hit;
     const rlt = this.cfg.confirm_beyond_rlt ? this.rlt(node) : Infinity;
     const s = new AtpSeries(this.days, rlt < Infinity ? Math.ceil(rlt - 1e-9) : null);
     const stock = this.onHand(node);
-    s.addIn(0, stock);
+    const shelf = this.data.batchManaged(nodeProd(node)) ? this.data.productById.get(nodeProd(node))?.shelf_life_days ?? null : null;
+    const lasts = (k: number) => (shelf === null ? null : Math.max(k, 0) + shelf);
+    let undated = stock;
+    for (const [last, qty] of [...this.expiring(node)].reverse()) { // more in batches than there is: the first to expire are the ones gone
+      const there = Math.min(qty, undated);
+      if (there > EPS) s.addIn(0, there, this.day(last));
+      undated -= Math.max(0, there);
+    }
+    s.addIn(0, undated, this.tracked(node) ? null : lasts(0));
     if (stock > EPS) this.sourcesAt(node).push([0, "stock", "", stock]);
     for (const r of this.data.receipts) {
       if (nodeKey(r.location, r.product) !== node || r.sales_order) continue;
       for (const [d, q] of expectedParts(r)) {
         const k = this.day(grAfter(this.data, r.location, r.product, d));
-        s.addIn(k, q);
+        s.addIn(k, q, lasts(k));
         this.sourcesAt(node).push([Math.max(k, 0), "receipt", r.id, q]);
       }
     }
     if (this.cfg.include_planned_orders) {
       for (const o of this.plan.orders) {
-        if (nodeKey(o.location, o.product) === node && !o.sales_order) this.addPlanned(s, o, this.sourcesAt(node));
+        if (nodeKey(o.location, o.product) === node && !o.sales_order) this.addPlanned(s, o, this.sourcesAt(node), lasts);
       }
     }
     const other = new Array<number>(this.days).fill(0);
@@ -412,11 +435,11 @@ export class Promiser {
 
   /** A planned receipt counts on the date the plan projects it, not the date it was wanted: an order whose components
    *  arrive late is available only when they do. One with an uncovered input (delay -1) confirms nothing. */
-  private addPlanned(s: AtpSeries, o: Planned, sources: Source[]): void {
+  private addPlanned(s: AtpSeries, o: Planned, sources: Source[], lasts: (k: number) => number | null = () => null): void {
     if (o.delay_days < 0) return;
     const add = (date: string, qty: number) => {
       const k = this.day(toDay(date));
-      s.addIn(k, qty);
+      s.addIn(k, qty, lasts(k));
       sources.push([Math.max(k, 0), "planned", o.id, qty]);
     };
     const late = o.projected_available_date;
@@ -778,12 +801,20 @@ export class Promiser {
     res.lines.push(...late);
     finish(res);
     this.leadTimeReason(d, res);
+    const spoilt = this.expiredReason(d, sh, i0, res);
+    if (spoilt && res.unconfirmed <= EPS) res.reason ||= spoilt;
     if (res.unconfirmed > EPS) {
       res.reason = `${num(res.unconfirmed)} not available from ${nodeLoc(sh.node)} within the horizon` +
         (this.cfg.ctp ? ", and no route can bring or make it in time" : "") +
-        ". Orders are promised from stock and orders on the way, not from the forecast: order or make more to confirm more";
+        ". Orders are promised from stock and orders on the way, not from the forecast: order or make more to confirm more" + (spoilt ? `. ${spoilt}` : "");
     }
     return res;
+  }
+
+  /** Stock that would have covered the order, had it not passed its expiry date by the day the order ships. */
+  private expiredReason(d: Order, sh: Ship, shipDay: number, res: OrderPromise): string {
+    const gone = res.status === "on_time" ? 0 : this.seriesFor(sh.node).expiredBy(shipDay);
+    return gone > EPS ? `${num(gone)} of the stock at ${nodeLoc(sh.node)} ${gone === 1 ? "is" : "are"} past the expiry date by ${this.iso(shipDay)}, when it has to ship` : "";
   }
 
   /** Say why a confirmed date is late when the cause is the calendar, not the stock: the requested delivery is closer

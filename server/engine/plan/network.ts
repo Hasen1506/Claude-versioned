@@ -21,6 +21,7 @@ export interface NetworkGraph {
   llc: Map<Node, number>;
   cycles: Node[][];
   order: Node[]; // planning order: ascending low-level code
+  after: Map<Node, Set<Node>>; // what has to be planned before a node: everything that may ask it for something
 }
 
 const KIND_RANK: Record<OptionKind, number> = { make: 0, transfer: 1, buy: 2 };
@@ -133,7 +134,7 @@ function build(ds: Data): NetworkGraph {
   }
   const { llc, cycles } = lowLevelCodes(nodes, orderCons, orderSups);
   const order = nodes.filter((n) => llc.has(n)).sort((a, b) => llc.get(a)! - llc.get(b)! || cmp(a, b));
-  return { nodes, options, consumers, suppliersOf, llc, cycles, order };
+  return { nodes, options, consumers, suppliersOf, llc, cycles, order, after: orderCons };
 }
 
 function lowLevelCodes(nodes: Node[], consumers: Map<Node, Set<Node>>, suppliersOf: Map<Node, Set<Node>>) {

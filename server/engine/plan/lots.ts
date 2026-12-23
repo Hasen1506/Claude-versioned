@@ -10,7 +10,7 @@ export type Lot = [Day, number, string]; // [last day of use, quantity, batch]
 
 /** Usable batch stock there now that expires before horizonEnd, per place, soonest first. What has expired already is not
  *  in the stock the plan starts from, so it is not listed. */
-export function expiringLots(ds: Data, horizonEnd: Day): Map<Node, Lot[]> {
+export function expiringLots(ds: Data, horizonEnd: Day, quality = ds.quality_in_planning): Map<Node, Lot[]> {
   const out = new Map<Node, Lot[]>();
   if (!ds.batches.length || !ds.products.some((p) => ds.batchManaged(p.id))) return out;
   const start = ds.settings.planning_start;
@@ -30,7 +30,7 @@ export function expiringLots(ds: Data, horizonEnd: Day): Map<Node, Lot[]> {
       const rec = batches.get(nodeKey(node.slice(node.indexOf("\u0001") + 1), batch));
       const exp = rec?.expires_on;
       if (qty <= 1e-6 || exp === null || exp === undefined || exp >= horizonEnd || exp < start) continue;
-      if (type === "blocked" || (type === "quality" && !ds.quality_in_planning)) continue;
+      if (type === "blocked" || (type === "quality" && !quality)) continue;
       if (!out.has(node)) out.set(node, []);
       out.get(node)!.push([exp, qty, batch]);
     }

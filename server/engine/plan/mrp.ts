@@ -195,6 +195,9 @@ interface Kpis {
   max_utilization: number;
 }
 
+/** How urgent the next order of a node is: the day it is needed, 0 for demand or 1 for reserve stock, its priority. */
+type Urgency = [need: Day, reserve: 0 | 1, priority: number];
+
 class Planner {
   private b: Buckets;
   private start: Day;
@@ -421,7 +424,9 @@ class Planner {
   }
 
   // ------------------------------------------------------------------ netting
-  private planNode(node: Node): void {
+  /** Plan a node, stopping before each new order with how urgent it is, so that products on the same machines, lanes and
+   *  suppliers can take turns (see `run`). */
+  private *planNode(node: Node): Generator<Urgency, void> {
     const ds = this.ds;
     const st = this.state.get(node)!;
     let lp = st.lp;
@@ -451,7 +456,7 @@ class Planner {
     if (lp.mrp_type === "ddmrp" && !mto && disc === null) {
       const buf = this.buffer(node);
       if (buf) {
-        this.planDdmrp(node, st, buf, onhand);
+        yield* this.planDdmrp(node, st, buf, onhand);
         return this.peg(node, st);
       }
     }
@@ -559,8 +564,9 @@ class Planner {
       }
       const [qty, gap] = this.lot(node, lp, mto, shortage, d, there, reqOn, recOn, eoqQty, shelf);
       const ceiling = lp.lot_sizing.policy === "MIN_MAX" && !mto ? gap : null;
-      const first = this.orders.length;
       const below = Math.min(shortage, Math.max(0, -avail));
+      yield [need, below > EPS ? 0 : 1, Math.min(9, ...(below > EPS ? reqs.filter((r) => r.date === d).map((r) => r.priority) : []))];
+      const first = this.orders.length;
       // assemble to order: what orders need is its own supply, which can be assembled now; the forecast's waits
       const ordered = lp.strategy === "ATO" ? Math.min(below, qty, sum(reqs, (r) => (r.date === d && this.salesOrderOf(r) ? r.qty : 0))) : 0;
       let got = 0;
@@ -593,7 +599,7 @@ class Planner {
   }
 
   /** MRP type ddmrp: whenever the net flow position is at or under the top of yellow, order up to the top of green. */
-  private planDdmrp(node: Node, st: State, b: Buffer, onhand: number): void {
+  private *planDdmrp(node: Node, st: State, b: Buffer, onhand: number): Generator<Urgency, void> {
     st.ssByBucket = Array(this.b.length).fill(b.tor);
     st.ssNote = `DDMRP buffer: red to ${f1(b.tor)}, yellow to ${f1(b.toy)}, green to ${f1(b.tog)} (ADU ` +
       `${b.adu.toFixed(2)} a day over a decoupled lead time of ${g(b.dlt)} d)`;
@@ -618,6 +624,7 @@ class Planner {
       if (nfp <= b.toy + EPS && q > EPS) {
         const opt = this.choose(node, d, q);
         const need = opt ? schedule(this.ds, opt, q, { start: d }).available_date : d;
+        yield [need, due > supply + EPS ? 0 : 1, 9];
         const n = this.orders.length;
         q = this.supply(node, st, q, need, { shortage: q, belowZero: 0 });
         supply += q;
@@ -1809,11 +1816,57 @@ class Planner {
     };
   }
 
+  /** Limited hours go to what is needed first, whichever product it is; on the same day to real demand before stock
+   *  kept in reserve, then by the demand's priority. A node is planned once everything that can ask it for something
+   *  is. What is made waits until nothing else is left to plan, so that a product sold through a warehouse competes for
+   *  the machine with one sold at the plant gate. */
+  private takeTurns(): void {
+    const waits = new Map(this.net.order.map((n) => [n, this.net.after.get(n)?.size ?? 0]));
+    const next = new Map<Node, Node[]>();
+    for (const [n, before] of this.net.after) for (const m of before) {
+      if (!next.has(m)) next.set(m, []);
+      next.get(m)!.push(n);
+    }
+    const makes = (n: Node) => (this.net.options.get(n) ?? []).some((o) => o.kind === "make");
+    let ready = this.net.order.filter((n) => waits.get(n) === 0);
+    while (ready.length) {
+      const rest = ready.filter((n) => !makes(n));
+      const now = rest.length ? rest : ready;
+      ready = rest.length ? ready.filter(makes) : [];
+      type Turn = { no: number; at: Urgency; steps: Generator<Urgency, void> };
+      const before = (a: Turn, b: Turn) => a.at[0] - b.at[0] || a.at[1] - b.at[1] || a.at[2] - b.at[2] || a.no - b.no;
+      const line: Turn[] = [];
+      const queue = (t: Turn) => {
+        const step = t.steps.next();
+        if (step.done) return;
+        t.at = step.value;
+        let lo = 0, hi = line.length; // most urgent last
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (before(line[mid], t) > 0) lo = mid + 1; else hi = mid;
+        }
+        line.splice(lo, 0, t);
+      };
+      for (const n of now) {
+        this.seed(n);
+        queue({ no: this.nodeNo.get(n)!, at: [0, 0, 0], steps: this.planNode(n) });
+      }
+      for (let t = line.pop(); t; t = line.pop()) queue(t);
+      for (const n of now) for (const m of next.get(n) ?? []) {
+        waits.set(m, waits.get(m)! - 1);
+        if (waits.get(m) === 0) ready.push(m);
+      }
+    }
+    const no = (o: Order) => this.nodeNo.get(nodeKey(o.location, o.product))!;
+    this.orders.sort((a, b) => no(a) - no(b)); // listed as ever: product by product
+  }
+
   run(): { plan: PlanResult; coverage: () => Map<string, Coverage> } {
     this.prepare();
-    for (const node of this.net.order) {
+    if (this.ds.settings.capacity_constrained) this.takeTurns();
+    else for (const node of this.net.order) {
       this.seed(node);
-      this.planNode(node);
+      for (const _ of this.planNode(node)); // nothing is limited, so the order of the products makes no difference
     }
     this.propagate();
     const plan = this.result();
