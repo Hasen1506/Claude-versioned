@@ -5,7 +5,7 @@ import { BucketChart } from "../components/charts";
 import {
   Badge, CardTable, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, type Severity, useTooltip, PickRow } from "../components/ui";
 import { Kept } from "../components/SaveStatus";
-import { addDays, day, money, pct, plural, qty, unitMoney } from "../lib/format";
+import { addDays, day, humanize, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { Loc, Prod, namesOf, useNames } from "../lib/names";
 import { takenBack } from "../lib/movements";
 import { checkBlocked, orderProblems, orderWarnings } from "../lib/orderchecks";
@@ -264,7 +264,7 @@ function OrderCard({ o, currency, actions, embedded = false }: { o: OrderPromise
           sub={o.price === null || o.price === undefined ? `no selling price · priority ${o.priority}` : `${unitMoney(o.price, currency)} a unit · priority ${o.priority}`} />
         {o.allocation_capped > 0 && <StatTile label="Held back by allocation" value={qty(o.allocation_capped)} sub="on the requested date" />}
       </div>
-      {o.reason && <div className="banner warning"><Badge sev="warning">Why not</Badge>{o.reason}</div>}
+      {o.reason && <div className="banner warning"><Badge sev="warning">Why not</Badge>{humanize(o.reason)}</div>}
       {o.at_risk && <div className="banner error"><Badge sev="error">At risk</Badge>There is no longer enough for what was promised: share out the scarce stock to promise it again.</div>}
       {!actions && o.substitutes.map((x) => <div key={x.product} className="banner info" role="note" aria-label="Substitute">
         <Badge sev="info">Substitute</Badge><Offer o={o} x={x} currency={currency} /> Take the order, then ship it as the substitute from the order.</div>)}
