@@ -71,7 +71,6 @@ const Start = lazyWithRetry(() => import("./pages/Start").then((m) => ({ default
 const NewCompany = lazyWithRetry(() => import("./pages/Start").then((m) => ({ default: m.NewCompany })));
 const Quality = lazyWithRetry(() => import("./pages/Quality").then((m) => ({ default: m.Quality })));
 const Variants = lazyWithRetry(() => import("./pages/Variants").then((m) => ({ default: m.Variants })));
-const VerticalsHub = lazyWithRetry(() => import("./pages/VerticalsHub").then((m) => ({ default: m.VerticalsHub })));
 const Selling = lazyWithRetry(() => import("./pages/Selling").then((m) => ({ default: m.Selling })));
 const Execution = lazyWithRetry(() => import("./pages/Execution").then((m) => ({ default: m.Execution })));
 const Warehouse = lazyWithRetry(() => import("./pages/Warehouse").then((m) => ({ default: m.Warehouse })));
@@ -338,7 +337,6 @@ export function App() {
           : page === "accounts" ? <Accounts route={route} />
           : page === "policy" ? <InventoryPolicy route={route} />
           : page === "tower" ? <Tower route={route} />
-          : page === "verticals" ? <VerticalsHub ds={ds} />
           : page === "versions" ? <Versions />
           : page === "whatif" ? <WhatIf />
           : page === "history" ? <History />
@@ -674,8 +672,6 @@ function RailIcon({ id }: { id: string }) {
       return <svg {...props}><rect x="2" y="5" width="20" height="14" rx="2" /><path d="M2 10h20" /><path d="M6 15h4" /></svg>;
     case "tower":
       return <svg {...props}><path d="M12 20V10" /><path d="M18 20V4" /><path d="M6 20v-4" /></svg>;
-    case "verticals":
-      return <svg {...props}><path d="M12 2 2 7l10 5 10-5-10-5Z" /><path d="m2 12 10 5 10-5" /><path d="m2 17 10 5 10-5" /></svg>;
     case "network":
       return <svg {...props}><circle cx="6" cy="18" r="3" /><circle cx="18" cy="6" r="3" /><circle cx="18" cy="18" r="3" /><path d="M8.6 16.6 15.4 7.4" /><path d="M9 18h6" /></svg>;
     case "whatif":

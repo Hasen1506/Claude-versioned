@@ -2843,6 +2843,12 @@ tr.is-dragging {
   text-align: left;
   transition: border-color 120ms ease, background-color 120ms ease;
 }
+.var-choice-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.var-choice-top > span { white-space: nowrap; }
+.var-group { border: 0; padding: 0; margin: 0; min-width: 0; }
+.var-group > legend { padding: 0; margin-bottom: 8px; color: var(--text-2); font-size: 13px; font-weight: 600; }
+.var-order { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.panel-inset { padding: 14px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .var-choice:hover {
   border-color: var(--ink);
   background: var(--surface-2);
@@ -5329,3 +5335,7 @@ main :is(p, li, .reading, .banner, .sub, td .small) a:not(.btn, .tab, [class*="c
   table.t.cards > tfoot > tr > td.num.faint { margin-left: auto; }
   .cards .input { width: 100%; }
 }
+
+/* Risk test */
+.risk-causes { display: grid; gap: 14px; }
+.risk-causes .bar-track { margin: 5px 0; }

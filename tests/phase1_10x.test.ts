@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { LinearProgram } from "../server/engine/lp.ts";
 import { runSop } from "../server/engine/sop.ts";
 import { runSchedule } from "../server/engine/schedule.ts";
-import { runMonteCarloRisk } from "../server/engine/risk.ts";
 import { getExample } from "../server/examples.ts";
 import type { Dataset } from "../server/types.ts";
 
@@ -114,55 +113,3 @@ test("runSchedule metaheuristic optimizer matches or beats all 6 greedy dispatch
   assert.ok(opt.search.moves_tried >= 50, `Expected thorough SA search (>=50 moves), got ${opt.search.moves_tried}`);
 });
 
-// ---------------------------------------------------------------------------
-// 1.3 Correlated Monte Carlo Stochastic Risk Twin
-// ---------------------------------------------------------------------------
-test("runMonteCarloRisk produces deterministic quantiles, VaR/CVaR ordering, and shock monotonicity", () => {
-  const ds = getExample("kitchenware_network") as Dataset;
-
-  const calm1 = runMonteCarloRisk(ds, {
-    trials: 200,
-    seed: 42,
-    demand_cv: 0.08,
-    supplier_disruption_prob: 0.05,
-    lane_delay_prob: 0.05,
-    capacity_outage_prob: 0.03,
-  });
-  const calm2 = runMonteCarloRisk(ds, {
-    trials: 200,
-    seed: 42,
-    demand_cv: 0.08,
-    supplier_disruption_prob: 0.05,
-    lane_delay_prob: 0.05,
-    capacity_outage_prob: 0.03,
-  });
-  assert.deepEqual(calm1.fill_rate, calm2.fill_rate, "identical seed produces identical quantiles");
-  assert.equal(calm1.var_95_revenue, calm2.var_95_revenue);
-
-  // Quantile monotonicity & CVaR >= VaR
-  assert.ok(calm1.fill_rate.p10 <= calm1.fill_rate.p50 && calm1.fill_rate.p50 <= calm1.fill_rate.p90);
-  assert.ok(calm1.cvar_95_revenue >= calm1.var_95_revenue - 0.01, "CVaR 95% must be >= VaR 95%");
-  assert.ok(calm1.fill_histogram.length >= 1, "histogram populated");
-  assert.ok(calm1.sku_exposures.length > 0, "SKU exposure table populated");
-  assert.equal(calm1.drivers.length, 4, "4 risk sensitivity drivers attributed");
-
-  // Severe stress test strictly lowers mean fill rate & raises Revenue-at-Risk
-  const storm = runMonteCarloRisk(ds, {
-    trials: 200,
-    seed: 42,
-    demand_cv: 0.30,
-    supplier_disruption_prob: 0.45,
-    lane_delay_prob: 0.40,
-    lane_delay_days: 12,
-    capacity_outage_prob: 0.35,
-    capacity_loss_pct: 0.35,
-  });
-  assert.ok(
-    storm.fill_rate.mean < calm1.fill_rate.mean,
-    `Storm fill rate (${storm.fill_rate.mean}) must be lower than calm (${calm1.fill_rate.mean})`,
-  );
-  assert.ok(
-    storm.var_95_revenue > calm1.var_95_revenue,
-    `Storm VaR 95% (${storm.var_95_revenue}) must exceed calm (${calm1.var_95_revenue})`,
-  );
-});

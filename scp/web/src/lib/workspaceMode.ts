@@ -64,10 +64,9 @@ export function filterNavForMode(nav: NavGroup[], mode: WorkspaceMode): NavGroup
         ],
       },
       {
-        label: "Forecast & Verticals",
+        label: "Forecast & files",
         items: [
           { id: "demand", label: "Sales Forecast", question: "Check upcoming weekly sales demand by product", run: "forecast" },
-          { id: "verticals", label: "Verticals Hub", question: "D2C channels, working capital CCC, FEFO expiry, spares & carbon traceability" },
           { id: "start", label: "Bring in files", question: "Bring in this week's stock, sales and open orders" },
         ],
       },
@@ -86,10 +85,9 @@ export function filterNavForMode(nav: NavGroup[], mode: WorkspaceMode): NavGroup
         items: [
           { id: "demand", label: "Demand Outlook", question: "Customer demand forecast and accuracy", run: "forecast" },
           { id: "tower", label: "Risk & Actions", question: "What is wrong, what it costs, and which fix helps", run: "tower" },
-          { id: "verticals", label: "Verticals Hub", question: "Industry KPIs: omnichannel, cash-to-cash, spares, lot recall & Scope-3 carbon" },
           { id: "finance", label: "Financial Impact", question: "Revenue, margin, working capital, and cash flow", run: "finance" },
           { id: "network", label: "Supply Chain Map", question: "Interactive map of plants, warehouses, suppliers, and flows" },
-          { id: "whatif", label: "Scenario Lab", question: "Test what-if shocks and stochastic disruption risk" },
+          { id: "whatif", label: "Scenario Lab", question: "What changes if demand, a supplier or a machine does" },
         ],
       },
       {
@@ -256,9 +254,9 @@ export function buildExecutiveDigest(
       id: "healthy",
       severity: "ok",
       headline: "Operations are running on schedule across all planned locations",
-      detail: "Use the stress-test simulator below to verify how resilient your margin and service are against supplier or demand shocks.",
-      route: "#/whatif",
-      cta: "Open Risk Twin",
+      detail: "The risk test shows how the plan holds when a supplier is late or demand moves.",
+      route: "#/whatif/risk",
+      cta: "Open the risk test",
     });
   }
 
@@ -355,14 +353,6 @@ export function buildCommandItems(ds: Dataset | null, mode: WorkspaceMode): Comm
       route: "variants",
     },
     {
-      id: "nav-verticals",
-      group: "Workbenches",
-      title: "Verticals Intelligence Hub (All 6 Industries)",
-      subtitle: "Omnichannel D2C, Wholesale Cash-to-Cash CCC, Cold-Chain FEFO, MRO Spares, Lot Recall & Scope-3 Carbon, Supplier ESG",
-      keywords: "verticals industry d2c omnichannel wholesale ccc working capital fefo expiry rma mro spares recall carbon esg",
-      route: "verticals",
-    },
-    {
       id: "act-plan",
       group: "Quick Actions",
       title: "Plan everything now",
@@ -397,10 +387,10 @@ export function buildCommandItems(ds: Dataset | null, mode: WorkspaceMode): Comm
     {
       id: "nav-risk",
       group: "Workbenches",
-      title: "Monte Carlo Stochastic Risk Twin",
-      subtitle: "Correlated disruption simulation, VaR 95%, CVaR & SKU stockout probabilities",
+      title: "Risk test: how the plan holds when things go wrong",
+      subtitle: "Plans many times with late suppliers, slow transport, breakdowns and a wrong forecast",
       keywords: "risk twin monte carlo var cvar stochastic disruption whatif",
-      route: "whatif",
+      route: "whatif/risk",
     },
     {
       id: "nav-sop",

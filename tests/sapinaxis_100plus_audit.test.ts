@@ -18,17 +18,12 @@ import {
   runTower,
 } from "../server/engine/analytics.ts";
 import {
-  buildVerticalsHub,
-  computeBatchRecallVertical,
-} from "../server/engine/verticals.ts";
-import {
   exportAccountingTallyXml,
   exportEinvoiceJson,
   exportGstr1Csv,
 } from "../server/engine/commercial.ts";
 import { salesAction } from "../server/engine/selling.ts";
 import { createQmLot, recordQmDecision } from "../server/engine/quality.ts";
-import { buildVariantsView, commitVariantOrder } from "../server/engine/variants.ts";
 import { buildMsmeDataset, STARTER_FACTORY_PRODUCTS } from "./fixtures/smallFactory.ts";
 import type { Dataset } from "../server/types.ts";
 
@@ -126,19 +121,6 @@ for (const meta of ALL_TWINS) {
     const tower = runTower(ds);
     assert.equal(tower.ok, true, `${name} runTower failed`);
     assert.equal(tower.kpis.length, 20, `${name} must emit all 20 SAP IBP Control Tower KPIs`);
-  });
-
-  test(`[Twin:${name}] 08. Industry Verticals Hub (6 lenses) computes valid diagnostics`, () => {
-    const ds = getExample(name)!;
-    const hub = buildVerticalsHub(ds);
-    assert.equal(hub.ok, true, `${name} buildVerticalsHub failed`);
-    assert.ok(hub.recommended_vertical.length > 0);
-    assert.equal(hub.omnichannel.ok, true);
-    assert.equal(hub.working_capital.ok, true);
-    assert.equal(hub.expiry_rma.ok, true);
-    assert.equal(hub.spares_mro.ok, true);
-    assert.equal(hub.batch_carbon.ok, true);
-    assert.equal(hub.supplier_scorecard.ok, true);
   });
 }
 
@@ -322,20 +304,6 @@ test("[Strategy] 06. Switching SKU from MTS_CONSUME to MTO excludes forecast dem
   );
 });
 
-test("[Vertical] 07. Pharma cold-chain detects FEFO expiry/shelf-life risk and recommends expiry_rma", () => {
-  const hub = buildVerticalsHub(getExample("pharma_cold_chain")!);
-  assert.equal(hub.ok, true);
-  assert.equal(hub.recommended_vertical, "expiry_rma");
-});
-
-test("[Vertical] 08. Specialty chemicals traces upstream suppliers, warehouse & downstream recall", () => {
-  const res = computeBatchRecallVertical(getExample("specialty_chemicals")!, "BATCH-RTM-2604A");
-  assert.equal(res.ok, true);
-  assert.ok(res.recall.upstream_suppliers.length >= 2);
-  assert.ok(res.recall.downstream_customers.length >= 1);
-  assert.ok(res.carbon.modal_shift_saving_kg > 0);
-});
-
 test("[GST] 09. Intra-state billing emits CGST+SGST while inter-state billing emits IGST", () => {
   const intraDs = buildMsmeDataset({
     companyName: "Pune Tools",
@@ -413,7 +381,7 @@ test("[Compliance] 10. Tally Prime XML, GSTR-1 CSV & NIC IRP v1.1 E-Invoice JSON
   assert.equal(parsed[0].Version, "1.1");
 });
 
-test("[Enterprise] 11. QM Split Usage Decision + Configurable Variant Super-BOM pass 0-error validation", () => {
+test("[Enterprise] 11. A split quality decision leaves valid data", () => {
   const base = clone(getExample("kitchenware_network")!);
   const plant = base.locations!.find((l) => l.type === "plant")!;
   const fg = base.products!.find((p) => p.type === "FG")!;
@@ -437,14 +405,5 @@ test("[Enterprise] 11. QM Split Usage Decision + Configurable Variant Super-BOM 
   assert.equal(dec.ok, true);
   assert.equal(dec.lot?.status, "closed");
 
-  const varView = buildVariantsView(dec.dataset);
-  const booked = commitVariantOrder(dec.dataset, {
-    model_id: varView.models[0].id,
-    selections: { grade: "hd", finish: "coat", pack: "std" },
-    qty: 10,
-    customer: varView.customers[0].id,
-    note: "Audit variant order",
-  });
-  assert.equal(booked.ok, true);
-  assert.equal(validateDataset(booked.dataset).blocking, false);
+  assert.equal(validateDataset(dec.dataset).blocking, false);
 });

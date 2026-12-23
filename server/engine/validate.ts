@@ -474,6 +474,11 @@ function runRules(ds: Rec): { issues: Found[]; ix: Index; graph: ReturnType<type
     prod(sb.substitute, "substitution", id, "substitute");
     for (const c of sb.customers ?? []) ref("location", c, "substitution", id, "customers");
   }
+  for (const o of ix.l("variant_options")) {
+    const id = `${o.product}/${o.group}/${o.code}`;
+    prod(o.product, "variant_option", id);
+    prod(o.add_product || null, "variant_option", id, "add_product");
+  }
   for (const b of ix.l("budgets")) {
     const id = `${String(b.month).slice(0, 7)}/${b.product || b.family || "*"}`;
     prod(b.product || null, "budget", id);
@@ -1130,7 +1135,7 @@ const LEFT_OUT: Record<string, [string, string]> = {
   lanes: ["lane", "Lane"], demand: ["demand", "Demand"], receipts: ["receipt", "Scheduled receipt"],
   history: ["history", "Sales history"], events: ["event", "Event"], npi: ["npi", "New-product rule"],
   overrides: ["override", "Forecast override"], forecast_snapshots: ["forecast_snapshot", "Kept forecast"],
-  allocations: ["allocation", "Allocation"], substitutions: ["substitution", "Substitution"], budgets: ["budget", "Budget"],
+  allocations: ["allocation", "Allocation"], substitutions: ["substitution", "Substitution"], variant_options: ["variant_option", "Variant option"], budgets: ["budget", "Budget"],
   confirmations: ["confirmation", "Confirmation"], changeovers: ["changeover", "Changeover"], movements: ["movement", "Goods movement"],
   closed_orders: ["closed_order", "Closed order"], accuracy: ["accuracy", "Accuracy record"], rolled_weeks: ["rolled_week", "Rolled week"],
   stock_targets: ["stock_target", "Stock target"], vendors: ["vendor", "Supplier purchasing data"], purchase_orders: ["purchase_order", "Purchase order"],
@@ -1193,6 +1198,7 @@ function clientKey(coll: string, r: Rec, i: number): string {
   if (coll === "location_products" || coll === "npi") return `${r.location}/${r.product}`;
   if (coll === "closed_orders") return `${r.kind}|${r.id}`;
   if (coll === "customer_prices") return `${r.customer}/${r.product}`;
+  if (coll === "variant_options") return `${r.product}/${r.group}/${r.code}`;
   if (coll === "substitutions") return `${r.product}/${r.substitute}`;
   if (coll === "batches") return `${r.product}/${r.id}`;
   if (coll === "storage_types" || coll === "bins") return `${r.location}/${r.id}`;

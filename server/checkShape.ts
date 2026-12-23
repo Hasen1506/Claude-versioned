@@ -33,7 +33,7 @@ const LISTS: Record<string, string> = {
   family_overrides: "FamilyOverride", forecast_snapshots: "ForecastSnapshot", budgets: "Budget",
   changeovers: "Changeover", allocations: "Allocation", substitutions: "Substitution", confirmations: "Confirmation",
   movements: "GoodsMovement", batches: "Batch", closed_orders: "ClosedOrder", accuracy: "AccuracyRecord",
-  rolled_weeks: "RolledWeek", vendors: "Vendor", customers: "Customer", customer_prices: "CustomerPrice",
+  rolled_weeks: "RolledWeek", vendors: "Vendor", customers: "Customer", customer_prices: "CustomerPrice", variant_options: "VariantOption",
   payment_terms: "PaymentTerms", purchase_orders: "PurchaseOrder", sales_orders: "SalesOrder", quotations: "Quotation",
   deliveries: "Delivery", invoices: "Invoice", returns: "ReturnOrder", contracts: "PurchaseContract",
   supplier_invoices: "SupplierInvoice", supplier_returns: "SupplierReturn", storage_types: "StorageType", bins: "Bin",

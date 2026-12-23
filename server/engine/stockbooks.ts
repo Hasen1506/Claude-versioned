@@ -6,10 +6,11 @@
  *  - moving average: bought stock comes in at the order's price and leaves at the average; an invoice that differs from
  *    the order moves the average for the part still in stock, the rest is a price difference. */
 import type { Dataset } from "../types.ts";
-import { sellingPriceOf, toCompanyCurrency, unitValueOf } from "./core.ts";
+import { sellingPriceOf, toCompanyCurrency } from "./core.ts";
 import { moneyRounder } from "./money.ts";
 import { isCredit, purchaseLines } from "./purchases.ts";
 import { currencyOf, r6 } from "./say.ts";
+import { unitValues } from "./unitvalue.ts";
 
 type Movement = NonNullable<Dataset["movements"]>[number] & { unit_cost?: number | null; from_bin?: string; to_bin?: string };
 export type Control = "moving_average" | "standard";
@@ -45,11 +46,12 @@ export const defaultControl = (ds: Dataset): Control => ((ds.execution?.price_co
 /** Every posting, and where it left the stock. `books`: each company of a group on its own, or the group as one. */
 export function stockLedger(ds: Dataset, books: "entity" | "group") {
   const currency = currencyOf(ds), round = moneyRounder(currency), fallback = defaultControl(ds), state = new Map<string, Bucket>(), lines = purchaseLines(ds);
+  const worth = unitValues(ds);
   const bucket = (location: string, product: string): Bucket => {
     const k = `${location}\u0001${product}`;
     let b = state.get(k);
     if (!b) {
-      const own = ((ds.products ?? []).find((x) => x.id === product) as { price_control?: string } | undefined)?.price_control, standard = unitValueOf(ds, location, product).value;
+      const own = ((ds.products ?? []).find((x) => x.id === product) as { price_control?: string } | undefined)?.price_control, standard = worth(location, product).value;
       const qty = (ds.location_products ?? []).find((x) => x.location === location && x.product === product)?.on_hand ?? 0;
       state.set(k, b = { location, product, qty, value: 0, price: standard, standard, control: own === "standard" || own === "moving_average" ? own : fallback, changes: 0 });
     }

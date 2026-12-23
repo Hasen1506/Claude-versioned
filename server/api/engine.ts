@@ -3,7 +3,6 @@ import { Router } from "express";
 import { CASES, datedNow, FORECAST_MODELS, getExample, getJsonSchema, listExamples, SCENARIO_EXAMPLES, SCENARIOS, SCHEDULE_CATALOGUE } from "../examples.ts";
 import { buildNetworkView, runLevelPreview, runPlan, runPlanTrace, validateDataset } from "../engine/core.ts";
 import { RULES } from "../engine/validate.ts";
-import { buildVerticalsHub, computeExpiryAndRma, computeSupplierScorecard } from "../engine/verticals.ts";
 import { applySchedule, compareSchedules, releaseForecast, releaseSop, runActuals, runForecast, runInventory, runInventoryPolicy, applyInventoryPolicy, applyPlacement, serviceFrontier, runPromise, runPurchasing, runSales, runSchedule, runSop, runValueAdd } from "../engine/planning.ts";
 import { createOneOffPo, createPurchaseOrders, purchasingAction } from "../engine/buying.ts";
 import { getProductionUsage, postActual, rollForward } from "../engine/execution.ts";
@@ -14,10 +13,13 @@ import { getEngineCacheStats } from "../engine/cache.ts";
 import { solverPool } from "../engine/scalePool.ts";
 import { buildPickList, executeIntercompanyAction, executeOutsideAction, executeWarehouseAction, getOutsideParts, proposePutaway, proposeRefill } from "../engine/operations.ts";
 import { executeTransportAction } from "../engine/transport.ts";
-import { runMonteCarloRisk, type RiskSimConfig } from "../engine/risk.ts";
+import { runPriceTest } from "../engine/priceTest.ts";
+import type { PriceTestAsk } from "../engine/priceTestTypes.ts";
+import { runRisk } from "../engine/risk.ts";
+import type { RiskConfig } from "../engine/riskTypes.ts";
 import { buildQmView, createQmLot, recordQmDecision, toggleProductInspection } from "../engine/quality.ts";
-import { buildVariantsView, commitVariantOrder, configureVariant } from "../engine/variants.ts";
-import { runCausalIntelligence, runDemandSensing, runHierarchicalForecast, type CausalConfig, type DemandSensingConfig, type HierarchyConfig } from "../engine/demandIntel.ts";
+import { buildVariantsView, commitVariantOrder, configureVariant, type VariantRequest } from "../engine/variants.ts";
+import { runDemandSensing, runHierarchicalForecast, type DemandSensingConfig, type HierarchyConfig } from "../engine/demandIntel.ts";
 import { applyPortalAction, buildPortalView, generateUblOrderXml, type PortalActionBody } from "../engine/portal.ts";
 import type { Dataset } from "../types.ts";
 import { commitPromise, firmOrders, salesOrder, samePlan, type OrderRequest } from "../engine/orders.ts";
@@ -59,12 +61,6 @@ export function engineRoutes(): Router {
   });
   r.post("/plan/strategy-advisor", (req, res) => res.json(runStrategyAdvisor(datasetIn(req.body))));
   r.post("/capacity/level", (req, res) => res.json(runLevelPreview(datasetIn(req.body))));
-  r.post("/buying/scorecard", (req, res) => res.json(computeSupplierScorecard(datasetIn(req.body))));
-  r.post("/warehouse/expiry-rma", (req, res) => res.json(computeExpiryAndRma(datasetIn(req.body))));
-  r.post("/verticals/hub", (req, res) => {
-    const b = bodyOf(req) as unknown as { recall_query?: string };
-    res.json(buildVerticalsHub(datasetIn(b), b.recall_query));
-  });
 
   // ---- Demand & Forecasting ----
   r.get("/forecast/models", (_req, res) => res.json(FORECAST_MODELS));
@@ -79,9 +75,9 @@ export function engineRoutes(): Router {
     const b = bodyOf(req) as unknown as { dataset?: Dataset; config?: DemandSensingConfig };
     res.json(runDemandSensing(datasetIn(b), b.config));
   });
-  r.post("/demand/causal", (req, res) => {
-    const b = bodyOf(req) as unknown as { dataset?: Dataset; config?: CausalConfig };
-    res.json(runCausalIntelligence(datasetIn(b), b.config));
+  r.post("/demand/price-test", (req, res) => {
+    const b = bodyOf(req) as unknown as { dataset?: Dataset; config?: PriceTestAsk };
+    res.json(runPriceTest(datasetIn(b), b.config));
   });
   r.post("/demand/hierarchy", (req, res) => {
     const b = bodyOf(req) as unknown as { dataset?: Dataset; config?: HierarchyConfig };
@@ -120,9 +116,9 @@ export function engineRoutes(): Router {
       }),
     );
   });
-  r.post("/risk/simulate", (req, res) => {
-    const b = bodyOf(req) as unknown as { dataset?: Dataset; config?: RiskSimConfig };
-    res.json(runMonteCarloRisk(datasetIn(b), b.config));
+  r.post("/risk/simulate", async (req, res) => {
+    const b = bodyOf(req) as unknown as { dataset?: Dataset; config?: Partial<RiskConfig> };
+    res.json(await runRisk(datasetIn(b), b.config));
   });
   r.post("/schedule/compare", (req, res) => res.json(compareSchedules(datasetIn(req.body))));
   r.post("/schedule/apply", (req, res) => {
@@ -228,37 +224,10 @@ export function engineRoutes(): Router {
     }
   });
 
-  // ---- Configurable Product Variants / Super-BOMs (ATO/CTO) ----
+  // ---- Made-to-order variants ----
   r.post("/variants", (req, res) => res.json(buildVariantsView(datasetIn(req.body))));
-  r.post("/variants/configure", (req, res) => {
-    const b = bodyOf(req) as unknown as { dataset?: Dataset; model_id?: string; selections?: Record<string, string>; qty?: number };
-    res.json(configureVariant(datasetIn(b), { model_id: String(b.model_id ?? ""), selections: b.selections, qty: b.qty }));
-  });
-  r.post("/variants/commit", (req, res) => {
-    try {
-      const b = bodyOf(req) as unknown as {
-        dataset?: Dataset;
-        model_id?: string;
-        selections?: Record<string, string>;
-        qty?: number;
-        customer?: string;
-        due_date?: string | null;
-        note?: string;
-      };
-      res.json(
-        commitVariantOrder(datasetIn(b), {
-          model_id: String(b.model_id ?? ""),
-          selections: b.selections ?? {},
-          qty: Number(b.qty ?? 1),
-          customer: String(b.customer ?? ""),
-          due_date: b.due_date ?? null,
-          note: b.note,
-        }),
-      );
-    } catch (e) {
-      refuse(e);
-    }
-  });
+  r.post("/variants/configure", (req, res) => res.json(configureVariant(datasetIn(req.body), bodyOf(req) as VariantRequest)));
+  r.post("/variants/commit", (req, res) => res.json(commitVariantOrder(datasetIn(req.body), bodyOf(req) as VariantRequest)));
 
   r.post("/intercompany", (req, res) => res.json(runIntercompany(datasetIn(req.body))));
   r.post("/intercompany/act", (req, res) => {

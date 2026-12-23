@@ -12,7 +12,6 @@ import {
   computePlanBundle,
   diffDays,
   sellingPriceOf,
-  unitValueOf,
   validateDataset,
 } from "./core.ts";
 import { LinearProgram } from "./lp.ts";
@@ -25,6 +24,7 @@ import { nominalLeadTimeDays, planningMode, resourceCalendar } from "./plan/lead
 import { entering, needs } from "./plan/structure.ts";
 import { hoursBetween, overtimeBetween, toDay } from "./plan/time.ts";
 import type { Dataset, SopResult } from "../types.ts";
+import { unitValues } from "./unitvalue.ts";
 
 function bucketOffset(leadDays: number, meanBucketDays: number): number {
   if (meanBucketDays <= 0 || leadDays <= 0) return 0;
@@ -170,6 +170,7 @@ function runSopUncached(ds: Dataset): SopResult {
   const onHand = new Map<string, number>();
   const ssTarget = new Map<string, number>();
 
+  const worth = unitValues(ds);
   for (const nk of nodeKeys) {
     const [locId, prodId] = [nodeLoc(nk), nodeProd(nk)];
     const loc = locById.get(locId);
@@ -177,7 +178,7 @@ function runSopUncached(ds: Dataset): SopResult {
     const planNode = planNodeByKey.get(nk);
     const cust = loc?.type === "customer";
     isCust.set(nk, cust);
-    unitVal.set(nk, planNode?.unit_value ?? unitValueOf(ds, locId, prodId).value);
+    unitVal.set(nk, planNode?.unit_value ?? worth(locId, prodId).value);
     holdRate.set(nk, lpRec?.holding_rate ?? baseCarryRate);
     onHand.set(nk, cust ? 0 : (planNode?.on_hand ?? lpRec?.on_hand ?? 0));
     ssTarget.set(nk, cust ? 0 : (planNode?.buckets[0]?.safety_stock ?? 0));

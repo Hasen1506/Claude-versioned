@@ -3,7 +3,7 @@
  *  Every step says what it did or is refused with the reason; a refused step changes nothing. */
 import { Refused } from "../refused.ts";
 import type { Dataset, S } from "../types.ts";
-import { addDays, diffDays, runPlan, toCompanyCurrency, unitValueOf } from "./core.ts";
+import { addDays, diffDays, runPlan, toCompanyCurrency } from "./core.ts";
 import { adjustStock, nextMovementId, postActual } from "./execution.ts";
 import { moneyRounder } from "./money.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
@@ -13,6 +13,7 @@ import { agreedPrice, billable, blockedReason, cannotRelease, invoicedOn, isCred
   releaseLevels, replacementsDue, same, supplierInvoiceTotals, supplierTerms, validOn, vendorOf, type Closed, type PurchaseLine, type PurchaseOrder, type Receipt, type Source, type SupplierInvoice } from "./purchases.ts";
 import { readyStock } from "./quality.ts";
 import { count, currencyOf, EPS, isDay, money, nameOf, no, numbered, r6, says, sum, today } from "./say.ts";
+import { unitValueOf } from "./unitvalue.ts";
 
 export type BuyingRequest = Partial<S["PoActionRequest"]>;
 export type LineInput = Partial<S["PoLineInput"]>;

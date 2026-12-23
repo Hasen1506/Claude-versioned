@@ -351,6 +351,7 @@ export function getJsonSchema(): Record<string, unknown> {
       supplier_returns: { type: "array", items: { $ref: "#/$defs/SupplierReturn" } },
       payment_terms: { type: "array", items: { $ref: "#/$defs/PaymentTerms" } },
       customer_prices: { type: "array", items: { $ref: "#/$defs/CustomerPrice" } },
+      variant_options: { type: "array", items: { $ref: "#/$defs/VariantOption" } },
       allocations: { type: "array", items: { $ref: "#/$defs/Allocation" } },
       substitutions: { type: "array", items: { $ref: "#/$defs/Substitution" } },
       confirmations: { type: "array", items: { $ref: "#/$defs/Confirmation" } },

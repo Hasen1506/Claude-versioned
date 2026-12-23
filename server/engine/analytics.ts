@@ -8,7 +8,6 @@ import {
   runPlanTrace,
   sellingPriceOf,
   toCompanyCurrency,
-  unitValueOf,
   validateDataset,
 } from "./core.ts";
 import { runForecast, runInventory, runPromise, runSchedule, runSop } from "./planning.ts";
@@ -44,6 +43,7 @@ import type {
   WarehouseView,
   WhatIfResult,
 } from "../types.ts";
+import { unitValueOf, unitValues } from "./unitvalue.ts";
 
 // ---------------------------------------------------------------------------
 // Finance & Cost-to-Serve
@@ -1169,11 +1169,12 @@ export function runCycleCounts(ds: Dataset, location?: string): CyclePlan {
     usageQtyByKey.set(k, (usageQtyByKey.get(k) ?? 0) + req.qty);
   }
 
+  const worth = unitValues(ds);
   const items = (ds.location_products ?? [])
     .filter((lp) => !location || lp.location === location)
     .map((lp) => {
       const k = `${lp.location}|${lp.product}`;
-      const uv = unitValueOf(ds, lp.location, lp.product).value;
+      const uv = worth(lp.location, lp.product).value;
       const annQty = (usageQtyByKey.get(k) ?? 0) * annualScale;
       const usedVal = Math.round((annQty > 0 ? annQty * uv : (lp.on_hand ?? 0) * uv) * 100) / 100;
       const lastCount = (ds.movements ?? [])

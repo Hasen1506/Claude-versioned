@@ -8,7 +8,7 @@ export type Doc = Record<string, unknown>;
 type Rec = Record<string, unknown>;
 
 /** What approval covers. Orders, movements and forecasts are saved straight away. */
-export const MASTER = new Set(["calendars", "locations", "products", "customer_prices", "location_products", "resources",
+export const MASTER = new Set(["calendars", "locations", "products", "customer_prices", "variant_options", "location_products", "resources",
   "production_sources", "purchasing_sources", "lanes", "vendors", "customers", "payment_terms", "contracts", "changeovers",
   "entities", "transfer_prices", ...SINGLE]);
 /** Working state kept beside master data: moving the plan on a week changes it, and stock changes with every movement. */

@@ -1,12 +1,10 @@
-// Phase 3 — Next-Gen Demand Intelligence Workbench:
-//   3.1 Short-Term Demand Sensing (exponential decay blending of open customer orders + recent velocity)
-//   3.2 Multi-Driver Causal Elasticity & Cannibalization (log-log OLS, intra-family cannibalization & halo, external causal driver)
-//   3.3 N-Level Hierarchical Forecasting with Exact WLS-MinT Reconciliation
+// Near-term demand from open orders, the price and promotion test, and forecasts that add up over every level.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
+import type { PriceTestResult } from "../../../../server/engine/priceTestTypes";
 import type { Dataset } from "../api/types";
-import { Badge, Edits, Panel, Reading, StatTile } from "../components/ui";
-import { day, money, pct, qty } from "../lib/format";
+import { Badge, CardTable, Edits, Panel, Reading, StatTile } from "../components/ui";
+import { day, money, pct, plural, qty } from "../lib/format";
 import { Loc, Prod, useNames } from "../lib/names";
 import { store, useStore } from "../state/store";
 
@@ -56,59 +54,6 @@ interface DemandSensingResult {
   weekly_totals: SensedBucket[];
   series: SensedSeriesRow[];
   overrides_payload: { location: string; product: string; date: string; qty: number; note: string }[];
-}
-
-interface SkuElasticityRow {
-  product: string;
-  name: string;
-  family: string;
-  base_price: number;
-  unit_cost: number;
-  baseline_qty: number;
-  price_elasticity: number;
-  r_squared: number | null;
-  estimation_method: "ols_log_log" | "assumed";
-  cross_effect_type: "promo_target" | "cannibalized" | "halo" | "neutral";
-  cross_effect_rate: number;
-  simulated_qty: number;
-  own_volume_delta: number;
-  cross_volume_delta: number;
-  external_volume_delta: number;
-  revenue_delta: number;
-  margin_delta: number;
-}
-
-interface CausalIntelligenceResult {
-  ok: boolean;
-  currency: string;
-  elapsed_ms: number;
-  promo_product: string;
-  promo_family: string;
-  config: {
-    price_change_pct: number;
-    promo_discount_pct: number;
-    external_shock_pct: number;
-    external_driver_name: string;
-  };
-  totals: {
-    baseline_qty: number;
-    simulated_qty: number;
-    own_volume_delta: number;
-    cannibalization_units: number;
-    halo_units: number;
-    net_volume_delta: number;
-    revenue_delta: number;
-    margin_delta: number;
-  };
-  external_driver: {
-    name: string;
-    beta_elasticity: number;
-    r_squared: number | null;
-    fitted: boolean;
-    shock_pct: number;
-    estimated_volume_impact_pct: number;
-  };
-  skus: SkuElasticityRow[];
 }
 
 interface HierarchyNodeRow {
@@ -193,7 +138,7 @@ export function DemandIntelligence({ ds }: { ds: Dataset }) {
             onClick={() => setMode("sensing")}
             data-testid="intel-tab-sensing"
           >
-            Short-term demand sensing
+            Next weeks from open orders
           </button>
           <button
             role="tab"
@@ -202,7 +147,7 @@ export function DemandIntelligence({ ds }: { ds: Dataset }) {
             onClick={() => setMode("causal")}
             data-testid="intel-tab-causal"
           >
-            Elasticity &amp; cannibalization
+            Price and promotion
           </button>
           <button
             role="tab"
@@ -211,16 +156,13 @@ export function DemandIntelligence({ ds }: { ds: Dataset }) {
             onClick={() => setMode("hierarchy")}
             data-testid="intel-tab-hierarchy"
           >
-            N-level hierarchy (WLS-MinT)
+            Totals that add up
           </button>
         </div>
-        <span className="faint small">
-          Near-term order sensing · Causal cross-SKU economics · Optimal hierarchical coherence
-        </span>
       </div>
 
       {mode === "sensing" && <SensingWorkbench ds={ds} />}
-      {mode === "causal" && <CausalWorkbench ds={ds} />}
+      {mode === "causal" && <PriceTest ds={ds} />}
       {mode === "hierarchy" && <HierarchyWorkbench ds={ds} />}
     </div>
   );
@@ -568,328 +510,97 @@ function SensingBarChart({ buckets }: { buckets: SensedBucket[] }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// 3.2 Multi-Driver Causal Elasticity & Cannibalization Workbench
-// ---------------------------------------------------------------------------
-function CausalWorkbench({ ds }: { ds: Dataset }) {
-  const nm = useNames();
-  const fgProducts = useMemo(() => {
-    const fg = (ds.products ?? []).filter((p) => (p.type ?? "FG") === "FG");
-    return fg.length ? fg : ds.products ?? [];
-  }, [ds.products]);
-
-  const [promoProduct, setPromoProduct] = useState<string>(fgProducts[0]?.id ?? "");
-  const [priceChangePct, setPriceChangePct] = useState<number>(0);
-  const [promoDiscountPct, setPromoDiscountPct] = useState<number>(15);
-  const [externalShockPct, setExternalShockPct] = useState<number>(0);
-  const [driverName, setDriverName] = useState("Regional Retail Footfall & Weather Index");
-  const [driverCsv, setDriverCsv] = useState("");
-  const [showDriverInput, setShowDriverInput] = useState(false);
-
-  const [data, setData] = useState<CausalIntelligenceResult | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+/** What a price change or a promotion would do to the open forecast. */
+function PriceTest({ ds }: { ds: Dataset }) {
+  const nm = useNames(), cur = ds.settings.currency;
+  const [promo, setPromo] = useState(""), [price, setPrice] = useState(0), [discount, setDiscount] = useState(15), [other, setOther] = useState(0);
+  const [assumed, setAssumed] = useState(1.5), [name, setName] = useState(""), [csv, setCsv] = useState(""), [open, setOpen] = useState(false);
+  const [data, setData] = useState<PriceTestResult | null>(null), [err, setErr] = useState<string | null>(null);
+  const series = useMemo(() => parseDriverCsv(csv), [csv]);
 
   useEffect(() => {
-    if (fgProducts.length && !fgProducts.some((p) => p.id === promoProduct)) {
-      setPromoProduct(fgProducts[0].id);
-    }
-  }, [fgProducts, promoProduct]);
-
-  const run = useCallback(async () => {
-    setErr(null);
-    try {
-      const parsedSeries = parseDriverCsv(driverCsv);
-      const res = (await api.demandCausal(ds, {
-        promo_product: promoProduct || null,
-        price_change_pct: priceChangePct,
-        promo_discount_pct: promoDiscountPct,
-        external_shock_pct: externalShockPct,
-        external_driver_name: driverName,
-        ...(parsedSeries.length >= 4 ? { external_series: parsedSeries } : {}),
-      })) as CausalIntelligenceResult;
-      setData(res);
-    } catch (e) {
-      setErr(String(e));
-    }
-  }, [ds, promoProduct, priceChangePct, promoDiscountPct, externalShockPct, driverName, driverCsv]);
-
-  useEffect(() => {
+    let live = true;
     const t = window.setTimeout(() => {
-      void run();
-    }, 80);
-    return () => window.clearTimeout(t);
-  }, [run]);
+      api.priceTest(ds, {
+        promo_product: promo || null, price_change_pct: price, promo_discount_pct: discount, other_change_pct: other,
+        assumed_response: assumed, other_name: name, ...(series.length ? { series } : {}),
+      }).then((r) => { if (live) { setData(r); setErr(null); } }, (e) => { if (live) { setErr(e instanceof Error ? e.message : String(e)); setData(null); } });
+    }, 150);
+    return () => { live = false; window.clearTimeout(t); };
+  }, [ds, promo, price, discount, other, assumed, name, series]);
 
-  const loadSampleDriver = () => {
-    const byDate = new Map<string, number>();
-    for (const h of ds.history ?? []) {
-      byDate.set(h.date, (byDate.get(h.date) ?? 0) + Math.max(0, h.qty ?? 0));
-    }
-    const dates = [...byDate.keys()].sort().slice(-16);
-    const vals = dates.map((d) => byDate.get(d) ?? 100);
-    const mean = vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length);
-    const sampleLines = dates.map((d, i) => {
-      const norm = mean > 0 ? (vals[i] / mean) * 100 : 100;
-      // Add realistic external-index variance while preserving true seasonal macro correlation
-      const noise = ((i % 3) - 1) * 4.5 + Math.sin(i * 1.3) * 3.2;
-      const idxVal = Math.max(60, Math.round((norm * 0.85 + 15 + noise) * 10) / 10);
-      return `${d},${idxVal}`;
-    });
-    setDriverName("Monsoon & Festive Footfall Index");
-    setDriverCsv(sampleLines.join("\n"));
-    setExternalShockPct(12);
-    setShowDriverInput(true);
-  };
-
-  const cur = data?.currency ?? ds.settings?.currency ?? "USD";
+  const change = (v: number | null) => (v === null ? "Not known" : `${v > 0 ? "+" : v < 0 ? "−" : ""}${money(Math.abs(v), cur)}`);
+  const t = data?.totals;
+  const slider = (label: string, value: number, shown: string, min: number, max: number, set: (v: number) => void, step = 1) => (
+    <label className="risk-slider">
+      <span className="row between small"><span>{label}</span><b className="mono">{shown}</b></span>
+      <input type="range" min={min} max={max} step={step} value={value} aria-valuetext={shown} onChange={(e) => set(Number(e.target.value))} />
+    </label>
+  );
+  const sideText = (r: PriceTestResult["rows"][number]) => ({
+    promoted: "On promotion", other_family: "Another family: not looked at", not_measured: "Too few past promotions to tell",
+    no_effect: "No effect seen in past promotions", measured: `${signedPct(r.side_rate * 100)} in past promotions`,
+  })[r.side];
 
   return (
-    <div className="stack" data-testid="demand-causal-view">
-      <Panel
-        title="Pricing, promotion & external causal simulator"
-        actions={
-          <div className="row" style={{ gap: 6 }}>
-            <button className="btn sm" onClick={loadSampleDriver} data-testid="load-driver-preset-btn">
-              Load Monsoon &amp; Festive Index
-            </button>
-            <button
-              className="btn sm ghost"
-              onClick={() => setShowDriverInput((v) => !v)}
-            >
-              {showDriverInput ? "Hide driver CSV" : "Custom driver CSV"}
-            </button>
-          </div>
-        }
-      >
-        <div
-          className="risk-slider-grid"
-          style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))", alignItems: "end" }}
-        >
-          <label className="small">
-            <div style={{ marginBottom: 4 }}>Promo target SKU</div>
-            <select
-              className="input"
-              value={promoProduct}
-              onChange={(e) => setPromoProduct(e.target.value)}
-              aria-label="Promo target SKU"
-              style={{ width: "100%" }}
-            >
-              {fgProducts.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {nm.prod(p.id)} ({p.family || "General"})
-                </option>
-              ))}
+    <div className="stack" data-testid="price-test">
+      <Panel title="Change a price or run a promotion">
+        <div className="risk-slider-grid">
+          <label className="field">
+            <span className="label">Product on promotion</span>
+            <select className="input" value={data?.promo_product ?? promo} onChange={(e) => setPromo(e.target.value)}>
+              {data ? data.rows.map((r) => <option key={r.product} value={r.product}>{r.name}</option>) : <option value="">…</option>}
             </select>
           </label>
-          <label className="small">
-            <div className="row" style={{ justifyContent: "space-between", marginBottom: 4 }}>
-              <span>Portfolio price Δ</span>
-              <b>{signedPct(priceChangePct)}</b>
-            </div>
-            <input
-              type="range"
-              min={-20}
-              max={20}
-              step={1}
-              value={priceChangePct}
-              onChange={(e) => setPriceChangePct(Number(e.target.value))}
-              style={{ width: "100%" }}
-              aria-label="Portfolio price change percent"
-            />
-          </label>
-          <label className="small">
-            <div className="row" style={{ justifyContent: "space-between", marginBottom: 4 }}>
-              <span>Target promo discount</span>
-              <b>{promoDiscountPct}%</b>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={30}
-              step={1}
-              value={promoDiscountPct}
-              onChange={(e) => setPromoDiscountPct(Number(e.target.value))}
-              style={{ width: "100%" }}
-              aria-label="Target promo discount percent"
-            />
-          </label>
-          <label className="small">
-            <div className="row" style={{ justifyContent: "space-between", marginBottom: 4 }}>
-              <span>External driver shock</span>
-              <b>{signedPct(externalShockPct)}</b>
-            </div>
-            <input
-              type="range"
-              min={-25}
-              max={25}
-              step={1}
-              value={externalShockPct}
-              onChange={(e) => setExternalShockPct(Number(e.target.value))}
-              style={{ width: "100%" }}
-              aria-label="External causal driver shock percent"
-            />
-          </label>
+          {slider("Promotion discount", discount, `${discount}%`, 0, 60, setDiscount)}
+          {slider("Change of all prices", price, signedPct(price), -30, 30, setPrice)}
+          {slider(series.length ? `Change of ${name.trim() || "your series"}` : "Demand change from something else", other, signedPct(other), -40, 40, setOther)}
+          {slider("If sales history shows no price effect, 1% cheaper sells", assumed, `${assumed.toFixed(1)}% more`, 0, 4, setAssumed, 0.1)}
+          <button type="button" className="btn sm" style={{ justifySelf: "start" }} aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Close the outside series" : "Add an outside series"}</button>
         </div>
-
-        {showDriverInput && (
-          <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
-            <div className="grid-2" style={{ gap: 10 }}>
-              <label className="small">
-                <div style={{ marginBottom: 4 }}>External causal driver name</div>
-                <input
-                  className="input"
-                  value={driverName}
-                  onChange={(e) => setDriverName(e.target.value)}
-                  style={{ width: "100%" }}
-                />
-              </label>
-              <label className="small">
-                <div style={{ marginBottom: 4 }}>
-                  External index series (<code>YYYY-MM-DD,value</code> rows for log-log OLS fit)
-                </div>
-                <textarea
-                  className="input"
-                  rows={3}
-                  value={driverCsv}
-                  onChange={(e) => setDriverCsv(e.target.value)}
-                  placeholder="2026-01-05,104.2&#10;2026-01-12,112.8"
-                  style={{ width: "100%", fontFamily: "var(--mono)" }}
-                />
-              </label>
-            </div>
-          </div>
-        )}
-
-        {data && (
-          <div className="row wrap" style={{ gap: 10, marginTop: 10, alignItems: "center" }}>
-            <Badge sev="info">External driver: {data.external_driver.name}</Badge>
-            <span className="faint small">
-              {data.external_driver.fitted
-                ? <>Fitted β = <b>{data.external_driver.beta_elasticity.toFixed(2)}</b> · R² = <b>{data.external_driver.r_squared?.toFixed(2)}</b></>
-                : <>Assumed β = <b>{data.external_driver.beta_elasticity.toFixed(2)}</b> (give an index series to fit it)</>}
-              {" "}· Volume impact:{" "}
-              <b>{signedPct(data.external_driver.estimated_volume_impact_pct)}</b>
-            </span>
-          </div>
-        )}
+        {open && <div className="grid-2" style={{ marginTop: 14 }}>
+          <label className="field"><span className="label">What it is</span>
+            <input className="input" value={name} maxLength={80} placeholder="Rainfall, visitors, a price index" onChange={(e) => setName(e.target.value)} /></label>
+          <label className="field"><span className="label">Date and value, one per line, on the dates of your sales history</span>
+            <textarea className="input mono" rows={4} value={csv} placeholder={"2026-01-05,104.2\n2026-01-12,112.8"} onChange={(e) => setCsv(e.target.value)} /></label>
+        </div>}
+        {data?.other && <p className="small" role="status" style={{ marginBottom: 0 }}>{data.other.significant
+          ? <>Over {plural(data.other.points, "date")}, sales moved {data.other.response.toFixed(2)}% for each 1% of {data.other.name}, which explains {pct(data.other.fit, 0)} of the movement. Effect here: {signedPct(data.other_effect_pct)}.</>
+          : data.other.points < 8 ? <>Only {plural(data.other.points, "date")} match{data.other.points === 1 ? "es" : ""} your sales history; 8 are needed to measure an effect. None is counted.</>
+            : <>Sales show no clear link with {data.other.name} over {data.other.points} dates, so no effect is counted.</>}</p>}
       </Panel>
 
-      {err && (
-        <div className="banner error">
-          <Badge sev="error">Causal simulation failed</Badge>
-          {err}
+      {err && <div className="banner error" role="alert">{err}</div>}
+      {data && t && <>
+        <div className={`banner ${t.measured_qty < t.qty ? "warning" : "info"}`}>{t.measured_qty >= t.qty ? "The price effect of every product is measured from your sales history."
+          : t.measured_qty <= 0 ? "This is an estimate. Your sales history shows no price effect for any product, so the result rests on the assumption you set above. Sales history with the price of each sale lets the app measure it."
+            : `This is partly an estimate: for ${pct(1 - t.measured_qty / t.qty, 0)} of the units the price effect is the assumption you set above.`}</div>
+        <div className="grid-auto">
+          <StatTile label="Units" value={signedQty(t.new_qty - t.qty)} sub={`${qty(t.qty)} to ${qty(t.new_qty)} in the open forecast`} />
+          <StatTile label="Sales value" value={change(t.revenue_change)} sub={t.without_price ? `${plural(t.without_price, "product")} without a price left out` : "At the changed prices"} />
+          <StatTile label="Margin" value={change(t.margin_change)} sub={t.without_price + t.without_cost ? `${plural(t.without_price + t.without_cost, "product")} without a price or cost left out` : "After the cost of the units"} />
+          {discount > 0 && <StatTile label="Promotion pays for itself at" value={data.break_even_pct === null ? "Never" : `${signedPct(data.break_even_pct)} units`}
+            sub={data.break_even_pct === null ? "The lower price does not cover the cost, or one of them is not known" : "Not an estimate: worked out from price and cost"} />}
         </div>
-      )}
-
-      {data && (
-        <>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 10 }}>
-            <StatTile
-              label="Net volume Δ"
-              value={signedQty(data.totals.net_volume_delta)}
-              sub={`to ${qty(data.totals.simulated_qty)} units`}
-            />
-            <StatTile
-              label="Cannibalization / Halo"
-              value={`−${qty(data.totals.cannibalization_units)} / +${qty(data.totals.halo_units)}`}
-              sub={`family: ${data.promo_family}`}
-            />
-            <StatTile
-              label="Revenue Δ"
-              value={`${data.totals.revenue_delta >= 0 ? "+" : "−"}${money(Math.abs(data.totals.revenue_delta), cur)}`}
-              sub="net of price & discount"
-            />
-            <StatTile
-              label="Gross margin Δ"
-              value={`${data.totals.margin_delta >= 0 ? "+" : "−"}${money(Math.abs(data.totals.margin_delta), cur)}`}
-              sub={data.totals.margin_delta >= 0 ? "margin accretive" : "margin dilutive"}
-            />
+        <Panel flush title="By product">
+          <div className="table-wrap">
+            <CardTable label="Effect by product">
+              <thead><tr><th>Product</th><th className="num">Price</th><th className="num">1% cheaper sells</th><th>Effect of the promotion</th><th className="num">Units now</th><th className="num">Units then</th><th className="num">Sales value</th><th className="num">Margin</th></tr></thead>
+              <tbody>{data.rows.map((r) => (
+                <tr key={r.product}>
+                  <td><b>{nm.prod(r.product)}</b></td>
+                  <td className="num">{r.price === null ? "No price" : money(r.price, cur)}</td>
+                  <td className="num">{(-r.response).toFixed(1)}% more<div className="small muted">{r.response_basis === "measured" ? `measured on ${r.points} sales` : "assumed"}</div></td>
+                  <td>{sideText(r)}</td>
+                  <td className="num">{qty(r.qty)}</td><td className="num"><b>{qty(r.new_qty)}</b></td>
+                  <td className="num">{change(r.revenue_change)}</td><td className="num">{change(r.margin_change)}</td>
+                </tr>
+              ))}</tbody>
+            </CardTable>
           </div>
-
-          <Panel flush title={`SKU price elasticity & cross-effect matrix (${data.skus.length} SKUs)`}>
-            <div className="table-wrap" style={{ maxHeight: 400 }}>
-              <table className="t nowrap">
-                <thead>
-                  <tr>
-                    <th>SKU</th>
-                    <th>Family</th>
-                    <th className="num">Base price</th>
-                    <th className="num">Elasticity ε</th>
-                    <th>Estimation</th>
-                    <th>Cross effect</th>
-                    <th className="num">Base qty</th>
-                    <th className="num">Sim qty</th>
-                    <th className="num">Rev Δ</th>
-                    <th className="num">Margin Δ</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.skus.map((s) => (
-                    <tr key={s.product} className={s.cross_effect_type === "promo_target" ? "selected" : ""}>
-                      <td>
-                        <b>{s.name}</b>
-                        <div className="faint small">{s.product}</div>
-                      </td>
-                      <td>{s.family}</td>
-                      <td className="num">{money(s.base_price, cur)}</td>
-                      <td className="num">
-                        <b>{s.price_elasticity.toFixed(2)}</b>
-                        {s.r_squared !== null && <span className="faint small"> (R² {s.r_squared.toFixed(2)})</span>}
-                      </td>
-                      <td>
-                        <Badge sev={s.estimation_method === "ols_log_log" ? "ok" : "info"}>
-                          {s.estimation_method === "ols_log_log" ? "OLS log-log" : "Assumed, not fitted"}
-                        </Badge>
-                      </td>
-                      <td>
-                        <Badge
-                          sev={
-                            s.cross_effect_type === "promo_target"
-                              ? "ok"
-                              : s.cross_effect_type === "cannibalized"
-                                ? "warning"
-                                : s.cross_effect_type === "halo"
-                                  ? "info"
-                                  : undefined
-                          }
-                        >
-                          {s.cross_effect_type === "promo_target"
-                            ? "Promo target"
-                            : s.cross_effect_type === "cannibalized"
-                              ? `Cannibalized (${(s.cross_effect_rate * 100).toFixed(1)}%)`
-                              : s.cross_effect_type === "halo"
-                                ? `Halo (+${(s.cross_effect_rate * 100).toFixed(1)}%)`
-                                : "Neutral"}
-                        </Badge>
-                      </td>
-                      <td className="num">{qty(s.baseline_qty)}</td>
-                      <td className="num">
-                        <b>{qty(s.simulated_qty)}</b>
-                      </td>
-                      <td className="num">
-                        {s.revenue_delta >= 0 ? "+" : "−"}
-                        {money(Math.abs(s.revenue_delta), cur)}
-                      </td>
-                      <td
-                        className="num"
-                        style={{ color: s.margin_delta >= 0 ? "var(--good-text)" : "var(--critical-text)", fontWeight: 600 }}
-                      >
-                        {s.margin_delta >= 0 ? "+" : "−"}
-                        {money(Math.abs(s.margin_delta), cur)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </Panel>
-
-          <Reading
-            formula="ln(Q) = α + ε·ln(P) + β·ln(X_ext); Promo lift = (1 − d)^ε − 1; intra-family siblings absorb substitution cannibalization while complementary families capture basket halo."
-            soWhat="Promotions that look volume-positive can still be margin-dilutive once discount erosion and same-family sibling cannibalization are priced together."
-          />
-        </>
-      )}
+        </Panel>
+        <p className="small muted" style={{ margin: 0 }}>Only the open part of the forecast changes. Orders already taken keep their price and quantity. Nothing is saved; enter a promotion under Promotions to plan it.</p>
+      </>}
     </div>
   );
 }

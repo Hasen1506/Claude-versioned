@@ -44,7 +44,8 @@ export interface MsmeBillingItem {
   customerId: string;
   customerName: string;
   summary: string;
-  amount: number;
+  /** null: no price is entered */
+  amount: number | null;
   dueDate: string;
   urgent: boolean;
 }
@@ -124,11 +125,10 @@ export function buildMsmeDigest(
   const locMap = new Map((ds.locations ?? []).map((l) => [l.id, l.name || l.id]));
   const prodMap = new Map((ds.products ?? []).map((p) => [p.id, p]));
 
-  const priceOf = (prodId: string): number => {
-    const p = prodMap.get(prodId);
-    if (!p) return 0;
-    return Number(p.standard_cost ?? 0) || Number(p.price ?? 0) || 0;
-  };
+  const orderPrice = new Map((ds.demand ?? []).filter((d) => d.id).map((d) => [d.id, d.price]));
+  /** What the customer pays for one: the order's own price, else the product's; null when neither is entered. */
+  const priceOf = (order: string, prodId: string) => orderPrice.get(order) ?? (prodMap.get(prodId)?.price || null);
+  const worth = (qty: number, price: number | null | undefined) => (price == null ? null : Math.round(qty * price * 100) / 100);
 
   // 1. Purchases to place this week: Buying's own list, count and value, so the two screens always agree
   const buysThisWeek: MsmeBuyItem[] = (buying?.requisitions ?? []).filter((r) => r.due_now).map((r) => ({
@@ -189,7 +189,7 @@ export function buildMsmeDigest(
     }
 
     for (const tb of sales.to_bill) {
-      const val = Math.round(tb.qty * (tb.price ?? 0) * 100) / 100;
+      const val = worth(tb.qty, tb.price);
       billingQueue.push({
         id: `bill-${tb.order}-${tb.product}`,
         kind: "to_invoice",
@@ -203,7 +203,7 @@ export function buildMsmeDigest(
     }
 
     for (const td of sales.to_deliver.slice(0, 6)) {
-      const val = Math.round(td.qty * (priceOf(td.product) || 0) * 100) / 100;
+      const val = worth(td.qty, priceOf(td.order, td.product));
       billingQueue.push({
         id: `ship-${td.order}-${td.product}`,
         kind: "to_ship",
@@ -219,7 +219,7 @@ export function buildMsmeDigest(
     openOrdersCount = (ds.demand ?? []).filter((d) => d.kind === "sales_order").length;
   }
 
-  billingQueue.sort((a, b) => Number(b.urgent) - Number(a.urgent) || b.amount - a.amount);
+  billingQueue.sort((a, b) => Number(b.urgent) - Number(a.urgent) || (b.amount ?? 0) - (a.amount ?? 0));
 
   // 4. Stock nothing needs, or far more than is needed: the engine's measure, under Performance
   const excess = tower?.kpis?.find((k) => k.id === "excess_obsolete");

@@ -21,8 +21,8 @@ export const bom = (comp: any = {}, ps: any = {}, o: any = {}) => base({
 export const res = (o: any = {}) => ({ id: "R1", location: "P", units: 1, shifts_per_day: 1, hours_per_shift: 8, finite: true, cost_per_hour: 100, ...o });
 export const route = (o: any = {}) => ({ id: "MK", location: "P", product: "FG", components: [], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 1 }], ...o });
 export function T(id: string, expected: unknown, f: () => any, ok?: (a: any) => boolean) {
-  test(id, () => {
-    const actual = f();
+  test(id, async () => {
+    const actual = await f();
     if (ok) assert.ok(ok(actual), `expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
     else assert.deepEqual(actual, expected);
   });

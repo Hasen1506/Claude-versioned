@@ -1483,10 +1483,10 @@ function runScheduleUncached(
       trace,
       optimizer: useOptimizer
         ? {
-            status: "optimal",
+            status: "best_found",
             seconds,
             model_objective: finalEval.kpis.objective,
-            model_bound: Math.round(finalEval.kpis.objective * 0.97 * 100) / 100,
+            model_bound: null, // a search proves no bound
             steps: finalEval.ops.length,
             machines_changed: 0,
             kept: true,

@@ -10,7 +10,6 @@ import {
 import { NAV } from "../scp/web/src/lib/nav.ts";
 import { companyIdFromRoom } from "../server/realtime.ts";
 import { createCompany, deleteCompany } from "../server/company/records.ts";
-import { buildVerticalsHub } from "../server/engine/verticals.ts";
 import { getExample, listExamples } from "../server/examples.ts";
 import type { Dataset } from "../server/types.ts";
 
@@ -36,13 +35,11 @@ function miniDs(overrides: Record<string, unknown> = {}): Dataset {
 }
 
 describe("SAP Industry-Adaptive Blueprint Engine & Realtime RBAC", () => {
-  it("honors explicit settings.industry over heuristic detection on both frontend and backend verticals", () => {
+  it("honors explicit settings.industry over heuristic detection", () => {
     const ds = miniDs({
       settings: { company_name: "Helios Biologics Pharma", industry: "wholesale_distribution" },
     });
     assert.equal(detectIndustryType(ds), "wholesale_distribution");
-    const hub = buildVerticalsHub(ds);
-    assert.equal(hub.recommended_vertical, "working_capital");
   });
 
   it("auto-detects all 6 industry profiles accurately from company & topology signals", () => {

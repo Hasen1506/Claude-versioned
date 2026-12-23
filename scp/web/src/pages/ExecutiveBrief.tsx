@@ -8,10 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, WhatIfChip, WhatIfResult } from "../api/types";
 
-interface QuickRiskResult {
-  var_95_revenue: number;
-  fill_rate: { p50: number; p95: number; p10: number };
-}
+import type { RiskResult } from "../../../../server/engine/riskTypes";
 import { Panel, StageHeader } from "../components/ui";
 import { money, pct, qty } from "../lib/format";
 import { cleanCompanyDisplayName } from "../lib/safeMath";
@@ -82,9 +79,10 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
   const [simResult, setSimResult] = useState<WhatIfResult | null>(null);
   const [simErr, setSimErr] = useState<string | null>(null);
 
-  // Instant Monte Carlo Risk Twin snapshot
+  // The risk test at its usual chances
   const [riskRunning, setRiskRunning] = useState(false);
-  const [risk, setRisk] = useState<QuickRiskResult | null>(null);
+  const [risk, setRisk] = useState<RiskResult | null>(null);
+  const [riskErr, setRiskErr] = useState<string | null>(null);
 
   const runShock = async (shock: QuickShock) => {
     setActiveShock(shock.id);
@@ -105,15 +103,11 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
 
   const runQuickRisk = async () => {
     setRiskRunning(true);
+    setRiskErr(null);
     try {
-      const r = await fetch("/api/risk/simulate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dataset: ds, config: { trials: 250, seed: 42 } }),
-      });
-      if (r.ok) setRisk((await r.json()) as QuickRiskResult);
-    } catch {
-      /* ignore transient error */
+      setRisk(await api.riskSimulate(ds, { trials: 100 }));
+    } catch (e) {
+      setRiskErr(e instanceof Error ? e.message : String(e));
     } finally {
       setRiskRunning(false);
     }
@@ -178,14 +172,14 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
           </div>
 
           <div className="exec-kpi">
-            <div className="exec-kpi-label">Disruption risk (95% VaR)</div>
+            <div className="exec-kpi-label">Late sales in a bad run</div>
             <div className="exec-kpi-val num">
-              {risk ? money(risk.var_95_revenue, cur) : `${digest.criticalAlerts} alerts`}
+              {risk ? money(risk.late_value.p95, cur) : "Not tested"}
             </div>
             <div className="exec-kpi-sub">
               {risk
-                ? `Median service ${pct(risk.fill_rate.p50, 1)} · Tail risk ${pct(risk.fill_rate.p10, 1)}`
-                : "Run 250 correlated disruption trials"}
+                ? `On time ${pct(risk.on_time.p50, 1)} in the middle run, ${pct(risk.on_time.p5, 1)} in a bad one`
+                : riskErr ?? "Plans 100 times with late suppliers, slow transport, breakdowns and a wrong forecast"}
             </div>
             <div className="row" style={{ gap: 8, marginTop: "auto" }}>
               <button
@@ -195,9 +189,9 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
                 onClick={runQuickRisk}
                 data-testid="exec-run-risk-btn"
               >
-                {riskRunning ? "Simulating…" : risk ? "Re-run stress test" : "Run 250-trial test"}
+                {riskRunning ? "Planning…" : risk ? "Test again" : "Test the plan"}
               </button>
-              <a className="small" href={href("whatif")}>Full Risk Twin →</a>
+              <a className="small" href={href("whatif", "risk")}>All results →</a>
             </div>
           </div>
         </div>
