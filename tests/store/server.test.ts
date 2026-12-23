@@ -95,8 +95,26 @@ test("without its database the server still plans, says what is missing, and tak
     const up = await send(`${s.url}/api/auth/signup`, "POST", { email: "d@example.com", name: "D", password: PASSWORD }, BROWSER);
     assert.deepEqual([up.status, up.cookies], [503, []]);
     assert.equal((await send(`${s.url}/api/versions`, "POST", { dataset: plant(), name: "x", note: "" }, BROWSER)).status, 503);
+    // it can't know whether anybody has an account, so it doesn't say that nobody has
+    assert.equal((await send(`${s.url}/api/auth/config`, "GET")).body.first_account, false);
+    // somebody who is signed in, with a company of the server open, plans too: their page sends the company whole
+    const mine = { ...BROWSER, cookie: "scp_session=abc; scp_csrf=def", "x-csrf-token": "def", "x-company": "co-1" };
+    for (const path of ["/plan", "/validate", "/tower", "/promise"]) {
+      assert.deepEqual([path, (await send(`${s.url}/api${path}`, "POST", plant(), mine)).status], [path, 200]);
+      const short = await send(`${s.url}/api${path}`, "POST", { $ref: { revision: 3 } }, mine);
+      assert.deepEqual([path, short.status, short.body.patch], [path, 409, "unfit"]);
+    }
+    assert.equal((await send(`${s.url}/api/examples`, "GET", undefined, mine)).status, 200);
+    for (const [method, path] of [["GET", "/companies"], ["PUT", "/companies/co-1"], ["GET", "/versions"], ["POST", "/tower/items/x"]]) assert.equal((await send(`${s.url}/api${path}`, method, method === "GET" ? undefined : {}, mine)).status, 503, path);
     // somebody who is signed in is not told that they are not
     assert.equal((await send(`${s.url}/api/auth/me`, "GET", undefined, { cookie: "scp_session=abc" })).status, 503);
+  } finally { await s.stop(); }
+});
+
+test("a server that works only for people it knows calculates for nobody while it can't look them up", async () => {
+  const s = await serve({ SCP_STORE_PASSWORD: "this is not its password", SCP_REQUIRE_SIGNIN: "1" });
+  try {
+    for (const who of [BROWSER, { ...BROWSER, cookie: "scp_session=abc" }]) assert.equal((await send(`${s.url}/api/plan`, "POST", plant(), who)).status, 503);
   } finally { await s.stop(); }
 });
 

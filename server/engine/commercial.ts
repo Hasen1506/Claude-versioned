@@ -1,9 +1,8 @@
-import { bookedRate } from "./core.ts";
+import { bookedRate, toCompanyCurrency } from "./core.ts";
 import { Refused } from "../refused.ts";
 import { hsnOf, splitBetween, supplyPlace } from "./gst.ts";
 import { moneyRounder } from "./money.ts";
-import { toInvoice } from "./buying.ts";
-import { invoiceLines, isCredit, supplierInvoiceTotals } from "./purchases.ts";
+import { invoicedOn, invoiceLines, isCredit, supplierInvoiceTotals } from "./purchases.ts";
 import { buildSalesView, invoiceTotals } from "./selling.ts";
 import { ACCOUNT, stockLedger, type Posting } from "./stockbooks.ts";
 import type { AccountingView, Dataset, S } from "../types.ts";
@@ -246,9 +245,10 @@ export function buildAccountingView(ds: Dataset, from?: string, to?: string): Ac
     const expected = round2(other), ok = Math.abs(journal - expected) <= 0.05 + 0.005 * vouchers.length;
     return { company, what, journal: round2(journal), expected, ok, why: ok ? `The account agrees with ${words}.` : `The account stands at ${round2(journal)}, but ${words} ${words.startsWith("the open") ? "are" : "is"} ${expected}.` };
   };
-  const lines = invoiceLines(ds), awaited = toInvoice(ds, lines).reduce((s, w) => {
-    const booked = (w.currency ?? currency) === currency ? null : ledger.openFor(w.order);   // bought in another currency: at the rate of the day it came in
-    return s + (booked?.qty ? w.qty * (booked.value / booked.qty) : w.value);
+  // what is here and not billed, less what is billed or paid for and not here: goods to be replaced are owed to us until they come
+  const lines = invoiceLines(ds), billed = invoicedOn(ds).net, awaited = [...lines.values()].filter((l) => l.posted || billed.has(l.id)).reduce((s, l) => {
+    const qty = l.received - (billed.get(l.id) ?? 0), booked = (l.currency ?? currency) === currency ? null : ledger.openFor(l.id);   // bought in another currency: at the rate of the day it came in
+    return s + (booked?.qty ? qty * (booked.value / booked.qty) : round2(toCompanyCurrency(ds, qty * (l.price ?? 0), l.currency)));
   }, 0);
   const owing = (ds.supplier_invoices ?? []).filter((i) => !i.cancelled).reduce((s, i) => s + (isCredit(i.kind) ? -1 : 1) * supplierInvoiceTotals(i, i.currency || currency).open * bookedRate(ds, i), 0);
 

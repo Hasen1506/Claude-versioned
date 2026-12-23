@@ -9,7 +9,7 @@ import { requireSignIn, sessionOf, type SignedIn } from "../accounts.ts";
 import { companyFor, datasetAt, workingCopy, type Actor, type Company, type Role } from "../company/records.ts";
 import { lenient } from "../engine/validate.ts";
 import { normalizeDataset } from "../examples.ts";
-import { passingOnly } from "../files.ts";
+import { passingOnly, storageTrouble, storesElsewhere } from "../files.ts";
 import { Refused } from "../refused.ts";
 import { CALLS } from "./calls.ts";
 import { datasetIn, isObject, text } from "./reading.ts";
@@ -146,6 +146,8 @@ export function resolveRefs(req: Request, res: Response, next: NextFunction) {
   const ref = whole ? b.$ref : isObject(b) && isObject(b.dataset) && "$ref" in b.dataset ? b.dataset.$ref : undefined;
   if (ref === undefined) return next();
   if (!isObject(ref)) throw new Refused("That is not a company's data.", 422);
+  // the copy kept here is out of reach: the page has all of it
+  if (storesElsewhere && storageTrouble()) throw new Refused("The company is not within reach right now.", 409, { patch: "unfit" });
   const { c } = companyOf(req, "viewer", text(req.get("x-company")));
   let ds: Dataset;
   try {

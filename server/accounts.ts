@@ -7,6 +7,7 @@ import crypto from "node:crypto";
 import { promisify } from "node:util";
 import { files, passingOnly, readJson, storageTrouble } from "./files.ts";
 import { Refused } from "./refused.ts";
+import { appLink } from "./address.ts";
 import { newTotpSecret, totpMatch } from "./totp.ts";
 import type { AuthConfig, Session, User } from "./types.ts";
 import * as companies from "./company/records.ts";
@@ -149,7 +150,7 @@ export function authConfig(): AuthConfig {
   return {
     // anything else somebody wrote there ("false", "no") was meant to keep people out
     signup: mode === "invite" || mode === "open" ? mode : "closed", notice: storageTrouble() ? "Accounts and shared companies are not available right now: this app can't reach the place where it keeps them."
-      : passingOnly ? "This is a test copy. Accounts and companies made here are gone when it goes to sleep." : null, first_account: kept.users.length === 0, mail: false, sso: null, password_min: PASSWORD_MIN,
+      : passingOnly ? "This is a test copy. Accounts and companies made here are gone when it goes to sleep." : null, first_account: !storageTrouble() && kept.users.length === 0, mail: false, sso: null, password_min: PASSWORD_MIN,
     require_signin: requireSignIn(),
   };
 }
@@ -280,7 +281,7 @@ export function memberReset(c: companies.Company, actor: companies.Actor, email:
   const token = crypto.randomBytes(32).toString("base64url"), expires_at = new Date(Date.now() + 86_400_000).toISOString();
   keep((k) => { k.resets[hashSecret(token)] = { user_id: m.user_id, expires_at }; });
   companies.change(c, () => {}, { user: actor.name, user_id: actor.id, action: "member", summary: `a link to set a new password was made for ${m.name}` });
-  return { link: `#/account/reset/${token}`, expires_at, mailed: false };
+  return { link: appLink(`#/account/reset/${token}`), expires_at, mailed: false };
 }
 export async function resetPassword(token: string, password: string, code: string, ip: string): Promise<SignedIn> {
   goodPassword(password);

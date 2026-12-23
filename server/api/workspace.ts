@@ -5,16 +5,20 @@ import * as space from "../company/workspace.ts";
 import { applyWhatIfChips } from "../engine/analytics.ts";
 import type { computeCycleFigures } from "../engine/cycle.ts";
 import { changeItem, ItemRefused } from "../engine/tower.ts";
+import { storageTrouble, storesElsewhere } from "../files.ts";
 import { answer, workedOut } from "./answer.ts";
+import { notNow } from "./keeping.ts";
 import { bodyOf, companyOf, datasetIn, ipOf, isObject, text } from "./request.ts";
 
 /** The company named in `X-Company` (for its members), or what this browser keeps for itself. */
 export function spaceOf(req: Request): space.Space {
   const s = maybeSpace(req);
+  if (!s && storesElsewhere && storageTrouble()) throw notNow();
   if (!s) throw new Refused("Open the app in a browser, or sign in, to use saved work.", 401);
   return s;
 }
 function maybeSpace(req: Request): space.Space | null {
+  if (storesElsewhere && storageTrouble()) return null;
   const company = text(req.get("x-company"));
   if (!company) return space.browserSpace(text(req.get("x-browser-key")), ipOf(req));
   const { c, actor } = companyOf(req, "viewer", company);

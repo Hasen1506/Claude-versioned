@@ -3,6 +3,8 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, PayablesView, PoAction, PoActionInput, PoActionResponse, PurchasingView, StockType, SupplierInvoiceView, TransportActionResponse } from "../api/types";
+import { farFrom, rateDoubt } from "../../../../server/engine/rates";
+import { confirmAction } from "../components/ConfirmDialog";
 import { Kept } from "../components/SaveStatus";
 import { Badge, CardTable, Edits, Empty, Panel, Reading, StatTile, PickRow } from "../components/ui";
 import { day, exactMoney, hasMoney, moneyDigits, qty, unitMoney } from "../lib/format";
@@ -159,9 +161,9 @@ export function Invoices({ res, ds, sel, po }: { res: PurchasingView; ds: Datase
   const invoiceTotal = domestic
     ? safeNet && Number.isSafeInteger(totalMinor) ? totalMinor / 10 ** precision : null
     : round2(net + (tax === "" ? net * rate : Number(tax)));
-  const enter = () => run("enter_invoice", "", {
+  const enter = async () => (!foreign || await rateRight(ds, billCur, fx)) && run("enter_invoice", "", {
     supplier, date: postingDate, reference: ref, tax: tax === "" ? null : Number(tax), delivery_costs: Number(freight || 0),
-    ...(foreign && fx !== "" ? { fx_rate: Number(fx) } : {}),
+    ...(foreign && fx !== "" ? { fx_rate: Number(fx), rate_checked: true } : {}),
     lines: picked.map((g) => ({ id: g.order, order: g.order, final: false, qty: Number(line(g.order).qty || g.qty),
       price: line(g.order).price === "" ? null : Number(line(g.order).price) })),
   }, clearInvoice);
@@ -246,6 +248,12 @@ export function Invoices({ res, ds, sel, po }: { res: PurchasingView; ds: Datase
           ? `${nm.loc(supplier!)} is paid on ${vendor?.payment_terms ? "its payment terms" : `${vendor?.payment_terms_days ?? 30} days`}.` : ""}</>} />}
     </div>
   );
+}
+
+/** A typed rate that is far from the ones known is asked about before it is booked. */
+async function rateRight(ds: Dataset, currency: string, typed: string, billed?: number | null): Promise<boolean> {
+  const rate = Number(typed), known = typed === "" ? null : farFrom(rate, [billed, ds.settings.fx_rates?.[currency]]);
+  return !known || confirmAction({ title: "Is this exchange rate right?", message: `${rateDoubt(rate, known, currency, ds.settings.currency)} Check the decimal point.`, confirmLabel: `Yes, book it at ${rate}`, cancelLabel: "Change it" });
 }
 
 /** The rate a foreign document is booked at: today's from the settings unless another is typed. */
@@ -361,8 +369,8 @@ function InvoiceDetail({ inv, ds }: { inv: SupplierInvoiceView; ds: Dataset }) {
           onChange={(e) => setAccount(e.target.value)}><option value="">Choose an account</option>
           {accounts.map((row) => <option key={row.id}>{row.id}</option>)}</select></label>}
         <button className="btn accent" disabled={pending || (domestic && (!ref.trim() || (!!accounts.length && !selectedAccount)))}
-          onClick={() => run("pay_invoice", inv.id, { date: paymentDate, amount: amount === "" ? null : Number(amount), reference: ref,
-            ...(foreign && fx !== "" ? { fx_rate: Number(fx) } : {}), ...(selectedAccount ? { bank_account: selectedAccount } : {}) },
+          onClick={async () => (!foreign || await rateRight(ds, inv.currency, fx, inv.fx_rate)) && run("pay_invoice", inv.id, { date: paymentDate, amount: amount === "" ? null : Number(amount), reference: ref,
+            ...(foreign && fx !== "" ? { fx_rate: Number(fx), rate_checked: true } : {}), ...(selectedAccount ? { bank_account: selectedAccount } : {}) },
             clearPayment)}>{isCredit(inv.kind) ? "Refund received" : domestic ? `Record payment (${exactMoney(amount === "" ? due : Number(amount), inv.currency)})`
               : `Pay ${exactMoney(amount === "" ? due : Number(amount), inv.currency)}`}</button>
         {discount > 0 && <span className="small faint">in time for the cash discount of {exactMoney(discount, inv.currency)}</span>}

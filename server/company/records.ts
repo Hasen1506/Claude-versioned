@@ -18,6 +18,7 @@ import type { Mapping } from "./reading.ts";
 import { paymentProblem } from "../engine/buying.ts";
 import { keepPast } from "../engine/keepPast.ts";
 import { keepGiven, postedProblem, pastMoves, withStamps } from "../engine/posted.ts";
+import { appLink } from "../address.ts";
 import { releaseProblem } from "../engine/purchases.ts";
 import { refusal, stampCounts, stampEntrants, stampReleases } from "./controls.ts";
 import { applyHeld, changedRecords, fieldChanges, labelOf, outOfScope, same, splitMaster, summarise, type Doc, type FieldChange, type Held, type ListChange } from "./rights.ts";
@@ -459,7 +460,7 @@ export function setMember(c: Company, actor: Actor, input: { email?: unknown; ro
     expires_at: new Date(Date.now() + 14 * 86_400_000).toISOString() };
   change(c, () => { c.invites = [...c.invites.filter((i) => i.email !== email), invite]; },
     { user: actor.name, user_id: actor.id, action: "member", summary: `${email} invited as ${role}${limitsOf(invite) ? `, limited to ${limitsOf(invite)}` : ""}` });
-  return memberList(c, actor, { email, link: `#/account/invite/${token}` });
+  return memberList(c, actor, { email, link: appLink(`#/account/invite/${token}`) });
 }
 
 export function removeMember(c: Company, actor: Actor, emailSent: string) {

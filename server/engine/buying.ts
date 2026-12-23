@@ -4,6 +4,7 @@
 import { Refused } from "../refused.ts";
 import type { Dataset, S } from "../types.ts";
 import { addDays, diffDays, fxRateOf, runPlan, toCompanyCurrency } from "./core.ts";
+import { farFrom, rateDoubt } from "./rates.ts";
 import { postActual } from "./execution.ts";
 import { moneyRounder } from "./money.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
@@ -365,7 +366,7 @@ function enterInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   if (suppliers.length > 1) no(`These lines are from ${suppliers.map((s) => nameOf(ds, s)).join(" and ")}. One invoice comes from one supplier.`);
   if (req.supplier && req.supplier !== supplier) no(`${lines[0].l.id} was ordered from ${nameOf(ds, supplier)}, not ${nameOf(ds, req.supplier)}.`);
   if (currencies.length > 1) no(`These lines are in ${currencies.join(" and ")}. Enter one invoice per currency.`);
-  const booked = rateFor(ds, currency, req.fx_rate);
+  const booked = rateFor(ds, currency, req);
   const reference = (req.reference ?? "").trim(), twice = reference && (ds.supplier_invoices ?? []).find((i) => !i.cancelled && i.kind === kind && i.supplier === supplier && same(i.reference, reference));
   if (twice) no(`${nameOf(ds, supplier)}'s number ${reference} is entered already, as ${twice.id} of ${twice.date}.`);
   const freight = req.delivery_costs == null ? 0 : numberOf(req.delivery_costs, "The delivery cost"), round = moneyRounder(currency);
@@ -384,12 +385,17 @@ function enterInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
     : `${KIND[kind]} ${id} over ${total} from ${nameOf(ds, supplier)}. ${inv.blocks.length ? `It is blocked for payment: ${inv.blocks.join("; ")}.` : `It matches the order and the goods received, and is due on ${inv.due_date}${inv.discount_date ? `; paid by ${inv.discount_date} it is ${money(round(t.total * terms.discount), currency)} less` : ""}.`}` };
 }
 
-/** The rate a document in another currency is booked at: the one given, else today's; nothing for our own currency. */
-function rateFor(ds: Dataset, currency: string, given: number | null | undefined): { fx_rate?: number } {
+/** The rate a document in another currency is booked at: the one given, else today's; nothing for our own currency. One that
+ *  is far from what is known (the settings, `billed` on the invoice paid) is a slip of the decimal point until somebody says it is right. */
+function rateFor(ds: Dataset, currency: string, req: Pick<BuyingRequest, "fx_rate" | "rate_checked">, billed?: number | null): { fx_rate?: number } {
+  const given = req.fx_rate;
   if (currency.toUpperCase() === currencyOf(ds).toUpperCase()) return given != null && given !== 1 ? no(`${currency} is the company's own currency: it has no exchange rate.`) : {};
   if (given == null && !rateKnown(ds, currency)) no(`There is no exchange rate for ${currency}. Enter the rate of the day, or one in the settings.`);
   const rate = given == null ? fxRateOf(ds, currency) : numberOf(given, "The exchange rate");
-  return rate > 0 ? { fx_rate: rate } : no("The exchange rate must be more than 0.");
+  if (!(rate > 0)) no("The exchange rate must be more than 0.");
+  const known = given == null || req.rate_checked ? null : farFrom(rate, [billed, rateKnown(ds, currency) ? fxRateOf(ds, currency) : null, ...(ds.supplier_invoices ?? []).filter((i) => !i.cancelled && i.currency?.toUpperCase() === currency.toUpperCase()).map((i) => i.fx_rate).slice(-1)]);
+  if (known) no(`${rateDoubt(rate, known, currency, currencyOf(ds))} Is the decimal point in the right place? If the rate is right, confirm it.`);
+  return { fx_rate: rate };
 }
 
 const invoiceOf = (ds: Dataset, id: string): SupplierInvoice => (ds.supplier_invoices ?? []).find((i) => i.id === id) ?? no(id ? `There is no supplier invoice ${id}.` : "Say which invoice.");
@@ -431,8 +437,8 @@ function payInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   const amount = req.amount == null ? full : round(numberOf(req.amount, "The amount"));
   if (amount <= 0) no("Enter an amount of more than 0.");
   if (amount > t.open + 0.0005) no(`${inv.id} has ${money(t.open, cur)} open. Enter that or less.`);
-  const paidAt = rateFor(ds, cur, req.fx_rate);
-  if (!inv.fx_rate && paidAt.fx_rate) Object.assign(inv, rateFor(ds, cur, null));   // entered before rates were kept: it stays at what it is worth now
+  const paidAt = rateFor(ds, cur, req, inv.fx_rate);
+  if (!inv.fx_rate && paidAt.fx_rate) Object.assign(inv, rateFor(ds, cur, {}));   // entered before rates were kept: it stays at what it is worth now
   const discount = off > 0 && Math.abs(amount - full) < 0.0005 ? off : 0;
   inv.payments = [...(inv.payments ?? []), { date: day, amount, reference: (req.reference ?? "").trim(), discount, bank_account: req.bank_account ?? null, ...paidAt }];
   const left = supplierInvoiceTotals(inv, cur).open;

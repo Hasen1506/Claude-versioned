@@ -181,6 +181,7 @@ test("BUY-10 ten sent back for replacement: the order is open for ten again and 
   const back = must(bill(receive(order(shop()), 50), 50), "return_goods", { date: "2026-01-14", replace: true, stock_type: "unrestricted", note: "wrong size", lines: [{ id: "PO-00001-10", qty: 10 } as never] }), line = po(back).lines[0];
   assert.deepEqual([line.ordered, line.received, line.open, line.closed], [50, 40, 10, false]);
   assert.equal(runPurchasing(back).payables!.to_invoice.length, 0);
+  booksAgree(back);   // the ten are owed to us until they come
   assert.equal(runPurchasing(back).payables!.invoices[0].status, "to pay", "50 billed: 40 here and 10 on their way again");
   const again = receive(back, 10, "2026-01-20");
   assert.deepEqual([runPurchasing(again).payables!.returns[0].status, again.location_products![0].on_hand, again.receipts!.length], ["replaced", 150, 0]);
@@ -374,6 +375,7 @@ test("BUY-24 a credit memo at a new rate is an exchange gain, and the goods that
   }
   // Replaced instead of credited: ten come again when the dollar is at 95. They are the ten that were paid for: 33,852 again, and nothing is owed.
   const swap = must(billed, "return_goods", { date: "2026-01-14", replace: true, lines: [{ id: "PO-00001-10", qty: 10 } as never], stock_type: "unrestricted", note: "dented" });
+  near(account(swap, "2110"), 16926); booksAgree(swap);   // ten paid for and not here
   const again = receive(euro(swap, 95), 10, "2026-01-20");
   near(account(again, "1400"), 33852); near(account(again, "2110"), 0); booksAgree(again);
 });
@@ -398,7 +400,7 @@ test("BUY-26 whatever comes, goes back and is billed in any order and at any rat
     const { int } = dice(seed), day = (n: number) => `2026-01-${String(6 + n).padStart(2, "0")}`, standard = seed % 3 === 0;
     let ds = order(euros(90, shop({}, { under_delivery_tolerance: 0 })), 40), n = 0, here = 0, billed = 0;
     if (standard) ds = { ...ds, execution: { price_control: "standard" } } as unknown as Dataset;
-    const line = (qty: number) => [{ id: "PO-00001-10", qty } as never], rate = () => ({ fx_rate: int(70, 110) });
+    const line = (qty: number) => [{ id: "PO-00001-10", qty } as never], rate = () => ({ fx_rate: int(70, 110), rate_checked: true });
     const step = (kind: number) => {
       ds = euro(ds, int(70, 110));
       const date = day(n++);
@@ -422,4 +424,20 @@ test("BUY-26 whatever comes, goes back and is billed in any order and at any rat
     if (standard) near(account(ds, "1400"), (140 - back) * 40);
     booksAgree(ds);
   }
+});
+
+test("BUY-27 a rate far from the one known is asked about before a bill or a payment is booked at it", () => {
+  // The dollar (euro here) stands at 95.10 and 9510 is typed: a hundred times too much. 118 is 24% more, which a currency can move.
+  const got = receive(order(euros(95.1), 40), 40), typed = (fx_rate: number, more = {}) => ({ date: "2026-01-11", fx_rate, ...more });
+  const enter = (r: object) => purchasingAction(got, { action: "enter_invoice", lines: [{ id: "PO-00001-10", qty: 40, price: 5 } as never], ...r } as never);
+  for (const slip of [9510, 951, 9.51, 59.1]) { const r = enter(typed(slip)); assert.deepEqual([r.report.ok, r.dataset], [false, null]); assert.match(r.report.message, /far from the 95\.1 .*decimal point/); }
+  for (const r of [typed(118), typed(9510, { rate_checked: true })]) assert.ok(enter(r).report.ok);
+  const billed = must(got, "enter_invoice", { ...typed(95.1), lines: [{ id: "PO-00001-10", qty: 40, price: 5 } as never] }), id = billed.supplier_invoices![0].id;
+  refused(billed, "pay_invoice", { po: id, ...typed(9510) }, /far from the 95\.1/);
+  // 40 x 5 = 200 and 10% tax = 220, paid without the discount at 96 instead of 95.10: 198 more, an exchange loss.
+  near(account(must(billed, "pay_invoice", { po: id, ...typed(96, { date: "2026-02-05" }) }), "5250"), 198);
+  // The rate in the settings is a year old, the invoice has the new one: paying near the invoice's is no question. And with no rate known there is nothing to ask.
+  assert.ok(purchasingAction(euro(billed, 60), { action: "pay_invoice", po: id, ...typed(96) } as never).report.ok);
+  const none = structuredClone(got); none.settings.fx_rates = {};
+  assert.ok(purchasingAction(none, { action: "enter_invoice", lines: [{ id: "PO-00001-10", qty: 40, price: 5 } as never], ...typed(95) } as never).report.ok);
 });

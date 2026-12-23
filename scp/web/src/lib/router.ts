@@ -40,6 +40,9 @@ export function href(...parts: (string | undefined | null)[]): string {
   return "#/" + parts.filter((p): p is string => !!p).map(encodeURIComponent).join("/");
 }
 
+/** An address of this app as somebody else can open it. The server may not know its own address, so it hands out the part after #. */
+export const siteLink = (link: string) => new URL(link, window.location.origin + window.location.pathname).href;
+
 export function go(...parts: (string | undefined | null)[]) {
   window.location.hash = href(...parts);
 }

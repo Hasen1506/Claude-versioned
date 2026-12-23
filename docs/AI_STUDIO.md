@@ -31,7 +31,7 @@ Open `/api/health` on the published address.
 | It says | It means |
 |---|---|
 | `"status":"ok","database":"firestore"` | Ready. Make an account, publish once more, and sign in with it: it is still there. |
-| `"status":"failing"` with a `detail` | The detail names the step above that is missing. Planning works; signing in and saving on the server answer that they are not available. The server looks again every minute while somebody uses it. |
+| `"status":"failing"` with a `detail` | The detail names the step above that is missing. Planning works, also for people who were signed in (not with `SCP_REQUIRE_SIGNIN=1`: the server can't tell who they are); signing in and saving on the server answer that they are not available. The server looks again every minute while somebody uses it. |
 | `"database":"file, until this server sleeps"` | It was started with `npm run dev`. That is right for AI Studio's preview and wrong for the published app. |
 
 The preview keeps its own files, says on the sign-in form that they don't last, and never touches the published app's data.

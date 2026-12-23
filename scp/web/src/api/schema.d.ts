@@ -3508,6 +3508,7 @@ export interface components {
       "return_id"?: (string | null);
       "delivery_costs"?: number;
       "fx_rate"?: (number | null);
+      "rate_checked"?: boolean;
       "amount"?: (number | null);
       "payment_number"?: (number | null);
       "bank_account"?: (string | null);

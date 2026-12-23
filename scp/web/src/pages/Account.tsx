@@ -19,7 +19,7 @@ import {
 import { useLatest } from "../lib/latest";
 import { lost, mayLeave } from "../lib/leaving";
 import { shelved } from "../state/shelf";
-import { go, href } from "../lib/router";
+import { go, href, siteLink } from "../lib/router";
 import { store, unsaved, useStore } from "../state/store";
 
 /** Reusable password field with a crisp Show / Hide eye toggle button. */
@@ -507,7 +507,7 @@ function ResetLinkButton({ id, m }: { id: string; m: Member }) {
     {link === null ? <button className="linkish" onClick={async () => {
       try {
         const r = await api.memberResetLink(id, m.email);
-        setLink(r.mailed ? "" : r.link);
+        setLink(r.mailed ? "" : siteLink(r.link));
       } catch (x) { setErr(x instanceof Error ? x.message : String(x)); }
     }}>Link to set a new password</button>
       : link === "" ? <span>A link to set a new password went to {m.email} (it works once, for a day).</span>
@@ -581,12 +581,12 @@ function Members({ id, role }: { id: string; role: string }) {
       show(l);
       setMsg(done);
       const made = l.find((m) => m.invite_link);
-      if (made?.invite_link) setInvite({ email: made.email, link: made.invite_link });
+      if (made?.invite_link) setInvite({ email: made.email, link: siteLink(made.invite_link) });
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
   };
   return (
     <div className="stack" style={{ gap: 10 }}>
-      {!list ? <div className="faint">Loading…</div> : (
+      {!list ? !readErr && <div className="faint">Loading…</div> : (
         <div className="table-wrap">
           <table className="t">
             <thead><tr><th>Who</th><th>Role</th><th>Since</th>{owner && <th />}</tr></thead>
