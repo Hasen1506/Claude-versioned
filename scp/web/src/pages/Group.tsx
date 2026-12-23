@@ -6,6 +6,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, IcInvoiceRow, IntercompanyAction, IntercompanyActionInput, IntercompanyView } from "../api/types";
+import { Kept } from "../components/SaveStatus";
 import { Badge, CardTable, Edits, Empty, Panel, StageHeader, StatTile, Tabs } from "../components/ui";
 import { day, exactMoney, money, plural, qty } from "../lib/format";
 import { icInvoiceDocument } from "../lib/icinvoicedoc";
@@ -46,7 +47,7 @@ function useStep() {
     }
   };
   const banners = <>
-    {msg && <div className="banner info" role="status"><Badge sev="ok">Done</Badge><span><Msg text={msg} /></span><span className="spacer" />
+    {msg && <div className="banner info" role="status"><Kept>Done</Kept><span><Msg text={msg} /></span><span className="spacer" />
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setMsg(null)}>✕</button></div>}
     {err && <div className="banner error" role="alert"><Badge sev="error">Not done</Badge><span>{err}</span><span className="spacer" />
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setErr(null)}>✕</button></div>}

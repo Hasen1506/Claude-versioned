@@ -6,6 +6,8 @@ import { byKey, items, whereUsed, type CollectionKey } from "../../model/collect
 import { checkTitle } from "../../lib/checks";
 import { Msg, namesOf } from "../../lib/names";
 import { go, href } from "../../lib/router";
+import { day } from "../../lib/format";
+import { saveSettings } from "../../lib/startDay";
 import { NotTaken, Waiting } from "../../components/SaveStatus";
 import { SchemaForm, type FieldErrors } from "../../schema/SchemaForm";
 import { store, useStore } from "../../state/store";
@@ -169,6 +171,12 @@ export function SettingsEditor({ navCollapsed, onToggleNav }: { navCollapsed: bo
     const loc = e.loc[0] === "body" ? e.loc.slice(1) : e.loc;
     if (loc[0] === "settings") errors[loc.slice(1).join(".")] = e.msg;
   }
+  // a new first day closes the days before it, so it is asked and not taken while a date is being typed
+  const [start, setStart] = useState<string | null>(null), [err, setErr] = useState<string | null>(null);
+  const move = async () => {
+    setErr(null);
+    try { if (await saveSettings((d) => { d.settings.planning_start = start!; })) setStart(null); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+  };
   const rate = (ds.settings.wacc ?? 0.12) + (ds.settings.holding_spread ?? 0.08);
   return (
     <div className="md-studio-body">
@@ -191,10 +199,20 @@ export function SettingsEditor({ navCollapsed, onToggleNav }: { navCollapsed: bo
         <Panel title="Planning settings">
           <SchemaForm
             defName="Settings"
-            value={ds.settings as unknown as Obj}
+            value={{ ...ds.settings, planning_start: start ?? ds.settings.planning_start } as unknown as Obj}
             errors={errors}
-            onChange={(next) => store.update((d) => { d.settings = next as unknown as Dataset["settings"]; })}
+            onChange={(next) => {
+              const day = String(next.planning_start ?? "");
+              if (day !== (start ?? ds.settings.planning_start)) setStart(day === ds.settings.planning_start ? null : day);
+              else store.update((d) => { d.settings = { ...next, planning_start: ds.settings.planning_start } as unknown as Dataset["settings"]; });
+            }}
           />
+          {start !== null && <div className="banner info" role="status" style={{ marginTop: 10 }}>
+            <span>Start the plan on another day?{start > ds.settings.planning_start && " The days before it are over: their forecast is dropped, as when you start a new week."}</span>
+            <span className="spacer" />
+            <Edits><button type="button" className="btn sm accent" disabled={!/^20\d\d-\d\d-\d\d$/.test(start)} onClick={() => void move()}>Start on this day</button></Edits>
+            <button type="button" className="btn sm ghost" onClick={() => setStart(null)}>Keep {day(ds.settings.planning_start)}</button></div>}
+          {err && <div className="banner error" role="alert" style={{ marginTop: 10 }}>{err}</div>}
         </Panel>
       </div>
     </div>

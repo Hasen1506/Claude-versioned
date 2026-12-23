@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, FreightRow, LoadGroup, TransportAction, TransportActionResponse, TransportView } from "../api/types";
+import { Kept } from "../components/SaveStatus";
 import { Badge, CardTable, Edits, Empty, Panel, StageHeader, StatTile, Tabs } from "../components/ui";
 import { SchemaForm } from "../schema/SchemaForm";
 import { day, exactMoney, money, pct, plural, qty } from "../lib/format";
@@ -51,7 +52,7 @@ function useStep() {
     return out.report.message;
   });
   const banners = <>
-    {msg && <div className="banner info" role="status"><Badge sev="ok">Done</Badge><span><Msg text={msg} /></span><span className="spacer" />
+    {msg && <div className="banner info" role="status"><Kept>Done</Kept><span><Msg text={msg} /></span><span className="spacer" />
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setMsg(null)}>✕</button></div>}
     {err && <div className="banner error" role="alert"><span>{err}</span><span className="spacer" />
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setErr(null)}>✕</button></div>}

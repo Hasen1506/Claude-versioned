@@ -4,6 +4,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { CyclePlan, Dataset } from "../api/types";
+import { Kept } from "../components/SaveStatus";
 import { Badge, Edits, Panel } from "../components/ui";
 import { day, money, pct, plural } from "../lib/format";
 import { useLatest } from "../lib/latest";
@@ -77,7 +78,7 @@ export function CycleCounts({ ds }: { ds: Dataset }) {
           {(["A", "B", "C"] as Cls[]).filter((c) => byCls(c) && byCls(c) < due.length).map((c) =>
             <button key={c} className="btn sm" disabled={busy} onClick={() => make([c])}>Only the {byCls(c)} {c}</button>)}
         </div></Edits>
-        {msg && <div className="banner info" role="status"><Badge sev="ok">Done</Badge><span>{msg}</span></div>}
+        {msg && <div className="banner info" role="status"><Kept>Done</Kept><span>{msg}</span></div>}
         {err && <div className="banner error" role="alert"><Badge sev="error">Not done</Badge>{err}</div>}
         {mine.length > 0 && <div className="table-wrap"><table className="t" aria-label="Cycle count plan">
           <thead><tr><th>Product</th><th>Class</th><th className="num">Value used up</th><th className="num">Share</th><th>Last counted</th><th>Next due</th></tr></thead>

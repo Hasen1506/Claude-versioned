@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, ScheduleResult } from "../api/types";
+import { Kept } from "../components/SaveStatus";
 import { Badge, Edits, Empty, Panel, Provenance, RunButton, SolverIO, StageHeader, StaleMark, Tabs, Term } from "../components/ui";
 import { pct, plural, qty } from "../lib/format";
 import { go, href } from "../lib/router";
@@ -212,7 +213,7 @@ export function Schedule({ route }: { route: string[] }) {
     {stale && <StaleMark what="schedule" onRerun={() => store.run("schedule")} busy={run.running} />}
     {err && <div className="banner error" role="alert"><Badge sev="error">That didn't work</Badge>{err}</div>}
     {asking && <UseDates res={res} busy={busy} onYes={useDates} onNo={() => setAsking(false)} />}
-    {applied && <div className="banner info"><Badge sev="ok">Dates in the plan</Badge><span>{applied} <a href={href("plan")}>Open the supply plan</a></span>
+    {applied && <div className="banner info"><Kept>Dates in the plan</Kept><span>{applied} <a href={href("plan")}>Open the supply plan</a></span>
       <span className="spacer" /><button className="btn sm ghost" aria-label="Dismiss" onClick={() => setApplied(null)}>✕</button></div>}
     {res.violations.length > 0 && (
       <div className="banner error"><Badge sev="error">{res.violations.length} feasibility violations</Badge>{res.violations.slice(0, 3).join(" · ")}</div>

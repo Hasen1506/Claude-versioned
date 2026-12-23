@@ -4,6 +4,7 @@ import type { AtpNode, CtpStep, Dataset, DemandRecord, OrderPromise, PromiseResu
 import { BucketChart } from "../components/charts";
 import {
   Badge, CardTable, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, type Severity, useTooltip, PickRow } from "../components/ui";
+import { Kept } from "../components/SaveStatus";
 import { addDays, day, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { Loc, Prod, namesOf, useNames } from "../lib/names";
 import { checkBlocked, orderProblems, orderWarnings } from "../lib/orderchecks";
@@ -73,11 +74,11 @@ export function Promising({ route }: { route: string[] }) {
   );
   const body = (children: React.ReactNode) => <div>{head}<div className="content">{children}</div></div>;
   const banners = <>
-    {note && <div className="banner info"><Badge sev="ok">Saved</Badge><span>{note}</span><span className="spacer" />
+    {note && <div className="banner info"><Kept>Saved</Kept><span>{note}</span><span className="spacer" />
       <a className="btn sm" href={href("data", "confirmations")}>View the promises</a>
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setNote(null)}>✕</button></div>}
     {err && <div className="banner error" role="alert"><Badge sev="error">Not saved</Badge>{err}</div>}
-    {done && <div className="banner info" role="status"><Badge sev="ok">Saved</Badge><span>{done}</span><span className="spacer" />
+    {done && <div className="banner info" role="status"><Kept>Saved</Kept><span>{done}</span><span className="spacer" />
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setDone(null)}>✕</button></div>}
   </>;
   if (view === "settings") return body(<><Nav view={view} res={res} /><SettingsView ds={ds} /></>);

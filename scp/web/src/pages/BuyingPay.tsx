@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, PayablesView, PoAction, PoActionInput, PoActionResponse, PurchasingView, StockType, SupplierInvoiceView, TransportActionResponse } from "../api/types";
+import { Kept } from "../components/SaveStatus";
 import { Badge, CardTable, Edits, Empty, Panel, Reading, StatTile, PickRow } from "../components/ui";
 import { day, exactMoney, hasMoney, moneyDigits, qty, unitMoney } from "../lib/format";
 import { Loc, Msg, Prod, namesOf } from "../lib/names";
@@ -81,7 +82,7 @@ export function usePoAction(invoice?: string, afterEntry?: () => void) {
   }, after);
   const retryPayment = (after?: () => void) => execute(() => refreshPosting(settlement.retry()), after);
   const banners = <>
-    {msg && <div className="banner info" role="status"><Badge sev="ok">Done</Badge><span><Msg text={msg} /></span><span className="spacer" />
+    {msg && <div className="banner info" role="status"><Kept>Done</Kept><span><Msg text={msg} /></span><span className="spacer" />
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setMsg(null)}>✕</button></div>}
     {invoicePosting.pending && <div className="banner warning" role="alert"><Badge sev="warning">Unconfirmed</Badge>
       <span>{err || "Retry the original instruction to check or finish the posting."}</span><span className="spacer" />

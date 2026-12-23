@@ -4,6 +4,7 @@ import { Fragment, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset } from "../api/types";
 import type { BatchRow } from "../../../../server/engine/batchTypes";
+import { Kept } from "../components/SaveStatus";
 import { Badge, CardTable, Edits, Empty, MoreRows, Panel, Reading, ROW_LIMIT, StatTile } from "../components/ui";
 import { day, money, plural, qty } from "../lib/format";
 import { useLatest } from "../lib/latest";
@@ -66,7 +67,7 @@ export function Batches({ ds }: { ds: Dataset }) {
       {expired.length > 0 && <div className="banner warning"><Badge sev="warning">Expired</Badge>
         <span>{plural(expired.length, "batch", "batches")} worth {money(sum(expired), v.currency)} {expired.length === 1 ? "is" : "are"} past the date. The plan, promises and deliveries leave {expired.length === 1 ? "it" : "them"} out already.</span>
         <span className="spacer" /><Edits><button className="btn sm" disabled={busy} onClick={() => act("scrap_expired", {})}>Scrap what has expired</button></Edits></div>}
-      {msg && <div className="banner info" role="status"><Badge sev="ok">Posted</Badge><span>{msg}</span></div>}
+      {msg && <div className="banner info" role="status"><Kept>Posted</Kept><span>{msg}</span></div>}
       {err && <div className="banner error" role="alert"><Badge sev="error">Not posted</Badge><span>{err}</span></div>}
       {v.unused.length > 0 && <Panel title="Will expire before the plan uses it" flush><div className="table-wrap"><CardTable label="Left over when it expires">
         <thead><tr><th>Product</th><th>Place</th><th className="num">Left over</th><th className="num">Value</th></tr></thead>

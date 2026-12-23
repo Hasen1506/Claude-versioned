@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, settled, test } from "./base";
+import { expect, openExample, settled, test } from "./base";
 
 const FILES = ["stock", "products", "suppliers", "open_orders", "sales_history"].map((n) => `../../tests/fixtures/planner-files/${n}.csv`);
 
@@ -108,4 +108,44 @@ test("messy files: what can be read two ways is asked, and the answers change th
   await expect(panel.getByTestId("import-commit-btn")).toBeDisabled();
   await panel.getByTestId("import-place").selectOption("PUNE");
   await expect(panel.getByTestId("import-commit-btn")).toHaveText("Import 2 rows");
+});
+
+test("the reminder's \"Update it\" closes the days that are over: their forecast is not bought again", async ({ page }) => {
+  // 70 a week from Wed 16 Dec, eight weeks. On Thu 24 Dec the first week is over, and one of the second week's five working
+  // days (the Wednesday): 4/5 of 70 = 56 are left of it, so 56 + 6 x 70 = 476 are still to come. There are 35 in stock and
+  // 40 + 70 = 110 on order: buy 476 - 35 - 110 = 331.
+  await page.clock.setFixedTime(new Date("2026-12-24T10:00:00+05:30"));
+  const day = (n: number) => new Date(Date.UTC(2026, 11, 16 + n)).toISOString().slice(0, 10);
+  const ds = { settings: { company_name: "Test Traders", currency: "INR", planning_start: "2026-12-16", horizon_days: 84, bucket: "week", default_lot_policy: "L4L" },
+    locations: [{ id: "PUNE", name: "Pune", type: "dc" }, { id: "S", name: "Sunrise", type: "supplier" }], products: [{ id: "A", name: "Tin" }],
+    location_products: [{ location: "PUNE", product: "A", on_hand: 0 }], purchasing_sources: [{ id: "PA", supplier: "S", product: "A", location: "PUNE", price: 40, lead_time_days: 2 }],
+    demand: [...Array(8).keys()].map((w) => ({ id: `F${w}`, kind: "forecast", location: "PUNE", product: "A", qty: 70, date: day(7 * w), period_days: 7 })) };
+  await page.addInitScript((d) => { if (!localStorage.getItem("scp.dataset.v1")) localStorage.setItem("scp.dataset.v1", d); }, JSON.stringify(ds));
+  await page.goto("/#/home");
+  await settled(page);
+  await page.getByRole("link", { name: "Update it" }).click();
+  const file = (name: string, text: string) => ({ name, mimeType: "text/csv", buffer: Buffer.from(text) });
+  await page.getByLabel("Files to bring in").setInputFiles([
+    file("stock.csv", "Item,Location,Stock\nA,PUNE,35"),
+    file("open purchase orders.csv", "PO No,Supplier,Item,Location,Open Qty,Due Date\nPO-1,Sunrise,A,PUNE,40,2026-12-28\nPO-2,Sunrise,A,PUNE,70,2026-12-30"),
+  ]);
+  await expect(page.locator("main")).toContainText("Start the plan today, 24 Dec 2026?");
+  await page.getByTestId("start-save").click();
+  await expect(page).toHaveURL(/#\/home/);
+  await settled(page);
+  const now = await page.evaluate(() => JSON.parse(localStorage.getItem("scp.dataset.v1")!));
+  expect([now.settings.planning_start, now.location_products[0].on_hand, now.receipts.map((r: { qty: number }) => r.qty)]).toEqual(["2026-12-24", 35, [40, 70]]);
+  const plan = await (await page.request.post("/api/plan", { data: now })).json();
+  expect(plan.orders.filter((o: { kind: string }) => o.kind === "buy").reduce((a: number, o: { qty: number }) => a + o.qty, 0)).toBeCloseTo(331, 6);
+});
+
+for (const [where, set] of [["the company form", "form"], ["Company settings", "list"]] as const) test(`a later first day typed into ${where} closes the days before it as well`, async ({ page }) => {
+  await openExample(page, "single_product_plant", set === "form" ? "setup/company" : "data/settings");
+  const kept = () => page.evaluate(() => JSON.parse(localStorage.getItem("scp.dataset.v1")!));
+  const was = await kept(), to = new Date(Date.parse(was.settings.planning_start) + 7 * 864e5).toISOString().slice(0, 10);
+  const over = (ds: { demand: { kind: string; date: string }[] }) => ds.demand.filter((d) => d.kind === "forecast" && d.date < to).length;
+  expect(over(was)).toBeGreaterThan(0);
+  await page.locator('input[type="date"]').first().fill(to);
+  await page.getByRole("button", { name: set === "form" ? "Save" : "Start on this day", exact: true }).click();
+  await expect.poll(async () => { const ds = await kept(); return [ds.settings.planning_start, over(ds)]; }).toEqual([to, 0]);
 });

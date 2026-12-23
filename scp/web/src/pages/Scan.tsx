@@ -4,6 +4,7 @@
 // has it). Every read is checked again by the server when the task is confirmed (scp/warehouse confirm_task).
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Dataset, WarehouseTask } from "../api/types";
+import { Kept } from "../components/SaveStatus";
 import { Badge, Edits, Empty, Panel, StageHeader } from "../components/ui";
 import { qty } from "../lib/format";
 import { Msg, useNames } from "../lib/names";
@@ -147,7 +148,7 @@ export function Scan({ route }: { route: string[] }) {
             }
             actions={<span className="faint small mono">{list.length} to do</span>}
           >
-            {msg && <div className="banner info" role="status" style={{ marginBottom: 10 }}><Badge sev="ok">Done</Badge><span><Msg text={msg} /></span></div>}
+            {msg && <div className="banner info" role="status" style={{ marginBottom: 10 }}><Kept>Done</Kept><span><Msg text={msg} /></span></div>}
             {err && <div className="banner error" role="alert" style={{ marginBottom: 10 }}><Badge sev="error">Not that</Badge><span>{err}</span></div>}
             {!task ? (
               <Empty title="Nothing left to do">

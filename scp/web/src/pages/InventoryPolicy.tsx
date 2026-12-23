@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, PolicyApplyInput, PolicyRow, PolicyView } from "../api/types";
+import { Kept } from "../components/SaveStatus";
 import { Badge, CardTable, Edits, MoreRows, Panel, ROW_LIMIT, StageHeader, StatTile, PickRow } from "../components/ui";
 import { day, money, pct, plural, qty } from "../lib/format";
 import { namesOf, useNames } from "../lib/names";
@@ -85,7 +86,7 @@ export function InventoryPolicy({ route }: { route: string[] }) {
         <StatTile label="Reorder points off" value={v.reorder_off} sub="more than 10 % away from what the demand calls for" />
         <StatTile label="Short of their target" value={v.short_of_target} sub={`measured as each target is set, last ${v.window_days} days${v.not_measured ? `; ${v.not_measured} not measured (no receipt in the window)` : ""}`} />
       </div>
-      {done && <div className="banner ok" role="status"><Badge sev="ok">Done</Badge>{done}</div>}
+      {done && <div className="banner ok" role="status"><Kept>Done</Kept>{done}</div>}
       <Panel
         title="By class"
         flush

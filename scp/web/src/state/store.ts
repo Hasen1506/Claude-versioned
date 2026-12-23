@@ -474,9 +474,12 @@ async function saveNow(note = ""): Promise<void> {
         set({ save: { ...state.save, status: "failed", error: e.message } });
         void checkNewer();   // the role may have changed: the banner then says so
       } else {
-        set({ save: { ...state.save, status: "failed", error: "The server could not be reached; trying again shortly" } });
+        // the server's own reason when it gave one; what it will not take as it is, is not sent again until it is changed
+        const said = e instanceof ApiError ? e.message.replace(/\.$/, "") : e instanceof SchemaRejected ? "Some records are not filled in the way the server can read" : null;
+        const again = !(e instanceof SchemaRejected) && !(e instanceof ApiError && e.status < 500 && e.status !== 408 && e.status !== 429);
+        set({ save: { ...state.save, status: "failed", error: `${said ?? "The server could not be reached"}${again ? `${said ? ". Trying" : "; trying"} again shortly` : ""}` } });
         clearTimeout(saveTimer);
-        saveTimer = setTimeout(() => { void saveNow(); }, RETRY_DELAY);
+        if (again) saveTimer = setTimeout(() => { void saveNow(); }, RETRY_DELAY);
       }
     }
   })();
