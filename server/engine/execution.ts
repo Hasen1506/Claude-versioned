@@ -9,6 +9,7 @@ import { undoReturn } from "./buying.ts";
 import { deliveryLimits, receivedCost, supplierOf } from "./purchases.ts";
 import { Refused } from "../refused.ts";
 import type { Dataset, S } from "../types.ts";
+import { partsList } from "./firm.ts";
 import { countDocument, countStock } from "./counting.ts";
 import { changeKind, lotsAt, pieceFields, PostingRefused, putIn, r3, readyStock, receivedBatch, record, recordKind, serialsIn, serialsOut, takeOut, type Kind, type Piece, type TakeOptions } from "./stocklots.ts";
 
@@ -64,25 +65,10 @@ export function getProductionUsage(
 ): S["ProductionUsageInput"][] {
   const rec = (ds.receipts ?? []).find((r) => r.id === orderId && r.kind === "production");
   if (!rec) return [];
-  const makeQty = qty != null && qty > 0 ? qty : rec.qty;
-  const ps = (ds.production_sources ?? []).find(
-    (p) => p.id === rec.source || (p.location === rec.location && p.product === rec.product),
-  );
-  const outQty = Math.max(1e-6, ps?.output_qty ?? 1);
-  const out: S["ProductionUsageInput"][] = [];
-
-  for (const b of ps?.components ?? []) {
-    const scrapMult = 1 / Math.max(0.01, 1 - Math.max(0, b.scrap ?? 0));
-    const needed = Math.round((makeQty / outQty) * (b.qty ?? 1) * scrapMult * 1000) / 1000;
-    if (needed > 0) {
-      out.push({
-        location: rec.location,
-        product: b.product,
-        qty: needed,
-      });
-    }
-  }
-  return out;
+  // a part needed once per order is taken with the first units made
+  const good = qty != null && qty > 0 ? qty : rec.qty, begun = (rec.ordered_qty ?? rec.qty) - rec.qty > 1e-6;
+  return (partsList(ds, { ...rec, qty: rec.ordered_qty ?? rec.qty }) ?? [])
+    .map((n) => ({ location: n.location || rec.location, product: n.product, qty: r3(n.per_unit * good + (begun ? 0 : n.per_order)) })).filter((u) => u.qty > 0);
 }
 
 function post(
@@ -199,7 +185,8 @@ function post(
 
     // a production order uses its parts up when its goods come in: what was entered, or what the parts list says
     if (rec.kind === "production" && !rec.id.startsWith("RWK-")) {
-      const entered = !!req.usage?.length, usageList = entered ? req.usage!.map((u) => ({ location: rec.location, product: u.product, qty: Number(u.qty) })) : getProductionUsage(next, rec.id, rQty);
+      const entered = !!req.usage?.length, listed = getProductionUsage(next, rec.id, rQty);
+      const usageList = entered ? req.usage!.map((u) => ({ location: listed.find((n) => n.product === u.product)?.location ?? rec.location, product: u.product, qty: Number(u.qty) })) : listed;
       for (const u of usageList) {
         if (!Number.isFinite(u.qty) || u.qty < 0) throw new PostingRefused(`The quantity of ${u.product} used must be 0 or more. Nothing was posted.`);
         if (u.qty === 0) continue;
@@ -225,7 +212,7 @@ function post(
         id: rec.id,
         location: rec.location,
         product: rec.product,
-        counterparty: bought ? supplier : rec.source ?? null,
+        counterparty: bought ? supplier : from ?? rec.source ?? null,
         ...(bought ? { po: rec.po ?? null, price: rec.price ?? null, confirmed_date: rec.confirmed_date ?? null } : {}),
         ordered_qty: rec.ordered_qty ?? rec.qty,
         delivered_qty: Math.round(((rec.ordered_qty ?? rec.qty) - remaining) * 1000) / 1000,
