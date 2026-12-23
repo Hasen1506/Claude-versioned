@@ -388,6 +388,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
       due_date: { type: "string", format: "date", title: "Due date", description: "The day it arrives or is finished, as the plan counts it." },
       qty: { type: "number", minimum: 0, title: "Quantity", description: "Confirmed incoming quantity in base units." },
       source: { anyOf: [{ type: "string", "x-ref": "location" }, { type: "null" }], title: "Supplier / Origin", description: "Supplier or shipping site fulfilling this firm receipt." },
+      batch: { anyOf: [{ type: "string" }, { type: "null" }], title: "Batch", description: "Goods being reworked: the batch they are and stay, with its last day of use." },
     },
   },
   PurchaseOrder: {

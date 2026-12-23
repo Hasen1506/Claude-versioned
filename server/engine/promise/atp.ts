@@ -9,14 +9,18 @@
 
 export const EPS = 1e-6;
 
+export type AtpSnapshot = [number[], number[], Map<number, number[]>];
+
 export class AtpSeries {
   readonly days: number;
   readonly rltDay: number | null; // first day that is unconditional (null = never)
   inflow: number[];
   outflow: number[];
   private lots: { day: number; last: number; qty: number }[] = []; // the part of the inflow that expires
-  private cached: number[] | null = null;
-  private cachedAll: number[] | null = null;
+  /** What must stay good for some days after it leaves (goods on the way to who uses them), by those days; part of the outflow. */
+  private longer = new Map<number, number[]>();
+  private cached = new Map<number, number[]>();
+  private cachedAll = new Map<number, number[]>();
 
   constructor(days: number, rltDay: number | null = null) {
     this.days = days;
@@ -37,19 +41,32 @@ export class AtpSeries {
   }
 
   private changed(): void {
-    this.cached = this.cachedAll = null;
+    this.cached.clear();
+    this.cachedAll.clear();
   }
 
-  addOut(day: number, qty: number): void {
+  /** Does any of this supply expire? Only then does it matter how long the goods are on the way. */
+  get expires(): boolean {
+    return this.lots.length > 0;
+  }
+
+  /** `keep`: days the goods still have to be good after they leave. */
+  addOut(day: number, qty: number, keep = 0): void {
     this.outflow[this.i(day)] += qty;
+    if (keep > 0) {
+      let v = this.longer.get(keep);
+      if (!v) this.longer.set(keep, (v = new Array<number>(this.days).fill(0)));
+      v[this.i(day)] += qty;
+    }
     this.changed();
   }
 
-  snapshot(): [number[], number[]] {
-    return [this.inflow.slice(), this.outflow.slice()];
+  snapshot(): AtpSnapshot {
+    return [this.inflow.slice(), this.outflow.slice(), new Map([...this.longer].map(([k, v]) => [k, v.slice()]))];
   }
 
-  restore(snap: [number[], number[]]): void {
+  restore(snap: AtpSnapshot): void {
+    this.longer = new Map([...snap[2]].map(([k, v]) => [k, v.slice()]));
     this.inflow = snap[0].slice();
     this.outflow = snap[1].slice();
     this.changed();
@@ -59,19 +76,20 @@ export class AtpSeries {
     return this.rltDay ?? this.days;
   }
 
-  /** The days on which anything comes in, goes out or expires. */
-  private eventDays(): number[] {
+  /** The days on which anything comes in, goes out, expires or won't be good any more `keep` days later. */
+  private eventDays(keep = 0): number[] {
     const at = new Set([0]);
     for (let i = 0; i < this.days; i++) if (this.inflow[i] || this.outflow[i]) at.add(i);
-    for (const l of this.lots) at.add(l.last + 1);
-    return [...at].filter((d) => d < this.days).sort((a, b) => a - b);
+    for (const l of this.lots) at.add(l.last + 1).add(l.last + 1 - keep);
+    return [...at].filter((d) => d >= 0 && d < this.days).sort((a, b) => a - b);
   }
 
-  /** The days played through with `extra` more taken on day `on`: what is there less what is owed after each event day,
-   *  what has expired unused so far, and the most that is owed on a day from `on` up to `until`. */
-  private play(events: number[], on = -1, extra = 0, until = this.days): { net: number[]; gone: number[]; owed: number } {
+  /** The days played through with `extra` more taken on day `on` that must be good `keep` days longer: what is there less what is
+   *  owed after each event day, what has expired unused so far, and the most that is owed on a day from `on` up to `until`. */
+  private play(events: number[], on = -1, extra = 0, until = this.days, keep = 0): { net: number[]; gone: number[]; owed: number } {
     let pool: { last: number; qty: number; first: boolean }[] = [];
-    let backlog = 0, wasted = 0, owed = 0;
+    let wasted = 0, owed = 0;
+    const backlog = new Map<number, number>(), kinds = [...new Set([0, keep, ...this.longer.keys()])].sort((a, b) => b - a);
     const net: number[] = [], gone: number[] = [];
     const keeps = this.inflow.slice();
     for (const l of this.lots) keeps[l.day] -= l.qty;
@@ -82,15 +100,23 @@ export class AtpSeries {
       for (const l of this.lots) if (l.day === d) (l.last >= d ? pool.push({ last: l.last, qty: l.qty, first: false }) : (wasted += l.qty));
       if (this.outflow[d] < 0) pool.push({ last: Infinity, qty: -this.outflow[d], first: false });
       pool.sort((a, b) => +b.first - +a.first || a.last - b.last);
-      backlog += Math.max(0, this.outflow[d]) + (d === on ? extra : 0);
-      for (const p of pool) {
-        const take = Math.min(p.qty, backlog);
-        p.qty -= take;
-        backlog -= take;
+      let short = 0;
+      for (const k of kinds) { // what has to last longest first: it has the least to choose from
+        const longer = k > 0 ? this.longer.get(k)?.[d] ?? 0 : Math.max(0, this.outflow[d]) - [...this.longer.values()].reduce((s, v) => s + Math.max(0, v[d]), 0);
+        let want = (backlog.get(k) ?? 0) + Math.max(0, longer) + (d === on && k === keep ? extra : 0);
+        for (const p of pool) {
+          if (want <= 0) break;
+          if (p.last < d + k) continue;
+          const take = Math.min(p.qty, want);
+          p.qty -= take;
+          want -= take;
+        }
+        backlog.set(k, want);
+        short += want;
       }
       pool = pool.filter((p) => p.qty > 1e-9);
-      if (d >= on && d < until) owed = Math.max(owed, backlog);
-      net.push(pool.reduce((s, p) => s + p.qty, 0) - backlog);
+      if (d >= on && d < until) owed = Math.max(owed, short);
+      net.push(short > EPS ? -short : pool.reduce((s, p) => s + p.qty, 0) - short);
       gone.push(wasted);
     }
     return { net, gone, owed };
@@ -104,14 +130,14 @@ export class AtpSeries {
   }
 
   /** What could still be taken on each day up to `until` without leaving a later promise short. */
-  private takable(until: number): number[] {
-    const events = this.eventDays(), base = this.play(events).net;
+  private takable(until: number, keep: number): number[] {
+    const events = this.eventDays(keep), base = this.play(events).net;
     return this.spread(events, events.map((d, k) => {
       if (d >= until) return Infinity;
       let x = Math.max(0, base[k]);
       // each unit owed later is at most one unit too many taken here, so this comes down to the answer from above
       for (let n = 0; n < 1000 && x > 0; n++) {
-        const { owed } = this.play(events, d, x, until);
+        const { owed } = this.play(events, d, x, until, keep);
         if (owed <= EPS) return x;
         x -= owed;
       }
@@ -135,9 +161,10 @@ export class AtpSeries {
     return this.inflow.map((a, i) => (c += a - this.outflow[i]));
   }
 
-  atp(): number[] {
-    if (this.cached === null && this.lots.length) this.cached = this.takable(Math.min(this.horizon, this.days));
-    if (this.cached === null) {
+  atp(keep = 0): number[] {
+    if (!this.lots.length) keep = 0;
+    if (!this.cached.has(keep) && this.lots.length) this.cached.set(keep, this.takable(Math.min(this.horizon, this.days), keep));
+    if (!this.cached.has(keep)) {
       const c = this.cum();
       const out = new Array<number>(this.days).fill(Infinity);
       let run = Infinity;
@@ -145,15 +172,15 @@ export class AtpSeries {
         run = Math.min(run, c[j]);
         out[j] = run;
       }
-      this.cached = out;
+      this.cached.set(keep, out);
     }
-    return this.cached;
+    return this.cached.get(keep)!;
   }
 
   /** What a new requirement can take on `day` (Infinity at or beyond the replenishment lead time). */
-  available(day: number): number {
+  available(day: number, keep = 0): number {
     if (day >= this.days) return this.rltDay !== null ? Infinity : 0;
-    return Math.max(0, this.atp()[Math.max(day, 0)]);
+    return Math.max(0, this.atp(keep)[Math.max(day, 0)]);
   }
 
   unconditional(day: number): boolean {
@@ -175,10 +202,10 @@ export class AtpSeries {
   }
 
   /** First day >= start on which `qty` of real supply can be taken. */
-  firstFirm(qty: number, start = 0): number | null {
+  firstFirm(qty: number, start = 0, keep = 0): number | null {
     if (this.lots.length) {
-      this.cachedAll ??= this.takable(this.days);
-      const i = this.cachedAll.findIndex((v, k) => k >= Math.max(start, 0) && v >= qty - EPS);
+      if (!this.cachedAll.has(keep)) this.cachedAll.set(keep, this.takable(this.days, keep));
+      const i = this.cachedAll.get(keep)!.findIndex((v, k) => k >= Math.max(start, 0) && v >= qty - EPS);
       return i < 0 ? null : i;
     }
     const c = this.cum();

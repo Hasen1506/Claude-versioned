@@ -42,6 +42,12 @@ export function shipsFrom(ds: Dataset, d: { id?: string | null; location: string
     ?? (stocks(d.location) ? d.location : null);
 }
 
+/** Days on the road between two places, the quickest way there. */
+const daysThere = (ds: Dataset, from: string, to: string): number => {
+  const days = (ds.lanes ?? []).find((l) => l.origin === from && l.destination === to)?.modes?.map((m) => m.transit_days ?? 0) ?? [];
+  return days.length ? Math.ceil(Math.min(...days)) : 0;
+};
+
 /** Movements that were taken back, by their id. */
 export const reversedMoves = (ds: Dataset): Set<string> => new Set((ds.movements ?? []).flatMap((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1] ?? []));
 
@@ -178,7 +184,7 @@ function post(
     const more = { reference: rec.id, ...(cost ? { unit_cost: cost } : {}), ...(supplier ? { counterparty: supplier } : {}) };
     const spawned: string[] = [];
     if (rec.id.startsWith("RWK-")) {   // reworked goods never left the stock count: they only stop being blocked
-      createdMovIds.push(...recordKind(next, changeKind(next, rec.location, rec.product, rQty, "blocked", "unrestricted"), "unrestricted", { date: postDate, location: rec.location, product: rec.product, reference: rec.id, note: "Rework done: blocked stock is ready again" }));
+      createdMovIds.push(...recordKind(next, changeKind(next, rec.location, rec.product, rQty, "blocked", "unrestricted", { batch: rec.batch }), "unrestricted", { date: postDate, location: rec.location, product: rec.product, reference: rec.id, note: "Rework done: blocked stock is ready again" }));
     } else {
       const kind: Kind = inspect ? "quality" : req.stock_type ?? "unrestricted";
       // a transfer arrives in the batches it left with; anything else gets the batch named, or a number of its own
@@ -331,7 +337,7 @@ function post(
     const back = reversedMoves(next);
     const earlier = r3((next.movements ?? []).filter((m) => m.type === "sale" && m.reference === dem.id && m.product === dem.product && !back.has(m.id)).reduce((t, m) => t + m.qty, 0));
     dem.price ??= sellingPriceOf(next, dem.location, dem.product);   // billed at the price of the day it left
-    out("sale", shipFrom, dem.product, shipQty, { reference: dem.id, counterparty: dem.location, note: `Delivered to ${dem.location}` }, { batch: req.batch });
+    out("sale", shipFrom, dem.product, shipQty, { reference: dem.id, counterparty: dem.location, note: `Delivered to ${dem.location}` }, { batch: req.batch, until: addDays(postDate, daysThere(next, shipFrom, dem.location)) });
 
     // Log into closed-loop demand history immediately
     if (!next.history) next.history = [];
@@ -409,7 +415,7 @@ function post(
     const sQty = r3(req.qty != null ? Number(req.qty) : left);
     if (!Number.isFinite(sQty) || sQty <= 0) return refuse("Enter how many are shipped, above zero.");
     if (sQty > left + 1e-6) return refuse(`Only ${left} on ${rec.id} are still to ship.`);
-    out("transfer_out", fromLoc, rec.product, sQty, { reference: rec.id }, { batch: req.batch });
+    out("transfer_out", fromLoc, rec.product, sQty, { reference: rec.id }, { batch: req.batch, until: addDays(postDate, daysThere(next, fromLoc, rec.location)) });
     drawReservation(rec, fromLoc, rec.product, sQty);
     return done(`Dispatched ${sQty} of ${rec.product} from ${fromLoc}.`, { id: rec.id });
   }
@@ -636,9 +642,8 @@ function reopen(ds: Dataset, m: Moves[number]): void {
   if ((sale || m.type === "receipt") && main(order)) order.qty = r3(order.qty + m.qty);
   else if (!sale && m.type !== "receipt") drawReservation(order, m.location, m.product, -m.qty);
   if (sale) {
-    const lane = (ds.lanes ?? []).find((l) => l.origin === m.location && l.destination === (order as { location: string }).location);
-    const ship_date = m.date, transit = Math.min(...(lane?.modes ?? []).map((x) => x.transit_days ?? 0), Infinity);
-    ds.confirmations = [...(ds.confirmations ?? []), { order: m.reference, ship_from: m.location, ship_date, date: addDays(ship_date, Number.isFinite(transit) ? transit : 0), qty: m.qty, method: "atp", goods_issue: ship_date }];
+    const ship_date = m.date;
+    ds.confirmations = [...(ds.confirmations ?? []), { order: m.reference, ship_from: m.location, ship_date, date: addDays(ship_date, daysThere(ds, m.location, (order as { location: string }).location)), qty: m.qty, method: "atp", goods_issue: ship_date }];
     const row = (ds.history ?? []).filter((h) => h.from_journal && h.location === (order as { location: string }).location && h.product === m.product && h.date === m.date && h.qty + 1e-6 >= m.qty).pop();
     if (row && row.qty <= m.qty + 1e-6) ds.history!.splice(ds.history!.indexOf(row), 1);
     else if (row) row.qty = r3(row.qty - m.qty);

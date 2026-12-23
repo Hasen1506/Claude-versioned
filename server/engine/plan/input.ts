@@ -87,6 +87,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
   // blocked stock can't be used; stock in inspection counts unless the company says it doesn't
   const inspected = d.execution?.quality_in_planning ?? true;
   const balances = ds.batches?.length ? batchBalances(ds) : undefined;
+  const undone = new Set(list(d.movements).map((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1]));
   const usable = (lp: Raw): number => {
     const s = readyStock(ds, lp.location, lp.product, balances);   // batches past their last day are not planned with
     return s.blocked || s.inspection || s.expired ? s.ready + (inspected ? s.inspection : 0) : Math.max(0, or(lp.on_hand, 0));
@@ -239,7 +240,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
       reservations: list(r.reservations).map((v) => ({ location: v.location, product: v.product, date: toDay(v.date), qty: or(v.qty, 0) })),
       step_resources: r.step_resources ?? {}, scheduled: !!r.scheduled, po: str(r.po), sales_order: str(r.sales_order),
       confirmed_date: day(r.confirmed_date), confirmed_qty: num(r.confirmed_qty),
-      confirmations: list(r.confirmations).map((c) => ({ date: toDay(c.date), qty: or(c.qty, 0) })),
+      confirmations: list(r.confirmations).map((c) => ({ date: toDay(c.date), qty: or(c.qty, 0) })), batch: str(r.batch),
     })),
     closed_orders: list(d.closed_orders).map((c) => ({
       kind: c.kind, id: c.id, location: c.location, product: c.product, delivered_qty: or(c.delivered_qty, 0),
@@ -251,7 +252,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
     confirmations: list(d.confirmations).filter((c) => str(c.ship_date) && str(c.date)).map((c) => ({ order: c.order, ship_from: c.ship_from, ship_date: toDay(c.ship_date), date: toDay(c.date), qty: Math.max(0, or(c.qty, 0)) })),
     movements: list(d.movements).filter((m) => str(m.date)).map((m) => ({
       date: toDay(m.date), type: m.type, location: m.location, product: m.product, qty: m.reversal_of ? -or(m.qty, 0) : or(m.qty, 0),
-      batch: str(m.batch), stock_type: m.stock_type ?? "unrestricted", sales_order: str(m.sales_order),
+      batch: str(m.batch), stock_type: m.stock_type ?? "unrestricted", sales_order: str(m.sales_order), reference: undone.has(m.id) ? null : str(m.reference),   // a movement taken back moved nothing on that order
     })),
     inventory: {
       default_demand_cv: 0.3, adu_window_days: 28, order_cycle_days: 7, lt_short_days: 14, lt_long_days: 42,
