@@ -4,6 +4,20 @@ import type { Page } from "@playwright/test";
 const open = async (page: Page, hash: string) => { await page.evaluate((h) => { location.hash = `#/${h}`; }, hash); await settled(page); };
 const company = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("scp.dataset.v1") ?? "null"));
 
+test("while a choice is worked out, the price of the last one isn't shown for it", async ({ page }) => {
+  await openExample(page, "kitchenware_network", "variants");
+  const tile = page.locator(".tile", { hasText: "Unit price" }).first();
+  await expect(tile).toContainText("₹");
+  let answer = () => {}; const held = new Promise<void>((r) => { answer = r; });
+  await page.route("**/api/**", async (route) => { if (route.request().url().includes("variant")) await held; await route.continue(); });
+  await page.getByTestId("variants-qty-input").fill("25");
+  await expect(tile).toContainText("Calculating");
+  await expect(tile).not.toContainText("₹");
+  await expect(tile).not.toContainText("no selling price");
+  answer();
+  await expect(tile).toContainText("₹");
+});
+
 test("a variant is made only from options the company entered, and its order reaches the plan", async ({ page }) => {
   await openExample(page, "kitchenware_network", "variants");
   // nothing is offered before the company says what it offers
