@@ -176,7 +176,7 @@ export const nodeLoc = (n: Node): string => n.slice(0, n.indexOf("\u0001"));
 export const nodeProd = (n: Node): string => n.slice(n.indexOf("\u0001") + 1);
 
 // Units counted in whole pieces (SAP: a unit of measure with no decimal places).
-const COUNT_UNITS = new Set(("EA EACH PC PCS PCE PIECE PIECES ST NO NOS NR UN UNIT UNITS ITEM BOX BX CS CASE CAR CTN " +
+export const COUNT_UNITS = new Set(("EA EACH PC PCS PCE PIECE PIECES ST NO NOS NR UN UNIT UNITS ITEM BOX BX CS CASE CAR CTN " +
   "CARTON PK PAC PACK PKT PACKET BAG BG SACK BOT BTL BOTTLE CAN TIN DR DRUM PAIL BKT BUCKET JAR TUB TUBE ROL ROLL " +
   "SET KIT PAL PALLET PR PAIR DZ DOZ DOZEN SHEET REEL COIL BALE CRATE").split(" "));
 

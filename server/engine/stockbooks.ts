@@ -8,7 +8,8 @@
 import type { Dataset } from "../types.ts";
 import { sellingPriceOf, toCompanyCurrency } from "./core.ts";
 import { moneyRounder } from "./money.ts";
-import { isCredit, purchaseLines } from "./purchases.ts";
+import { challansOf, dispatchKey, thirdPartyOf } from "./outsideRecords.ts";
+import { invoiceLines, isCredit } from "./purchases.ts";
 import { currencyOf, r6 } from "./say.ts";
 import { unitValues } from "./unitvalue.ts";
 
@@ -34,18 +35,18 @@ export function resolveTransferPrice(ds: Dataset, seller: string, buyer: string,
   const score = (x: Record<string, unknown>) => (x.product ? 4 : 0) + (x.seller ? 2 : 0) + (x.buyer ? 1 : 0);
   const rule = rules.filter((r) => (!r.seller || r.seller === seller) && (!r.buyer || r.buyer === buyer) && (!r.product || r.product === product) && (!r.valid_from || String(r.valid_from) <= date) && (!r.valid_to || String(r.valid_to) >= date))
     .sort((a, b) => score(b) - score(a))[0];
-  const pct = (n: number) => `${Math.round(n * 1e4) / 100}%`, method = String(rule?.method ?? "fixed");
+  const pct = (n: number) => `${Math.round(n * 1e4) / 100}%`, method = String(rule?.method ?? "cost_plus");
   if (rule && method === "fixed" && typeof rule.price === "number") return { price: round4(rule.price), basis: "fixed price" };
   if (rule && method === "cost_plus") { const up = Number(rule.markup ?? rule.pct ?? 0); return { price: round4(unitCost * (1 + up)), basis: `cost + ${pct(up)}` }; }
-  if (rule && method === "resale_minus") { const off = Number(rule.margin ?? rule.pct ?? 0); return { price: round4(Math.max(0, (sellingPriceOf(ds, location, product) ?? unitCost) * (1 - off))), basis: `selling − ${pct(off)}` }; }
-  return { price: round4(unitCost), basis: "at cost" };
+  if (rule && method === "resale_minus") { const off = Number(rule.markup ?? rule.margin ?? rule.pct ?? 0); return { price: round4(Math.max(0, (sellingPriceOf(ds, location, product) ?? unitCost) * (1 - off))), basis: `selling − ${pct(off)}` }; }
+  return { price: round4(unitCost), basis: rule ? "at cost: the transfer price has no figure" : "at cost: no transfer price" };
 }
 
 export const defaultControl = (ds: Dataset): Control => ((ds.execution?.price_control ?? (ds.settings as { valuation_control?: string } | undefined)?.valuation_control) === "standard" ? "standard" : "moving_average");
 
 /** Every posting, and where it left the stock. `books`: each company of a group on its own, or the group as one. */
 export function stockLedger(ds: Dataset, books: "entity" | "group") {
-  const currency = currencyOf(ds), round = moneyRounder(currency), fallback = defaultControl(ds), state = new Map<string, Bucket>(), lines = purchaseLines(ds);
+  const currency = currencyOf(ds), round = moneyRounder(currency), fallback = defaultControl(ds), state = new Map<string, Bucket>(), lines = invoiceLines(ds);
   const worth = unitValues(ds);
   const bucket = (location: string, product: string): Bucket => {
     const k = `${location}\u0001${product}`;
@@ -63,9 +64,16 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
   for (const m of moves) { const b = bucket(m.location, m.product); b.qty = r6(b.qty - signedQty(m)); }
   const opening = [...state.values()].map((b) => { b.qty = Math.max(0, b.qty); b.value = round(b.qty * b.price); return { ...b }; });
 
-  const postings: Posting[] = [], done = new Map<string, Posting>(), transit = new Map<string, { qty: number; cost: number; price: number }>(), received = new Map<string, { qty: number; value: number }>();
+  const postings: Posting[] = [], done = new Map<string, Posting>(), transit = new Map<string, { qty: number; price: number }>(), received = new Map<string, { qty: number; value: number }>();
   const making = new Set([...(ds.receipts ?? []), ...(ds.closed_orders ?? [])].filter((r) => r.kind === "production").map((r) => r.id)), fromCustomer = new Set((ds.returns ?? []).flatMap((r) => r.movements ?? []));
-  const totals = { intercompany_sales: 0, intercompany_cost: 0 };
+  /** Shipments between places by movement: what they cost the sender, and what one unit was sold on for. */
+  const shipped = new Map<string, { cost: number; price: number; basis: string }>(), totals = { intercompany_sales: 0, intercompany_cost: 0 };
+  const billedAt = new Map((ds.intercompany_invoices ?? []).filter((i) => !i.cancelled && i.kind !== "credit_note").flatMap((i) => i.lines.map((l) => [l.movement, l.price] as const)));
+  /** Goods on the way: more or less of them, at `each`; the average price stays right when a shipment is taken back. */
+  const onTheWay = (order: string, n: number, each: number) => {
+    const t = transit.get(order) ?? { qty: 0, price: 0 }, qty = Math.max(0, r6(t.qty + n));
+    transit.set(order, { qty, price: qty > 1e-9 ? (t.qty * t.price + n * each) / qty : t.price });
+  };
 
   /** Books a posting: `amount` onto the stock, the other side on `rest`. A value left on no stock is a price difference. */
   const book = (p: Omit<Posting, "price_before" | "price_after">, b: Bucket) => {
@@ -90,6 +98,9 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
     if (first) {   // the first posting turned round, in the same accounts
       const gr = received.get(ref ?? "");
       if (gr && first.rest.some((r) => r.account === ACCOUNT.received)) { gr.qty = r6(gr.qty + qty); gr.value = round(gr.value - Math.abs(first.rest.find((r) => r.account === ACCOUNT.received)!.amount) * Math.sign(first.qty)); }
+      const sent = shipped.get(first.doc), way = first.rest.find((r) => r.account === ACCOUNT.transit);
+      if (way && ref) onTheWay(ref, first.qty > 0 ? first.qty : -Math.abs(first.qty), Math.abs(way.amount / first.qty));
+      if (sent) { totals.intercompany_sales -= Math.abs(qty) * sent.price; totals.intercompany_cost -= Math.abs(qty) * sent.cost; shipped.delete(first.doc); }
       return book({ ...at, what: "reversal", reverses: first.doc, amount: -first.amount, rest: first.rest.map((r) => ({ ...r, amount: -r.amount })), why: first.why }, b);
     }
     const out = round(-Math.abs(qty) * b.price);
@@ -115,10 +126,10 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
     }
     if (m.type === "transfer_out") {
       const to = (ds.receipts ?? []).find((r) => r.id === ref) ?? (ds.closed_orders ?? []).find((c) => c.id === ref), from = entityOfLocation(ds, m.location), dest = to ? entityOfLocation(ds, to.location) : from, cost = b.price;
-      const price = from === dest ? cost : resolveTransferPrice(ds, from, dest, to!.location, m.product, cost, m.date).price, t = transit.get(ref ?? "") ?? { qty: 0, cost: 0, price: 0 }, n = Math.abs(qty), all = r6(t.qty + n);
+      const deal = from === dest ? { price: cost, basis: "at cost" } : resolveTransferPrice(ds, from, dest, to!.location, m.product, cost, m.date), invoiced = from === dest ? undefined : billedAt.get(m.id), price = invoiced ?? deal.price, n = Math.abs(qty);
       const each = books === "group" ? cost : price;
-      if (ref) transit.set(ref, { qty: all, cost: (t.qty * t.cost + n * cost) / all, price: (t.qty * t.price + n * each) / all });
-      if (from !== dest) { totals.intercompany_sales += n * price; totals.intercompany_cost += n * cost; }
+      if (ref) onTheWay(ref, n, each);
+      if (from !== dest) { shipped.set(m.id, { cost, price, basis: invoiced == null ? deal.basis : "as billed" }); totals.intercompany_sales += n * price; totals.intercompany_cost += n * cost; }
       return book({ ...at, what: "transfer out", amount: out, rest: [{ account: ACCOUNT.transit, amount: round(n * each) }, { account: ACCOUNT.sold, amount: round(-out - n * each) }] }, b);
     }
     const [what, account] = m.type === "opening" ? ["opening", ACCOUNT.opening] : m.type === "issue" ? (ref ? ["issue", ACCOUNT.wip] : ["taken for own use", ACCOUNT.own]) : m.type === "sale" ? ["sale", ACCOUNT.sold] : m.type === "scrap" ? ["scrap", ACCOUNT.scrap] : m.type === "return" ? ["returned", ACCOUNT.price] : ["count difference", ACCOUNT.count];
@@ -143,7 +154,19 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
     });
   };
 
-  const events: { date: string; rank: number; run: () => void }[] = [...moves.map((m) => ({ date: m.date, rank: 0, run: () => move(m) })), ...(ds.supplier_invoices ?? []).filter((i) => !i.cancelled).map((i) => ({ date: i.date, rank: 1, run: () => invoice(i) }))];
+  /** Work and goods owed for that never came into stock: a job worker's charge adds to the run, a dispatch straight to the customer is sold. */
+  const owe = (date: string, doc: string, order: string, on: string, l: { product: string; qty: number; unit: number }, account: string, what: string) => () => {
+    const owed = round(l.qty * l.unit), gr = received.get(order) ?? { qty: 0, value: 0 };
+    received.set(order, { qty: r6(gr.qty + l.qty), value: round(gr.value + owed) });
+    postings.push({ date, doc, movement: null, location: "", product: l.product, reference: on, qty: l.qty, reverses: null, what, amount: 0, price_before: 0, price_after: 0, rest: [{ account, amount: owed }, { account: ACCOUNT.received, amount: -owed }] });
+  };
+  const outside = [
+    ...challansOf(ds).filter((c) => !c.cancelled && c.charge > 0).flatMap((c) => c.returns!.map((r, n) => ({ r, n })).filter(({ r }) => r.kind === "processed" && r.qty > 0)
+      .map(({ r, n }) => ({ date: r.date, rank: 0, run: owe(r.date, `${c.id}#${n + 1}`, c.id, c.order, { product: r.product, qty: r.qty, unit: c.charge }, ACCOUNT.wip, "job charge") }))),
+    ...thirdPartyOf(ds).flatMap((o) => o.shipments!.map((s, n) => ({ date: s.date, rank: 0, run: owe(s.date, dispatchKey(o.id, n), o.id, o.id, { product: o.product, qty: s.qty, unit: toCompanyCurrency(ds, o.cost, o.currency) }, ACCOUNT.sold, "third-party dispatch") }))),
+  ];
+
+  const events: { date: string; rank: number; run: () => void }[] = [...outside, ...moves.map((m) => ({ date: m.date, rank: 0, run: () => move(m) })), ...(ds.supplier_invoices ?? []).filter((i) => !i.cancelled).map((i) => ({ date: i.date, rank: 1, run: () => invoice(i) }))];
   for (const e of events.map((x, n) => ({ ...x, n })).sort((a, b) => a.date.localeCompare(b.date) || a.rank - b.rank || a.n - b.n)) e.run();
-  return { control: fallback, opening, postings, stock: state, in_transit: round([...transit.values()].reduce((s, t) => s + t.qty * t.price, 0)), intercompany_sales: round(totals.intercompany_sales), intercompany_cost: round(totals.intercompany_cost) };
+  return { control: fallback, opening, postings, stock: state, shipped, in_transit: round([...transit.values()].reduce((s, t) => s + t.qty * t.price, 0)), intercompany_sales: round(totals.intercompany_sales), intercompany_cost: round(totals.intercompany_cost) };
 }

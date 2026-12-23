@@ -12,7 +12,9 @@ import { exportAccounting } from "../engine/commercial.ts";
 import { salesAction } from "../engine/selling.ts";
 import { getEngineCacheStats } from "../engine/cache.ts";
 import { solverPool } from "../engine/scalePool.ts";
-import { buildPickList, executeIntercompanyAction, executeOutsideAction, executeWarehouseAction, getOutsideParts, proposePutaway, proposeRefill } from "../engine/operations.ts";
+import { executeIntercompanyAction } from "../engine/intercompany.ts";
+import { getOutsideParts, outsideAction } from "../engine/outside.ts";
+import { buildPickList, executeWarehouseAction, proposePutaway, proposeRefill } from "../engine/operations.ts";
 import { executeTransportAction } from "../engine/transport.ts";
 import { runPriceTest } from "../engine/priceTest.ts";
 import type { PriceTestAsk } from "../engine/priceTestTypes.ts";
@@ -233,13 +235,8 @@ export function engineRoutes(): Router {
 
   r.post("/intercompany", (req, res) => res.json(runIntercompany(datasetIn(req.body))));
   r.post("/intercompany/act", (req, res) => {
-    try {
-      const b = bodyOf(req) as unknown as Record<string, unknown>;
-      const ds = datasetIn(b);
-      res.json(executeIntercompanyAction(ds, String(b.action ?? ""), b));
-    } catch (e) {
-      refuse(e);
-    }
+    const b = bodyOf(req) as unknown as Record<string, unknown>;
+    res.json({ patch: null, ...executeIntercompanyAction(datasetIn(b), String(b.action ?? ""), b) });
   });
   r.post("/cycle-counts", (req, res) => res.json(runCycleCounts(datasetIn(req.body), String(req.query.location || "") || undefined)));
   r.post("/warehouse", (req, res) => res.json(runWarehouse(datasetIn(req.body), String(req.query.location || ""))));
@@ -267,13 +264,8 @@ export function engineRoutes(): Router {
   });
   r.post("/outside", (req, res) => res.json(runOutside(datasetIn(req.body), String(req.query.as_of || "") || undefined)));
   r.post("/outside/act", (req, res) => {
-    try {
-      const b = bodyOf(req) as unknown as Record<string, unknown>;
-      const ds = datasetIn(b);
-      res.json(executeOutsideAction(ds, String(b.action ?? ""), b));
-    } catch (e) {
-      refuse(e);
-    }
+    const b = bodyOf(req) as unknown as Record<string, unknown>;
+    res.json({ patch: null, ...outsideAction(datasetIn(b), String(b.action ?? ""), b) });
   });
   r.post("/outside/parts", (req, res) => {
     const b = bodyOf(req) as unknown as Record<string, unknown>;

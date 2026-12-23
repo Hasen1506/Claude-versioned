@@ -14,9 +14,9 @@ import { runForecast, runInventory, runPromise, runSchedule, runSop } from "./pl
 import { buildAccountingView } from "./commercial.ts";
 import { buildSalesView } from "./selling.ts";
 import { memoizeEngine } from "./cache.ts";
+import { runIntercompanyEngine } from "./intercompany.ts";
+import { outsideView } from "./outside.ts";
 import {
-  runIntercompanyEngine,
-  runOutsideEngine,
   runValuationEngine,
   runWarehouseEngine,
 } from "./operations.ts";
@@ -1152,7 +1152,7 @@ export function runTransport(ds: Dataset): TransportView {
 }
 
 export function runOutside(ds: Dataset, asOf?: string): OutsideView {
-  return runOutsideEngine(ds, asOf);
+  return outsideView(ds, asOf);
 }
 
 export { cycleCounts as runCycleCounts } from "./counting.ts";

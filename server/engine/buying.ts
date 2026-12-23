@@ -9,7 +9,7 @@ import { moneyRounder } from "./money.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
 import { scheduleBuy } from "./plan/leadtime.ts";
 import { toDay, toIso } from "./plan/time.ts";
-import { agreedPrice, billable, blockedReason, cannotRelease, invoicedOn, isCredit, levelsFor, levelsMissing, lotOf, minimumOf, orderOf, orderValue, packOf, purchaseLines, rateKnown,
+import { agreedPrice, billable, blockedReason, cannotRelease, invoicedOn, isCredit, levelsFor, levelsMissing, lotOf, minimumOf, orderOf, orderValue, packOf, invoiceLines, purchaseLines, rateKnown,
   releaseLevels, replacementsDue, same, supplierInvoiceTotals, supplierTerms, validOn, vendorOf, type Closed, type PurchaseLine, type PurchaseOrder, type Receipt, type Source, type SupplierInvoice } from "./purchases.ts";
 import { pieceFields, readyStock, record, takeOut, type TakeOptions } from "./stocklots.ts";
 import { count, currencyOf, EPS, isDay, money, nameOf, no, numbered, r6, says, sum, today } from "./say.ts";
@@ -300,7 +300,7 @@ function createAgreement(ds: Dataset, req: BuyingRequest, day: string): Done {
 // ------------------------------------------------------------------------------------------------ invoices
 /** Why an invoice can't be paid as it stands: a price above the order's by more than the tolerances, or more units than
  *  were received. A quantity block goes by itself when the goods are in; a price block stays until someone releases it. */
-export function invoiceBlocks(ds: Dataset, inv: SupplierInvoice, lines = purchaseLines(ds)): string[] {
+export function invoiceBlocks(ds: Dataset, inv: SupplierInvoice, lines = invoiceLines(ds)): string[] {
   if (inv.cancelled || isCredit(inv.kind)) return [];
   const pct = ds.purchasing?.price_tolerance ?? 0.05, amount = ds.purchasing?.amount_tolerance ?? 0, cur = inv.currency || currencyOf(ds), out: string[] = [];
   const all = ds.supplier_invoices ?? [], at = all.findIndex((x) => x.id === inv.id), earlier = (at < 0 ? all : all.slice(0, at)).filter((x) => !x.cancelled && x.kind === "invoice");
@@ -321,7 +321,7 @@ export function invoiceBlocks(ds: Dataset, inv: SupplierInvoice, lines = purchas
 }
 
 /** Received (or gone back) and not billed (or credited) yet: a minus is a credit memo to come. */
-export function toInvoice(ds: Dataset, lines = purchaseLines(ds)): S["ToInvoice"][] {
+export function toInvoice(ds: Dataset, lines = invoiceLines(ds)): S["ToInvoice"][] {
   const { net } = invoicedOn(ds), due = replacementsDue(ds), out: S["ToInvoice"][] = [];
   for (const l of lines.values()) {
     const got = l.received + sum((ds.supplier_returns ?? []).filter((r) => r.order === l.id && r.replace), (r) => due.get(r.id) ?? 0), billed = net.get(l.id) ?? 0, qty = r6(got - billed);
@@ -337,7 +337,7 @@ const KIND = { invoice: "Invoice", credit_memo: "Credit memo", subsequent_debit:
 
 function enterInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   const ret = req.return_id ? (ds.supplier_returns ?? []).find((r) => r.id === req.return_id) ?? no(`There is no return ${req.return_id}.`) : null;
-  const kind = ret ? "credit_memo" : req.kind ?? "invoice", known = purchaseLines(ds), { net, price: last } = invoicedOn(ds), waiting = new Map(toInvoice(ds, known).map((w) => [w.order, w]));
+  const kind = ret ? "credit_memo" : req.kind ?? "invoice", known = invoiceLines(ds), { net, price: last } = invoicedOn(ds), waiting = new Map(toInvoice(ds, known).map((w) => [w.order, w]));
   if (!PREFIX[kind]) no(`There is no document of the kind ${String(kind)}.`);
   if (ret?.replace) no(`${ret.id} is to be replaced, not credited.`);
   if (ret?.credit_memo) no(`${ret.id} is credited with ${ret.credit_memo} already.`);

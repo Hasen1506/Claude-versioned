@@ -10,7 +10,7 @@ import * as core from "../../server/engine/core.ts";
 import * as exe from "../../server/engine/execution.ts";
 import * as forecast from "../../server/engine/forecast.ts";
 import { LinearProgram } from "../../server/engine/lp.ts";
-import * as ops from "../../server/engine/operations.ts";
+import * as outside from "../../server/engine/outside.ts";
 import * as planning from "../../server/engine/planning.ts";
 import * as pb from "../../server/engine/tower.ts";
 import * as qm from "../../server/engine/quality.ts";
@@ -104,7 +104,7 @@ T("BUG034-CYCLE", "an issue naming the BOM cycle", () => { const p = runPlan(bom
 T("BUG035-OUTAGE", 152, () => (sopm as any).runSop(base({ sop: { mode: "cost", bucket: "month" }, location_products: [lp()], resources: [res({ capacity_changes: [{ valid_from: "2027-01-20", valid_to: "2027-01-20", units: 0 }] })], production_sources: [route()], demand: [dem(100, "2027-01-25")] })).resources[0].capacity[0]);
 T("BUG036-EQRANGE", [null, null], () => { const l = new LinearProgram(); const a = l.var("a", 1, 0, Infinity); const r = l.row("eq", { [a]: 1 }, 50, 50); const s = l.solve({ rangingRowIndices: [r] }); return [s.rhsUp[r] ?? null, s.rhsDown[r] === 0 ? null : s.rhsDown[r]]; });
 // BUG-038: component need with 20% scrap = 100/0.8 = 125 (same rule as MRP)
-T("BUG038-JOBWORKSCRAP", 125, () => (ops as any).getOutsideParts(bom({ qty: 1, scrap: 0.2 }, {}, { receipts: [{ id: "MO1", kind: "production", location: "P", product: "FG", qty: 100, due_date: "2027-01-11" }] }), "MO1")[0].qty);
+T("BUG038-JOBWORKSCRAP", 125, () => (outside as any).getOutsideParts(bom({ qty: 1, scrap: 0.2 }, {}, { receipts: [{ id: "MO1", kind: "production", location: "P", product: "FG", qty: 100, due_date: "2027-01-11" }] }), "MO1")[0].qty);
 // BUG-039: forecast 100 + order 100 same week = 100 units of demand
 T("BUG039-RISKDOUBLE", 100, async () => (await (risk as any).runRisk(std({ demand: [dem(100, "2027-01-18"), dem(100, "2027-01-18", { kind: "forecast" })] }), { trials: 1 })).baseline.demand_units);
 // BUG-040: inspection lot without add_stock must not create stock

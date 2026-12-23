@@ -53,7 +53,7 @@ export function movedOn(ds: Dataset, order: string, type: Moves[number]["type"],
 }
 
 /** Goods an open order has now drawn no longer wait for it in stock (a negative quantity puts them back). */
-function drawReservation(rec: OpenReceipt, location: string, product: string, qty: number): void {
+export function drawReservation(rec: OpenReceipt, location: string, product: string, qty: number): void {
   const v = (rec.reservations ?? []).find((x) => x.location === location && x.product === product);
   if (v) v.qty = Math.max(0, r3(v.qty - qty));
 }
@@ -69,6 +69,14 @@ export function getProductionUsage(
   const good = qty != null && qty > 0 ? qty : rec.qty, begun = (rec.ordered_qty ?? rec.qty) - rec.qty > 1e-6;
   return (partsList(ds, { ...rec, qty: rec.ordered_qty ?? rec.qty }) ?? [])
     .map((n) => ({ location: n.location || rec.location, product: n.product, qty: r3(n.per_unit * good + (begun ? 0 : n.per_order)) })).filter((u) => u.qty > 0);
+}
+
+/** What the job-work steps know and a request can't claim. */
+export interface Internal {
+  /** Goods back from a job worker: how much of each part was used up from the challans instead of from stock. */
+  covered?: Record<string, number>;
+  /** The challan taking back its own issue. */
+  challan?: string;
 }
 
 function post(
@@ -103,6 +111,7 @@ function post(
     /** False when the quantity comes from another system: a correction, not somebody's count. */
     sheet?: boolean;
   },
+  own: Internal,
 ): S["PoActionResponse"] {
   const next = JSON.parse(JSON.stringify(ds)) as Dataset;
   if (!next.movements) next.movements = [];
@@ -186,7 +195,9 @@ function post(
     // a production order uses its parts up when its goods come in: what was entered, or what the parts list says
     if (rec.kind === "production" && !rec.id.startsWith("RWK-")) {
       const entered = !!req.usage?.length, listed = getProductionUsage(next, rec.id, rQty);
-      const usageList = entered ? req.usage!.map((u) => ({ location: listed.find((n) => n.product === u.product)?.location ?? rec.location, product: u.product, qty: Number(u.qty) })) : listed;
+      const usageList = entered ? req.usage!.map((u) => ({ location: listed.find((n) => n.product === u.product)?.location ?? rec.location, product: u.product, qty: Number(u.qty) })) : listed.map((u) => ({ ...u, qty: r3(Math.max(0, u.qty - (own.covered?.[u.product] ?? 0))) }));
+      const outside = entered || own.covered ? undefined : (next.challans ?? []).find((c) => c.order === rec.id && !c.closed_on && !c.cancelled && c.lines.some((l) => listed.some((u) => u.product === l.product)));
+      if (outside) throw new PostingRefused(`Parts of ${rec.id} are at a job worker on ${outside.id}. Take the goods back under Outside work, so that the parts are used up there, or say here what was used.`);
       for (const u of usageList) {
         if (!Number.isFinite(u.qty) || u.qty < 0) throw new PostingRefused(`The quantity of ${u.product} used must be 0 or more. Nothing was posted.`);
         if (u.qty === 0) continue;
@@ -494,7 +505,7 @@ function post(
     if (orig.type === "status") throw new PostingRefused(`${orig.id} changed what the stock may be used for, not how much there is. Release or block that stock instead.`);
     const kind = heldAs(next, orig), was = signedQty(orig), more: More = { reference: orig.reference ?? null, note: `Reversal of ${orig.id}` };
     if (orig.type === "return") undoReturn(next, orig.id, postDate);
-    undoDocuments(next, orig);
+    undoDocuments(next, orig, own.challan);
     if (was > 0) {   // those goods leave again, from wherever they are kept now
       const back = lotsAt(next, orig.location, orig.product).some((l) => l.batch === orig.batch) ? orig.batch : undefined;
       for (const p of takeOut(next, orig.location, orig.product, was, { from: [kind, ...(["unrestricted", "quality", "blocked"] as Kind[]).filter((k) => k !== kind)], batch: back, expired: true, order: orig.reference }))
@@ -576,7 +587,13 @@ export function shortOrders(ds: Dataset, location: string, part: string): S["Sho
 }
 
 /** What a posting did to other documents goes back with it, or the reversal is refused when it is too late for that. */
-function undoDocuments(ds: Dataset, m: Moves[number]): void {
+function undoDocuments(ds: Dataset, m: Moves[number], challan?: string): void {
+  for (const c of ds.challans ?? []) {
+    if (c.cancelled) continue;
+    if (!challan && c.lines.some((l) => l.movements?.includes(m.id))) throw new PostingRefused(`${m.id} sent parts to a job worker on ${c.id}. Take them back there, under Outside work.`);
+    const back = (c.returns ?? []).filter((r) => r.movements?.includes(m.id));
+    if (back.length) Object.assign(c, { returns: c.returns!.filter((r) => !back.includes(r)), closed_on: null });   // the parts are at the job worker again
+  }
   const billed = (ds.invoices ?? []).find((i) => !i.cancelled && i.lines.some((l) => l.movements?.includes(m.id)));
   if (billed) throw new PostingRefused(`${m.id} is on invoice ${billed.id}. Cancel the invoice first, or take the goods back as a customer return.`);
   for (const d of ds.deliveries ?? []) {
@@ -623,9 +640,9 @@ function reopen(ds: Dataset, m: Moves[number]): void {
 }
 
 /** Post what happened in the warehouse or on the line. What cannot be true (more taken than is there) is refused whole. */
-export function postActual(ds: Dataset, req: Parameters<typeof post>[1]): S["PoActionResponse"] {
+export function postActual(ds: Dataset, req: Parameters<typeof post>[1], own: Internal = {}): S["PoActionResponse"] {
   try {
-    return post(ds, req);
+    return post(ds, req, own);
   } catch (e) {
     if (!(e instanceof Refused)) throw e;
     return { dataset: null, patch: null, report: { ok: false, message: e.message, movements: [], doc: null, id: req.order ?? null, sent: [], short_orders: [] } };

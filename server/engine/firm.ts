@@ -3,7 +3,7 @@
 import type { Dataset, Requirement } from "../types.ts";
 import { bomFor, needs, type Need } from "./plan/structure.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
-import { toDay } from "./plan/time.ts";
+import { toDay, toIso } from "./plan/time.ts";
 
 type Receipt = NonNullable<Dataset["receipts"]>[number];
 export type Reservation = NonNullable<Receipt["reservations"]>[number];
@@ -29,4 +29,9 @@ export function partsList(ds: Dataset, order: { source?: string | null; location
   const ps = data.productionSourceById.get(order.source ?? "") ?? data.production_sources.find((p) => p.location === order.location && p.product === order.product);
   if (!ps || !bomFor(ps, order.qty).length) return ps ? [] : null;
   return needs(data, ps, order.start_date ? toDay(order.start_date) : data.settings.planning_start, [], order.qty);
+}
+
+/** Before an order draws anything on its own: write down what it has to draw, as the plan counts it. */
+export function stateDraws(ds: Dataset, rec: Receipt): Reservation[] {
+  return (rec.reservations ??= (canonicalPlanInput(ds).receipts.find((r) => r.id === rec.id)?.reservations ?? []).map((v) => ({ ...v, date: toIso(v.date) })));
 }

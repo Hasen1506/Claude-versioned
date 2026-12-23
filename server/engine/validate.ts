@@ -984,7 +984,7 @@ function outsideRules(ix: Index, add: Add, ref: Ref, place: Place): void {
     if (gone.length) add("OUTSIDE_MISFIT", "challan", ch.id, `sent its parts with ${gone.slice(0, 5).join(", ")}, not in the journal`, "Post the issue again, or cancel the challan", "lines");
     const late = list(ch.lines).filter((ln) => {
       const days = ln.capital_goods ? ix.ds.job_work?.capital_goods_days ?? 1095 : ix.ds.job_work?.inputs_days ?? 365;
-      const back = ["returned", "consumed", "scrapped"].reduce((a, f) => a + (ln[f] ?? 0), 0);
+      const back = list(ch.returns).reduce((a, r) => a + (r.used?.[ln.product] ?? 0) + (r.kind !== "processed" && r.product === ln.product ? r.qty : 0), 0);
       return ln.qty - back > EPS && plus(ch.sent_on, days) < today;
     }).map((ln) => ln.product);
     if (late.length) {

@@ -8,6 +8,7 @@ import { moneyRounder, readDays } from "./money.ts";
 import { deliveredOn, linesTogether, nextOrder, orderedQty, promisedWords, salesOrder, takeLine } from "./orders.ts";
 import { customerRate, lineRate, priceLine, taxParts, taxSplit } from "./prices.ts";
 import { readyStock } from "./stocklots.ts";
+import { dispatchKey, thirdPartyOf, toDispatch } from "./outsideRecords.ts";
 import { count, currencyOf, EPS, isDay, nameOf, no, numbered, r6, says, sum, swap, today } from "./say.ts";
 
 type List<K extends keyof Dataset> = NonNullable<Dataset[K]> extends (infer T)[] ? T : never;
@@ -77,20 +78,25 @@ export function toBill(ds: Dataset): SalesView["to_bill"] {
     const key = `${m.date}\u0001${m.reference}`, g = groups.get(key), qty = r6((g?.qty ?? 0) + m.qty), price = netPrice(ds, d);
     groups.set(key, { order: m.reference!, customer: d.location, product: d.product, qty, price, value: price === null ? null : round(qty * price), delivered_on: m.date, movements: [...(g?.movements ?? []), m.id] });
   }
+  for (const o of thirdPartyOf(ds)) o.shipments!.forEach((x, n) => {   // sent to the customer by the supplier
+    const key = dispatchKey(o.id, n);
+    if (!done.has(key)) groups.set(`${x.date}\u0001${key}`, { order: o.id, customer: o.customer, product: o.product, qty: x.qty, price: o.price, value: round(x.qty * o.price), delivered_on: x.date, movements: [key] });
+  });
   return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, g]) => g);
 }
 
 /** What a customer stands for, with tax: open orders, shipped and not invoiced, and unpaid less credit notes. */
 export function exposureOf(ds: Dataset, customer: string, bill = toBill(ds)) {
   const cur = currencyOf(ds), round = moneyRounder(cur), taxed = (product: string, v: number) => v * (1 + lineRate(ds, customer, product));
-  const orders = round(sum(openLines(ds).filter((d) => d.location === customer), (d) => taxed(d.product, d.qty * (netPrice(ds, d) ?? 0))));
+  const orders = round(sum(openLines(ds).filter((d) => d.location === customer), (d) => taxed(d.product, d.qty * (netPrice(ds, d) ?? 0)))
+    + sum(thirdPartyOf(ds).filter((o) => o.customer === customer), (o) => taxed(o.product, toDispatch(o) * o.price)));
   const billable = round(sum(bill.filter((b) => b.customer === customer), (b) => taxed(b.product, b.value ?? 0)));
   const receivable = round(sum((ds.invoices ?? []).filter((i) => i.customer === customer), (i) => (i.kind === "credit_note" ? -1 : 1) * invoiceTotals(i, cur).open));
   return { orders, billable, receivable, total: round(orders + billable + receivable) };
 }
 
 /** Why an order worth `adding` more takes the customer over the limit; "" when it does not. */
-function overLimit(ds: Dataset, customer: string, adding: number): string {
+export function overLimit(ds: Dataset, customer: string, adding: number): string {
   const limit = (ds.customers ?? []).find((c) => c.customer === customer)?.credit_limit;
   if (ds.sales?.credit_check === false || limit == null) return "";
   const e = exposureOf(ds, customer), total = e.total + adding;
@@ -133,7 +139,7 @@ function pickable(ds: Dataset) {
 }
 
 // ------------------------------------------------------------------------------------------------ orders
-function customerOf(ds: Dataset, id?: string | null): string {
+export function customerOf(ds: Dataset, id?: string | null): string {
   const place = (ds.locations ?? []).find((l) => l.id === id) ?? no(id ? `There is no customer ${id}.` : "Choose the customer first.");
   if (place.type === "supplier") no(`${place.name || place.id} is a supplier. An order comes from a customer.`);
   const c = (ds.customers ?? []).find((x) => x.customer === id);

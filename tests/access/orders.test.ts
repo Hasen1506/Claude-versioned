@@ -5,7 +5,7 @@ import { firmOrders, salesOrder } from "../../server/engine/orders.ts";
 import { runPlan } from "../../server/engine/core.ts";
 import { exportGstr1Csv } from "../../server/engine/commercial.ts";
 import { createPurchaseOrders, purchasingAction } from "../../server/engine/buying.ts";
-import { executeOutsideAction } from "../../server/engine/operations.ts";
+import { outsideAction } from "../../server/engine/outside.ts";
 import { recordQmDecision } from "../../server/engine/quality.ts";
 import { runPromise } from "../../server/engine/planning.ts";
 import { Refused } from "../../server/refused.ts";
@@ -124,7 +124,7 @@ test("no purchase order is made for nothing", () => {
 test("what is not in stock can't be sent out, scrapped or returned", () => {
   const ds = plant();
   ds.location_products!.find((x) => x.product === "MOTOR")!.on_hand = 4;
-  assert.throws(() => executeOutsideAction(ds, "send_parts", { production_order: "X", supplier: "ACME", parts: [{ product: "MOTOR", qty: 5 }] }), /Only 4 of MOTOR/);
+  assert.throws(() => outsideAction({ ...ds, receipts: [{ id: "MO-9", kind: "production", location: "PLANT", product: "MIXER", qty: 5, due_date: "2026-02-20" }] } as unknown as Dataset, "send_parts", { production_order: "MO-9", supplier: "ACME", parts: [{ product: "MOTOR", qty: 5 }] }), /Only 4 of MOTOR/);
   // ten were received for inspection and six have been used since
   const lot = { id: "QL-1", location: "PLANT", product: "MOTOR", lot_qty: 10, remaining_qty: 10, passed_qty: 0, rework_qty: 0, scrapped_qty: 0, returned_qty: 0, status: "open", origin: "purchase_receipt", created_on: "2026-01-05", characteristics: [], decisions: [] };
   const held = { ...ds, quality_lots: [lot] } as unknown as Dataset;

@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, IcInvoiceRow, IntercompanyAction, IntercompanyActionInput, IntercompanyView } from "../api/types";
-import { Badge, Edits, Empty, Panel, StageHeader, StatTile, Tabs } from "../components/ui";
+import { Badge, CardTable, Edits, Empty, Panel, StageHeader, StatTile, Tabs } from "../components/ui";
 import { day, exactMoney, money, plural, qty } from "../lib/format";
 import { icInvoiceDocument } from "../lib/icinvoicedoc";
 import { openPrintPreview } from "../components/PrintPreviewModal";
@@ -31,13 +31,14 @@ function useStep() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const run = async (action: IntercompanyAction, extra: Partial<IntercompanyActionInput> = {}) => {
+  const run = async (action: IntercompanyAction, extra: Partial<IntercompanyActionInput> = {}, after?: () => void) => {
     setBusy(true); setErr(null); setMsg(null);
     try {
       const before = store.get().dataset!;
       const out = await api.intercompanyAct(before, action, extra);
       store.replace(out.dataset, before);
       setMsg(out.message);
+      after?.();
     } catch (e) {
       setErr(String(e).replace(/^Error:\s*/, ""));
     } finally {
@@ -70,8 +71,8 @@ export function Group({ route }: { route: string[] }) {
       tax invoice from the seller's own series (CGST and SGST in one state, IGST across); a transfer between two GST
       registrations of one company is billed too, at cost. The receiving company's books take the goods at what it
       paid; the group's books keep them at what they cost the group, and the difference is the profit still in stock.
-      An invoice is <b>settled</b> when the buyer pays it: each company's <a href={href("accounts")}>accounts</a>
-      carry what the others owe it and what it owes them until then.</>}
+      An invoice is <b>settled</b> when the buyer pays it; until then this page shows what each owes the other. The
+      <a href={href("accounts")}>accounts</a> are kept for the group as one, so sales inside it are not in them.</>}
     answer={v ? <>{plural(n, "company", "companies")}; {v.consolidation.sales ? `${money(v.consolidation.sales, cur)} sold between them, ${money(v.consolidation.margin, cur)} margin, ${money(v.consolidation.unrealised, cur)} of it still in stock` : "nothing shipped between them yet"}
       {v.due ? `; ${plural(v.due, "shipment")} to bill (${money(v.due_value, cur)})` : "; everything shipped is billed"}.</> : undefined} />;
   return (
@@ -109,34 +110,35 @@ function Companies({ ds, v }: { ds: Dataset; v: IntercompanyView }) {
     </div>
     <Panel flush title={`The companies, ${day(v.period_start)} to ${day(v.period_end)}`}
       actions={<a className="btn sm" href={href("data", "entities")}>Companies and their GSTINs</a>}>
-      <div className="table-wrap"><table className="t" aria-label="Companies of the group">
-        <thead><tr><th>Company</th><th>GSTIN</th><th>Places</th><th className="num">Stock in its books</th><th className="num">Sold to the group</th>
-          <th className="num">Cost of it</th><th className="num">Margin</th><th className="num">Bought from the group</th><th className="num">Billed</th>
+      <div className="table-wrap"><CardTable label="Companies of the group">
+        <thead><tr><th>Company</th><th className="num">Stock in its books</th><th className="num">Sold to the group</th>
+          <th className="num">Margin</th><th className="num">Bought from the group</th>
           <th className="num">Owed to it</th><th className="num">It owes</th></tr></thead>
         <tbody>{v.entities.map((e) => <tr key={e.id || "-"}>
-          <td><b>{e.name}</b>{!e.id && <div className="faint">this company</div>}</td><td className="mono">{e.tax_id || "—"}</td>
-          <td>{e.places.map((p) => nm.loc(p)).join(", ") || "—"}</td>
-          <td className="num">{exactMoney(e.stock, cur)}</td><td className="num">{exactMoney(e.sales, cur)}</td>
-          <td className="num">{exactMoney(e.cost, cur)}</td><td className="num">{exactMoney(e.margin, cur)}</td>
-          <td className="num">{exactMoney(e.purchases, cur)}</td><td className="num">{exactMoney(e.billed, cur)}</td>
+          <td><b>{e.name}</b>{!e.id && <div className="faint">this company</div>}<div className="faint small mono">{e.tax_id || "no GSTIN"}</div>
+            <div className="faint small">{e.places.map((p) => nm.loc(p)).join(", ") || "no places"}</div></td>
+          <td className="num">{exactMoney(e.stock, cur)}</td><td className="num">{exactMoney(e.sales, cur)}<div className="faint small">billed {exactMoney(e.billed, cur)}</div></td>
+          <td className="num">{exactMoney(e.margin, cur)}<div className="faint small">cost {exactMoney(e.cost, cur)}</div></td>
+          <td className="num">{exactMoney(e.purchases, cur)}</td>
           <td className="num">{exactMoney(e.receivable ?? 0, cur)}</td><td className="num">{exactMoney(e.payable ?? 0, cur)}</td>
         </tr>)}</tbody>
-      </table></div>
+      </CardTable></div>
     </Panel>
     <Panel title="From the companies' books to the group's">
-      <div className="table-wrap"><table className="t" aria-label="Elimination">
+      <div className="table-wrap"><CardTable label="Elimination">
+        <thead><tr><th>Line</th><th className="num">Amount</th></tr></thead>
         <tbody>
           <tr><td>Stock in the companies' own books</td><td className="num">{exactMoney(c.stock_entities, cur)}</td></tr>
           <tr><td>On the way between places, at what it will come in at</td><td className="num">{exactMoney(c.transit_entities, cur)}</td></tr>
           <tr><td>Less the profit still in stock between companies</td><td className="num">−{exactMoney(c.unrealised, cur)}</td></tr>
-          <tr><th>Stock in the group's books</th><th className="num">{exactMoney(c.stock_group + c.transit_group, cur)}</th></tr>
+          <tr><td><b>Stock in the group's books</b></td><td className="num"><b>{exactMoney(c.stock_group + c.transit_group, cur)}</b></td></tr>
           <tr><td>Cost of sales: the companies' / the group's</td><td className="num">{exactMoney(c.cost_of_sales_entities, cur)} / {exactMoney(c.cost_of_sales_group, cur)}</td></tr>
-          <tr><td>Margin between them in these books / on goods shipped before go-live</td><td className="num">{exactMoney(c.margin, cur)} / {exactMoney(c.margin_before, cur)}</td></tr>
+          <tr><td>Margin between them</td><td className="num">{exactMoney(c.margin, cur)}</td></tr>
           <tr><td>Of it, sold on out of the group</td><td className="num">{exactMoney(c.realised, cur)}</td></tr>
           {Math.abs(c.differences_entities - c.differences_group) > 0.005 &&
             <tr><td>Price differences from transfer prices (a standard price where it arrived)</td><td className="num">{exactMoney(c.differences_entities - c.differences_group, cur)}</td></tr>}
         </tbody>
-      </table></div>
+      </CardTable></div>
     </Panel>
   </>;
 }
@@ -159,7 +161,7 @@ function Billing({ ds, v, step }: { ds: Dataset; v: IntercompanyView; step: Step
     </Panel>
     <Panel flush title="Shipments between companies and registrations, latest first">
       {!v.shipments.length ? <div className="pad"><Empty title="No shipments yet">Ship a transfer to a place of another company on <a href={href("execution")}>Stock &amp; actuals</a>.</Empty></div> :
-        <div className="table-wrap"><table className="t" aria-label="Shipments">
+        <div className="table-wrap"><CardTable label="Shipments">
           <thead><tr><th>Shipped</th><th>Transfer</th><th>Goods</th><th>From → to</th><th>Seller → buyer</th><th className="num">Qty</th>
             <th className="num">Cost each</th><th className="num">Price each</th><th className="num">Amount</th><th className="num">Margin</th><th>Billed</th></tr></thead>
           <tbody>{v.shipments.map((s) => <tr key={s.movement}>
@@ -171,7 +173,7 @@ function Billing({ ds, v, step }: { ds: Dataset; v: IntercompanyView; step: Step
             <td className="num">{exactMoney(s.amount, cur)}</td><td className="num">{s.crossing === "entity" ? exactMoney(s.margin, cur) : "—"}</td>
             <td>{s.invoices.join(", ") || "—"}{Math.abs(s.due_qty) > 1e-9 && <div><Badge sev="warning">{s.due_qty > 0 ? `${qty(s.due_qty)} to bill` : `${qty(-s.due_qty)} to credit`}</Badge></div>}</td>
           </tr>)}</tbody>
-        </table></div>}
+        </CardTable></div>}
     </Panel>
   </>;
 }
@@ -184,14 +186,24 @@ function printInvoice(inv: IcInvoiceRow, ds: Dataset) {
   });
 }
 
+/** What the buyer pays: everything open unless a part is typed. */
+function Pay({ i, on, step }: { i: IntercompanyView["invoices"][number]; on: string; step: Step }) {
+  const [part, setPart] = useState("");
+  return <Edits><input className="input num" type="number" min={0} step="any" style={{ width: 90 }} placeholder="all" value={part}
+    aria-label={`Amount paid on ${i.id}`} onChange={(e) => setPart(e.target.value)} />
+    <button className="btn sm" disabled={step.busy || (part !== "" && !(Number(part) > 0))} aria-label={`Settle ${i.id}`}
+      title={i.kind === "credit_note" ? "The seller pays it back" : "The buyer pays what is open, or the part typed"}
+      onClick={() => step.run("pay", { id: i.id, date: on, amount: part === "" ? null : Number(part) }, () => setPart(""))}>Settle</button></Edits>;
+}
+
 function Invoices({ ds, v, step }: { ds: Dataset; v: IntercompanyView; step: Step }) {
   const cur = ds.settings.currency;
   if (!v.invoices.length) return <Empty title="No inter-company invoices yet">Bill what has been shipped on the <a href={href("group", "billing")}>To bill</a> tab.</Empty>;
   return <Panel flush title="Inter-company invoices and credit notes, latest first">
-    <div className="table-wrap"><table className="t" aria-label="Inter-company invoices">
+    <div className="table-wrap"><CardTable label="Inter-company invoices">
       <thead><tr><th>Number</th><th>Date</th><th>From</th><th>To</th><th>Place of supply</th><th className="num">Taxable value</th>
         <th className="num">CGST</th><th className="num">SGST</th><th className="num">IGST</th><th className="num">Total</th>
-        <th className="num">Open</th><th></th></tr></thead>
+        <th className="num">Open</th><th><span className="sr">Next</span></th></tr></thead>
       <tbody>{v.invoices.map((i) => <tr key={i.id} className={i.cancelled ? "muted" : undefined}>
         <td className="mono"><b>{i.id}</b>{i.kind === "credit_note" && <div><Badge sev="info">credit note</Badge></div>}
           {i.cancelled && <div><Badge sev="error">cancelled</Badge></div>}</td>
@@ -201,17 +213,16 @@ function Invoices({ ds, v, step }: { ds: Dataset; v: IntercompanyView; step: Ste
         <td className="num">{i.sgst ? exactMoney(i.sgst, cur) : "—"}</td><td className="num">{i.igst ? exactMoney(i.igst, cur) : "—"}</td>
         <td className="num">{exactMoney(i.total, cur)}</td>
         <td className="num">{i.cancelled || i.seller === i.buyer ? "—" : (i.open ?? 0) > 0.005 ? exactMoney(i.open ?? 0, cur) : <Badge sev="ok">settled</Badge>}</td>
-        <td><div className="row">
+        <td><div className="row wrap" style={{ gap: 6 }}>
           <button className="btn sm ghost" aria-label={`Print ${i.id}`} title="Three copies: original, duplicate, triplicate"
             onClick={() => printInvoice(i, ds)}>Print</button>
-          {!i.cancelled && i.seller !== i.buyer && (i.open ?? 0) > 0.005 && <Edits><button className="btn sm" disabled={step.busy}
-            aria-label={`Settle ${i.id}`} title={i.kind === "credit_note" ? "The seller pays it back" : "The buyer pays what is open"}
-            onClick={() => step.run("pay", { id: i.id, date: v.as_of })}>Settle</button></Edits>}
+          {!i.cancelled && i.seller !== i.buyer && (i.open ?? 0) > 0.005 && <Pay i={i} on={v.as_of} step={step} />}
+
           {!i.cancelled && !(i.paid ?? 0) && <Edits><button className="btn sm ghost" disabled={step.busy} aria-label={`Cancel ${i.id}`}
             onClick={() => step.run("cancel", { id: i.id })}>Cancel</button></Edits>}
         </div></td>
       </tr>)}</tbody>
-    </table></div>
+    </CardTable></div>
   </Panel>;
 }
 
@@ -221,7 +232,7 @@ function Orders({ ds, v }: { ds: Dataset; v: IntercompanyView }) {
   const party = (id: string) => v.entities.find((e) => e.id === id)?.name ?? id;
   if (!v.orders.length) return <Empty title="No open inter-company orders">A stock transfer to a place of another company (or another GST registration) is one: the supply plan proposes them like any transfer.</Empty>;
   return <Panel flush title="Open transfers between companies">
-    <div className="table-wrap"><table className="t" aria-label="Inter-company orders">
+    <div className="table-wrap"><CardTable label="Inter-company orders">
       <thead><tr><th>Transfer</th><th>Goods</th><th>From → to</th><th>Seller → buyer</th><th>Due</th><th className="num">Ordered</th>
         <th className="num">Shipped</th><th className="num">To ship</th><th className="num">Price each</th><th className="num">Value to ship</th></tr></thead>
       <tbody>{v.orders.map((o) => <tr key={o.order}>
@@ -230,6 +241,6 @@ function Orders({ ds, v }: { ds: Dataset; v: IntercompanyView }) {
         <td className="num">{qty(o.ordered)}</td><td className="num">{qty(o.shipped)}</td><td className="num">{qty(o.to_ship)}</td>
         <td className="num">{exactMoney(o.price, cur)}<div className="faint">{o.basis}</div></td><td className="num">{exactMoney(o.value, cur)}</td>
       </tr>)}</tbody>
-    </table></div>
+    </CardTable></div>
   </Panel>;
 }
