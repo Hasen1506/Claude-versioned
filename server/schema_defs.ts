@@ -373,6 +373,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
       priority: { type: "integer", enum: [1, 2, 3, 4, 5, 6, 7, 8, 9], minimum: 1, maximum: 9, default: 1, title: "Priority (1–9)", description: "1 is used first when a place can be supplied from several." },
       share: { "x-also": ["quota"], type: "number", "x-unit": "fraction", minimum: 0, maximum: 1, default: 1, title: "Share of the supply", description: "How the need is split when a place is supplied from several." },
       transport_planning_workdays: { type: "number", minimum: 0, maximum: 60, default: 0, title: "Days to arrange transport", description: "Working days between deciding to ship and the goods leaving." },
+      decided_by: { anyOf: [{ type: "string", enum: ["guess", "answer"] }, { type: "null" }], title: "Decided when files were brought in", description: "guess: worked out from the stock, and again with the next files. answer: chosen then. Empty: a route you gave." },
       modes: { type: "array", items: { $ref: "#/$defs/LaneMode" }, title: "Transport modes", description: "One or more available freight modes (FTL, LTL, Air, Reefer, etc.) with transit times and rates." },
     },
   },

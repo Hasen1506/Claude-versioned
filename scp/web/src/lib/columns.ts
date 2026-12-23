@@ -1,10 +1,10 @@
 // The headings planners' files use, and how a sheet becomes a plain table: title rows above the headings and total rows
 // are taken off, months across the top become rows. Both ways in read their files here: "Bring in files" (workbook.ts)
 // and a table's upload (importer.ts).
-import { isTotalHeading, isTotalRow, isWorth, readDate, readHeading, readNumber, readPeriod, type Heading } from "../../../../server/cells";
+import { isTotalHeading, isTotalRow, isWorth, plain, readBatch, readDate, readHeading, readNumber, readPeriod, type Heading } from "../../../../server/cells";
 import { lineOf, type Grid } from "./tabular";
 
-export { canCount, FAR_MORE, isWorth, plain, readBatch, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, unitsIn, type Heading, type Unit } from "../../../../server/cells";
+export { callsIt, canCount, roughly, FAR_MORE, titleFits, isWorth, plain, readBatch, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, unitsIn, type Heading, type Unit } from "../../../../server/cells";
 
 // ---- the words, best first -----------------------------------------------------------------------------------------
 export const ITEM = ["product", "productid", "productcode", "sku", "skucode", "skuid", "itemcode", "itemno", "itemid", "item", "stockitem", "material", "materialcode", "materialnumber", "materialno", "partnumber", "partno", "article", "productname", "itemname", "itemdescription", "particulars"];
@@ -36,6 +36,8 @@ export interface Table {
   lines: number[];
   /** Rows above the headings, and rows that only add up the others. */
   above: string[];
+  /** The line of a row below the headings → the titles it stands under. A sheet can hold one recipe after the other. */
+  under: Map<number, string[]>;
   totals: { line: number; why: string }[];
 }
 
@@ -45,11 +47,17 @@ export function tableIn(grid: Grid, known: (heading: string) => boolean): Table 
   const hits = (row: string[]) => row.filter((c) => c.trim() && readNumber(c) === null && (known(c) || readPeriod(c) !== null || readDate(c, true) !== null)).length;
   const first = grid.slice(0, 15).map(hits), most = Math.max(0, ...first);
   const head = first[0] >= 2 && first[0] * 2 >= most ? 0 : Math.max(0, most >= 2 ? first.findIndex((n) => n >= 2 && n * 2 >= most) : 0);
-  const out: Table = { grid: [grid[head] ?? []], lines: [line(head)], above: grid.slice(0, head).map((r) => r.filter((c) => c.trim()).join(" ")), totals: [] };
+  const out: Table = { grid: [grid[head] ?? []], lines: [line(head)], above: grid.slice(0, head).map((r) => r.filter((c) => c.trim()).join(" ")), under: new Map(), totals: [] };
   const seen = new Set<string>(), heads = (grid[head] ?? []).map(readHeading);
   const names = NAMED.map((words) => heads.flatMap((h, i) => (words.some((w) => says(h, w)) ? [i] : [])));
+  let under = out.above;
+  const top = (grid[head] ?? []).map(plain), wide = (grid[head] ?? []).filter((c) => c.trim()).length;
   grid.slice(head + 1).forEach((row, i) => {
-    if (!row.some((c) => c.trim())) return;
+    const cells = row.filter((c) => c.trim());
+    if (!cells.length || top.every((h, k) => h === plain(row[k] ?? ""))) return;
+    // the next recipe's own title, and its headings once more
+    if (wide > 2 && cells.length <= 2 && readBatch(cells.join(" "))) { under = [cells.join(" ")]; return; }
+    out.under.set(line(head + 1 + i), under);
     if (isTotalRow(row, (v, c) => seen.has(`${c}|${v.toLowerCase()}`), names)) { out.totals.push({ line: line(head + 1 + i), why: "a total of the rows above" }); return; }
     row.forEach((c, k) => seen.add(`${k}|${c.trim().toLowerCase()}`));
     out.grid.push(row); out.lines.push(line(head + 1 + i));

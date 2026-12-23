@@ -138,17 +138,45 @@ export function readHeading(text: string): Heading {
 }
 
 /** How many a recipe's title says it makes: "RECIPE - for 100 kg batch", "Batch size: 250 L", "BOM per 12 nos". */
-export function readBatch(title: string): { qty: number; unit: Unit } | null {
+export function readBatch(title: string): Batch | null {
+  // "Recipe per kg (batch size 500 kg)": the quantities are for 1 kg, whatever is cooked at a time. And "Recipe per dozen"
+  const one = readUnit(/\bper\s+([a-z]+)\b/i.exec(title)?.[1] ?? "");
+  if (one && COUNTED.has(one.of)) return { qty: 1, unit: one };
   const said = /\b(?:for|per|makes|making|yields?|output|basis|(?:batch|lot)(?:\s+(?:size|qty|quantity|weight|of))?|(?:base|std|standard)\s+(?:qty|quantity|batch))\s*[:=\u2013-]?\s*(?:of\s+|each\s+|every\s+)?(\d[\d,.]*)\s*([a-z]+)\b(?=\s*(?:batch|lot|mix|output|yield|product|finished|of\b|[^\sa-z0-9]|$))/gi;
-  for (const re of [said, /\b(\d[\d,.]*)\s*([a-z]+)\s+(?:batch|lot|mix)\b/gi]) for (const m of title.replace(/[_()[\]]/g, " ").matchAll(re)) {
+  const text = title.replace(/[_()[\]]/g, " "), found = [said, /\b(\d[\d,.]*)\s*([a-z]+)\s+(?:batch|lot|mix)\b/gi].flatMap((re) => [...text.matchAll(re)]);
+  for (const m of found) {
     const qty = readNumber(m[1].replace(/[.,]$/, "")), unit = readUnit(m[2]);
-    if (qty && qty > 0 && unit && ["piece", "pack", "mass", "volume", "length"].includes(unit.of)) return { qty, unit };
+    if (qty && qty > 0 && unit && COUNTED.has(unit.of)) return { qty, unit };
+  }
+  // "For 100 pumps", "for 10 sets": so many of whatever it is called
+  for (const m of found) {
+    const qty = readNumber(m[1].replace(/[.,]$/, "")), word = m[2].toLowerCase();
+    if (qty && qty > 1 && Number.isInteger(qty) && word.length > 2 && !readUnit(word) && !NO_THING.test(word)) return { qty, unit: readUnit("EA")!, word };
   }
   return null;
 }
+/** How many a recipe's title says it makes. `word` is what it calls them when that is no unit: "100 pumps". */
+export interface Batch { qty: number; unit: Unit; word?: string }
+const COUNTED = new Set<Unit["of"]>(["piece", "pack", "mass", "volume", "length"]);
+// a size, a time or a version, not a number of things made
+const NO_THING = /^(phase|pole|poles|stage|way|core|ply|star|speed|inch|inches|watt|watts|volt|volts|amp|amps|rpm|bar|bhp|kva|people|persons|shifts?|years?|quarters?|revision|rev|version|batch|batches|lots?|orders?|customers?|and|the|to|or|jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)$/;
+/** Is that word this product's own name? "pumps" is, of a "Pump 5 HP", and "3 phase" is not how many of a "3 phase motor". */
+export const callsIt = (batch: Batch, name: string) => {
+  const stem = (batch.word ?? "").replace(/(?<=[sxzh])es$|s$/, "").replace(/ie$/, "y"), at = name.toLowerCase();
+  return !batch.word || /^sets?$/.test(batch.word) || (new RegExp(`\\b${stem}`).test(at) && !new RegExp(`\\b${batch.qty}[ -]*${stem}`).test(at));
+};
+/** How many of `to` one `from` holds, roughly: a litre of most things weighs about a kilogram. Only to see whether a recipe can be right. */
+export const roughly = (from: string, to: string): number | null => {
+  const exact = unitsIn(from, to);
+  if (exact !== null) return exact;
+  const a = readUnit(from)?.of, b = readUnit(to)?.of;
+  return a === "mass" && b === "volume" ? unitsIn(from, "kg")! * unitsIn("L", to)! : a === "volume" && b === "mass" ? unitsIn(from, "L")! * unitsIn("kg", to)! : null;
+};
 
 /** A recipe that puts this many times as much into something as comes out is one for a larger quantity, unless they say so. */
 export const FAR_MORE = 3;
+/** What a recipe with this much in it can make, going by its title: no more than goes in, but for some water nobody lists. */
+export const titleFits = (inside: number, makes: number) => (inside > FAR_MORE * makes || inside * FAR_MORE < makes ? "no" : inside < 0.6 * makes ? "ask" : "yes");
 
 const WORTH = /^(value|values|amount|amt|revenue|turnover|worth|valuation)$/, PRICED = /^(price|cost|rate|mrp|cogs)$/;
 /** A heading of money for the whole row ("Stock Value (Rs)", "Sales Amount"), which is neither a quantity nor a price. */
@@ -157,7 +185,8 @@ export const isWorth = (h: Heading) => h.words.some((w) => WORTH.test(w)) || (h.
 export const canCount = (h: Heading) => !isWorth(h) && !h.words.some((w) => PRICED.test(w) || /^(days|day|code|name|type|group|category|person|office|status|date|age|cover|uom)$/.test(w)) && !["money", "time", "percent"].includes(h.unit?.of ?? "");
 
 // ---- totals --------------------------------------------------------------------------------------------------------
-const TOTAL = /^(?:grand|sub|net|overall|all)?[\s-]*totals?\s*[:.]?$/i;
+const OF_WHAT = "(?:qty|quantity|stocks?|value|amount|amt|pcs|nos|units?|pieces|items?|products?|skus?|balance|closing|opening|on hand|sales|orders?|kgs?|rs|inr|in|of|no|count)(?![a-z])|[:=.()-]|\\d[\\d,.]*";
+const TOTAL = new RegExp(`^(?:(?:g|gr|grand|sub|net|overall|all|final|report|sum)\\b[.]?|(?:${OF_WHAT})\\s)?[\\s-]*(?:sum[\\s-]*)?totals?(?![a-z])(?:\\s*(?:${OF_WHAT}))*\\s*$`, "i");
 export const isTotalHeading = (text: string) => TOTAL.test(text.trim()) || /\btotals?$|^(?:grand |sub[- ]?)?totals?\b/i.test(text.trim()) || /^(average|avg)$/i.test(text.trim());
 /** A row that adds up the ones above: "Total" with nothing but numbers beside it, or "MG-750 Total" under MG-750's rows.
  *  "Total" alone is no item, place or customer either, whatever else stands in the row: `names` says which columns hold

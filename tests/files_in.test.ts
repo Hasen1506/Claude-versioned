@@ -8,6 +8,7 @@ import { parseDelimited, toCsv } from "../scp/web/src/lib/tabular";
 import type { CollectionKey } from "../scp/web/src/model/collections";
 import type { Dataset } from "../scp/web/src/api/types";
 import type { JsonSchema } from "../scp/web/src/api/client";
+import { dice } from "./golden/random.ts";
 import { getExample, getJsonSchema } from "../server/examples.ts";
 import { validateDataset } from "../server/engine/validate.ts";
 import { computePlanBundle, runPlan } from "../server/engine/core.ts";
@@ -208,6 +209,94 @@ test("11: a title that says “for 100 kg batch” is read, and a recipe that ca
   assert.deepEqual(up("plant,product,component,qty,makes\nPune,MIX,RM,60,1"), [1, ""]);
 });
 
+/** The table's own Upload: how many each recipe makes, and what is said of the rows that are not taken. */
+const uploaded = (products: [string, string][], name: string, text: string) => {
+  const d = { ...small(), products: products.map(([id, base_uom]) => ({ id, type: "FG", base_uom })) } as unknown as Dataset, cols = columnsFor(schema, "production_sources", "bom"), t = tableFor(parseDelimited(text), cols, "production_sources", true);
+  const res = readRows(t.grid, cols, d, "production_sources", "bom", { dayFirst: true, lines: t.lines, under: t.under, above: [...t.above, name] } as never);
+  applyRows(d, "production_sources", "bom", res.rows, false);
+  return [Object.fromEntries((d.production_sources ?? []).map((s) => [s.product, s.output_qty ?? 1])), res.rows.flatMap((r) => r.problems)] as const;
+};
+const makesOf = (r: ReturnType<typeof start>) => Object.fromEntries(r.dataset.production_sources!.map((s) => [s.product, s.output_qty ?? 1]));
+
+test("45: a title for 100 kg is about what is kept in kg, not about the pouches in the same file", () => {
+  // 100 kg of masala take 70 kg of chilli and 32 kg of salt. A pouch takes 0.1 kg of it, 1 bag and 0.01 of a carton. 300 pouches take 30 kg of masala, 21 kg of chilli and 300 bags
+  const lines = "Parent,Component,Qty,Unit,Plant\nMASALA,CHILLI,70,kg,Works\nMASALA,SALT,32,kg,Works\nPOUCH,MASALA,0.1,kg,Works\nPOUCH,BAG,1,Nos,Works\nPOUCH,CARTON,0.01,Nos,Works";
+  const units = csv("products", "Item Code,Item Name,Unit,Type\nMASALA,Masala,kg,SFG\nPOUCH,Pouch 100 g,Nos,FG\nCHILLI,Chilli,kg,RM\nSALT,Salt,kg,RM\nBAG,Bag,Nos,PKG\nCARTON,Carton,Nos,PKG");
+  const rest = [csv("stock", "Item,Plant,Qty\nPOUCH,Works,0"), csv("suppliers", "Supplier,Item,Lead Time (Days),Price\nCo,CHILLI,3,50\nCo,SALT,3,50\nCo,BAG,3,1\nCo,CARTON,3,1"), csv("orders", "Customer,Item,Delivery Date,Qty\nZenith,POUCH,15/02/2027,300")];
+  const needs = (ds: Dataset, p: string) => computePlanBundle(ds as never).requirements.filter((r) => r.product === p && r.parent_order).reduce((t, r) => t + r.qty, 0);
+  for (const files of [[csv("recipe_per_100kg", lines), units, ...rest], [csv("recipe_per_100kg", lines), ...rest], [csv("bom", `RECIPE - for 100 kg batch\n${lines}`), units, ...rest]]) {
+    const r = start(files);
+    assert.deepEqual(makesOf(r), { MASALA: 100, POUCH: 1 });
+    assert.equal(asked(r, "batch").length + asked(r, "pack").length, 0);
+    assert.deepEqual(["MASALA", "CHILLI", "BAG"].map((p) => +needs(r.dataset, p).toFixed(3)), [30, 21, 300]);
+  }
+  // a cooker counted in Nos under "BOM for 5 L"
+  const cooker = csv("bom", "BOM for 5 L\nParent,Component,Qty,Unit,Plant\nCOOKER,LID,1,Nos,Works\nCOOKER,BODY,1,Nos,Works");
+  assert.deepEqual(makesOf(start([cooker, csv("products", "Item Code,Item Name,Unit,Type\nCOOKER,Cooker 5 L,Nos,FG"), csv("stock", "Item,Plant,Qty\nCOOKER,Works,0")])), { COOKER: 1 });
+  assert.deepEqual(makesOf(start([cooker, csv("stock", "Item,Plant,Qty\nCOOKER,Works,0")])), { COOKER: 1 });
+  // and Upload
+  const known: [string, string][] = [["MASALA", "kg"], ["POUCH", "EA"], ["CHILLI", "kg"], ["SALT", "kg"], ["BAG", "EA"], ["CARTON", "EA"]];
+  const text = "plant,product,component,qty\nPune,MASALA,CHILLI,70\nPune,MASALA,SALT,32\nPune,POUCH,MASALA,0.1\nPune,POUCH,BAG,1\nPune,POUCH,CARTON,0.01";
+  assert.deepEqual(uploaded(known, "recipe_per_100kg.csv", text), [{ MASALA: 100, POUCH: 1 }, []]);
+});
+
+test("46: each recipe in a sheet goes by its own title, and one that can't be right is asked", () => {
+  const items = csv("products", "Item Code,Item Name,Unit,Type\nMIX,Mix,kg,FG\nDUO,Duo,kg,FG\nA,A,kg,RM\nB,B,kg,RM"), stock = csv("stock", "Item,Plant,Qty\nMIX,Works,0\nDUO,Works,0"), head = "Parent,Component,Qty,Plant";
+  const kg: [string, string][] = [["MIX", "kg"], ["DUO", "kg"], ["A", "kg"], ["B", "kg"]], up = (text: string) => uploaded(kg, "bom.csv", text.replaceAll(head, "product,component,qty,plant").replaceAll("Works", "Pune"));
+  const mix = "MIX,A,60,Works\nMIX,B,42,Works", duo = "DUO,A,30,Works\nDUO,B,21,Works";
+  for (const between of [`RECIPE - for 50 kg batch\n${head}`, "RECIPE - for 50 kg batch", `,,,\n"RECIPE, for 50 kg batch",,,\n${head}`]) {
+    const text = `RECIPE - for 100 kg batch\n${head}\n${mix}\n${between}\n${duo}`, r = start([items, stock, csv("bom", text)]);
+    assert.deepEqual([makesOf(r), asked(r, "batch").length], [{ MIX: 100, DUO: 50 }, 0], between);
+    const f = r.files.find((x) => x.name === "bom")!;
+    assert.deepEqual([f.used, f.skipped], [4, []]);
+    assert.deepEqual(up(text), [{ MIX: 100, DUO: 50 }, []]);
+  }
+  // the second has a title that doesn't say how many: 51 kg can't make the 100 of the first
+  const no = `RECIPE - for 100 kg batch\n${head}\n${mix}\n${duo}`, r = start([items, stock, csv("bom", no)]), q = asked(r, "batch");
+  assert.deepEqual(q.map((x) => [x.subject, x.unit]), [["DUO", "kg"]]);
+  assert.match(q[0].why!, /says 100 kg, and 51 kg go into it/);
+  assert.deepEqual(makesOf(start([items, stock, csv("bom", no)], { other: { "batch|DUO": "50" } } as Answers)), { MIX: 100, DUO: 50 });
+  assert.match(up(no)[1].join(), /51 kg go into 100 kg/);
+  // "per kg" is what the quantities are for, "batch size" what is cooked at a time: 0.6 + 0.42 = 1.02 kg make 1 kg, not 500
+  const per = `Recipe per kg (batch size 500 kg)\n${head}\nMIX,A,0.6,Works\nMIX,B,0.42,Works`;
+  assert.deepEqual([makesOf(start([items, stock, csv("bom", per)])), up(per)], [{ MIX: 1 }, [{ MIX: 1 }, []]]);
+  // 1.02 kg under "for 500 kg" is asked and nothing is kept of it; so is 1,020 kg under "for 100 kg"
+  for (const [title, n] of [["Recipe for 500 kg", 1], ["Recipe for 100 kg", 1000]] as const) {
+    const text = `${title}\n${head}\nMIX,A,${0.6 * n},Works\nMIX,B,${0.42 * n},Works`, w = start([items, stock, csv("bom", text)]);
+    assert.deepEqual([makesOf(w), asked(w, "batch").map((x) => x.value)], [{}, [""]]);
+    assert.match(up(text)[1].join(), /say how many kg/);
+  }
+});
+
+test("45, 46: whatever recipes a file holds, each makes what it is for, or is asked", () => {
+  const G: Record<string, number> = { g: 0.001, kg: 1, t: 1000 };
+  for (let seed = 1; seed <= 400; seed++) {
+    const d = dice(seed), known = d.int(0, 2) > 0, right: Record<string, number> = {}, items = ["Item Code,Item Name,Unit,Type"], own: [string, string][] = [["R1", "kg"], ["R2", "kg"], ["BAG", "EA"]], head = "product,component,qty,plant", blocks: string[] = [];
+    let last = 0;
+    for (let k = 1; k <= d.int(1, 3); k++) { // recipes, each under its own title, or one after the other when they are for the same quantity
+      const kg = d.pick([50, 100, 250, 1000]), unit = d.pick(["kg", "kg", "g", "t"]), id = `MIX${k}`, share = d.int(2, 8) / 10, title = d.pick([`RECIPE - for ${kg} kg batch`, `Batch size: ${kg} kg`, `BOM per ${kg} kg`, `Recipe for ${kg / 1000} MT`]);
+      right[id] = kg / G[unit];
+      own.push([id, unit]);
+      items.push(`${id},${id},${unit},SFG`);
+      const rows = `${id},R1,${+(kg * share).toFixed(3)},Pune\n${id},R2,${+(kg * (1.02 - share)).toFixed(3)},Pune`;
+      blocks.push(last === kg && d.int(0, 1) ? rows : k === 1 || d.int(0, 1) ? `${title}\n${head}\n${rows}` : `${title}\n${rows}`);
+      last = kg;
+      if (d.int(0, 1)) { // and what it is packed in, counted in pieces
+        const pack = `PACK${k}`;
+        right[pack] = 1; own.push([pack, "EA"]); items.push(`${pack},${pack},Nos,FG`);
+        blocks.push(`${pack},${id},${d.pick([0.1, 0.5, 25]) / G[unit]},Pune\n${pack},BAG,1,Pune`);
+      }
+    }
+    const text = blocks.join("\n"), some = known || own.every(([, u]) => u === "kg" || u === "EA"), files = [csv("bom", text), csv("stock", "Item,Plant,Unit,Qty\nR1,Pune,kg,0\nR2,Pune,kg,0\nBAG,Pune,Nos,0")];
+    if (some) {
+      const r = start(known ? [...files, csv("products", [...items, "R1,R1,kg,RM", "R2,R2,kg,RM", "BAG,Bag,Nos,PKG"].join("\n"))] : files), got = makesOf(r), open = r.questions.map((q) => q.subject);
+      for (const id of Object.keys(right)) if (!open.some((x) => x?.split("|")[0] === id)) assert.equal(+(got[id] ?? NaN).toFixed(6), +right[id].toFixed(6), `seed ${seed}, ${id}, ${known ? "" : "no "}products file:\n${text}`);
+      assert.equal(known ? open.filter((x) => x && x in right).length : 0, 0, `seed ${seed} asks of ${open}`);
+    }
+    assert.deepEqual(uploaded(own, "bom.csv", text), [right, []], `seed ${seed}, Upload:\n${text}`);
+  }
+});
+
 test("7: “Total” is no item, whatever else its row says", () => {
   const r = start([csv("stock", "Item,Plant,Qty\nMG,Pune Plant,10\nTOTAL-LUBE,Pune Plant,25\nTotal,Pune Plant,35\nGrand Total,All plants,35"), csv("bom", "Parent,Component,Qty per\nMG,TOTAL-LUBE,2\nMG,Total,2"),
     csv("sales", "Item,Branch,Date,Qty\nMG,Pune Depot,2026-10-05,100\nMG,Total,2026-10-05,100")]);
@@ -242,6 +331,69 @@ test("14: a few units in a depot don't make the depot serve an order the factory
   assert.deepEqual([late(both), asked(both, "serves").map((q) => q.value)], [[[100, 0], [80, 0]], ["each"]]);
 });
 
+const inDays = (n: number, from = TODAY) => new Date(Date.parse(from) + n * 864e5).toISOString().slice(0, 10);
+/** A factory and a depot with stock of MG, a supplier who brings it to the factory, orders [customer, days from today, qty]. */
+const factoryAndDepot = (factory: number, depot: number, lead: number, orders: [string, number, number][], from = TODAY, more: ReturnType<typeof csv>[] = []) => [csv("stock", `Item,Plant,Qty\nMG,Pune Plant,${factory}\nMG,Delhi Depot,${depot}`),
+  csv("suppliers", `Supplier,Item,Plant,Lead Time (Days),Price\nSteel Co,MG,Pune Plant,${lead},Rs 100`), csv("orders", `SO No,Customer,Item,Delivery Date,Qty\n${orders.map(([c, n, q], k) => `SO-${k + 1},${c},MG,${inDays(n, from)},${q}`).join("\n")}`), ...more];
+const lateOf = (r: ReturnType<typeof start>) => [...computePlanBundle(r.dataset as never).reqCoverage].filter(([id]) => id.startsWith("D:")).reduce((t, [, c]) => t + c.lateQty, 0);
+const boughtOf = (r: ReturnType<typeof start>) => runPlan(r.dataset as never).orders.filter((o) => o.kind === "buy").reduce((t, o) => t + o.qty, 0);
+
+test("47: goods the factory still gets count when it is worked out who serves a customer", () => {
+  // the supplier brings 100 to the factory in 7 days, 2 more to Zenith: in time for day 10. By the depot it is 7 + 2 + 2 = 11 days
+  for (const have of [0, 10, 40, 90]) {
+    const files = factoryAndDepot(have, 5, 7, [["Zenith", 10, 100]]), r = start(files);
+    assert.equal(lateOf(r), 0, `${have} at the factory`);
+    assert.deepEqual(asked(r, "serves").map((q) => q.value), ["PUNE-PLANT"]);
+    assert.ok(lateOf(start(files, { other: { "serves|Zenith": "DELHI-DEPOT" } } as Answers)) > 0);
+  }
+  // the same when it is made there of a part that takes 7 days, or is on an open purchase order
+  const made = factoryAndDepot(0, 5, 7, [["Zenith", 12, 100]]).map((f) => (f.name === "suppliers" ? csv("suppliers", "Supplier,Item,Plant,Lead Time (Days),Price\nSteel Co,RM,Pune Plant,7,Rs 100") : f));
+  assert.equal(lateOf(start([...made, csv("bom", "Parent,Component,Qty,Plant\nMG,RM,1,Pune Plant")])), 0);
+  assert.equal(lateOf(start(factoryAndDepot(0, 5, 60, [["Zenith", 10, 100]], TODAY, [csv("open purchases", `PO No,Supplier,Item,Plant,Qty,Delivery Date\nPO-1,Steel Co,MG,Pune Plant,100,${inDays(7)}`)]))), 0);
+});
+
+test("48: who serves a customer is worked out again when the stock has moved, and an answer can be changed", () => {
+  const next = inDays(7), again = (r: ReturnType<typeof start>, files: { name: string; grid: string[][] }[], answers: Answers = {}) => readWorkbook(files, r.dataset, answers, next);
+  const one = start(factoryAndDepot(500, 5, 7, [["Zenith", 3, 100]])), week2 = factoryAndDepot(5, 500, 7, [["Zenith", 3, 100]], next);
+  assert.deepEqual([lateOf(one), one.dataset.lanes!.find((l) => l.destination === "Zenith")!.origin], [0, "PUNE-PLANT"]);
+  // the depot has 500 in the second week: it ships the 100, and nothing is bought
+  const two = again(one, week2, { absent: { orders: "clear" } });
+  assert.deepEqual([lateOf(two), boughtOf(two), asked(two, "serves").length], [0, 0, 0]);
+  assert.equal(new Set(two.dataset.lanes!.map((l) => l.id)).size, two.dataset.lanes!.length);
+  // chosen by the planner in the first week it stays, and is shown with what would be better, to be changed
+  const said = start(factoryAndDepot(500, 5, 7, [["Zenith", 3, 100]]), { other: { "serves|Zenith": "PUNE-PLANT" } } as Answers), kept = again(said, week2, { absent: { orders: "clear" } }), q = asked(kept, "serves");
+  assert.deepEqual([lateOf(kept), q.map((x) => x.value)], [95, ["PUNE-PLANT"]]);
+  assert.match(q[0].why!, /^You chose .* with earlier files\. .* would get more there in time/);
+  const changed = again(said, week2, { absent: { orders: "clear" }, other: { "serves|Zenith": "DELHI-DEPOT" } });
+  assert.deepEqual([lateOf(changed), boughtOf(changed)], [0, 0]);
+  assert.match(asked(changed, "serves")[0].why!, /^You chose .*\. It gets the most there in time/);
+});
+
+test("69, 70: a routes file that says who serves a customer is not asked about, and the reason given is true", () => {
+  const routes = csv("routes", "From,To,Transit Days\nPune Plant,Delhi Depot,2\nDelhi Depot,Zenith,2"), files = factoryAndDepot(500, 5, 7, [["Zenith", 3, 100], ["Apex", 3, 100]], TODAY, [routes]);
+  const r = start(files);
+  assert.deepEqual(asked(r, "serves").map((q) => q.subject), ["Apex"]);
+  assert.deepEqual(r.dataset.lanes!.filter((l) => l.destination === "Zenith").map((l) => l.origin), ["DELHI-DEPOT"]);
+  assert.match(asked(r, "serves")[0].why!, /^The files don't say\. Pune Plant gets the most/);
+  const wrong = asked(start(files, { other: { "serves|Apex": "DELHI-DEPOT" } } as Answers), "serves")[0];
+  assert.equal(wrong.why, "You chose Delhi Depot. Pune Plant would get more there in time.");
+});
+
+test("47, 48: the place proposed is the best there is, this week and the next", () => {
+  let asks = 0;
+  for (let seed = 1; seed <= 250; seed++) {
+    const d = dice(seed), week = (from: string) => factoryAndDepot(d.pick([0, 5, 40, 90, 300]), d.pick([0, 5, 40, 90, 300]), d.pick([2, 5, 7, 14]), [["Zenith", d.int(2, 14), d.int(1, 12) * 10], ...(d.int(0, 1) ? [["Zenith", d.int(2, 20), d.int(1, 12) * 10] as [string, number, number]] : [])], from);
+    const files = week(TODAY), r = start(files), other = (at: string) => lateOf(start(files, { other: { "serves|Zenith": at } } as Answers));
+    const least = Math.min(other("PUNE-PLANT"), other("DELHI-DEPOT"));
+    asks += asked(r, "serves").length;
+    assert.ok(lateOf(r) <= least + 1e-6, `seed ${seed}: ${lateOf(r)} late, ${least} at best`);
+    // the next week's files give what they give a company that starts with them
+    const later = inDays(7), next = week(later), two = readWorkbook(next, r.dataset, { absent: { orders: "clear" } }, later), fresh = readWorkbook(next, blank(), { replace: true }, later);
+    assert.deepEqual([lateOf(two), boughtOf(two)], [lateOf(fresh), boughtOf(fresh)], `seed ${seed}, week 2`);
+  }
+  assert.ok(asks < 200, `asked ${asks} times of 250`);
+});
+
 test("12: the day an order was placed is not the day it is due", () => {
   const r = start([STOCK, csv("orders", "SO No,Customer,Item,Order Date,Deliver by,Qty\nSO-1,Zenith,MG,20/12/2026,15/01/2027,12")]);
   assert.deepEqual(r.dataset.demand!.map((d) => d.date), ["2027-01-15"]);
@@ -269,4 +421,52 @@ test("13: no place column, 28-Dec-26 and title rows are read, with what was unde
   assert.deepEqual(onHand(ds), [["FG", "DELHI", 40]]);
   assert.deepEqual(upload(ds, "demand", "Item,Location,Date,Qty\nFG,Delhi,28-Dec-26,12").problems, []);
   assert.equal(ds.demand![0].date, "2026-12-28");
+});
+
+test("72: a total by any other name is no item, and an item with such a name is", () => {
+  const heads = ["", "G. ", "Grand ", "Sub-", "Net ", "Overall "], tails = ["", " Qty", " Quantity", " Stock", " Value", " Qty (Pcs)", " Nos.", ": 35", " Stock Qty", " - 2 items"];
+  for (const h of heads) for (const t of tails) {
+    const name = `${h}Total${t}`, r = start([csv("stock", `Item,Plant,Qty\nMG,Pune Plant,10\nTS,Pune Plant,25\n${name},Pune Plant,35`)]);
+    assert.deepEqual(r.dataset.products!.map((p) => p.id), ["MG", "TS"], name);
+    assert.match(r.files[0].skipped[0].why, /total/i);
+    const ds = small();
+    assert.deepEqual(upload(ds, "location_products", `Item,Plant,Qty\nFG,Pune,10\n${name},Pune,10`).problems, [], name);
+    assert.equal(ds.location_products!.length, 1);
+  }
+  for (const name of ["Total Control Valve", "Totaliser", "Stockinette", "Subtotal Printer", "TOTAL-LUBE", "Net", "Total Quartz 5W-40"]) {
+    assert.equal(start([csv("stock", `Item,Plant,Qty\nMG,Pune Plant,10\n${name},Pune Plant,35`)]).dataset.products!.length, 2, name);
+  }
+});
+
+test("74: a title that says how many, in words the units don't have", () => {
+  const list = "Parent,Component,Qty,Plant\nPUMP,BOLT,400,Works\nPUMP,BODY,100,Works", stock = csv("stock", "Item,Plant,Qty\nPUMP,Works,0"), known: [string, string][] = [["PUMP", "EA"], ["BOLT", "EA"], ["BODY", "EA"]];
+  const both = (title: string, text = list) => {
+    const r = start([stock, csv("products", "Item Code,Item Name,Unit\nPUMP,Pump 5 HP,Nos\nBOLT,Bolt,Nos\nBODY,Body,Nos"), csv("bom", `${title}\n${text}`)]);
+    return [makesOf(r), asked(r, "batch").map((q) => q.value), uploaded(known, "bom.csv", `${title}\n${text.replace("Parent,Component,Qty,Plant", "product,component,qty,plant").replaceAll("Works", "Pune")}`)];
+  };
+  for (const title of ["Parts for 100 pumps", "BOM for 100 sets", "Batch size: 100 pumps", "Material for 100 nos"]) assert.deepEqual(both(title), [{ PUMP: 100 }, [], [{ PUMP: 100 }, []]], title);
+  // 48 bolts and 12 bodies make a dozen
+  assert.deepEqual(both("Recipe per dozen", list.replace("400", "48").replace("100", "12")), [{ PUMP: 12 }, [], [{ PUMP: 12 }, []]]);
+  // "5 HP" and "3 phase" are sizes; "100 castings" may be how many of it are made: that is asked, and read as for 1 until it is answered
+  for (const title of ["Parts for 5 HP pump", "Parts for 3 phase pump"]) assert.deepEqual(both(title), [{ PUMP: 1 }, [], [{ PUMP: 1 }, []]], title);
+  const [makes, ask, up] = both("Parts for 100 castings");
+  assert.deepEqual([makes, ask], [{ PUMP: 1 }, ["1"]]);
+  assert.match((up as [object, string[]])[1].join(), /100 castings.*makes” column/);
+  // one body can't make a dozen pumps
+  assert.deepEqual(both("BOM for 12 nos", list.replace("400", "4").replace("100", "1")).slice(0, 2), [{ PUMP: 12 }, ["12"]]);
+});
+
+test("74: litres and kilograms are compared, roughly", () => {
+  const items = csv("products", "Item Code,Item Name,Unit,Type\nPAINT,Paint,L,FG\nPIG,Pigment,kg,RM\nSOLV,Solvent,L,RM"), stock = csv("stock", "Item,Plant,Qty\nPAINT,Works,0"), known: [string, string][] = [["PAINT", "L"], ["PIG", "kg"], ["SOLV", "L"]];
+  const both = (title: string, pig: number, solv: number) => {
+    const r = start([items, stock, csv("bom", `${title}\nParent,Component,Qty,Plant\nPAINT,PIG,${pig},Works\nPAINT,SOLV,${solv},Works`)]);
+    const [makes, no] = uploaded(known, "bom.csv", `${title}\nproduct,component,qty,plant\nPAINT,PIG,${pig},Pune\nPAINT,SOLV,${solv},Pune`);
+    return [makesOf(r), asked(r, "batch").length, makes, no.length > 0];
+  };
+  // 60 kg and 50 L go into 1 L: no. Into 100 L: yes, pigment is heavy and takes little room. Into 1,000 L: no
+  assert.deepEqual(both("Paint", 60, 50), [{}, 1, {}, true]);
+  assert.deepEqual(both("Paint for 100 L", 60, 50), [{ PAINT: 100 }, 0, { PAINT: 100 }, false]);
+  assert.deepEqual(both("Paint for 100 L", 25, 30), [{ PAINT: 100 }, 0, { PAINT: 100 }, false]);
+  assert.deepEqual(both("Paint for 1000 L", 60, 50), [{}, 1, {}, true]);
+  assert.deepEqual(both("Paint", 0.7, 0.6), [{ PAINT: 1 }, 0, { PAINT: 1 }, false]);
 });

@@ -4,7 +4,7 @@
 // assumed so far, for the planner to confirm or change before anything is saved.
 import type { Dataset } from "../api/types";
 import { localToday } from "./today";
-import { canCount, DUE, FAR_MORE, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY, PERIOD, plain, PLACE, QTY, readBatch, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
+import { callsIt, canCount, roughly, DUE, FAR_MORE, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY, PERIOD, plain, PLACE, QTY, readBatch, titleFits, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
   unitsIn, unpivotPeriods, UOM, type Heading } from "./columns";
 import type { Grid, WorkbookSheet } from "./tabular";
 
@@ -225,7 +225,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     for (const k of Object.keys(ds)) delete (ds as unknown as Record<string, unknown>)[k];
     Object.assign(ds, { schema_version, settings: { ...settings, planning_start: today }, calendars, ...Object.fromEntries(EMPTY.map((k) => [k, []])) });
   }
-  const start = ds.settings.planning_start;
+  let start = ds.settings.planning_start;
   const locs = (ds.locations ??= []), prods = (ds.products ??= []), lps = (ds.location_products ??= []), sources = (ds.purchasing_sources ??= []);
   const questions: Question[] = [], gaps: string[] = [];
   const addedPlaces = new Set<string>(), addedProducts = new Set<string>();
@@ -277,7 +277,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     return lp;
   };
 
-  type Reading = FileReading & { grid: Grid; lines: number[]; heads: Heading[]; titles: string[] };
+  type Reading = FileReading & { grid: Grid; lines: number[]; heads: Heading[]; titles: string[]; under: Map<number, string[]> };
   const said$ = (id: string, subject: string) => answers.other?.[`${id}|${subject}`];
   const readings: Reading[] = files.map(({ sh, table, kind, headers }) => {
     const wide = kind === "sales" || kind === "forecast" ? unpivotPeriods(table.grid, dayFirst, table.lines) : null;
@@ -298,7 +298,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
       if (v === "money") delete columns.qty;
     }
     const usedCols = new Set(Object.values(columns));
-    return { name: sh.name, kind, headers: heads, columns, rows: kind === "skip" ? 0 : table.totals.length, used: 0, skipped: kind === "skip" ? [] : [...table.totals], changed: [], notes, grid, lines: wide?.lines ?? table.lines, heads: heads.map(readHeading), titles: [...table.above, sh.name],
+    return { name: sh.name, kind, headers: heads, columns, rows: kind === "skip" ? 0 : table.totals.length, used: 0, skipped: kind === "skip" ? [] : [...table.totals], changed: [], notes, grid, lines: wide?.lines ?? table.lines, heads: heads.map(readHeading), titles: [...table.above, sh.name], under: table.under,
       ignored: kind === "skip" ? [] : [...heads.filter((h, i) => h && !usedCols.has(i)), ...(wide?.left ?? [])], missing: kind === "skip" ? [] : NEEDS[kind].filter((f) => columns[f] === undefined) };
   });
 
@@ -639,26 +639,53 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     if (!answers.replace && start < today) {
       const move = answers.moveStart !== false;
       questions.push({ id: "start", ask: `Start the plan today, ${nice(today)}?`, why: `It starts on ${nice(start)} now, and this stock is newer.`, value: move ? "today" : "keep", choices: [{ value: "today", label: "Yes, from today" }, { value: "keep", label: `Keep ${nice(start)}` }] });
-      if (move) ds.settings.planning_start = today;
+      if (move) start = ds.settings.planning_start = today;
     }
   }
 
   // ---- parts lists, machines, routes
   const makes = new Map<string, NonNullable<Dataset["production_sources"]>[number]>();
   const batched = (file: Reading) => [file.columns.output, file.columns.qty].some((c) => c !== undefined && /batch|lot/i.test(file.headers[c]));
+  const byTitle = new Set<string>();       // products whose recipe is for what its title says
+  /** The title a row stands under that says how much is made. */
+  const titled = (file: Reading, line: number) => {
+    const title = [...(file.under.get(line) ?? []), ...file.titles].find((t) => readBatch(t));
+    return { title, batch: title === undefined ? null : readBatch(title)! };
+  };
+  /** How much goes into a product by a parts file, in this unit; what is not weighed or measured is left out. */
+  const goesInto = (file: Reading, parent: string, unit: string) => file.grid.slice(1).reduce((sum, row) => {
+    const cell = (f: Field) => (file.columns[f] === undefined ? "" : (row[file.columns[f]!] ?? "").trim());
+    if (cell("parent").toLowerCase() !== parent.toLowerCase()) return sum;
+    const amount = AMOUNT.exec(cell("qty")), of = cell("unit") || amount?.[2] || file.heads[file.columns.qty!]?.unit?.name || find(prods, cell("component"))?.base_uom || "EA";
+    return sum + (readNumber(amount?.[1] ?? cell("qty")) ?? 0) * (roughly(of, unit) ?? 0);
+  }, 0);
   /** How many of the product a parts list's quantities are for: a column of its own, or its heading ("Qty per 100 kg"). */
-  const madeBy = (r: Row, p: Prod, file: Reading): number | string => {
+  const madeBy = (r: Row, p: Prod, c: Prod, file: Reading): number | string => {
     if (r.get("output")) {
       const n = count(r, "output", p, file);
       return typeof n === "number" && n > 0 ? n : typeof n === "string" ? n : `“${r.get("output")}” is not how many it makes`;
     }
     const per = r.head("qty")?.per;
     if (!per) {
-      const title = file.titles.find((t) => readBatch(t)), batch = title === undefined ? null : readBatch(title)!;
+      const { title, batch } = titled(file, r.line);
       if (!batch) return 1;
-      const size = each$(batch.unit.name, p);
+      const kindOf = (unit: string) => readUnit(unit)?.of, weighs = (of: string | undefined) => !!of && of !== "piece" && of !== "pack", weighed = batch.unit.of !== "piece" && batch.unit.of !== "pack", own = kindOf(p.base_uom || "EA");
+      // a product no file gives a unit is counted in what goes into it, when that is about as much as the title says
+      if (weighed && addedProducts.has(p.id) && !unitSeen.has(p.id.toLowerCase()) && !unitSeen.has((p.name ?? "").toLowerCase()) && own === "piece" && titleFits(goesInto(file, r.get("parent"), batch.unit.name), batch.qty) !== "no") p.base_uom = c.base_uom && kindOf(c.base_uom) === batch.unit.of ? c.base_uom : batch.unit.name;
+      else if (weighed && (own === "piece" || own === "pack" || own === undefined)) {
+        noteOnce(file, `“${title}” is not about ${p.name}, which is counted in ${p.base_uom || "EA"}: its quantities are for 1`);
+        return 1;
+      }
+      if (batch.word && weighs(own)) return 1;      // "for 100 pumps" says nothing of the grease, which is weighed
+      if (!callsIt(batch, `${p.id} ${p.name ?? ""}`)) {
+        const n = Number(said$("batch", p.id) || 1);
+        ask({ id: "batch", subject: p.id, ask: `How many ${unitWord(p.base_uom || "EA")} of ${p.name} does this recipe make?`, why: `“${title}” may be about it. It is read as for ${tidyNumber(n)}.`, value: String(n), unit: unitWord(p.base_uom || "EA") });
+        return n > 0 ? n : 1;
+      }
+      const size = batch.word ? 1 : each$(batch.unit.name, p);
       if (typeof size === "string") return size;
       noteOnce(file, `“${title}”: the quantities are for ${tidyNumber(batch.qty * size)} ${p.base_uom || "EA"}`);
+      byTitle.add(p.id);
       return tidyNumber(batch.qty * size);
     }
     if (/^(batch|lot)$/.test(per.word)) {
@@ -683,7 +710,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     if (v === null || v < 0 || v >= 1) { file.changed.push({ line: r.line, what: `scrap “${t}”: left empty` }); return undefined; }
     return tidyNumber(v);
   };
-  const puts = new Map<string, { file: Reading; line: number; qty: number }[]>();
+  const puts = new Map<string, { file: Reading; line: number; qty: number | null; rough: boolean }[]>(), most = new Map<string, number>();
   each(["parts"], (r, file) => {
     if (!r.get("parent") || !r.get("component")) return "no product or part";
     if (!r.get("qty")) return "no quantity";
@@ -693,10 +720,12 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     const q = count(r, "qty", c, file);
     if (typeof q !== "number") return q ?? "no quantity";
     if (q <= 0) return `quantity ${q}`;
-    const makes$ = madeBy(r, p, file);
+    const makes$ = madeBy(r, p, c, file);
     if (typeof makes$ === "string") return makes$;
-    const into = unitsIn(c.base_uom || "EA", p.base_uom || "EA"), kindOf = readUnit(p.base_uom || "EA")?.of;
-    if (!r.get("output") && makes$ === 1 && into !== null && (kindOf === "mass" || kindOf === "volume")) puts.set(key, [...(puts.get(key) ?? []), { file, line: r.line, qty: q * into }]);
+    const into = roughly(c.base_uom || "EA", p.base_uom || "EA"), kindOf = readUnit(p.base_uom || "EA")?.of;
+    const other = readUnit(c.base_uom || "EA")?.of;
+    if (!r.get("output") && (makes$ === 1 || byTitle.has(p.id)) && (into !== null || other === "mass" || other === "volume") && (kindOf === "mass" || kindOf === "volume")) puts.set(key, [...(puts.get(key) ?? []), { file, line: r.line, qty: into === null ? null : q * into, rough: other !== kindOf }]);
+    if (byTitle.has(p.id) && (kindOf === "piece" || kindOf === "pack") && (other === "piece" || other === "pack")) most.set(key, Math.max(most.get(key) ?? 0, q));
     let src = makes.get(key);
     if (src && src.output_qty !== undefined && src.output_qty !== makes$) return `the rows above are for ${src.output_qty} ${p.base_uom} of ${p.id}, this one for ${makes$}`;
     if (!src) {
@@ -711,18 +740,28 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     src.components!.push({ product: c.id, qty: q, ...(scrap ? { scrap } : {}) } as NonNullable<typeof src.components>[number]);
     stockAt(at.id, p.id); stockAt(at.id, c.id);
   });
-  // far more goes into 1 kg than comes out of it: the quantities are for a batch, and the file doesn't say of how much
+  // far more goes into 1 kg than comes out of it: the quantities are for a batch, and the file doesn't say of how much.
+  // Or far too little for what the title says: it is about another recipe
   for (const [key, rows] of puts) {
-    const inside = tidyNumber(rows.reduce((t, x) => t + x.qty, 0)), src = makes.get(key)!, p = prods.find((x) => x.id === src.product)!, unit = p.base_uom!;
-    if (inside <= FAR_MORE) continue;
-    const n = Number(said$("batch", p.id) || NaN);
-    ask({ id: "batch", subject: p.id, ask: `How many ${unit} of ${p.name} does this recipe make?`, why: `It puts ${inside} ${unit} into 1 ${unit}. Answer 1 if that is right.`, value: n > 0 ? String(n) : "", unit });
+    const inside = tidyNumber(rows.reduce((t, x) => t + (x.qty ?? 0), 0)), src = makes.get(key)!, p = prods.find((x) => x.id === src.product)!, unit = p.base_uom!;
+    const said = byTitle.has(p.id) ? src.output_qty ?? 1 : 1, fits = said === 1 ? (inside > FAR_MORE ? "no" : "yes") : titleFits(inside, said), rough = rows.some((x) => x.rough);
+    if (fits === "yes" || (fits === "ask" && rough) || (inside < said && rows.some((x) => x.qty === null))) continue;
+    const n = Number(said$("batch", p.id) || (fits === "ask" ? said : NaN));
+    ask({ id: "batch", subject: p.id, ask: `How many ${unit} of ${p.name} does this recipe make?`, why: said === 1 ? `It puts ${inside} ${unit} into 1 ${unit}. Answer 1 if that is right.` : `The title says ${said} ${unit}, and ${inside} ${unit} go into it.`, value: n > 0 ? String(n) : "", unit });
     if (n > 0) { src.output_qty = n; if (n !== 1) src.full_batches ??= false; continue; }
     // nothing is kept of a recipe that is probably a hundred times too large
     const list = ds.production_sources!, was = base.production_sources?.find((x) => x.id === src.id), at = list.indexOf(src);
     if (was && !answers.replace) list[at] = structuredClone(was); else list.splice(at, 1);
     makes.delete(key);
-    for (const { file, line } of rows) { file.used--; file.skipped.push({ line, why: `${inside} ${unit} go into 1 ${unit} of ${p.name}: say how many ${unit} the recipe makes` }); }
+    for (const { file, line } of rows) { file.used--; file.skipped.push({ line, why: `${inside} ${unit} go into ${said} ${unit} of ${p.name}: say how many ${unit} the recipe makes` }); }
+  }
+  // one lid and one body can't make the 12 cookers of the title: it says how many are made at a time, perhaps
+  for (const [key, n] of most) {
+    const src = makes.get(key), p = prods.find((x) => x.id === src?.product), said = src?.output_qty ?? 1;
+    if (!src || !p || n >= said) continue;
+    const value = Number(said$("batch", p.id) || said), unit = unitWord(p.base_uom || "EA");
+    ask({ id: "batch", subject: p.id, ask: `How many ${unit} of ${p.name} does this recipe make?`, why: `The title says ${said}, and there are at most ${tidyNumber(n)} of any part in it.`, value: String(value), unit });
+    if (value > 0) src.output_qty = value;
   }
   each(["machines"], (r, file) => {
     const id = r.get("id") || r.get("name");
@@ -805,11 +844,17 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   for (const s of sources) comesIn.set(s.product, s.location);
   for (const m of ds.production_sources ?? []) comesIn.set(m.product, m.location);
   const carries = (l: (typeof lanes)[number], pid: string) => !l.products?.length || l.products.includes(pid);
+  let out$: Map<string, typeof lanes> | null = null;     // the routes from each place, put together again when one is added
   const reached = (from: string, to: string, pid: string) => {
+    if (!out$) { out$ = new Map(); for (const l of lanes) { const list = out$.get(l.origin); if (list) list.push(l); else out$.set(l.origin, [l]); } }
     const seen = new Set([from]), queue = [from];
-    for (let x = queue.pop(); x; x = queue.pop()) for (const l of lanes) if (l.origin === x && carries(l, pid) && !seen.has(l.destination)) { seen.add(l.destination); queue.push(l.destination); }
+    for (let x = queue.pop(); x && !seen.has(to); x = queue.pop()) for (const l of out$.get(x) ?? []) if (carries(l, pid) && !seen.has(l.destination)) { seen.add(l.destination); queue.push(l.destination); }
     return seen.has(to);
   };
+  // who serves a customer when no file says: chosen by the planner with these files or earlier ones, else worked out each time
+  const earlier = new Map<string, (typeof lanes)[number]>(), chose = new Map<string, string>();
+  for (const l of [...lanes].sort((a, b) => (b.priority ?? 1) - (a.priority ?? 1))) if (l.decided_by === "answer") chose.set(l.destination, l.origin);
+  const choice = (to: string) => { const v = said$("serves", to) ?? chose.get(to); return v && v !== "each" && locs.some((x) => x.id === v) ? v : undefined; };
   const guessed = new Map<string, { lane: (typeof lanes)[number]; products: Set<string> }>();
   const guess$ = (from: string, to: string, pid: string) => {
     const route = `${from}>${to}`, into = lanes.filter((x) => x.destination === to), there = into.find((x) => x.origin === from);
@@ -818,52 +863,101 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
       guessed.get(route)?.products.add(pid);
       return;
     }
-    link(from, to, answers.transit?.[route] ?? 2, undefined, into.length ? Math.max(...into.map((x) => x.priority ?? 1)) + 1 : undefined);
+    out$ = null;
+    const last = into.length ? Math.min(9, Math.max(...into.map((x) => x.priority ?? 1)) + 1) : undefined, was = earlier.get(route);
+    if (was) { // the same way as with the files before, in the place it has now
+      earlier.delete(route);
+      const { priority: _p, products: _q, ...rest } = was;
+      if (answers.transit?.[route] !== undefined && rest.modes[0]) rest.modes[0].transit_days = answers.transit[route];
+      lanes.push({ ...rest, ...(last ? { priority: last } : {}) } as (typeof lanes)[number]);
+    } else link(from, to, answers.transit?.[route] ?? 2, undefined, last);
+    const made$ = lanes.find((x) => x.origin === from && x.destination === to)!;
+    if (locs.find((x) => x.id === to)?.type === "customer") made$.decided_by = choice(to) ? "answer" : "guess";
     guessed.set(route, { lane: lanes.find((x) => x.origin === from && x.destination === to)!, products: new Set([pid]) });
   };
   // A customer is served from the warehouses that hold the product, the fullest first and those from where it comes in,
   // unless another place that holds it gets more of the orders there in time: the plan sends from the first way only.
   const name$ = (id: string) => locs.find((x) => x.id === id)?.name ?? id;
-  const stockLeft = new Map(ds.location_products!.map((x) => [`${x.location}|${x.product}`, x.on_hand ?? 0]));
-  const daysTo = (a: string, b: string) => lanes.find((l) => l.origin === a && l.destination === b)?.modes[0]?.transit_days ?? answers.transit?.[`${a}>${b}`] ?? 2;
-  /** The orders `at` can serve in time, from what is still there and what `from` can send on, and what that leaves. */
+  // What a place has of a product and from when: its stock, what is on order, and any quantity once it can be bought or made
+  const supply = new Map<string, [string, number][]>(), comes = (at: string, pid: string, date: string, qty: number) => { if (qty > 0) supply.set(`${at}|${pid}`, [...(supply.get(`${at}|${pid}`) ?? []), [date, qty]]); };
+  for (const x of ds.location_products!) comes(x.location, x.product, start, x.on_hand ?? 0);
+  for (const x of ds.receipts ?? []) if (x.location) comes(x.location, x.product, x.due_date > start ? x.due_date : start, x.qty);
+  const wantedOf = new Map<string, number>();
+  for (const d of ds.demand ?? []) wantedOf.set(d.product, (wantedOf.get(d.product) ?? 0) + d.qty);
+  /** Days until more of it can be there: bought, or made of parts that are there or bought first. */
+  const daysFor = (pid: string, within: string[] = []): number => {
+    const buys = sources.filter((s) => s.product === pid).map((s) => s.lead_time_days ?? 0);
+    const makes$ = within.includes(pid) ? [] : (ds.production_sources ?? []).filter((m) => m.product === pid).map((m) => Math.max(1, m.fixed_lead_time_workdays ?? 1) + Math.max(0, ...(m.components ?? []).map((c) =>
+      (lps.find((x) => x.location === m.location && x.product === c.product)?.on_hand ?? 0) >= (c.qty * (wantedOf.get(pid) ?? 0)) / (m.output_qty || 1) ? 0 : daysFor(c.product, [...within, pid]))));
+    return Math.min(...buys, ...makes$);
+  };
+  for (const s of sources) if (wantedOf.has(s.product)) comes(s.location, s.product, addTo(start, s.lead_time_days ?? 0), Infinity);
+  for (const m of ds.production_sources ?? []) if (wantedOf.has(m.product)) { const n = daysFor(m.product); if (Number.isFinite(n)) comes(m.location, m.product, addTo(start, n), Infinity); }
+  for (const list of supply.values()) list.sort((a, b) => a[0].localeCompare(b[0]));
+  const daysTo = (a: string, b: string) => lanes.find((l) => l.origin === a && l.destination === b)?.modes[0]?.transit_days ?? earlier.get(`${a}>${b}`)?.modes[0]?.transit_days ?? answers.transit?.[`${a}>${b}`] ?? 2;
+  /** The next day a place sends goods out: its working days, Monday to Friday unless its calendar says other days. */
+  const sendDay = new Map<string, string>();
+  const sends = (at: string, on: string) => {
+    const key = `${at}|${on}`, had$ = sendDay.get(key);
+    if (had$) return had$;
+    const cal = (ds.calendars ?? []).find((c) => c.id === (locs.find((x) => x.id === at)?.calendar || ds.settings.default_calendar)), days: number[] = cal?.workdays?.length ? cal.workdays : [0, 1, 2, 3, 4], off = new Set(cal?.holidays ?? []);
+    let day = on;
+    for (let n = 0; n < 60 && (!days.includes((new Date(day + "T00:00:00Z").getUTCDay() + 6) % 7) || off.has(day)); n++) day = addTo(day, 1);
+    sendDay.set(key, day);
+    return day;
+  };
+  /** The orders `at` can serve in time, from what is or comes there and what `from` can send on, and what that leaves. */
   const serve = (at: string, from: string | undefined, to: string, pid: string, orders: { qty: number; date: string }[]) => {
-    const left = new Map([at, from ?? at].map((x) => [x, Math.max(0, stockLeft.get(`${x}|${pid}`) ?? 0)]));
+    const there = (x: string, on: string) => addTo(sends(at, x === at ? on : addTo(sends(x, on), daysTo(x, at))), daysTo(at, to));
+    const left = new Map([at, from ?? at].map((x) => [x, (supply.get(`${x}|${pid}`) ?? []).map((s): [string, number] => [...s])]));
     let onTime = 0;
     for (const o of orders) {
       let need = o.qty;
-      for (const x of left.keys()) {
-        const got = addTo(start, (x === at ? 0 : daysTo(x, at)) + daysTo(at, to)) <= o.date ? Math.min(need, left.get(x)!) : 0;
-        need -= got; onTime += got; left.set(x, left.get(x)! - got);
+      for (const [x, has] of left) {
+        for (const s of has) {
+          if (need <= 0 || there(x, s[0]) > o.date) break;
+          const got = Math.min(need, s[1]);
+          need -= got; onTime += got; s[1] -= got;
+        }
       }
     }
     return { onTime, left };
   };
-  const ways$ = new Map<string, string[]>(), firstFor = new Map<string, Map<string, string>>(), toAsk = new Map<string, Set<string>>();
+  const ways$ = new Map<string, string[]>(), firstFor = new Map<string, Map<string, string>>(), bestFor = new Map<string, Map<string, string>>(), toAsk = new Map<string, Set<string>>();
   const ordersOf = new Map([...wanted].map((key) => [key, [] as { qty: number; date: string }[]]));
   for (const d of [...(ds.demand ?? [])].sort((a, b) => a.date.localeCompare(b.date))) ordersOf.get(`${d.location}|${d.product}`)!.push({ qty: d.qty, date: d.date });
   for (const key of [...wanted].sort((a, b) => (ordersOf.get(a)![0]?.date ?? "~").localeCompare(ordersOf.get(b)![0]?.date ?? "~"))) {
     const [to, pid] = [key.slice(0, key.indexOf("|")), key.slice(key.indexOf("|") + 1)], from = comesIn.get(pid), orders = ordersOf.get(key)!;
     if (locs.find((x) => x.id === to)!.type !== "customer") continue;
+    // a route that a file or a person gave says who serves it
+    const known = lanes.filter((l) => l.destination === to && !l.decided_by && carries(l, pid)).sort((a, b) => (a.priority ?? 1) - (b.priority ?? 1)).map((l) => l.origin);
+    if (known.length) {
+      ways$.set(key, known);
+      for (const [x, n] of serve(known[0], from, to, pid, orders).left) supply.set(`${x}|${pid}`, n);
+      continue;
+    }
+    for (const l of lanes.filter((x) => x.destination === to && x.decided_by && !guessed.has(`${x.origin}>${to}`))) { earlier.set(`${l.origin}>${to}`, l); lanes.splice(lanes.indexOf(l), 1); }
     const held = ds.location_products!.filter((x) => x.product === pid && (x.on_hand ?? 0) > 0).sort((a, b) => (b.on_hand ?? 0) - (a.on_hand ?? 0)).map((x) => locs.find((y) => y.id === x.location)!);
     const depots = held.filter((x) => x.type === "dc").sort((a, b) => Number(b.id === from) - Number(a.id === from)).map((x) => x.id);
     const plants = held.filter((x) => x.type === "plant").map((x) => x.id);
     let first = depots.length ? depots : from ? [from] : plants;
-    const all = [...new Set([...first, ...(from && held.some((x) => x.id === from) ? [from] : []), ...plants])], total = orders.reduce((t, o) => t + o.qty, 0);
+    const due = locs.filter((x) => (x.type === "dc" || x.type === "plant") && supply.has(`${x.id}|${pid}`)).map((x) => x.id);
+    const all = [...new Set([...first, ...(from ? [from] : []), ...plants, ...due])], total = orders.reduce((t, o) => t + o.qty, 0);
     const can = new Map(all.map((x) => [x, serve(x, from, to, pid, orders)]));
     if (all.length > 1 && can.get(all[0])!.onTime < total - 1e-9) {
       const best = all.reduce((a, b) => (can.get(b)!.onTime > can.get(a)!.onTime + 1e-9 ? b : a));
       first = [best, ...first.filter((x) => x !== best)];
-      const ask$ = toAsk.get(to) ?? new Set<string>();
-      all.forEach((x) => ask$.add(x));
-      toAsk.set(to, ask$);
+      // it makes a difference who serves them, so it is asked
+      if (all.some((x) => can.get(x)!.onTime < can.get(best)!.onTime - 1e-9)) toAsk.set(to, new Set([...(toAsk.get(to) ?? []), ...all]));
     }
-    const chosen = said$("serves", to);
-    if (chosen && locs.some((x) => x.id === chosen)) first = [chosen, ...first.filter((x) => x !== chosen)];
+    if (first.length) bestFor.set(to, (bestFor.get(to) ?? new Map<string, string>()).set(pid, first[0]));
+    if (all.length > 1 && chose.has(to)) toAsk.set(to, new Set([...(toAsk.get(to) ?? []), ...all]));
+    const chosen = choice(to);
+    if (chosen) first = [chosen, ...first.filter((x) => x !== chosen)];
     ways$.set(key, first);
     if (!first.length) continue;
     firstFor.set(to, (firstFor.get(to) ?? new Map<string, string>()).set(pid, first[0]));
-    for (const [x, n] of (can.get(first[0]) ?? serve(first[0], from, to, pid, orders)).left) stockLeft.set(`${x}|${pid}`, n);
+    for (const [x, n] of (can.get(first[0]) ?? serve(first[0], from, to, pid, orders)).left) supply.set(`${x}|${pid}`, n);
   }
   for (const key of wanted) {
     const [to, pid] = [key.slice(0, key.indexOf("|")), key.slice(key.indexOf("|") + 1)];
@@ -880,6 +974,11 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
       else for (const g of guessed.values()) if (g.lane.destination === to && reached(d, g.lane.origin, pid)) g.products.add(pid);
       if (from && from !== d && !reached(from, d, pid) && !(first.includes(from) && locs.find((x) => x.id === from)!.type === "dc")) guess$(from, d, pid);
     }
+  }
+  // a way of the last time that is not one now comes after the others: a load on its way may still go by it
+  for (const l of earlier.values()) {
+    const into = lanes.filter((x) => x.destination === l.destination);
+    lanes.push(into.length ? { ...l, priority: Math.min(9, Math.max(...into.map((x) => x.priority ?? 1)) + 1) as typeof l.priority } : l);
   }
   // two guessed ways to one customer: each carries what its place can supply, not everything
   for (const to of new Set([...guessed.values()].map((g) => g.lane.destination))) {
@@ -899,9 +998,12 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   }
   for (const [to, places] of toAsk) {
     if (![...guessed.values()].some((g) => g.lane.destination === to)) continue;
-    const firsts = new Set(firstFor.get(to)!.values()), each = firsts.size > 1 && !said$("serves", to);
-    questions.push({ id: "serves", subject: to, ask: `Who serves ${name$(to)}?`, why: `The files don't say. ${each ? "Each product comes from the place that gets the most there in time." : `${name$([...firsts][0])} gets the most there in time.`}`, value: each ? "each" : [...firsts][0],
-      choices: [...(firsts.size > 1 || said$("serves", to) === "each" ? [{ value: "each", label: "The place that has each product" }] : []), ...[...new Set([...places, ...firsts])].map((x) => ({ value: x, label: name$(x) }))] });
+    const firsts = new Set(firstFor.get(to)!.values()), chosen = choice(to), each = firsts.size > 1 && !chosen;
+    const better = [...bestFor.get(to)!].filter(([, x]) => x !== chosen), best = [...new Set(better.map(([, x]) => x))];
+    const why = !chosen ? `The files don't say. ${each ? "Each product comes from the place that gets the most there in time." : `${name$([...firsts][0])} gets the most there in time.`}`
+      : `You chose ${name$(chosen)}${said$("serves", to) ? "" : " with earlier files"}. ${!best.length ? "It gets the most there in time." : `${best.map(name$).join(" and ")} would get more ${better.length < bestFor.get(to)!.size ? `of ${some(better.map(([p]) => prods.find((x) => x.id === p)?.name ?? p))} ` : ""}there in time.`}`;
+    questions.push({ id: "serves", subject: to, ask: `Who serves ${name$(to)}?`, why, value: each ? "each" : [...firsts][0],
+      choices: [...(firsts.size > 1 || said$("serves", to) === "each" ? [{ value: "each", label: "The place that has each product" }] : []), ...[...new Set([...places, ...firsts])].map((x) => ({ value: x, label: name$(x) })), ...(chosen ? [{ value: "", label: "Whichever gets the most there in time" }] : [])] });
   }
   for (const id of addedPlaces) {
     const l = locs.find((x) => x.id === id)!;

@@ -6,7 +6,7 @@ import type { JsonSchema, JsonSchemaNode } from "../api/client";
 import type { Dataset } from "../api/types";
 import { byKey, items, type CollectionKey } from "../model/collections";
 import { humanize, unwrap } from "../schema/SchemaForm";
-import { canCount, DUE, FAR_MORE, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
+import { callsIt, canCount, roughly, DUE, FAR_MORE, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, titleFits, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
   tableIn, unitsIn, unpivotPeriods, UOM, type Heading, type Table } from "./columns";
 import type { Grid } from "./tabular";
 
@@ -184,14 +184,14 @@ export function matchHeaders(header: string[], cols: Col[]): (Col | null)[] {
 
 /** The table in an uploaded sheet: title rows above the headings and total rows taken off, periods across the top made
  *  into rows. `note` says what was left out. */
-export function tableFor(sheet: Grid, cols: Col[], ckey: CollectionKey, dayFirst: boolean): { grid: Grid; lines: number[]; above: string[]; periods: number; note: string[] } {
+export function tableFor(sheet: Grid, cols: Col[], ckey: CollectionKey, dayFirst: boolean): { grid: Grid; lines: number[]; above: string[]; under: Map<number, string[]>; periods: number; note: string[] } {
   const t: Table = tableIn(sheet, (h) => matchHeaders([h], cols)[0] !== null);
   const wide = PERIODS.has(ckey) ? unpivotPeriods(t.grid, dayFirst, t.lines) : null;
   const note: string[] = [];
   if (t.above.length) note.push(`The headings are in row ${t.lines[0]}: ${t.above.some(readBatch) ? "of what stands above them, only how much a recipe makes is" : "what stands above them is not"} read.`);
   if (t.totals.length) note.push(`${t.totals.length === 1 ? `Row ${t.totals[0].line} is a total and is` : `Rows ${t.totals.map((x) => x.line).join(", ")} are totals and are`} left out.`);
   if (wide?.left.length) note.push(`${wide.left.map((h) => `“${h}”`).join(" and ")} adds the periods up and is left out.`);
-  return wide ? { grid: wide.grid, lines: wide.lines, above: t.above, periods: wide.periods, note } : { grid: t.grid, lines: t.lines, above: t.above, periods: 0, note };
+  return wide ? { grid: wide.grid, lines: wide.lines, above: t.above, under: t.under, periods: wide.periods, note } : { grid: t.grid, lines: t.lines, above: t.above, under: t.under, periods: 0, note };
 }
 
 // ---- values --------------------------------------------------------------------------------------------------------
@@ -201,6 +201,8 @@ export interface Options {
   lines?: number[];
   /** What stands above the headings (tableFor): a recipe can say there how much it makes. */
   above?: string[];
+  /** The titles each line of the file stands under (tableFor). */
+  under?: Map<number, string[]>;
   /** The place of every row, for a file that has no column for it. */
   place?: string;
 }
@@ -269,7 +271,8 @@ export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionK
   // a share column counts in percent when its heading says so, or when one of its cells can be nothing else
   const inPercent = mapped.map((c, i) => !!c?.percent && (heads[i].unit?.of === "percent" || heads[i].words.includes("percentage") || body.some((r) => (readNumber(r[i] ?? "") ?? 0) > 1)));
   const productOf = (id: unknown) => (ds.products ?? []).find((p) => p.id === id);
-  const batch = kind === "bom" ? (opt.above ?? []).map(readBatch).find((x) => x) ?? null : null;
+  const batchAt = (line: number) => (kind === "bom" ? [...(opt.under?.get(line) ?? []), ...(opt.above ?? [])].map(readBatch).find((x) => x) ?? null : null);
+  const byTitle = new Set<Obj>();
   const company = ds.settings.currency, rates = (ds.settings as { fx_rates?: Record<string, number> }).fx_rates ?? {};
 
   const rows: RowResult[] = body.map((cells, bi) => {
@@ -377,15 +380,21 @@ export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionK
       setPath(rec, c.path, price === n ? n : +price.toFixed(6));
     }
     if (kind === "bom") {
-      const h = heads[mapped.findIndex((c) => c?.path === "qty")];
+      const h = heads[mapped.findIndex((c) => c?.path === "qty")], batch = batchAt(opt.lines?.[bi + 1] ?? bi + 2);
       if (h?.per && rec.output_qty == null && !["unit", "each", "piece", "pc", "fg", "product", "ea", "nos", ""].includes(h.per.word) || (h?.per && h.per.qty !== 1 && rec.output_qty == null)) {
         const made = String(productOf(rec.product)?.base_uom || "EA"), f = h!.per!.unit ? unitsIn(h!.per!.unit.name, made) : /^(batch|lot)$/.test(h!.per!.word) ? null : 1;
         if (f === null) problems.push(`${header[mapped.findIndex((c) => c?.path === "qty")]}: say how many ${made} that makes, in a “makes” column`);
         else rec.output_qty = h!.per!.qty * f;
       } else if (batch && !h?.per && rec.output_qty == null) {
-        const made = String(productOf(rec.product)?.base_uom || "EA"), f = unitsIn(batch.unit.name, made);
-        if (f === null) problems.push(`the recipe is for ${batch.qty} ${batch.unit.name}, and nothing says how many ${made} that is: say it in a “makes” column`);
-        else rec.output_qty = +(batch.qty * f).toFixed(6);
+        const made = String(productOf(rec.product)?.base_uom || "EA"), f = unitsIn(batch.unit.name, made), counted = ["piece", "pack", undefined].includes(readUnit(made)?.of);
+        if (batch.word) {
+          if (!counted) { /* "for 100 pumps" says nothing of the grease, which is weighed */ }
+          else if (callsIt(batch, `${rec.product} ${productOf(rec.product)?.name ?? ""}`)) { rec.output_qty = batch.qty; byTitle.add(rec); }
+          else problems.push(`the title says “${batch.qty} ${batch.word}”: say how many ${made} of ${rec.product} the recipe makes, in a “makes” column (1 if it is for 1)`);
+        }
+        // "for 100 kg" is not about a pouch in the same file: its quantities are for 1
+        else if (f === null && (!counted || ["piece", "pack"].includes(batch.unit.of))) problems.push(`the recipe is for ${batch.qty} ${batch.unit.name}, and nothing says how many ${made} that is: say it in a “makes” column`);
+        else if (f !== null) { rec.output_qty = +(batch.qty * f).toFixed(6); byTitle.add(rec); }
       }
       const src = `${rec.source ?? ""}|${rec.location}|${rec.product}`;
       if (!makes.has(src)) makes.set(src, rec.output_qty ?? null);
@@ -417,21 +426,26 @@ export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionK
     }
     return { line: opt.lines?.[bi + 1] ?? bi + 2, record: problems.length ? null : rec, key, action: problems.length ? "skip" : action, problems, ...(at !== undefined ? { at } : {}), ...(same ? { same } : {}) };
   });
-  if (kind === "bom") farMore(rows, productOf);
+  if (kind === "bom") farMore(rows, productOf, byTitle);
   return { mapped, rows, missing };
 }
 
 /** A recipe that puts far more kg into 1 kg than comes out is one for a batch: it has to say how much it makes. */
-function farMore(rows: RowResult[], productOf: (id: unknown) => { base_uom?: string } | undefined) {
+function farMore(rows: RowResult[], productOf: (id: unknown) => { base_uom?: string } | undefined, byTitle: Set<Obj>) {
   const inside = new Map<string, number>(), key = (rec: Obj) => `${rec.source ?? ""}|${rec.location}|${rec.product}`;
   const size = (rec: Obj): number | null => {
     const made = String(productOf(rec.product)?.base_uom || "EA"), of = readUnit(made)?.of;
-    return rec.output_qty == null && (of === "mass" || of === "volume") ? unitsIn(String(productOf(rec.component)?.base_uom || "EA"), made) : null;
+    return (rec.output_qty == null || byTitle.has(rec)) && (of === "mass" || of === "volume") ? roughly(String(productOf(rec.component)?.base_uom || "EA"), made) : null;
   };
+  // with a part measured another way (litres in a recipe in kg) the sum is only about right
+  const partly = new Set(rows.flatMap((r) => (r.record && readUnit(String(productOf(r.record.component)?.base_uom || "EA"))?.of !== readUnit(String(productOf(r.record.product)?.base_uom || "EA"))?.of && ["mass", "volume"].includes(readUnit(String(productOf(r.record.component)?.base_uom || "EA"))?.of ?? "") ? [key(r.record)] : [])));
   for (const r of rows) if (r.record) inside.set(key(r.record), (inside.get(key(r.record)) ?? 0) + Number(r.record.qty ?? 0) * (size(r.record) ?? 0));
   for (const r of rows) {
-    const n = r.record ? +(inside.get(key(r.record)) ?? 0).toFixed(6) : 0, made = String(productOf(r.record?.product)?.base_uom || "EA");
-    if (n > FAR_MORE) Object.assign(r, { record: null, action: "skip", problems: [`${n} ${made} go into 1 ${made}: say how many ${made} the recipe makes, in a “makes” column (1 if this is right)`] });
+    if (!r.record) continue;
+    const n = +(inside.get(key(r.record)) ?? 0).toFixed(6), made = String(productOf(r.record.product)?.base_uom || "EA"), said = byTitle.has(r.record) ? Number(r.record.output_qty) : 1;
+    if (!["mass", "volume"].includes(readUnit(made)?.of ?? "")) continue;
+    const wrong = said === 1 ? n > FAR_MORE : partly.has(key(r.record)) ? titleFits(n, said) === "no" : titleFits(n, said) !== "yes";
+    if (wrong) Object.assign(r, { record: null, action: "skip", problems: [`${n} ${made} go into ${said} ${made}: say how many ${made} the recipe makes, in a “makes” column (${said} if this is right)`] });
   }
 }
 
