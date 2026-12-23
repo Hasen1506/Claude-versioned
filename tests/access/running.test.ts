@@ -169,3 +169,18 @@ test("OP-02: the health check fails when nothing can be saved", async () => {
     assert.equal((await r.json()).status, "failing");
   } finally { s.child.kill("SIGKILL"); }
 });
+
+test("75: with no time zone set, today is what the asking device says, and tomorrow is refused", async () => {
+  // Kiritimati (+14) is a day ahead of Pago Pago (-11) at every hour of the year
+  const day = (zone: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(Date.now());
+  const ds = plant() as any;
+  ds.settings.planning_start = "2026-01-05";
+  delete ds.settings.timezone;
+  const lp = ds.location_products[0], post = (d: unknown, zone: string, date: string) => call("POST", "/api/actuals/post", { dataset: d, action: "count", location: lp.location, product: lp.product, qty: 7, date }, { "X-Time-Zone": zone });
+  const west = "Pacific/Pago_Pago", east = "Pacific/Kiritimati";
+  assert.equal((await post(ds, west, day(east))).body.report.ok, false);
+  assert.equal((await post(ds, west, day(west))).body.report.ok, true);
+  assert.equal((await post(ds, east, day(east))).body.report.ok, true);
+  // the company's own zone counts before anybody's device
+  assert.equal((await post({ ...ds, settings: { ...ds.settings, timezone: west } }, east, day(east))).body.report.ok, false);
+});

@@ -1,6 +1,6 @@
 import {
   addDays,
-  diffDays, shareOfPeriod,
+  diffDays, leftOfForecast, shareOfPeriod,
 } from "./core.ts";
 import { attachQmLotInPlace, getQualityLots } from "./quality.ts";
 import { sellingPriceOf } from "./core.ts";
@@ -695,10 +695,11 @@ const FORECAST_KEPT_DAYS = 90;
  *  changes is the forecast (elapsed days go, a period under way keeps the share of its working days still to come), how it compared with what was
  *  sold, week by week, and the promises of orders that are gone. */
 export function rollForward(ds: Dataset, asOf: string): S["RollResponse"] {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(asOf) && asOf < (ds.settings?.planning_start ?? "")) return rollBack(ds, asOf);
   const from = ds.settings?.planning_start ?? "", to = asOf;
   const report: S["RollReport"] = { ok: true, from_date: from, to_date: to, stock: [], orders: [], closed: [], accuracy: [], forecast_dropped: 0, forecast_prorated: 0, history_added: 0, confirmations_trimmed: 0, warnings: [], firmed: [], purchase_orders: [] };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(to) || Number.isNaN(Date.parse(to))) throw new Refused("Pick the day the plan starts from.", 422);
-  if (to <= from) throw new Refused(`The plan starts on ${from} already. Pick a later day.`, 422);
+  if (to <= from) throw new Refused(`The plan starts on ${from} already. Pick another day.`, 422);
   const next = JSON.parse(JSON.stringify(ds)) as Dataset, key = (l: string, p: string) => `${l}\u0001${p}`, add = (m: Map<string, number>, k: string, q: number) => m.set(k, (m.get(k) ?? 0) + q);
   const weeks: { start: string; end: string; forecast: Map<string, number>; actual: Map<string, number> }[] = [];
   for (let d = from; d < to; d = addDays(d, 7)) weeks.push({ start: d, end: addDays(d, 7) < to ? addDays(d, 7) : to, forecast: new Map(), actual: new Map() });
@@ -706,21 +707,22 @@ export function rollForward(ds: Dataset, asOf: string): S["RollResponse"] {
   const over: NonNullable<S["RolledWeek"]["forecast"]> = [];
   next.demand = (next.demand ?? []).flatMap((d) => {
     if (d.kind !== "forecast" || d.date >= to) return [d];
-    const days = Math.max(1, d.period_days ?? 1), end = addDays(d.date, days);
+    const days = Math.max(1, d.period_days ?? 1), end = addDays(d.date, days), whole = leftOfForecast(ds, d);
     for (const w of weeks) {
       const share = shareOfPeriod(ds, d.location, d.date, days, w.start, w.end);
-      if (share > 0) add(w.forecast, key(d.location, d.product), d.qty * share);
+      if (share > 0) add(w.forecast, key(d.location, d.product), whole * share);
     }
     const left = shareOfPeriod(ds, d.location, d.date, days, to, end);
     // as first planned: what was ordered for these days came out of all of the period, not only of what is left of it
     const first = { date: d.original_date ?? d.date, period_days: d.original_period_days ?? days, qty: d.original_qty ?? d.qty };
-    if (left <= 0) { report.forecast_dropped += 1; over.push({ location: d.location, product: d.product, ...first }); return []; }
+    if (left <= 0) { report.forecast_dropped += 1; over.push({ location: d.location, product: d.product, ...first, was: d }); return []; }
     report.forecast_prorated += 1;
-    return [{ ...d, date: to, qty: r3(d.qty * left), period_days: diffDays(to, end), original_date: first.date, original_period_days: first.period_days, original_qty: first.qty }];
+    return [{ ...d, date: to, qty: r3(whole * left), period_days: diffDays(to, end), original_date: first.date, original_period_days: first.period_days, original_qty: first.qty }];
   });
   // kept for as long as an order can still have been part of them
   const since = addDays(to, -FORECAST_KEPT_DAYS);
-  next.rolled_weeks = [...(next.rolled_weeks ?? []).map((w) => ({ ...w, forecast: (w.forecast ?? []).filter((f) => addDays(f.date, f.period_days) > since) })), { start: from, end: to, forecast: over }];
+  next.rolled_weeks = [...(next.rolled_weeks ?? []).map((w) => ({ ...w, forecast: (w.forecast ?? []).filter((f) => addDays(f.date, f.period_days) > since) })), { start: from, end: to, forecast: over } as S["RolledWeek"]];
+  const unsold: S["AccuracyRecord"][] = [];
   for (const h of next.history ?? []) {
     const w = weeks.find((x) => h.date >= x.start && h.date < x.end);
     if (!w) continue;
@@ -729,13 +731,15 @@ export function rollForward(ds: Dataset, asOf: string): S["RollResponse"] {
   }
   const unmeasured: string[] = [];
   for (const w of weeks) {
-    if (!w.actual.size) { if (w.forecast.size) unmeasured.push(w.start); continue; }   // nobody entered what was sold: that is not a week without sales
+    if (!w.actual.size) { if (w.forecast.size) unmeasured.push(w.start); for (const [k, q] of w.forecast) { const [location, product] = k.split("\u0001"); unsold.push({ location, product, start: w.start, end: w.end, forecast: r3(q), actual: 0 }); } continue; }   // nobody entered what was sold: that is not a week without sales
     for (const k of new Set([...w.forecast.keys(), ...w.actual.keys()])) {
       const [location, product] = k.split("\u0001");
       report.accuracy.push({ location, product, start: w.start, end: w.end, forecast: r3(w.forecast.get(k) ?? 0), actual: r3(w.actual.get(k) ?? 0) });
     }
   }
-  next.accuracy = [...(next.accuracy ?? []), ...report.accuracy];
+  if (unsold.length) next.rolled_weeks.at(-1)!.waiting = unsold;
+  // a week measured before, and opened again since, is measured once
+  next.accuracy = [...(next.accuracy ?? []).filter((r) => r.start < from || r.start >= to), ...report.accuracy];
   if (unmeasured.length) report.warnings.push(`No sales are recorded for ${unmeasured.length === 1 ? `the week of ${unmeasured[0]}` : `${unmeasured.length} weeks from ${unmeasured[0]}`}, so the forecast was not measured against them.`);
 
   // what happened in these days, for the report: the postings are in the stock and on the orders already
@@ -769,4 +773,38 @@ export function rollForward(ds: Dataset, asOf: string): S["RollResponse"] {
   const last = next.demand.reduce((m, d) => (d.kind === "forecast" && addDays(d.date, Math.max(1, d.period_days ?? 1)) > m ? addDays(d.date, Math.max(1, d.period_days ?? 1)) : m), "");
   if (last && last < addDays(to, next.settings.horizon_days ?? 0)) report.warnings.push(`The forecast ends on ${addDays(last, -1)}, before the end of the plan. Forecast again to plan the weeks after it.`);
   return { dataset: next, patch: null, report };
+}
+
+/** The plan starts from an earlier day again: the weeks closed since are open, with the forecast they had. A week that is
+ *  closed only in part by that day is closed again up to it. What was posted stays posted. */
+function rollBack(ds: Dataset, to: string): S["RollResponse"] {
+  const from = ds.settings.planning_start, next = JSON.parse(JSON.stringify(ds)) as Dataset, warnings: string[] = [];
+  const closed = (next.rolled_weeks ?? []).filter((w) => w.end > to).sort((a, b) => b.start.localeCompare(a.start));
+  next.rolled_weeks = (next.rolled_weeks ?? []).filter((w) => !closed.includes(w));
+  const demand = (next.demand ??= []), meets = (a: { date: string; period_days?: number | null }, b: { date: string; period_days?: number | null }) =>
+    a.date < addDays(b.date, Math.max(1, b.period_days ?? 1)) && b.date < addDays(a.date, Math.max(1, a.period_days ?? 1));
+  let back = 0, lost = 0, first = from;
+  for (const w of closed) {
+    // what somebody has forecast for its days since it was closed is what counts now
+    const held = demand.filter((d) => d.kind === "forecast" && d.date < w.end);
+    // a period under way when the week was closed goes back to what it was on the week's first day
+    for (const d of demand) {
+      if (d.kind !== "forecast" || !d.original_date || d.original_date >= d.date || d.date !== w.end) continue;
+      const days = Math.max(1, d.original_period_days ?? 1), end = addDays(d.original_date, days), date = d.original_date > w.start ? d.original_date : w.start;
+      const now = shareOfPeriod(next, d.location, d.original_date, days, d.date, end), then = shareOfPeriod(next, d.location, d.original_date, days, date, end);
+      Object.assign(d, { qty: r3(now > 0 ? (leftOfForecast(next, d) * then) / now : d.original_qty ?? d.qty), date, period_days: diffDays(date, end) });
+      if (date === d.original_date) { delete d.original_date; delete d.original_period_days; delete d.original_qty; }
+    }
+    for (const f of w.forecast ?? []) {
+      if (!f.was) lost += 1;
+      else if (!held.some((d) => d.location === f.location && d.product === f.product && meets(d, f.was!))) { demand.push(f.was); back += 1; }
+    }
+    if (w.start < first) first = w.start;
+  }
+  next.accuracy = (next.accuracy ?? []).filter((r) => r.start < first || r.start >= from);
+  next.settings.planning_start = first < to ? first : to;
+  if (lost || first > to) warnings.push(`${lost ? `The forecast of ${lost} ${lost === 1 ? "period" : "periods"} that ended before ${from}` : `Any forecast for the days before ${first}`} is not kept any more. Forecast again, or type it, to plan with it.`);
+  const again = first < to ? rollForward(next, to) : null;
+  const report: S["RollReport"] = again?.report ?? { ok: true, from_date: from, to_date: to, stock: [], orders: [], closed: [], accuracy: [], forecast_dropped: 0, forecast_prorated: 0, history_added: 0, confirmations_trimmed: 0, warnings: [], firmed: [], purchase_orders: [] };
+  return { dataset: again?.dataset ?? next, patch: null, report: { ...report, from_date: from, to_date: to, forecast_back: Math.max(0, back - (again?.report.forecast_dropped ?? 0)), forecast_dropped: 0, warnings: [...warnings, ...report.warnings] } };
 }

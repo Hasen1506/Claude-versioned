@@ -5,6 +5,8 @@ import type { Dataset, InvoiceView, ScheduleResult } from "../scp/web/src/api/ty
 import { buildResourceDailyLoad } from "../scp/web/src/lib/planningViews.ts";
 import { statementDocument } from "../scp/web/src/lib/sodoc.ts";
 import { when } from "../scp/web/src/pages/schedule/shared.ts";
+import { when as savedAt } from "../scp/web/src/components/SaveStatus.tsx";
+import { datedNow } from "../server/examples.ts";
 
 const inZone = <T>(zone: string, f: () => T): T => { const was = process.env.TZ; process.env.TZ = zone; try { return f(); } finally { if (was === undefined) delete process.env.TZ; else process.env.TZ = was; } };
 
@@ -18,3 +20,13 @@ for (const zone of ["UTC", "Asia/Kolkata", "America/Los_Angeles"]) test(`the sho
   const late = { id: "INV-1", kind: "invoice", customer: "K", date: "2025-12-01", due_date: "2025-12-31", total: 100, open: 100, days_overdue: 5, cancelled: false } as unknown as InvoiceView;
   assert.match(statementDocument("K", [late], "2026-01-05", ds, 1), /by 12 January 2026/);
 }));
+
+test("77: a time of day is the reader's: 20:30 in London on 3 March is 02:00 on the 4th in Pune", () => {
+  assert.match(inZone("Asia/Kolkata", () => savedAt("2025-03-03T20:30:00.000Z")), /4 Mar.*02:00/);
+});
+test("77: an example opened on Monday 5 January at 02:00 in Pune starts that Monday", () => {
+  // made for Mon 5 May 2025; it is still Sunday 4 January in London then
+  const ds = { settings: { planning_start: "2025-05-05" }, demand: [] } as never;
+  assert.equal(datedNow(ds, "2026-01-05").settings.planning_start, "2026-01-05");
+  assert.equal(datedNow(ds, "2026-01-04").settings.planning_start, "2025-12-29");
+});

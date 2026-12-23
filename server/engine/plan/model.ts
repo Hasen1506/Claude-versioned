@@ -119,7 +119,7 @@ export interface PurchaseContract {
 }
 export interface DemandRecord {
   id: string | null; location: string; product: string; date: Day; qty: number; kind: "forecast" | "sales_order";
-  priority: number; ordered_qty: number | null; period_days: number | null; original_date: Day | null;
+  priority: number; ordered_qty: number | null; period_days: number | null; original_date: Day | null; made_on: Day | null;
   original_period_days: number | null; original_qty: number | null;
 }
 export interface Reservation { location: string; product: string; date: Day; qty: number }

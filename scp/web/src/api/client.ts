@@ -24,6 +24,7 @@ import type { PriceTestAsk, PriceTestResult } from "../../../../server/engine/pr
 import type { RiskConfig, RiskResult } from "../../../../server/engine/riskTypes";
 import { applyPatch, type Patch } from "../lib/patch";
 import { done } from "../lib/guide";
+import { ownZone } from "../lib/today";
 
 type S = components["schemas"];
 
@@ -160,6 +161,7 @@ async function call<T>(path: string, init?: RequestInit, timeoutMs?: number): Pr
         ...(xsrf ? { "X-CSRF-Token": xsrf } : {}),
         ...(who.company ? { "X-Company": who.company } : {}),
         "X-Client": CLIENT_ID,
+        "X-Time-Zone": ownZone(),
         "X-Browser-Key": BROWSER_KEY,
         "X-Pack": "rows",
         ...(init?.headers ?? {}),

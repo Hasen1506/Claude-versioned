@@ -1165,6 +1165,7 @@ export function releaseSop(ds: Dataset) {
         customer_ref: "",
         discount: 0,
         released: true,
+        made_on: next.settings.planning_start,
         period_days: b.days,
       } as NonNullable<Dataset["demand"]>[number]);
     }

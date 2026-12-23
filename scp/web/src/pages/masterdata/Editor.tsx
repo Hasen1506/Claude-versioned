@@ -208,9 +208,9 @@ export function SettingsEditor({ navCollapsed, onToggleNav }: { navCollapsed: bo
             }}
           />
           {start !== null && <div className="banner info" role="status" style={{ marginTop: 10 }}>
-            <span>Start the plan on another day?{start > ds.settings.planning_start && " The days before it are over: their forecast is dropped, as when you start a new week."}</span>
+            <span>Start the plan on another day? You see what that does to the forecast first.</span>
             <span className="spacer" />
-            <Edits><button type="button" className="btn sm accent" disabled={!/^20\d\d-\d\d-\d\d$/.test(start)} onClick={() => void move()}>Start on this day</button></Edits>
+            <Edits><button type="button" className="btn sm accent" disabled={!/^20\d\d-\d\d-\d\d$/.test(start)} onClick={() => void move()}>Start on {/^20\d\d-\d\d-\d\d$/.test(start) ? day(start) : "this day"}</button></Edits>
             <button type="button" className="btn sm ghost" onClick={() => setStart(null)}>Keep {day(ds.settings.planning_start)}</button></div>}
           {err && <div className="banner error" role="alert" style={{ marginTop: 10 }}>{err}</div>}
         </Panel>

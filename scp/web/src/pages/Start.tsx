@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Dataset } from "../api/types";
 import { Edits, Panel, StageHeader } from "../components/ui";
 import { openNewCompany } from "../lib/newCompany";
@@ -6,7 +6,8 @@ import { go, href } from "../lib/router";
 import { parseDelimited, readXlsxWorkbook, type WorkbookSheet } from "../lib/tabular";
 import { withDaysOver } from "../lib/startDay";
 import { changesOf, FIELD_LABEL, fieldsOf, KIND_LABEL, readWorkbook, type Answers, type Columns, type FileReading, type Kind, type PlaceType, type Question } from "../lib/workbook";
-import { localToday } from "../lib/today";
+import { day } from "../lib/format";
+import { localToday, ownZone } from "../lib/today";
 import { broughtForward } from "../lib/sampleDates";
 import { store, useStore } from "../state/store";
 import { api } from "../api/client";
@@ -43,10 +44,20 @@ export function Start({ ds, asNew: wantsNew = false }: { ds: Dataset | null; asN
   const asNew = fresh || !ds;
 
   const base = useMemo(() => (asNew
-    ? blankCompany({ name: "", currency: currency ?? "INR", start: localToday(), horizonWeeks: 26, workdays: WEEKS[week].days, cover: "week", fx: {} })
+    ? blankCompany({ name: "", currency: currency ?? "INR", start: localToday(), horizonWeeks: 26, workdays: WEEKS[week].days, cover: "week", fx: {}, timezone: ownZone() })
     : ds), [asNew, currency, week, ds]);
   const read = useMemo(() => (sheets.length ? readWorkbook(sheets, base, { ...answers, replace: asNew }, localToday()) : null), [sheets, base, answers, asNew]);
   const changes = useMemo(() => (read && !asNew ? changesOf(base, read.dataset) : []), [read, asNew, base]);
+
+  // another first day, and a forecast made anew, change the plan as much as a row does
+  const from = base.settings.planning_start, to = read?.dataset.settings.planning_start ?? from, moved = !asNew && to !== from;
+  const [closes, setCloses] = useState("");
+  useEffect(() => {
+    let on = true;
+    setCloses("");
+    if (moved && read) void withDaysOver(base, read.dataset).then((r) => { if (on) setCloses(r.says); }).catch((e: unknown) => { if (on) setErr(e instanceof Error ? e.message : String(e)); });
+    return () => { on = false; };
+  }, [moved, read, base]);
 
   const add = (more: WorkbookSheet[]) => {
     // a file dropped again replaces its earlier self; two different files never share a name
@@ -97,7 +108,7 @@ export function Start({ ds, asNew: wantsNew = false }: { ds: Dataset | null; asN
     setBusy(true); setErr(null);
     try {
       let next = asNew ? { ...read.dataset, settings: { ...read.dataset.settings, company_name: name.trim() } } : read.dataset;
-      if (!asNew) next = await withDaysOver(ds!, next);
+      if (!asNew) next = (await withDaysOver(ds!, next)).dataset;
       if (renew) next = (await api.release(next)).dataset;
       if (asNew) {
         if (!(await openNewCompany(next, !!session))) return;
@@ -173,13 +184,15 @@ export function Start({ ds, asNew: wantsNew = false }: { ds: Dataset | null; asN
                   {[...new Set([read.currency, ...CURRENCIES])].map((c) => <option key={c}>{c}</option>)}</select></label>
                 <label className="qf"><span className="qf-l">Working week</span><select className="select" value={week} onChange={(e) => setWeek(e.target.value)}>
                   {Object.entries(WEEKS).map(([k, w]) => <option key={k} value={k}>{w.label}</option>)}</select></label>
-              </div> : changes.length === 0 ? <p>Nothing: the company already holds what these files say.</p>
-                : <div className="table-wrap"><table className="t"><thead><tr><th>In the company</th><th className="num">New</th><th className="num">Changed</th><th className="num">Removed</th></tr></thead>
+              </div> : !changes.length && !moved && !renew ? <p>Nothing: the company already holds what these files say.</p>
+                : changes.length > 0 && <div className="table-wrap"><table className="t"><thead><tr><th>In the company</th><th className="num">New</th><th className="num">Changed</th><th className="num">Removed</th></tr></thead>
                   <tbody>{changes.map((c) => <tr key={c.what}><td>{c.what}</td>{[c.added, c.changed, c.removed].map((x, i) => <td key={i} className="num">{x ? x.toLocaleString() : "–"}</td>)}</tr>)}</tbody></table></div>}
+              {moved && <p data-testid="start-moves">The plan starts on <b>{day(to)}</b> instead of {day(from)}. {closes}</p>}
+              {!asNew && renew && (base.demand ?? []).some((d) => d.released) && <p>The forecast made in the app before is replaced by a new one.</p>}
               {sales && <label className="start-forecast"><input type="checkbox" checked={renew} onChange={(e) => setForecast(e.target.checked)} />
                 <span>Forecast demand from the past sales and plan with it<span className="small muted"> You can check and change it under Demand forecast.</span></span></label>}
               <div className="row wrap start-go">
-                <Edits><button type="button" className="btn primary" disabled={busy || nothing || (!asNew && !changes.length)} onClick={() => void save()} data-testid="start-save">
+                <Edits><button type="button" className="btn primary" disabled={busy || nothing || (!asNew && !changes.length && !moved && !renew)} onClick={() => void save()} data-testid="start-save">
                   {busy ? "Saving…" : asNew ? "Create the company and plan" : "Save the changes and plan"}</button></Edits>
                 <span className="small muted">{nothing ? "No row could be used yet: say what each file is above."
                   : <>{plural(n("products"), "product")}, {plural(n("locations"), "place")}{n("history") > 0 && <>, {plural(n("history"), "row")} of past sales</>}
@@ -204,7 +217,7 @@ export function NewCompany() {
     <div className="content stack">
       {err && <div className="banner error" role="alert">{err}</div>}
       <Panel>{config?.require_signin && !session ? <SignIn config={config} />
-        : <CompanyForm ds={null} submitLabel="Create the company" initial={{ name: "", currency: "INR", start: nextMonday(), horizonWeeks: 26, workdays: [0, 1, 2, 3, 4, 5], cover: "week", fx: {} }}
+        : <CompanyForm ds={null} submitLabel="Create the company" initial={{ name: "", currency: "INR", start: nextMonday(), horizonWeeks: 26, workdays: [0, 1, 2, 3, 4, 5], cover: "week", fx: {}, timezone: ownZone() }}
           submit={(v) => { setErr(null); openNewCompany(blankCompany(v), !!session).then((ok) => { if (ok) go("setup"); }, (e) => setErr(e instanceof Error ? e.message : String(e))); }} />}</Panel>
     </div>
   </div>;

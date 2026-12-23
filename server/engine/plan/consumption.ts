@@ -23,9 +23,10 @@ function originalWindow(r: DemandRecord): [Day, number, number] {
 }
 
 /** Each order, in date order, takes from the forecasts [id, first day, days] (sorted by first day): backward first
- *  (nearest period at or before the order, within the window), then forward. Returns what each forecast gave. */
+ *  (nearest period at or before the order, within the window), then forward. A forecast made after the order's day knew
+ *  of it, so an order takes nothing from a later period of one. Returns what each forecast gave. */
 export function consume(fcs: [string, Day, number][], cap: Map<string, number>, orders: [Day, number][],
-  backDays: number, fwdDays: number): Map<string, number> {
+  backDays: number, fwdDays: number, made: Map<string, Day | null> = new Map()): Map<string, number> {
   const took = new Map(fcs.map((f) => [f[0], 0]));
   for (const [when, qty] of orders) {
     let need = qty;
@@ -36,7 +37,7 @@ export function consume(fcs: [string, Day, number][], cap: Map<string, number>, 
       const f = fcs[i];
       if (f[1] <= when && f[1] + f[2] - 1 >= lo) backward.push(f[0]);
     }
-    const forward = fcs.filter((f) => when < f[1] && f[1] <= hi).map((f) => f[0]);
+    const forward = fcs.filter((f) => when < f[1] && f[1] <= hi && !(when < (made.get(f[0]) ?? -Infinity))).map((f) => f[0]);
     for (const fid of [...backward, ...forward]) {
       if (need <= 1e-12) break;
       const take = Math.min(need, cap.get(fid)! - took.get(fid)!);
@@ -91,6 +92,7 @@ export function effectiveDemand(records: Records, strategy: Strategy, backDays: 
   const sos = records.filter(([, r]) => r.kind === "sales_order").map(([rid, r]) => make(rid, r));
   if (strategy === "MTO") return sos.sort(byNeed);
   const src = new Map(records.map(([rid, r]) => [`D:${rid}`, r]));
+  const made = new Map(fcs.map((f) => [f.id, src.get(f.id)!.made_on]));
   const win = new Map(fcs.map((f) => [f.id, originalWindow(src.get(f.id)!)]));
   // the days of a period that are over, and the periods of closed weeks: what was wanted then came out of those first
   const gone = new Map(fcs.map((f) => [f.id, elapsedShare(ds, src.get(f.id)!)]));
@@ -102,7 +104,7 @@ export function effectiveDemand(records: Records, strategy: Strategy, backDays: 
     .map(([id]) => [id, win.get(id)![0], win.get(id)![1]]);
   if (windows.length) {
     // what delivered orders took of the original forecasts, and what of the record that leaves for the rest of it
-    const took = consume(windows, cap, deliveredOrders(ds, node, records, variants, windows[0][1]), backDays, fwdDays);
+    const took = consume(windows, cap, deliveredOrders(ds, node, records, variants, windows[0][1]), backDays, fwdDays, made);
     for (const [id, q] of took) {
       cap.set(id, cap.get(id)! - q);
       gone.set(id, gone.get(id)! - q);
@@ -118,7 +120,7 @@ export function effectiveDemand(records: Records, strategy: Strategy, backDays: 
   eating.sort((a, b) => a[0] - b[0] || cmp(a[1], b[1]) || a[2] - b[2]);
   // once weeks are closed, an order from before all that is known of the forecast was part of one that is over
   const known = past.length ? windows[0][1] : -Infinity;
-  const took = consume(windows, cap, eating.filter(([d]) => d >= known).map(([d, , q]) => [d, q]), backDays, fwdDays);
+  const took = consume(windows, cap, eating.filter(([d]) => d >= known).map(([d, , q]) => [d, q]), backDays, fwdDays, made);
   const eaten = (f: IndependentReq) => Math.min(f.qty, Math.max(0, took.get(f.id)! - Math.max(0, gone.get(f.id)!)));
   const left = fcs.filter((f) => f.qty - eaten(f) > 1e-9).map((f) => ({ ...f, qty: f.qty - eaten(f), consumed: eaten(f) }));
   return [...left, ...sos].sort(byNeed);

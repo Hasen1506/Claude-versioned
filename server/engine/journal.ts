@@ -1,5 +1,6 @@
 /** The goods journal read against the stock: does it add up, did it ever dip below nothing, what is on the road, where
  *  each batch came from and who got it. */
+import { measured } from "./accuracy.ts";
 import type { Dataset, S } from "../types.ts";
 import type { BatchRow, BatchView } from "./batchTypes.ts";
 import { computePlanBundle, diffDays } from "./core.ts";
@@ -137,7 +138,7 @@ export function runActuals(ds: Dataset, asOf?: string): S["ActualsView"] {
     orders.push({ kind: "sales", id: d.id, location: d.location, product: d.product, counterparty: sold.get(d.id)?.from ?? shipsFrom(ds, d), ordered: d.ordered_qty ?? r3(d.qty + gone), delivered: gone, open: d.qty, in_transit: 0, due_date: d.date, past_due: d.date < day && d.qty > EPS, reservations_open: 0, planned_as: null });
   }
   const known = knownReferences(ds);
-  return { as_of: day, stock, open_orders: orders, accuracy: accuracyReport(ds.accuracy ?? []), movements: (ds.movements ?? []).length, unmatched: (ds.movements ?? []).filter((m) => m.reference && !known.has(m.reference)).map((m) => m.id), unbooked: null, yields: measuredYields(ds) };
+  return { as_of: day, stock, open_orders: orders, accuracy: accuracyReport(measured(ds)), movements: (ds.movements ?? []).length, unmatched: (ds.movements ?? []).filter((m) => m.reference && !known.has(m.reference)).map((m) => m.id), unbooked: null, yields: measuredYields(ds) };
 }
 
 /** Every batch there is or was: where it lies, what it is worth and how long it keeps, where it came from, and who got it,

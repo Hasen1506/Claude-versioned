@@ -8,6 +8,7 @@
  *    across Product Families + Top-Down Locked-Override Disaggregation
  *  - Forecast Value Added (FVA) & Tracking Signals
  */
+import { measured } from "./accuracy.ts";
 import { suggestedService } from "./inventoryPolicy.ts";
 import { sellingPriceOf, validateDataset } from "./core.ts";
 import { memoizeEngine } from "./cache.ts";
@@ -1122,6 +1123,7 @@ export function releaseForecast(ds: Dataset, keys?: string[] | null) {
         customer_ref: "",
         discount: 0,
         released: true,
+        made_on: start,
       });
     }
   }
@@ -1169,7 +1171,7 @@ export function releaseForecast(ds: Dataset, keys?: string[] | null) {
 }
 
 export function runValueAdd(ds: Dataset): ValueAdd {
-  const recs = ds.accuracy ?? [];
+  const recs = measured(ds);
   const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
   const sorted = [...recs].sort((a, b) => a.start.localeCompare(b.start));
 

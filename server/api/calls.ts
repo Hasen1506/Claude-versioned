@@ -37,6 +37,8 @@ export interface Ask {
   b: Json;
   q: Record<string, unknown>;
   by: string;
+  /** The time zone of the device that asked. */
+  zone?: string;
   kept?: TowerOptions & { versions?: (Dataset | null)[] };
 }
 type Call = (ask: Ask) => unknown;

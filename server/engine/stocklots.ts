@@ -194,12 +194,26 @@ export function changeKind(ds: Dataset, location: string, product: string, qty: 
 /** The fields a movement carries for one piece. Stock free to use without a batch needs none. */
 export const pieceFields = (p: Piece): { batch?: string; stock_type?: Kind } => ({ ...(p.batch ? { batch: p.batch } : {}), ...(p.batch || p.stock_type !== "unrestricted" ? { stock_type: p.stock_type } : {}) });
 
-/** The day it is where the company works. Without a time zone in its settings, the latest day it is anywhere: whoever
- *  posts at 1 AM in Pune writes today's date, though it is still yesterday in London. */
+/** The day it is in a time zone; null when there is no such zone. */
+export function dayIn(zone: string | null | undefined): string | null {
+  try { return zone ? new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(Date.now()) : null; } catch { return null; }
+}
+/** Where the person is whose request is being worked out: their device says so with each one. */
+let readersZone = "";
+export function readFrom<T>(zone: string, work: () => T): T {
+  const was = readersZone, back = () => { readersZone = was; };
+  readersZone = zone;
+  let out: T;
+  try { out = work(); } catch (e) { back(); throw e; }
+  if (out instanceof Promise) return out.finally(back) as T;
+  back();
+  return out;
+}
+
+/** The day it is where the company works. Without a time zone in its settings, the day it is for whoever asks; and where
+ *  that isn't known either, the latest day it is anywhere, so nobody's today is refused. */
 export function dayNow(ds: Dataset): string {
-  const now = Date.now();
-  try { if (ds.settings?.timezone) return new Intl.DateTimeFormat("en-CA", { timeZone: ds.settings.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now); } catch { /* no such zone */ }
-  return new Date(now + 14 * 3_600_000).toISOString().slice(0, 10);
+  return dayIn(ds.settings?.timezone) ?? dayIn(readersZone) ?? dayIn(process.env.SCP_TIMEZONE) ?? new Date(Date.now() + 14 * 3_600_000).toISOString().slice(0, 10);
 }
 
 /** A posting says what happened, so its day can't be still to come: not after today, nor after the week the plan starts

@@ -3,6 +3,7 @@
 // the files leave open (is 01/07 the first of July? where do purchases arrive?) comes back as a question with the answer
 // assumed so far, for the planner to confirm or change before anything is saved.
 import type { Dataset } from "../api/types";
+import { settleForecasts } from "./forecasts";
 import { localToday } from "./today";
 import { callsIt, canCount, roughly, DUE, FAR_MORE, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY, PERIOD, plain, PLACE, QTY, readBatch, titleFits, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
   unitsIn, unpivotPeriods, UOM, type Heading } from "./columns";
@@ -528,6 +529,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     return p && { date: p.start, days: p.days };
   };
   const sold: NonNullable<Dataset["history"]> = [];
+  const demandWas = structuredClone(ds.demand ?? []);
   const touched = new Set<unknown>(), had = new Set<unknown>([...(ds.demand ?? []), ...(ds.receipts ?? [])]);   // had: the company's before these files
   each(["sales", "forecast", "orders"], (r, file) => {
     if (!r.get("product")) return "no product";
@@ -571,6 +573,8 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     list.push({ id, location: l.id, product: p.id, date: d.date, qty: q, kind: order ? "sales_order" : "forecast", priority: order ? 2 : 5,
       ...(d.days ? { period_days: d.days } : {}), ...link, ...(price !== undefined ? { price } : {}) } as (typeof list)[number]);
   });
+  const past = settleForecasts(ds, demandWas, true);
+  if (past) for (const f of readings) if (f.kind === "forecast" && f.used) { noteOnce(f, `${past === 1 ? "A forecast is" : `${past} forecasts are`} for weeks before ${nice(start)}, the plan's first day: left out`); break; }
   // one row a month on the same day is a month's total, not one day's sales
   const undated = sold.filter((h) => !h.period_days), dates = [...new Set(undated.map((h) => h.date))].sort();
   const months = new Set(dates.map((d) => d.slice(0, 7)));

@@ -7,6 +7,7 @@ import type { ItemRecords } from "../engine/tower.ts";
 import { lenient } from "../engine/validate.ts";
 import { normalizeDataset } from "../examples.ts";
 import { CALLS, Xml, type Ask } from "./calls.ts";
+import { readFrom } from "../engine/stocklots.ts";
 import { failureOf } from "./failure.ts";
 import { isObject, type Json } from "./reading.ts";
 
@@ -26,7 +27,7 @@ async function answer({ path, ask, kept }: Job): Promise<{ status: number; type:
       ask.b = whole ? ds : { ...ask.b, dataset: ds };
       before = structuredClone(ds);
     }
-    let out = await CALLS[path](ask);
+    let out = await readFrom(ask.zone ?? "", () => CALLS[path](ask));
     if (out instanceof Xml) return { status: 200, type: "application/xml; charset=utf-8", text: out.text };
     if (before && isObject(out) && isObject(out.dataset) && "settings" in out.dataset) {
       const patch = makePatch(before, out.dataset);

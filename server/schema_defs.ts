@@ -780,7 +780,8 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
       start: { type: "string", format: "date", title: "Week start", description: "First day of the rolled-over planning week." },
       end: { type: "string", format: "date", title: "Week end (exclusive)", description: "Day after the rolled week closed." },
       forecast: { type: "array", title: "Forecast it had", description: "The forecast periods that ended in it, as first planned.", items: { type: "object", required: ["location", "product", "date", "period_days", "qty"],
-        properties: { location: { type: "string" }, product: { type: "string" }, date: { type: "string", format: "date" }, period_days: { type: "integer", minimum: 1 }, qty: { type: "number" } } } },
+        properties: { location: { type: "string" }, product: { type: "string" }, date: { type: "string", format: "date" }, period_days: { type: "integer", minimum: 1 }, qty: { type: "number" }, was: { $ref: "#/$defs/DemandRecord" } } } },
+      waiting: { type: "array", title: "Forecast not measured yet", description: "By product, place and week: no sales of that week were known when it was closed.", items: { $ref: "#/$defs/AccuracyRecord" } },
     },
   },
   Budget: {

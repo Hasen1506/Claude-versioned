@@ -8,6 +8,7 @@ import { ImportPanel } from "../components/Import";
 import { Badge, Edits, Empty, MoreRows, Panel } from "../components/ui";
 import { addDays, day, qty } from "../lib/format";
 import { cell, fillKey, parseGrid, pasteNote, placeBlock } from "../lib/gridpaste";
+import { share, workdays } from "../lib/forecasts";
 import { href } from "../lib/router";
 import { validateDemandInput } from "../lib/safeMath";
 import { download, toCsv } from "../lib/tabular";
@@ -31,41 +32,6 @@ export function weeks(ds: Dataset): string[] {
   const out: string[] = [];
   for (let t = first; t < end; t += 7 * DAY) out.push(iso(t));
   return out;
-}
-
-/** Whether a day is a working day at a place: its calendar, else the company's default one, else Monday to Friday, as
- * the supply plan reads it. Worked out once per place. */
-function workdays(ds: Dataset): (loc: string) => (t: number) => boolean {
-  const cals = new Map((ds.calendars ?? []).map((c) => [c.id, c]));
-  const locs = new Map((ds.locations ?? []).map((l) => [l.id, l]));
-  const made = new Map<string, (t: number) => boolean>();
-  return (loc: string) => {
-    let f = made.get(loc);
-    if (!f) {
-      const c = cals.get(locs.get(loc)?.calendar ?? ds.settings.default_calendar ?? "");
-      const days = new Set(c?.workdays ?? [0, 1, 2, 3, 4]);
-      const off = new Set((c?.holidays ?? []).map(toDate));
-      f = (t: number) => days.has((new Date(t).getUTCDay() + 6) % 7) && !off.has(t);
-      made.set(loc, f);
-    }
-    return f;
-  };
-}
-
-/** How much of a record falls in [from, to): a forecast over several days is spread evenly over the working days in
- * it, as the supply plan spreads it (N8); with no working day in it, all of it falls on its first day. */
-function share(r: DemandRecord, from: number, to: number, isWork: (t: number) => boolean): number {
-  const a = toDate(r.date);
-  const days = r.kind === "forecast" && r.period_days ? r.period_days : 1;
-  if (days <= 1) return a >= from && a < to ? r.qty : 0;
-  let n = 0, k = 0;
-  for (let i = 0, t = a; i < days; i++, t += DAY) {
-    if (!isWork(t)) continue;
-    n++;
-    if (t >= from && t < to) k++;
-  }
-  if (!n) return a >= from && a < to ? r.qty : 0;
-  return (r.qty * k) / n;
 }
 
 interface Series { location: string; product: string; fc: number[]; so: number[]; before: number; after: number }
@@ -144,7 +110,7 @@ export function DemandPlan({ ds }: { ds: Dataset }) {
           if (part <= 0 || t === from) continue;
           const lo = Math.max(t, a), hi = Math.min(t + W, b);
           list.push({ location: r.location, product: r.product, date: iso(lo), qty: +part.toFixed(6), kind: "forecast",
-            period_days: Math.max(1, Math.round((hi - lo) / DAY)) } as DemandRecord);
+            period_days: Math.max(1, Math.round((hi - lo) / DAY)), ...(r.made_on ? { made_on: r.made_on } : {}) } as DemandRecord);
         }
       }
       // replace this week's forecast with one weekly record
@@ -152,7 +118,7 @@ export function DemandPlan({ ds }: { ds: Dataset }) {
       // the first week may start before the plan does: its forecast covers only the days from the start
       const at = Math.max(from, toDate(ds.settings.planning_start));
       if (value > 0) d.demand.push({ location: s.location, product: s.product, date: iso(at), qty: value, kind: "forecast",
-        period_days: Math.round((to - at) / DAY) } as DemandRecord);
+        period_days: Math.round((to - at) / DAY), made_on: ds.settings.planning_start } as DemandRecord);
     }
     }
   });

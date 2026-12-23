@@ -9,6 +9,7 @@ import { ordersOut, RECORD_LISTS, takeRecords, type OutKind, type Row } from "..
 import { timezoneOf } from "../company/messages.ts";
 import { Refused } from "../refused.ts";
 import { bodyOf, companyOf, datasetIn, ipOf, isObject, text, userOf, who } from "./request.ts";
+import { readFrom } from "../engine/stocklots.ts";
 
 const rowsOf = (x: unknown): Row[] => (Array.isArray(x) ? x.filter(isObject) : []);
 const before = (req: Request) => Number(req.query.before) || undefined;
@@ -77,7 +78,7 @@ export function companyRoutes(): Router {
   });
 
   // ---- posting, and a scenario released
-  r.post("/companies/:id/commands", (req, res) => { const { c, actor, user } = companyOf(req, "planner"); res.json(commands.run(c, actor, user, bodyOf(req))); });
+  r.post("/companies/:id/commands", (req, res) => { const { c, actor, user } = companyOf(req, "planner"); res.json(readFrom(text(req.get("x-time-zone")).slice(0, 64), () => commands.run(c, actor, user, bodyOf(req)))); });
   r.get("/companies/:id/commands", (req, res) => { res.json(commands.commandRecord(companyOf(req).c, text(req.query.id))); });
   r.get("/companies/:id/scenarios/:vid/publication-preview", (req, res) => { const { c, actor } = companyOf(req, "owner"); res.json(commands.previewPublication(c, actor, id(req, "vid"), ifMatch(req))); });
   r.post("/companies/:id/scenarios/:vid/publish", (req, res) => { const { c, actor, user } = companyOf(req, "owner"); res.json(commands.publish(c, actor, user, id(req, "vid"), ifMatch(req), bodyOf(req))); });
