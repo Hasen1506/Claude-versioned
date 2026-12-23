@@ -222,7 +222,7 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
                           </div>
                         </td>
                         <td className="nowrap">{day(item.dueDate)}</td>
-                        <td className="num mono">{money(item.amount, cur)}</td>
+                        <td className="num mono">{item.amount === null ? "No price" : money(item.amount, cur)}</td>
                       </tr>
                     ))}
                   </tbody>

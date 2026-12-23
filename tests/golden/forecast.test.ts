@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { releaseForecast, runForecast, runValueAdd } from "../../server/engine/forecast.ts";
-import { runHierarchicalForecast, runDemandSensing, runCausalIntelligence } from "../../server/engine/demandIntel.ts";
+import { runHierarchicalForecast, runDemandSensing } from "../../server/engine/demandIntel.ts";
 import { getExample } from "../../server/examples.ts";
 
 const base = (o: any = {}): any => ({
@@ -147,10 +147,6 @@ test("demand intelligence shows no invented accuracy figures", () => {
   const ds = getExample("kitchenware_network")!;
   assert.ok(!("estimated_wape_gain_pp" in runDemandSensing(ds).totals));
   assert.ok(!("estimated_wape_reduction_pp" in runHierarchicalForecast(ds).summary));
-  const causal = runCausalIntelligence(ds, { external_shock_pct: 10 });
-  assert.equal(causal.external_driver.fitted, false);
-  assert.equal(causal.external_driver.r_squared, null);
-  assert.ok(causal.skus.every((s) => s.estimation_method === "ols_log_log" || s.r_squared === null));
 });
 
 test("hierarchy: series that only add up are reconciled without moving", () => {

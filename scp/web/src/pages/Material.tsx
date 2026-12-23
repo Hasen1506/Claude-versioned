@@ -537,27 +537,15 @@ function SafetyStockEditor({
   const ss = lp?.safety_stock;
   const method = (ss?.method ?? "none") as SafetyMethod;
   const prodRec = (ds.products ?? []).find((p) => p.id === prod);
-  const effectiveUnitCost =
-    lp?.unit_cost && lp.unit_cost > 0
-      ? lp.unit_cost
-      : prodRec?.standard_cost && prodRec.standard_cost > 0
-        ? prodRec.standard_cost
-        : prodRec?.price && prodRec.price > 0
-          ? Math.round(prodRec.price * 0.65 * 100) / 100
-          : 100;
-  const sellPrice =
-    prodRec?.price && prodRec.price > effectiveUnitCost
-      ? prodRec.price
-      : Math.round(effectiveUnitCost * 1.38 * 100) / 100;
-  const defaultCu = ss?.underage_cost ?? Math.max(1, Math.round((sellPrice - effectiveUnitCost) * 100) / 100);
+  // both costs start from what the company entered, and stay empty when it entered none
+  const unitCost = lp?.unit_cost || prodRec?.standard_cost || null;
+  const cents = (v: number) => Math.round(v * 100) / 100;
+  const defaultCu = ss?.underage_cost ?? (unitCost !== null && (prodRec?.price ?? 0) > unitCost ? cents(prodRec!.price! - unitCost) : null);
   const annualHold = lp?.holding_rate ?? (ds.settings?.wacc ?? 0.12) + (ds.settings?.holding_spread ?? 0.08);
-  const cycleHold = effectiveUnitCost * annualHold * ((leadTimeDays + (ss?.review_period_days ?? 7)) / 365);
-  const defaultCo =
-    ss?.overage_cost ??
-    Math.max(Math.round(effectiveUnitCost * 0.015 * 100) / 100, Math.round(cycleHold * 100) / 100, 0.5);
+  const defaultCo = ss?.overage_cost ?? (unitCost !== null ? cents(unitCost * annualHold * ((leadTimeDays + (ss?.review_period_days ?? 7)) / 365)) : null);
 
-  const [cuInput, setCuInput] = useState<string>(String(defaultCu));
-  const [coInput, setCoInput] = useState<string>(String(defaultCo));
+  const [cuInput, setCuInput] = useState<string>(String(defaultCu ?? ""));
+  const [coInput, setCoInput] = useState<string>(String(defaultCo ?? ""));
   const crRes = useMemo(() => computeCriticalRatio(Number(cuInput), Number(coInput)), [cuInput, coInput]);
 
   const breakdown = useMemo(
@@ -807,8 +795,8 @@ function SafetyStockEditor({
             <div className="cr-calc-card" data-testid="critical-ratio-calculator">
               <div className="row wrap" style={{ justifyContent: "space-between", gap: 8 }}>
                 <div>
-                  <b className="small">Critical Ratio Calculator — optimal service level α* = C_u / (C_u + C_o)</b>
-                  <div className="faint small">Balance stockout margin loss (underage C_u) against excess carrying cost per cycle (overage C_o) instead of guessing a service level.</div>
+                  <b className="small">Work out the service level from what a shortage and a leftover cost</b>
+                  <div className="faint small">Best service level = cost of being one short ÷ (cost of being one short + cost of one too many).</div>
                 </div>
                 {crRes && (
                   <button
@@ -824,13 +812,13 @@ function SafetyStockEditor({
                       })
                     }
                   >
-                    Apply α* = {(crRes.criticalRatio * 100).toFixed(1)}% (z = {crRes.zScore.toFixed(2)})
+                    Use {(crRes.criticalRatio * 100).toFixed(1)}%
                   </button>
                 )}
               </div>
               <div className="cr-calc-grid">
                 <div className="safety-param-field">
-                  <label htmlFor="cr-cu">Underage cost C_u ({ds.settings.currency}/u)</label>
+                  <label htmlFor="cr-cu">Cost of being one short ({ds.settings.currency})</label>
                   <input
                     id="cr-cu"
                     type="number"
@@ -841,10 +829,10 @@ function SafetyStockEditor({
                     onChange={(e) => setCuInput(e.target.value)}
                     data-testid="cr-underage-input"
                   />
-                  <span className="safety-param-hint">Lost margin or stockout penalty per unit short.</span>
+                  <span className="safety-param-hint">Starts as price minus cost; add any penalty.</span>
                 </div>
                 <div className="safety-param-field">
-                  <label htmlFor="cr-co">Overage cost C_o ({ds.settings.currency}/u)</label>
+                  <label htmlFor="cr-co">Cost of one too many ({ds.settings.currency})</label>
                   <input
                     id="cr-co"
                     type="number"
@@ -855,14 +843,14 @@ function SafetyStockEditor({
                     onChange={(e) => setCoInput(e.target.value)}
                     data-testid="cr-overage-input"
                   />
-                  <span className="safety-param-hint">Holding/markdown cost per leftover unit per cycle.</span>
+                  <span className="safety-param-hint">Starts as the cost of holding one unit for one cycle.</span>
                 </div>
                 <div className="safety-param-field">
-                  <label>Resulting Critical Ratio</label>
+                  <span className="label">Best service level</span>
                   <div className="mono small" style={{ padding: "8px 10px", borderRadius: 8, background: "var(--surface-2)", border: "1px solid var(--border)" }} data-testid="cr-result-readout">
                     {crRes
-                      ? <>CR = <b>{(crRes.rawRatio * 100).toFixed(1)}%</b> · α* = <b>{(crRes.criticalRatio * 100).toFixed(1)}%</b> · z = <b>{crRes.zScore.toFixed(2)}</b></>
-                      : <span className="faint">Enter positive C_u and C_o</span>}
+                      ? <><b>{(crRes.criticalRatio * 100).toFixed(1)}%</b> (z = {crRes.zScore.toFixed(2)}){crRes.rawRatio < 0.5 || crRes.rawRatio > 0.999 ? `, kept between 50% and 99.9%; the costs give ${(crRes.rawRatio * 100).toFixed(1)}%` : ""}</>
+                      : <span className="faint">Enter both costs</span>}
                   </div>
                 </div>
               </div>

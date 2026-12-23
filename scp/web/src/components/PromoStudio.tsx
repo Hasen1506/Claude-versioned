@@ -8,7 +8,7 @@
 import { useMemo, useState } from "react";
 import type { Dataset, DemandEvent, ForecastResult } from "../api/types";
 import { Badge, Edits, Panel } from "./ui";
-import { money, qty } from "../lib/format";
+import { money, plural, qty } from "../lib/format";
 import { store } from "../state/store";
 
 type ScopeMode = "all" | "group" | "pick";
@@ -105,25 +105,27 @@ export function PromoStudio({
     const matchesProd = (id: string) => prodMode === "all" || (prodSet.size > 0 && prodSet.has(id));
 
     const prodPrice = new Map(
-      (ds.products ?? []).map((p) => [p.id, p.price ?? p.standard_cost ?? 40]),
+      (ds.products ?? []).map((p) => [p.id, p.price || null]),
     );
 
     let matchedSeries = 0;
     let baselineUnits = 0;
     let incrementalUnits = 0;
     let incrementalRevenue = 0;
+    const unpriced = new Set<string>();
 
     if (fc?.ok && fc.series.length) {
       for (const s of fc.series) {
         if (!matchesLoc(s.location) || !matchesProd(s.product)) continue;
         matchedSeries++;
-        const price = prodPrice.get(s.product) ?? 40;
+        const price = prodPrice.get(s.product) ?? null;
         for (const p of s.forecast) {
           if (p.end <= start || p.start > end) continue;
           baselineUnits += p.statistical;
           const inc = p.statistical * validLift;
           incrementalUnits += inc;
-          incrementalRevenue += inc * price;
+          if (price === null) unpriced.add(s.product);
+          else incrementalRevenue += inc * price;
         }
       }
     } else {
@@ -132,10 +134,11 @@ export function PromoStudio({
         if (!matchesLoc(d.location) || !matchesProd(d.product)) continue;
         seen.add(`${d.location}|${d.product}`);
         if (d.date >= start && d.date <= end) {
-          const price = prodPrice.get(d.product) ?? 40;
+          const price = prodPrice.get(d.product) ?? null;
           baselineUnits += d.qty;
           incrementalUnits += d.qty * validLift;
-          incrementalRevenue += d.qty * validLift * price;
+          if (price === null) unpriced.add(d.product);
+          else incrementalRevenue += d.qty * validLift * price;
         }
       }
       matchedSeries = seen.size;
@@ -148,6 +151,7 @@ export function PromoStudio({
       baselineUnits: Math.round(baselineUnits),
       incrementalUnits: Math.round(incrementalUnits),
       incrementalRevenue: Math.round(incrementalRevenue),
+      unpriced: unpriced.size,
       validLift,
     };
   }, [ds, fc, start, end, liftPct, locMode, prodMode, resolvedLocations, resolvedProducts, demandLocations.length, sellableProducts.length]);
@@ -392,8 +396,9 @@ export function PromoStudio({
               </b>
             </div>
             <div>
-              <div className="faint small">Projected revenue impact</div>
+              <div className="faint small">More sales, at the uplift you set</div>
               <b className="num">{preview.incrementalRevenue >= 0 ? "+" : ""}{money(preview.incrementalRevenue, ds.settings.currency)}</b>
+              {preview.unpriced > 0 && <div className="small muted">{plural(preview.unpriced, "product")} without a price left out</div>}
             </div>
           </div>
           <Edits>

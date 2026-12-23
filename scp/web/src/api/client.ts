@@ -16,8 +16,13 @@ import type {
   WarehouseAction,
   PublicationPreview,
 } from "./types";
+import type { components } from "./schema";
+import type { PriceTestAsk, PriceTestResult } from "../../../../server/engine/priceTestTypes";
+import type { RiskConfig, RiskResult } from "../../../../server/engine/riskTypes";
 import { applyPatch, type Patch } from "../lib/patch";
 import { done } from "../lib/guide";
+
+type S = components["schemas"];
 
 /** Thrown when the engine rejects the dataset shape (HTTP 422). Carries field-level errors. */
 export class SchemaRejected extends Error {
@@ -335,9 +340,8 @@ export const api = {
       hold: hold ?? null,
       ...(optimize !== undefined ? { optimize } : {}),
     }),
-  /** Correlated Monte Carlo stochastic risk simulation across demand, supplier, lane, and capacity shocks. */
-  riskSimulate: (dataset: Dataset, config?: Record<string, unknown>) =>
-    withDataset<any>("/api/risk/simulate", dataset, { config: config ?? {} }),
+  /** The plan run again many times on data changed by chance. */
+  riskSimulate: (dataset: Dataset, config: Partial<RiskConfig> = {}) => withDataset<RiskResult>("/api/risk/simulate", dataset, { config }),
   /** Fix the schedule's dates on its orders (planned ones become dated production orders); `ids` = only these.
    *  Send the shown schedule's sequences and holds: the optimiser may not give the same answer twice. */
   applySchedule: (dataset: Dataset, sequence?: Record<string, string[]>, ids?: string[], hold?: Record<string, number>) =>
@@ -398,16 +402,13 @@ export const api = {
   /** Create an inspection lot, record split Usage Decision (pass/rework/scrap/return), or toggle inspect_on_receipt. */
   qualityAct: (dataset: Dataset, action: "create_lot" | "decide" | "toggle_product", extra: Record<string, unknown> = {}) =>
     write<QmActionClientResult>("/api/quality/act", dataset, { action, ...extra }),
-  /** Configurable Product Variants (ATO/CTO Super-BOMs): models, customers, and booked variant orders. */
-  variants: (ds: Dataset) => planPost<VariantsViewClient>("/api/variants", ds),
-  /** Live Super-BOM explosion, component ATP check, and margin calculation for a selected option configuration. */
-  configureVariant: (ds: Dataset, model_id: string, selections: Record<string, string>, qty: number) =>
-    withDataset<VariantConfigClientResult>("/api/variants/configure", ds, { model_id, selections, qty }),
-  /** Materialize configured variant SKU + resolved Super-BOM + book MTO sales order. */
-  commitVariantOrder: (
-    dataset: Dataset,
-    input: { model_id: string; selections: Record<string, string>; qty: number; customer: string; due_date?: string | null; note?: string },
-  ) => write<CommitVariantClientResult>("/api/variants/commit", dataset, input),
+  /** Products made to order with the options offered on them, and the variants ordered. */
+  variants: (ds: Dataset) => planPost<S["VariantsView"]>("/api/variants", ds),
+  /** What one combination of options costs, sells for, needs, and when it can be there. */
+  configureVariant: (ds: Dataset, pick: VariantPick) => withDataset<S["VariantConfig"]>("/api/variants/configure", ds, { ...pick }),
+  /** Create the variant and take the customer's order for it. */
+  orderVariant: (dataset: Dataset, pick: VariantPick) =>
+    write<{ ok: boolean; message: string; order: string; dataset: Dataset; view: S["VariantsView"] }>("/api/variants/commit", dataset, { ...pick }),
   /** Bill the shipments due between companies, cancel an inter-company invoice, or settle one. */
   intercompanyAct: (dataset: Dataset, action: IntercompanyAction, extra: Partial<IntercompanyActionInput> = {}) =>
     write<IntercompanyActionResponse>("/api/intercompany/act", dataset, { action, ...extra }),
@@ -461,54 +462,8 @@ export const api = {
     location?: string; deliveries?: string[] | null; task?: string; qty?: number | null; bin?: string | null;
     product?: string | null; from_bin?: string; to_bin?: string; batch?: string | null; date?: string | null; by?: string;
   } = {}) => write<WarehouseActionResponse>("/api/warehouse/act", dataset, { action, ...extra }),
-  /** Phase 9.4: FEFO shelf-life expiry risk & reverse logistics RMA control. */
-  warehouseExpiryRma: (ds: Dataset) => planPost<{
-    ok: true;
-    currency: string;
-    as_of: string;
-    expiry_summary: {
-      tracked_batches: number;
-      expired_qty: number; expired_value: number;
-      critical_14d_qty: number; critical_14d_value: number;
-      watch_45d_qty: number; watch_45d_value: number;
-      healthy_qty: number; healthy_value: number;
-      total_at_risk_value: number;
-    };
-    batches: {
-      batch_id: string; product: string; product_name: string; location: string; location_name: string;
-      qty: number; unit_value: number; value_at_risk: number; expires_on: string; days_remaining: number;
-      bucket: "expired" | "critical_14d" | "watch_45d" | "healthy"; recommended_action: string;
-    }[];
-    rma_summary: {
-      total_rma_lines: number; total_rma_units: number; gross_rma_value: number; recoverable_value: number;
-      recovery_rate: number; by_disposition: Record<string, { count: number; units: number; value: number }>;
-    };
-    rmas: {
-      id: string; date: string; product: string; product_name: string; location: string; location_name: string;
-      qty: number; value: number; reason: string; disposition: string; recovery_value: number;
-    }[];
-  }>("/api/warehouse/expiry-rma", ds),
   /** Requisitions from the supply plan, every purchase order and the supplier scorecard. */
   purchasing: (ds: Dataset) => planPost<PurchasingView>("/api/purchasing", ds),
-  /** Phase 9.4: Supplier quality, OTIF, CAPA & ESG risk scorecard. */
-  supplierScorecard: (ds: Dataset) => planPost<{
-    ok: true;
-    currency: string;
-    as_of: string;
-    summary: {
-      supplier_count: number; avg_composite_score: number; avg_otif: number;
-      single_sourced_skus: number; open_capa_count: number; watchlist_or_critical: number; total_annualized_spend: number;
-    };
-    suppliers: {
-      supplier_id: string; supplier_name: string; region: string; active_skus: number; single_sourced_skus: number;
-      po_count: number; total_spend: number; avg_lead_time_days: number; otif_rate: number; defect_ppm: number;
-      quality_score: number; esg_score: number; composite_score: number;
-      tier: "Strategic A" | "Preferred B" | "Watchlist C" | "Critical D"; open_capas: string[];
-    }[];
-  }>("/api/buying/scorecard", ds),
-  /** 100x Unified Verticals Intelligence Hub across 6 industry lenses. */
-  verticalsHub: (ds: Dataset, recallQuery?: string) =>
-    withDataset<VerticalsHubClient>("/api/verticals/hub", ds, recallQuery ? { recall_query: recallQuery } : {}),
   /** Turn the reviewed requisitions into purchase orders. */
   createPurchaseOrders: (dataset: Dataset, lines: RequisitionPick[], planSha256: string, orderDate?: string) =>
     write<CreatePoResponse>("/api/purchasing/create", dataset, {
@@ -714,8 +669,8 @@ export const api = {
   valueAdd: (ds: Dataset) => planPost<ValueAdd>("/api/forecast/value-add", ds),
   demandSensing: (ds: Dataset, config?: Record<string, unknown>) =>
     withDataset<unknown>("/api/demand/sensing", ds, { config }),
-  demandCausal: (ds: Dataset, config?: Record<string, unknown>) =>
-    withDataset<unknown>("/api/demand/causal", ds, { config }),
+  /** What a price change, a promotion or an outside change would do to the open forecast. */
+  priceTest: (ds: Dataset, config: PriceTestAsk) => withDataset<PriceTestResult>("/api/demand/price-test", ds, { config }),
   demandHierarchy: (ds: Dataset, config?: Record<string, unknown>) =>
     withDataset<unknown>("/api/demand/hierarchy", ds, { config }),
   strategyAdvice: (ds: Dataset) => planPost<StrategyAdvisor>("/api/plan/strategy-advice", ds),
@@ -828,202 +783,4 @@ export interface QmActionClientResult {
   view: QmViewClient;
 }
 
-// Section 5B — Configurable Product Variants (Super-BOM) Client Contracts
-export interface VariantOptionChoiceClient {
-  id: string;
-  code: string;
-  label: string;
-  description: string;
-  price_delta: number;
-  cost_delta: number;
-  lead_time_delta_days: number;
-  bom_scale?: number;
-}
-
-export interface VariantModelClient {
-  id: string;
-  base_product: string;
-  base_product_name: string;
-  plant_location: string;
-  plant_name: string;
-  description: string;
-  base_price: number;
-  base_cost: number;
-  base_lead_time_days: number;
-  option_groups: {
-    id: string;
-    label: string;
-    choices: VariantOptionChoiceClient[];
-  }[];
-  inferred?: boolean;
-}
-
-export interface VariantConfigClientResult {
-  ok: boolean;
-  model_id: string;
-  variant_sku: string;
-  variant_name: string;
-  plant_location: string;
-  qty: number;
-  unit_cost: number;
-  unit_price: number;
-  total_cost: number;
-  total_price: number;
-  gross_margin_pct: number;
-  lead_time_days: number;
-  promised_date: string;
-  bom_lines: {
-    product: string;
-    product_name: string;
-    qty_per_unit: number;
-    required_qty: number;
-    on_hand: number;
-    shortage_qty: number;
-    unit_cost: number;
-    ext_cost: number;
-    source: "base_bom" | "variant_option";
-    status: "ready" | "short";
-  }[];
-  all_components_ready: boolean;
-  short_components: number;
-  selected_summary: string;
-}
-
-export interface VariantsViewClient {
-  as_of: string;
-  currency: string;
-  models: VariantModelClient[];
-  customers: { id: string; name: string }[];
-  booked_variants: {
-    order_id: string;
-    product: string;
-    product_name: string;
-    customer: string;
-    qty: number;
-    due_date: string;
-    price: number;
-  }[];
-}
-
-export interface CommitVariantClientResult {
-  ok: boolean;
-  message: string;
-  order_id: string | null;
-  variant_sku: string | null;
-  config: VariantConfigClientResult | null;
-  dataset: Dataset;
-  view: VariantsViewClient;
-}
-
-// 100x Multi-Vertical Intelligence Hub Client Contracts
-export type VerticalIdClient =
-  | "omnichannel"
-  | "working_capital"
-  | "expiry_rma"
-  | "spares_mro"
-  | "batch_carbon"
-  | "supplier_scorecard";
-
-export interface VerticalsHubClient {
-  ok: true;
-  currency: string;
-  as_of: string;
-  recommended_vertical: VerticalIdClient;
-  recommended_reason: string;
-  omnichannel: {
-    summary: {
-      total_revenue: number;
-      blended_margin_pct: number;
-      stockout_risk_value: number;
-      avg_rto_pct: number;
-      active_channels: number;
-      promo_event_count: number;
-    };
-    channels: {
-      channel: string; order_lines: number; units: number; revenue: number; cogs: number;
-      contribution_margin_pct: number; stockout_risk_value: number; rto_return_pct: number; share_pct: number;
-    }[];
-    skus: {
-      product: string; product_name: string; on_hand: number; weekly_demand: number; days_cover: number;
-      promo_weeks: number; revenue_at_risk: number; status: "Healthy" | "Stockout Risk" | "Overstocked";
-    }[];
-  };
-  working_capital: {
-    summary: {
-      dio_days: number; dso_days: number; dpo_days: number; ccc_days: number; inventory_turns: number;
-      total_inventory_value: number; open_receivables: number; open_payables: number; excess_cash_release: number;
-    };
-    aging: { bucket: string; count: number; amount: number; share_pct: number }[];
-    slow_stock: {
-      location: string; location_name: string; product: string; product_name: string;
-      on_hand: number; days_cover: number; inventory_value: number; excess_value: number; recommended_action: string;
-    }[];
-  };
-  expiry_rma: {
-    expiry_summary: {
-      tracked_batches: number; expired_qty: number; expired_value: number; critical_14d_qty: number;
-      critical_14d_value: number; watch_45d_qty: number; watch_45d_value: number;
-      healthy_qty: number; healthy_value: number; total_at_risk_value: number;
-    };
-    batches: {
-      batch_id: string; product: string; product_name: string; location: string; location_name: string;
-      qty: number; unit_value: number; value_at_risk: number; expires_on: string; days_remaining: number;
-      bucket: "expired" | "critical_14d" | "watch_45d" | "healthy"; recommended_action: string;
-    }[];
-    rma_summary: {
-      total_rma_lines: number; total_rma_units: number; gross_rma_value: number;
-      recoverable_value: number; recovery_rate: number;
-      by_disposition: Record<string, { count: number; units: number; value: number }>;
-    };
-    rmas: {
-      id: string; date: string; product: string; product_name: string; location: string; location_name: string;
-      qty: number; value: number; reason: string; disposition: string; recovery_value: number;
-    }[];
-  };
-  spares_mro: {
-    summary: {
-      tracked_skus: number; lumpy_or_intermittent: number; critical_shortfalls: number;
-      total_downtime_exposure: number; fill_readiness_pct: number;
-      pattern_counts: Record<"Smooth" | "Erratic" | "Intermittent" | "Lumpy", number>;
-    };
-    skus: {
-      product: string; product_name: string; adi: number; cv2: number;
-      pattern: "Smooth" | "Erratic" | "Intermittent" | "Lumpy";
-      criticality: "A-Critical" | "B-Essential" | "C-Standard";
-      on_hand: number; recommended_buffer: number; buffer_gap: number;
-      unit_cost: number; downtime_risk_cost: number; recommended_policy: string;
-    }[];
-  };
-  batch_carbon: {
-    available_targets: { id: string; label: string }[];
-    recall: {
-      query: string; matched_product: string; matched_product_name: string; matched_batch: string | null;
-      upstream_suppliers: { supplier_id: string; supplier_name: string; component: string; lead_days: number }[];
-      production_orders: { order_id: string; plant: string; date: string; qty: number }[];
-      warehouse_stock: { location: string; location_name: string; batch: string; qty: number; expires_on: string | null }[];
-      downstream_customers: { customer_id: string; customer_name: string; order_id: string; date: string; qty: number }[];
-      total_affected_units: number; containment_value: number;
-    };
-    carbon: {
-      total_co2_kg: number; scope3_transport_kg: number; scope12_plant_kg: number; modal_shift_saving_kg: number;
-      by_mode: { mode: string; co2_kg: number; share_pct: number }[];
-      lanes: {
-        lane_id: string; origin: string; destination: string; mode: string; estimated_units: number;
-        co2_kg_per_unit: number; total_co2_kg: number; share_pct: number; abatement_opportunity_kg: number;
-      }[];
-    };
-  };
-  supplier_scorecard: {
-    summary: {
-      supplier_count: number; avg_composite_score: number; avg_otif: number;
-      single_sourced_skus: number; open_capa_count: number; watchlist_or_critical: number; total_annualized_spend: number;
-    };
-    suppliers: {
-      supplier_id: string; supplier_name: string; region: string; active_skus: number; single_sourced_skus: number;
-      po_count: number; total_spend: number; avg_lead_time_days: number; otif_rate: number; defect_ppm: number;
-      quality_score: number; esg_score: number; composite_score: number;
-      tier: "Strategic A" | "Preferred B" | "Watchlist C" | "Critical D"; open_capas: string[];
-    }[];
-  };
-}
-
+export interface VariantPick { product: string; selections: Record<string, string>; qty: number; customer?: string; due_date?: string | null; note?: string }

@@ -1,7 +1,6 @@
 import {
   addDays,
   diffDays,
-  unitValueOf,
 } from "./core.ts";
 import { attachQmLotInPlace, getQualityLots, readyStock } from "./quality.ts";
 import { sellingPriceOf } from "./core.ts";
@@ -9,6 +8,7 @@ import { undoReturn } from "./buying.ts";
 import { deliveryLimits, receivedCost, supplierOf } from "./purchases.ts";
 import { Refused } from "../refused.ts";
 import type { Dataset, S } from "../types.ts";
+import { unitValueOf } from "./unitvalue.ts";
 
 // ---------------------------------------------------------------------------
 // Closed-Loop Execution Engine:

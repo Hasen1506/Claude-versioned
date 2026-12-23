@@ -290,8 +290,8 @@ test("AUDIT-10: MIRO invoice price variance revalues Moving Average (V) stock, p
       { id: "SUP", name: "Supplier", type: "supplier" },
     ],
     products: [
-      { id: "MAT_V", name: "MAP Material", type: "RM", cost: 10, price_control: "moving_average" },
-      { id: "MAT_S", name: "Std Material", type: "RM", cost: 10, price_control: "standard" },
+      { id: "MAT_V", name: "MAP Material", type: "RM", standard_cost: 10, price_control: "moving_average" },
+      { id: "MAT_S", name: "Std Material", type: "RM", standard_cost: 10, price_control: "standard" },
     ] as Dataset["products"],
     location_products: [
       { location: "P1", product: "MAT_V", on_hand: 0 },

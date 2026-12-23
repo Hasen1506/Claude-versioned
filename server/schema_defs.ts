@@ -578,6 +578,22 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
       scales: { type: "array", items: { $ref: "#/$defs/PriceScale" }, default: [], title: "Quantity prices", description: "Another price from a quantity upwards on one order line." },
     },
   },
+  VariantOption: {
+    title: "VariantOption",
+    type: "object",
+    required: ["product", "group", "code", "name"],
+    properties: {
+      product: { type: "string", "x-ref": "product", title: "Product", description: "The made product this option is offered on." },
+      group: { type: "string", title: "Group", description: "What the customer chooses here, e.g. Finish or Voltage. One option of a group can be taken." },
+      code: { type: "string", title: "Code", description: "Short code that goes into the variant's product code, e.g. SS." },
+      name: { type: "string", title: "Name", description: "What the customer reads, e.g. Stainless steel body." },
+      price_delta: { type: "number", default: 0, title: "Price change", description: "Added to the product's selling price, per unit." },
+      add_product: { anyOf: [{ type: "string", "x-ref": "product" }, { type: "null" }], default: null, title: "Extra part", description: "A part this option needs on top of the normal parts list." },
+      add_qty: { type: "number", minimum: 0, default: 0, title: "Extra part per unit", description: "How much of the extra part goes into one unit." },
+      material_factor: { type: "number", exclusiveMinimum: 0, default: 1, title: "Parts used", description: "Multiplies every part of the normal list: 1.2 uses 20% more. Leave 1 for no change." },
+      cost_delta: { type: "number", default: 0, title: "Other cost", description: "Cost per unit that is not parts, e.g. an outside finish." },
+    },
+  },
   Allocation: {
     title: "Allocation",
     type: "object",

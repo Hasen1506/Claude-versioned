@@ -25,7 +25,6 @@ export function isEditableTarget(target: unknown): boolean {
 
 const EXTRA_PAGE_LABELS: Record<string, string> = {
   executive: "Executive Brief",
-  verticals: "Verticals Hub",
   msme: "MSME Ops",
   account: "Account",
   proof: "Mathematical Proof",

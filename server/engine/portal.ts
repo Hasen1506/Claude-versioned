@@ -275,33 +275,34 @@ export function generateUblOrderXml(ds: Dataset, poId: string, expectedSupplier?
 
   const locById = new Map((ds.locations ?? []).map((l) => [l.id, l]));
   const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
-  const cur = ds.settings?.currency || "USD";
+  const cur = po?.currency || ds.settings?.currency || "INR";
   const issueDate = po?.order_date || ds.settings?.planning_start || new Date().toISOString().slice(0, 10);
   const supId = po?.supplier || (lines[0] ? supplierOf(ds, lines[0]) : "") || "SUPPLIER";
   const supName = locById.get(supId)?.name || supId;
   const buyerName = ds.settings?.company_name || "Buyer Company";
 
-  let totalAmount = 0;
+  let totalAmount = 0, unpriced = false;
   const lineXml = lines
     .map((r) => {
       const prod = prodById.get(r.product);
       const qtyVal = r.ordered_qty ?? r.qty;
-      const priceVal = r.price ?? prod?.standard_cost ?? 0;
-      const lineExt = Math.round(qtyVal * priceVal * 100) / 100;
-      totalAmount += lineExt;
+      // an order without an agreed price goes out without one
+      const lineExt = r.price == null ? null : Math.round(qtyVal * r.price * 100) / 100;
+      if (lineExt === null) unpriced = true;
+      else totalAmount += lineExt;
       return `  <cac:OrderLine>
     <cac:LineItem>
       <cbc:ID>${escXml(r.id)}</cbc:ID>
-      <cbc:Quantity unitCode="${escXml(prod?.base_uom || "EA")}">${qtyVal}</cbc:Quantity>
-      <cbc:LineExtensionAmount currencyID="${escXml(cur)}">${lineExt.toFixed(2)}</cbc:LineExtensionAmount>
+      <cbc:Quantity unitCode="${escXml(prod?.base_uom || "EA")}">${qtyVal}</cbc:Quantity>${lineExt === null ? "" : `
+      <cbc:LineExtensionAmount currencyID="${escXml(cur)}">${lineExt.toFixed(2)}</cbc:LineExtensionAmount>`}
       <cac:Delivery>
         <cac:RequestedDeliveryPeriod>
           <cbc:EndDate>${escXml(r.due_date)}</cbc:EndDate>
         </cac:RequestedDeliveryPeriod>
-      </cac:Delivery>
+      </cac:Delivery>${r.price == null ? "" : `
       <cac:Price>
-        <cbc:PriceAmount currencyID="${escXml(cur)}">${priceVal.toFixed(2)}</cbc:PriceAmount>
-      </cac:Price>
+        <cbc:PriceAmount currencyID="${escXml(cur)}">${r.price}</cbc:PriceAmount>
+      </cac:Price>`}
       <cac:Item>
         <cbc:Name>${escXml(prod?.name || r.product)}</cbc:Name>
         <cac:BuyersItemIdentification><cbc:ID>${escXml(r.product)}</cbc:ID></cac:BuyersItemIdentification>
@@ -327,14 +328,14 @@ export function generateUblOrderXml(ds: Dataset, poId: string, expectedSupplier?
   </cac:BuyerCustomerParty>
   <cac:SellerSupplierParty>
     <cac:Party>
-      <cac:EndpointID schemeID="0088">${escXml(supId)}</cac:EndpointID>
+      <cac:PartyIdentification><cbc:ID>${escXml(supId)}</cbc:ID></cac:PartyIdentification>
       <cac:PartyName><cbc:Name>${escXml(supName)}</cbc:Name></cac:PartyName>
     </cac:Party>
   </cac:SellerSupplierParty>
-  <cac:AnticipatedMonetaryTotal>
+${unpriced ? "" : `  <cac:AnticipatedMonetaryTotal>
     <cbc:PayableAmount currencyID="${escXml(cur)}">${totalAmount.toFixed(2)}</cbc:PayableAmount>
   </cac:AnticipatedMonetaryTotal>
-${lineXml}
+`}${lineXml}
 </Order>
 `;
 }

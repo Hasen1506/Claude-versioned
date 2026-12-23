@@ -236,7 +236,7 @@ export function takePostings(ds: Dataset, rows: Row[]): Taken {
 
 // ---------------------------------------------------------------- master data
 export const RECORD_LISTS = ["locations", "products", "calendars", "resources", "location_products", "production_sources", "purchasing_sources", "lanes",
-  "customers", "vendors", "customer_prices", "payment_terms", "history", "substitutions", "changeovers", "carriers", "budgets", "stock_targets"];
+  "customers", "vendors", "customer_prices", "payment_terms", "history", "substitutions", "variant_options", "changeovers", "carriers", "budgets", "stock_targets"];
 
 /** Records of lists of master data, each added, or changed in the fields sent when one with the same key is here. What
  *  would leave the company's data contradicting itself is not taken at all. */

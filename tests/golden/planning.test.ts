@@ -106,7 +106,7 @@ T("BUG036-EQRANGE", [null, null], () => { const l = new LinearProgram(); const a
 // BUG-038: component need with 20% scrap = 100/0.8 = 125 (same rule as MRP)
 T("BUG038-JOBWORKSCRAP", 125, () => (ops as any).getOutsideParts(bom({ qty: 1, scrap: 0.2 }, {}, { receipts: [{ id: "MO1", kind: "production", location: "P", product: "FG", qty: 100, due_date: "2027-01-11" }] }), "MO1")[0].qty);
 // BUG-039: forecast 100 + order 100 same week = 100 units of demand
-T("BUG039-RISKDOUBLE", 100, () => (risk as any).runMonteCarloRisk(std({ demand: [dem(100, "2027-01-18"), dem(100, "2027-01-18", { kind: "forecast" })] }), { trials: 50 }).baseline.demand_units);
+T("BUG039-RISKDOUBLE", 100, async () => (await (risk as any).runRisk(std({ demand: [dem(100, "2027-01-18"), dem(100, "2027-01-18", { kind: "forecast" })] }), { trials: 1 })).baseline.demand_units);
 // BUG-040: inspection lot without add_stock must not create stock
 T("BUG040-QMSTOCK", 50, () => (qm as any).createQmLot(std({ location_products: [lp({ on_hand: 50 })] }), { location: "P", product: "FG", qty: 100, add_stock: false }).dataset.location_products[0].on_hand);
 // BUG-041: machine out all year, CTP must not confirm on the requested date

@@ -1,7 +1,8 @@
-import { addDays, unitValueOf } from "./core.ts";
+import { addDays } from "./core.ts";
 import { sendBack } from "./buying.ts";
 import { purchaseLines } from "./purchases.ts";
 import type { Dataset } from "../types.ts";
+import { unitValueOf, unitValues } from "./unitvalue.ts";
 
 // ---------------------------------------------------------------------------
 // Quality Management (QM) Inspection Lots & Usage Decisions
@@ -239,9 +240,10 @@ export function buildQmView(ds: Dataset): QmView {
   const prodNames = new Map((ds.products ?? []).map((p) => [p.id, p.name || p.id]));
 
   const lots = getQualityLots(ds);
+  const worth = unitValues(ds);
   const enriched = lots
     .map((lot) => {
-      const unitCost = unitValueOf(ds, lot.location, lot.product).value || 0;
+      const unitCost = worth(lot.location, lot.product).value;
       const qaVal = round2(lot.remaining_qty * unitCost);
       return {
         ...lot,

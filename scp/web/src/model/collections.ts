@@ -6,7 +6,7 @@ type Obj = Record<string, unknown>;
 
 export type CollectionKey =
   | "locations" | "products" | "location_products" | "resources" | "production_sources"
-  | "purchasing_sources" | "lanes" | "calendars" | "changeovers" | "allocations" | "substitutions" | "confirmations" | "demand" | "receipts" | "history" | "events" | "npi" | "overrides" | "family_overrides"
+  | "purchasing_sources" | "lanes" | "calendars" | "changeovers" | "allocations" | "substitutions" | "variant_options" | "confirmations" | "demand" | "receipts" | "history" | "events" | "npi" | "overrides" | "family_overrides"
   | "movements" | "closed_orders" | "accuracy" | "forecast_snapshots" | "rolled_weeks" | "vendors" | "purchase_orders" | "customer_prices" | "batches" | "mrp_groups"
   | "customers" | "payment_terms" | "sales_orders" | "quotations" | "deliveries" | "invoices" | "returns"
   | "contracts" | "supplier_invoices" | "supplier_returns" | "budgets"
@@ -329,6 +329,15 @@ export const COLLECTIONS: CollectionDef[] = [
       { label: "Customers", get: (o) => ((o.customers as string[]) ?? []).join(", ") || "all" },
       { label: "From", get: (o) => s(o.valid_from ?? "") }, { label: "To", get: (o) => s(o.valid_to ?? "") },
       { label: "Note", get: (o) => s(o.note ?? "") },
+    ],
+  },
+  {
+    key: "variant_options", label: "Variant options", singular: "variant option", defName: "VariantOption", issueType: "variant_option",
+    group: "Planning data", keyOf: (o) => `${s(o.product)}/${s(o.group)}/${s(o.code)}`,
+    blurb: "What customers can choose on a product made to order: the price it adds and the parts it needs. Product variants works out the cost and the date of each combination from these.",
+    columns: [
+      { label: "Product", get: (o) => s(o.product) }, { label: "Group", get: (o) => s(o.group) }, { label: "Code", get: (o) => s(o.code) }, { label: "Name", get: (o) => s(o.name) },
+      { label: "Price change", get: (o) => o.price_delta as number, num: true }, { label: "Extra part", get: (o) => s(o.add_product ?? "") },
     ],
   },
   {

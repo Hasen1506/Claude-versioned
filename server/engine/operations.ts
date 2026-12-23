@@ -16,7 +16,8 @@ import { hsnOf, splitBetween } from "./gst.ts";
 import { moneyRounder } from "./money.ts";
 import { productRate } from "./prices.ts";
 import { ACCOUNT, entityOfLocation, resolveTransferPrice, stockLedger } from "./stockbooks.ts";
-import { addDays, diffDays, unitValueOf } from "./core.ts";
+import { addDays, diffDays } from "./core.ts";
+import { unitValueOf } from "./unitvalue.ts";
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const round4 = (n: number) => Math.round((n + Number.EPSILON) * 10000) / 10000;

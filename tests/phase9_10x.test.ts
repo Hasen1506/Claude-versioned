@@ -1,14 +1,12 @@
 /**
  * Phase 9 10x Enterprise Usability & Missing Verticals Verification Tests:
  *   9.1 Smart Auto-Bootstrapping Imports (messy CSVs, unknown SKUs & stores, wide-format unpivot)
- *   9.4 Missing Enterprise Verticals (Supplier Quality/OTIF/CAPA/ESG Scorecard & FEFO Expiry/RMA)
  */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { getExample, getJsonSchema } from "../server/examples.ts";
 import { runPlan, validateDataset } from "../server/engine/core.ts";
 import { runForecast } from "../server/engine/forecast.ts";
-import { computeExpiryAndRma, computeSupplierScorecard } from "../server/engine/verticals.ts";
 import { parseDelimited } from "../scp/web/src/lib/tabular.ts";
 import { columnsFor, unpivotPeriods } from "../scp/web/src/lib/importer.ts";
 import {
@@ -129,37 +127,4 @@ test("9.1 Wide-format monthly unpivot respects autoBootstrap opt-out vs ON", () 
 
   const val = validateDataset(dsOn as never);
   assert.deepEqual(val.issues.filter((i) => i.severity === "error"), []);
-});
-
-test("9.4 Supplier Quality/OTIF/CAPA/ESG Scorecard & FEFO Expiry/RMA verticals compute accurately", () => {
-  for (const name of ["pharma_cold_chain", "kitchenware_network"] as const) {
-    const ds = getExample(name)!;
-
-    const scorecard = computeSupplierScorecard(ds);
-    assert.equal(scorecard.ok, true);
-    assert.ok(scorecard.suppliers.length > 0, `${name}: expected scored suppliers`);
-    assert.ok(scorecard.summary.avg_composite_score > 0 && scorecard.summary.avg_composite_score <= 100);
-    assert.ok(scorecard.summary.avg_otif >= 0 && scorecard.summary.avg_otif <= 1);
-    for (const s of scorecard.suppliers) {
-      assert.ok(
-        ["Strategic A", "Preferred B", "Watchlist C", "Critical D"].includes(s.tier),
-        `Unexpected supplier tier: ${s.tier}`,
-      );
-      assert.ok(s.composite_score >= 0 && s.composite_score <= 100);
-      assert.ok(s.esg_score >= 0 && s.esg_score <= 100);
-      assert.ok(s.quality_score >= 0 && s.quality_score <= 100);
-      assert.ok(Array.isArray(s.open_capas));
-    }
-
-    const expiryRma = computeExpiryAndRma(ds);
-    assert.equal(expiryRma.ok, true);
-    assert.ok(expiryRma.expiry_summary.total_at_risk_value >= 0);
-    assert.ok(expiryRma.rma_summary.recovery_rate >= 0 && expiryRma.rma_summary.recovery_rate <= 1);
-    if (name === "pharma_cold_chain") {
-      assert.ok(
-        expiryRma.batches.length > 0,
-        "pharma_cold_chain should surface shelf-life / FEFO batches",
-      );
-    }
-  }
 });

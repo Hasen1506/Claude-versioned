@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { getExample } from "../server/examples.ts";
 import {
   runDemandSensing,
-  runCausalIntelligence,
   runHierarchicalForecast,
 } from "../server/engine/demandIntel.ts";
 
@@ -59,58 +58,6 @@ test("Phase 3.1: Short-Term Demand Sensing enforces monotonic decay weights and 
     "Order surge must lift sensed demand above baseline",
   );
   assert.equal(surgedRow.signal, "surge");
-});
-
-test("Phase 3.2: Multi-Driver Causal Elasticity & Cannibalization models price elasticity, promo lift, sibling cannibalization, and external shocks", () => {
-  const ds = structuredClone(getExample("kitchenware_network")!);
-
-  const promoRes = runCausalIntelligence(ds, {
-    price_change_pct: 0,
-    promo_discount_pct: 20,
-    external_shock_pct: 0,
-  });
-  assert.equal(promoRes.ok, true);
-  assert.ok(promoRes.skus.length > 0);
-
-  // All price elasticities must be negative (downward sloping demand curve)
-  for (const sku of promoRes.skus) {
-    assert.ok(sku.price_elasticity < 0, `Expected negative elasticity for ${sku.product}, got ${sku.price_elasticity}`);
-  }
-
-  // Promo target must experience positive own-volume lift
-  const targetSku = promoRes.skus.find((s) => s.cross_effect_type === "promo_target");
-  assert.ok(targetSku, "Expected a promo_target SKU");
-  assert.ok(targetSku.own_volume_delta > 0, "20% promo discount must produce positive own volume lift");
-
-  // Sibling SKUs in the same family should experience cannibalization if present
-  const siblings = promoRes.skus.filter(
-    (s) => s.product !== targetSku.product && s.family === targetSku.family,
-  );
-  if (siblings.length > 0) {
-    assert.ok(
-      promoRes.totals.cannibalization_units > 0,
-      "Expected positive cannibalization units when promoting SKU with same-family siblings",
-    );
-  }
-
-  // Price hike (+15%) must reduce total simulated volume compared to baseline
-  const hikeRes = runCausalIntelligence(ds, {
-    price_change_pct: 15,
-    promo_discount_pct: 0,
-    external_shock_pct: 0,
-  });
-  assert.ok(
-    hikeRes.totals.net_volume_delta < 0,
-    `Expected +15% price hike to lower net volume, got ${hikeRes.totals.net_volume_delta}`,
-  );
-
-  // Positive external driver shock must increase simulated volume vs negative shock
-  const posExt = runCausalIntelligence(ds, { price_change_pct: 0, promo_discount_pct: 0, external_shock_pct: 20 });
-  const negExt = runCausalIntelligence(ds, { price_change_pct: 0, promo_discount_pct: 0, external_shock_pct: -20 });
-  assert.ok(
-    posExt.totals.simulated_qty > negExt.totals.simulated_qty,
-    "Positive external driver shock should yield higher simulated volume than negative shock",
-  );
 });
 
 test("Phase 3.3: N-Level Hierarchical Forecasting with Exact WLS-MinT achieves <1e-6 coherence error across arbitrary N levels", () => {

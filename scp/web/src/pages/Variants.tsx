@@ -1,395 +1,171 @@
-import { useEffect, useMemo, useState } from "react";
-import { api, type VariantConfigClientResult, type VariantsViewClient } from "../api/client";
+import { useEffect, useState } from "react";
+import { api, type VariantPick } from "../api/client";
+import type { components } from "../api/schema";
 import type { Dataset } from "../api/types";
-import { Badge, Empty, Panel, StageHeader, StatTile } from "../components/ui";
-import { day, exactMoney, money, qty } from "../lib/format";
-import { go } from "../lib/router";
+import { Badge, CardTable, Edits, Empty, Panel, StageHeader, StatTile } from "../components/ui";
+import { day, exactMoney, money, pct, qty as q } from "../lib/format";
+import { href } from "../lib/router";
 import { store, useReadOnly } from "../state/store";
 
+type S = components["schemas"];
+const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Products made to order: what a customer can choose, what that costs, and when it can be there. */
 export function Variants({ ds }: { ds: Dataset }) {
   const ro = useReadOnly();
-  const [view, setView] = useState<VariantsViewClient | null>(null);
-  const [modelId, setModelId] = useState("");
-  const [selections, setSelections] = useState<Record<string, string>>({});
-  const [orderQty, setOrderQty] = useState(25);
-  const [customer, setCustomer] = useState("");
-  const [dueDate, setDueDate] = useState("");
-  const [note, setNote] = useState("");
-  const [cfg, setCfg] = useState<VariantConfigClientResult | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [msg, setMsg] = useState<string | null>(null);
+  const [view, setView] = useState<S["VariantsView"] | null>(null);
+  const [product, setProduct] = useState(""), [selections, setSelections] = useState<Record<string, string>>({});
+  const [amount, setAmount] = useState("10"), [customer, setCustomer] = useState(""), [due, setDue] = useState(""), [note, setNote] = useState("");
+  const [cfg, setCfg] = useState<S["VariantConfig"] | null>(null);
+  const [adding, setAdding] = useState(false), [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null), [msg, setMsg] = useState<string | null>(null);
+  const cur = ds.settings.currency ?? "INR";
 
   useEffect(() => {
     let alive = true;
-    setErr(null);
-    api
-      .variants(ds)
-      .then((v) => {
-        if (!alive) return;
-        setView(v);
-        if (v.models[0]) {
-          const picked = v.models.find((m) => m.id === modelId) ?? v.models[0];
-          setModelId(picked.id);
-          setSelections((prev) => {
-            const nextSel: Record<string, string> = {};
-            for (const g of picked.option_groups) {
-              nextSel[g.id] = prev[g.id] && g.choices.some((c) => c.id === prev[g.id]) ? prev[g.id] : g.choices[0]?.id ?? "";
-            }
-            return nextSel;
-          });
-        }
-        if (v.customers[0]) {
-          setCustomer((prev) => (prev && v.customers.some((c) => c.id === prev) ? prev : v.customers[0].id));
-        }
-      })
-      .catch((e) => alive && setErr(e instanceof Error ? e.message : String(e)));
-    return () => {
-      alive = false;
-    };
+    api.variants(ds).then((v) => {
+      if (!alive) return;
+      setView(v);
+      setProduct((p) => (v.products.some((x) => x.product === p) ? p : v.products[0]?.product ?? ""));
+      setCustomer((c) => (v.customers.some((x) => x.id === c) ? c : v.customers[0]?.id ?? ""));
+    }, (e) => alive && setErr(said(e)));
+    return () => { alive = false; };
   }, [ds]);
 
-  const activeModel = useMemo(
-    () => (view?.models ?? []).find((m) => m.id === modelId) ?? view?.models[0] ?? null,
-    [view, modelId],
-  );
-
-  // Recompute Super-BOM explosion, ATP stock check & margin whenever options or qty change
+  const model = view?.products.find((p) => p.product === product) ?? null;
+  const pick: VariantPick = { product, selections, qty: Number(amount), customer, due_date: due || null, note };
+  const picked = JSON.stringify({ ...pick, note: "" });
   useEffect(() => {
-    if (!activeModel) return;
+    if (!model || !(Number(amount) > 0)) { setCfg(null); return; }
     let alive = true;
-    api
-      .configureVariant(ds, activeModel.id, selections, orderQty)
-      .then((res) => {
-        if (alive) setCfg(res);
-      })
-      .catch((e) => alive && setErr(e instanceof Error ? e.message : String(e)));
-    return () => {
-      alive = false;
-    };
-  }, [ds, activeModel?.id, JSON.stringify(selections), orderQty]);
+    const wait = window.setTimeout(() => {
+      api.configureVariant(ds, pick).then((r) => { if (alive) { setCfg(r); setErr(null); } }, (e) => { if (alive) { setCfg(null); setErr(said(e)); } });
+    }, 200);
+    return () => { alive = false; window.clearTimeout(wait); };
+  }, [ds, model?.product, picked]);
 
-  const handleModelChange = (nextId: string) => {
-    setModelId(nextId);
-    const m = view?.models.find((x) => x.id === nextId);
-    if (m) {
-      const nextSel: Record<string, string> = {};
-      for (const g of m.option_groups) nextSel[g.id] = g.choices[0]?.id ?? "";
-      setSelections(nextSel);
-    }
-  };
-
-  const handleBookOrder = async () => {
-    if (!activeModel || !customer || orderQty <= 0) return;
-    setBusy(true);
-    setErr(null);
-    setMsg(null);
+  const order = async () => {
+    setBusy(true); setErr(null); setMsg(null);
     try {
-      const out = await api.commitVariantOrder(ds, {
-        model_id: activeModel.id,
-        selections,
-        qty: orderQty,
-        customer,
-        due_date: dueDate || null,
-        note: note.trim(),
-      });
-      if (!out.ok) {
-        setErr(out.message);
-      } else {
-        store.replace(out.dataset, ds);
-        setView(out.view);
-        setMsg(out.message);
-        setNote("");
-        void store.planAll();
-      }
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
+      const r = await api.orderVariant(ds, pick);
+      store.replace(r.dataset, ds);
+      setMsg(r.message); setNote("");
+      void store.planAll();
+    } catch (e) { setErr(said(e)); } finally { setBusy(false); }
   };
 
-  const cur = view?.currency || ds.settings?.currency || "INR";
-
-  return (
-    <div data-testid="variants-studio">
-      <StageHeader
-        title="Product variants"
-        kicker="Choose the options a customer wants, check parts and margin, and book the order."
-        right={
-          <div className="row" style={{ gap: 8 }}>
-            <button type="button" className="btn sm" onClick={() => go("plan")}>
-              Open Supply Plan
-            </button>
-            <button type="button" className="btn sm" onClick={() => go("selling")}>
-              Customer Orders
-            </button>
-          </div>
-        }
-      />
-
-      <div className="content stack" style={{ gap: 16 }}>
-        {msg && (
-          <div className="banner ok" role="status" data-testid="variants-status">
-            <span>{msg}</span>
-            <span className="spacer" />
-            <button type="button" className="btn sm ghost" onClick={() => setMsg(null)}>✕</button>
-          </div>
-        )}
-        {err && (
-          <div className="banner error" role="alert">
-            <span>{err}</span>
-            <span className="spacer" />
-            <button type="button" className="btn sm ghost" onClick={() => setErr(null)}>✕</button>
-          </div>
-        )}
-
-        {/* Top Live Pricing & Promise KPIs */}
+  const options = model?.groups.reduce((n, g) => n + g.options.length, 0) ?? 0;
+  return <div data-testid="variants-studio">
+    <StageHeader title="Product variants" kicker="Choose what a customer wants on a product you make to order. See its cost, its margin and the date, then take the order."
+      right={<a className="btn sm" href={href("data", "variant_options")}>All options</a>} />
+    <div className="content stack">
+      {msg && <div className="banner ok" role="status" data-testid="variants-status"><span>{msg}</span></div>}
+      {err && <div className="banner error" role="alert"><span>{err}</span></div>}
+      {view && !model && <Panel><Empty title="Nothing here is made yet">
+        <p>A variant is built from a product's recipe. Add the recipe first: its parts and the machine time.</p>
+        <a className="btn primary" href={href("data", "production_sources")}>Add a recipe</a>
+      </Empty></Panel>}
+      {model && <>
         <div className="grid-auto">
-          <StatTile
-            label="Product code"
-            value={<span className="mono" style={{ fontSize: 16, letterSpacing: "-0.01em" }}>{cfg?.variant_sku || "—"}</span>}
-            delta={cfg ? `${qty(cfg.qty)} units · ${cfg.plant_location}` : "Select options below"}
-          />
-          <StatTile
-            label="Unit price"
-            value={cfg ? exactMoney(cfg.unit_price, cur) : "—"}
-            delta={cfg ? `Order value ${money(cfg.total_price, cur)}` : ""}
-          />
-          <StatTile
-            label="Gross margin"
-            value={cfg ? `${cfg.gross_margin_pct.toFixed(1)}%` : "—"}
-            delta={cfg ? `Unit cost ${exactMoney(cfg.unit_cost, cur)}` : ""}
-            deltaTone={cfg && cfg.gross_margin_pct >= 25 ? "good" : "warn"}
-          />
-          <StatTile
-            label="Earliest date"
-            value={cfg ? day(cfg.promised_date) : "—"}
-            delta={
-              cfg
-                ? cfg.all_components_ready
-                  ? `All ${cfg.bom_lines.length} parts ready (${cfg.lead_time_days}d)`
-                  : `${cfg.short_components} part(s) short · +5d buffer`
-                : ""
-            }
-            deltaTone={cfg && cfg.all_components_ready ? "good" : "warn"}
-          />
+          <StatTile label="Unit price" value={cfg?.unit_price != null ? exactMoney(cfg.unit_price, cur) : "Not entered"}
+            delta={cfg?.unit_price != null ? `Order ${money(cfg.unit_price * cfg.qty, cur)}` : "The product has no selling price"} />
+          <StatTile label="Unit cost" value={cfg?.unit_cost != null ? exactMoney(cfg.unit_cost, cur) : "Not known"}
+            delta={cfg?.missing_costs.length ? `No cost for ${cfg.missing_costs.join(", ")}` : "Parts, machine time and other costs"} />
+          <StatTile label="Margin" value={cfg?.margin != null ? pct(cfg.margin) : "–"} delta={cfg?.margin != null && cfg.margin < 0 ? "Sells below its cost" : ""} deltaTone="bad" />
+          <StatTile label={due ? "All delivered by" : "Earliest date"} value={cfg?.date ? day(cfg.date) : "–"}
+            delta={cfg?.date ? (due && cfg.date > due ? "Later than asked" : "From stock, parts and machine time") : cfg?.date_note} deltaTone={due && cfg?.date && cfg.date > due ? "warn" : "neutral"} />
         </div>
-
-        {!activeModel ? (
-          <Panel>
-            <Empty title="No configurable product models available">
-              <p className="muted">Add at least one finished product and production BOM in Setup to configure ATO/CTO variants.</p>
-            </Empty>
+        <div className="var-split">
+          <Panel title="Options">
+            <div className="stack" style={{ gap: 16 }}>
+              <label className="field"><span className="label">Product</span>
+                <select className="input" value={product} data-testid="variants-model-select" onChange={(e) => { setProduct(e.target.value); setSelections({}); }}>
+                  {view!.products.map((p) => <option key={p.product} value={p.product}>{p.name}, made at {p.plant_name}{p.groups.length ? "" : " (no options yet)"}</option>)}
+                </select></label>
+              {!options && <p className="muted">No options are entered for {model.name}. Add what customers can choose, for example a finish or a voltage. Until then an order here is for the standard product.</p>}
+              {model.groups.map((g) => <fieldset key={g.group} className="var-group"><legend>{g.group}</legend>
+                <div className="var-choice-grid">
+                  {[null, ...g.options].map((o) => {
+                    const code = o?.code ?? "", on = (selections[g.group] ?? "") === code;
+                    const adds = !o ? "The normal parts list" : [o.add_product && o.add_qty ? `adds ${q(o.add_qty)} ${ds.products?.find((p) => p.id === o.add_product)?.name || o.add_product}` : "",
+                      (o.material_factor ?? 1) !== 1 ? `${q((o.material_factor ?? 1) * 100)}% of the normal parts` : "", o.cost_delta ? `${exactMoney(o.cost_delta, cur)} other cost` : ""].filter(Boolean).join(", ");
+                    return <button key={code} type="button" aria-pressed={on} className={`var-choice ${on ? "selected" : ""}`} data-testid={`var-opt-${g.group}-${code || "standard"}`}
+                      onClick={() => setSelections((s) => ({ ...s, [g.group]: code }))}>
+                      <span className="var-choice-top"><strong>{o?.name ?? "Standard"}</strong>{o && <span>{o.price_delta ? `${o.price_delta > 0 ? "+" : "−"}${exactMoney(Math.abs(o.price_delta), cur)}` : "Same price"}</span>}</span>
+                      {adds && <span className="faint small">{adds}</span>}
+                    </button>;
+                  })}
+                </div></fieldset>)}
+              <Edits>{adding ? <OptionForm key={product} ds={ds} product={product} onDone={(o) => { setAdding(false); if (o) setSelections((s) => ({ ...s, [o.group]: o.code })); }} />
+                : <button type="button" className="btn sm" onClick={() => setAdding(true)} data-testid="variants-add-option">Add an option</button>}</Edits>
+            </div>
           </Panel>
-        ) : (
-          <div className="var-split">
-            {/* Left: Option Configurator & Order Booking */}
-            <Panel
-              title="Options"
-              actions={
-                <select
-                  className="input sm"
-                  value={activeModel.id}
-                  onChange={(e) => handleModelChange(e.target.value)}
-                  aria-label="Product model" data-testid="variants-model-select"
-                >
-                  {(view?.models ?? []).map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.base_product_name} ({m.plant_name})
-                    </option>
-                  ))}
-                </select>
-              }
-            >
-              <div className="stack" style={{ gap: 16 }}>
-                <p className="muted" style={{ fontSize: 13, margin: 0 }}>{activeModel.description}</p>
-
-                {activeModel.option_groups.map((grp) => (
-                  <div key={grp.id}>
-                    <div className="faint" style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 8 }}>
-                      {grp.label}
-                    </div>
-                    <div className="var-choice-grid">
-                      {grp.choices.map((ch) => {
-                        const selected = (selections[grp.id] || grp.choices[0]?.id) === ch.id;
-                        return (
-                          <button
-                            key={ch.id}
-                            type="button"
-                            className={`var-choice ${selected ? "selected" : ""}`}
-                            onClick={() => setSelections((prev) => ({ ...prev, [grp.id]: ch.id }))}
-                            data-testid={`var-opt-${grp.id}-${ch.id}`}
-                          >
-                            <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline", gap: 8, width: "100%" }}>
-                              <strong style={{ fontSize: 13 }}>{ch.label}</strong>
-                              <span className="mono" style={{ fontSize: 12, whiteSpace: "nowrap", flexShrink: 0 }}>
-                                {ch.price_delta > 0 ? `+${exactMoney(ch.price_delta, cur)}` : "Included"}
-                              </span>
-                            </div>
-                            <div className="faint" style={{ fontSize: 12, marginTop: 3, textAlign: "left" }}>
-                              {ch.description}
-                              {ch.lead_time_delta_days > 0 ? ` · +${ch.lead_time_delta_days}d LT` : ""}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-
-                {/* Order Booking Strip */}
-                <div className="qm-decision-box">
-                  <div className="qm-form-grid">
-                    <label className="msme-field">
-                      <span>Customer</span>
-                      <select
-                        className="input sm"
-                        value={customer}
-                        onChange={(e) => setCustomer(e.target.value)}
-                        data-testid="variants-customer-select"
-                      >
-                        {(view?.customers ?? []).map((c) => (
-                          <option key={c.id} value={c.id}>{c.name}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="msme-field">
-                      <span>Order Quantity</span>
-                      <input
-                        type="number"
-                        min={1}
-                        step={1}
-                        className="input sm mono"
-                        value={orderQty}
-                        onChange={(e) => setOrderQty(Math.max(1, Number(e.target.value) || 1))}
-                        data-testid="variants-qty-input"
-                      />
-                    </label>
-                    <label className="msme-field">
-                      <span>Requested Due Date (optional)</span>
-                      <input
-                        type="date"
-                        className="input sm mono"
-                        value={dueDate}
-                        onChange={(e) => setDueDate(e.target.value)}
-                      />
-                    </label>
-                  </div>
-                  <div className="row" style={{ marginTop: 12, gap: 10, alignItems: "center" }}>
-                    <input
-                      className="input sm"
-                      style={{ flex: "1 1 160px", minWidth: 0 }}
-                      placeholder="Customer PO reference or special spec note"
-                      value={note}
-                      onChange={(e) => setNote(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="btn primary"
-                      disabled={busy || ro || !customer || !cfg?.ok}
-                      onClick={() => void handleBookOrder()}
-                      data-testid="variants-book-btn"
-                    >
-                      {busy ? "Booking…" : "Book this order"}
-                    </button>
-                  </div>
+          <div className="stack">
+            <Panel title="Order">
+              <div className="stack" style={{ gap: 12 }}>
+                <div className="var-order">
+                  <label className="field"><span className="label">Customer</span>
+                    <select className="input" value={customer} onChange={(e) => setCustomer(e.target.value)}>{view!.customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+                  <label className="field"><span className="label">Quantity</span>
+                    <input className="input num" type="number" min={0} step="any" value={amount} onChange={(e) => setAmount(e.target.value)} data-testid="variants-qty-input" /></label>
+                  <label className="field"><span className="label">Wanted on</span>
+                    <input className="input" type="date" value={due} onChange={(e) => setDue(e.target.value)} /></label>
+                </div>
+                <label className="field"><span className="label">Note</span><input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Customer's order number" /></label>
+                <div className="row wrap" style={{ gap: 10 }}>
+                  <button type="button" className="btn primary" disabled={busy || ro || !cfg || !customer || (!cfg.date && !due)} onClick={() => void order()} data-testid="variants-book-btn">{busy ? "Taking the order…" : "Take this order"}</button>
+                  {cfg && <span className="faint small">{cfg.product}{due ? "" : cfg.date ? `, for ${day(cfg.date)}` : ""}</span>}
                 </div>
               </div>
             </Panel>
-
-            {/* Right: Exploded Super-BOM + Component Stock ATP */}
-            <div className="stack" style={{ gap: 16 }}>
-              <Panel
-                title="2. Live Exploded Super-BOM & Component ATP"
-                actions={
-                  cfg && (
-                    <Badge sev={cfg.all_components_ready ? "ok" : "warning"}>
-                      {cfg.all_components_ready ? "All parts in stock" : `${cfg.short_components} short`}
-                    </Badge>
-                  )
-                }
-              >
-                {!cfg || cfg.bom_lines.length === 0 ? (
-                  <p className="muted">No BOM components linked to this base product yet. Booking still creates the MTO variant SKU and sales order.</p>
-                ) : (
-                  <div className="table-wrap">
-                    <table className="t">
-                      <thead>
-                        <tr>
-                          <th>Component</th>
-                          <th className="num">Per Unit</th>
-                          <th className="num">Required</th>
-                          <th className="num">On Hand</th>
-                          <th className="num">Shortage</th>
-                          <th>ATP</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {cfg.bom_lines.map((ln) => (
-                          <tr key={ln.product}>
-                            <td>
-                              <strong>{ln.product_name}</strong>
-                              <div className="faint" style={{ fontSize: 12 }}>
-                                {ln.product} · {ln.source === "variant_option" ? "Option add-on" : "Base BOM"}
-                              </div>
-                            </td>
-                            <td className="num mono">{qty(ln.qty_per_unit)}</td>
-                            <td className="num mono"><strong>{qty(ln.required_qty)}</strong></td>
-                            <td className="num mono">{qty(ln.on_hand)}</td>
-                            <td className="num mono">{ln.shortage_qty > 0 ? qty(ln.shortage_qty) : "—"}</td>
-                            <td>
-                              <Badge sev={ln.status === "ready" ? "ok" : "warning"}>
-                                {ln.status === "ready" ? "Ready" : "Buy needed"}
-                              </Badge>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </Panel>
-
-              <Panel title="Orders booked" actions={<span className="faint" style={{ fontSize: 12 }}>{view?.booked_variants.length ?? 0} order(s)</span>}>
-                {!view || view.booked_variants.length === 0 ? (
-                  <Empty title="No orders booked yet">
-                    <p className="muted">Select options on the left and click <b>Book this order</b> to create the product, its parts list and the sales order.</p>
-                  </Empty>
-                ) : (
-                  <div className="table-wrap">
-                    <table className="t">
-                      <thead>
-                        <tr>
-                          <th>Order</th>
-                          <th>Configured Variant SKU</th>
-                          <th className="num">Qty</th>
-                          <th className="num">Unit Price</th>
-                          <th>Due</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {view.booked_variants.map((o) => (
-                          <tr key={o.order_id}>
-                            <td className="mono"><strong>{o.order_id}</strong></td>
-                            <td>
-                              <div><strong>{o.product_name}</strong></div>
-                              <div className="faint mono" style={{ fontSize: 12 }}>{o.product}</div>
-                            </td>
-                            <td className="num mono">{qty(o.qty)}</td>
-                            <td className="num mono">{exactMoney(o.price, cur)}</td>
-                            <td className="mono">{day(o.due_date)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </Panel>
-            </div>
+            <Panel title="Parts it needs" flush>
+              {!cfg ? <p className="muted" style={{ padding: 16 }}>Enter a quantity to see the parts.</p> : <div className="table-wrap"><CardTable label="Parts it needs">
+                <thead><tr><th>Part</th><th className="num">Per unit</th><th className="num">Needed</th><th className="num">In stock</th><th>Stock covers it</th></tr></thead>
+                <tbody>{cfg.parts.map((p) => <tr key={p.product}><td>{p.name}{p.added && <Badge sev="info">option</Badge>}</td>
+                  <td className="num">{q(p.per_unit)}</td><td className="num">{q(p.required)}</td><td className="num">{q(p.on_hand)}</td>
+                  <td>{p.on_hand >= p.required ? "Yes, before other orders" : `${q(p.required - p.on_hand)} short`}</td></tr>)}</tbody>
+              </CardTable></div>}
+            </Panel>
+            {view!.orders.length > 0 && <Panel title="Variants on order" flush><div className="table-wrap"><CardTable label="Variants on order">
+              <thead><tr><th>Order</th><th>Variant</th><th>Customer</th><th className="num">Quantity</th><th className="num">Unit price</th><th>Wanted on</th></tr></thead>
+              <tbody>{view!.orders.map((o) => <tr key={o.order}><td>{o.order}</td><td>{o.name}</td><td>{o.customer}</td><td className="num">{q(o.qty)}</td>
+                <td className="num">{o.price == null ? "Not entered" : exactMoney(o.price, cur)}</td><td>{day(o.due_date)}</td></tr>)}</tbody>
+            </CardTable></div></Panel>}
           </div>
-        )}
-      </div>
+        </div>
+      </>}
     </div>
-  );
+  </div>;
+}
+
+function OptionForm({ ds, product, onDone }: { ds: Dataset; product: string; onDone: (o: S["VariantOption"] | null) => void }) {
+  const [group, setGroup] = useState(""), [name, setName] = useState(""), [code, setCode] = useState("");
+  const [price, setPrice] = useState(""), [part, setPart] = useState(""), [per, setPer] = useState("1"), [cost, setCost] = useState("");
+  const [err, setErr] = useState("");
+  const mine = (ds.variant_options ?? []).filter((o) => o.product === product), groups = [...new Set(mine.map((o) => o.group))];
+  const save = () => {
+    const short = (code || name.split(/\s+/).map((w) => w[0] ?? "").join("")).toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (!group.trim() || !name.trim() || !short) return setErr("Enter what the customer chooses, and the option's name.");
+    if (mine.some((o) => o.code === short)) return setErr(`${short} is used by another option of this product. Give this one another code.`);
+    if (part && !(Number(per) > 0)) return setErr("Enter how much of the extra part goes into one unit.");
+    const o: S["VariantOption"] = { product, group: group.trim(), code: short, name: name.trim(), price_delta: Number(price) || 0, add_product: part || null, add_qty: part ? Number(per) : 0, material_factor: 1, cost_delta: Number(cost) || 0 };
+    store.update((d) => { d.variant_options = [...(d.variant_options ?? []), o]; });
+    onDone(o);
+  };
+  return <div className="panel-inset stack" style={{ gap: 12 }}>
+    <div className="var-order">
+      <label className="field"><span className="label">What is chosen</span><input className="input" list="variant-groups" value={group} onChange={(e) => setGroup(e.target.value)} placeholder="Finish" /></label>
+      <label className="field"><span className="label">Option</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Stainless steel" /></label>
+      <label className="field"><span className="label">Code</span><input className="input" value={code} onChange={(e) => setCode(e.target.value)} placeholder="SS" /></label>
+      <label className="field"><span className="label">Price change per unit</span><input className="input num" type="number" step="any" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="0" /></label>
+      <label className="field"><span className="label">Extra part</span><select className="input" value={part} onChange={(e) => setPart(e.target.value)}><option value="">None</option>
+        {(ds.products ?? []).filter((p) => p.id !== product && p.type !== "FG").map((p) => <option key={p.id} value={p.id}>{p.name || p.id}</option>)}</select></label>
+      {part && <label className="field"><span className="label">Of it per unit</span><input className="input num" type="number" min={0} step="any" value={per} onChange={(e) => setPer(e.target.value)} /></label>}
+      <label className="field"><span className="label">Other cost per unit</span><input className="input num" type="number" step="any" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="0" /></label>
+    </div>
+    <datalist id="variant-groups">{groups.map((g) => <option key={g} value={g} />)}</datalist>
+    {err && <p className="small" role="alert" style={{ color: "var(--critical-text)" }}>{err}</p>}
+    <div className="row" style={{ gap: 8 }}><button type="button" className="btn primary sm" onClick={save} data-testid="variants-save-option">Save option</button>
+      <button type="button" className="btn sm ghost" onClick={() => onDone(null)}>Cancel</button></div>
+  </div>;
 }

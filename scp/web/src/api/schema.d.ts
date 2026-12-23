@@ -1112,6 +1112,36 @@ export interface components {
       "scales"?: (components["schemas"]["PriceScale"])[];
       "discount": number;
     };
+    "VariantOption": {
+      "product": string;
+      "group": string;
+      "code": string;
+      "name": string;
+      "price_delta"?: number;
+      "add_product"?: (string | null);
+      "add_qty"?: number;
+      "material_factor"?: number;
+      "cost_delta"?: number;
+    };
+    "VariantsView": {
+      "currency": string;
+      "products": ({ "product": string; "name": string; "plant": string; "plant_name": string; "groups": ({ "group": string; "options": (components["schemas"]["VariantOption"])[] })[] })[];
+      "customers": ({ "id": string; "name": string })[];
+      "orders": ({ "order": string; "product": string; "name": string; "customer": string; "qty": number; "due_date": string; "price": (number | null) })[];
+    };
+    "VariantConfig": {
+      "product": string;
+      "name": string;
+      "plant": string;
+      "qty": number;
+      "unit_cost": (number | null);
+      "unit_price": (number | null);
+      "margin": (number | null);
+      "missing_costs": (string)[];
+      "parts": ({ "product": string; "name": string; "added": boolean; "per_unit": number; "required": number; "on_hand": number; "unit_cost": (number | null) })[];
+      "date": (string | null);
+      "date_note": string;
+    };
     "CustomerPriceChip": {
       "kind": ("customer_price");
       "customer": string;
@@ -1226,6 +1256,7 @@ export interface components {
       "locations"?: (components["schemas"]["Location"])[];
       "products"?: (components["schemas"]["Product"])[];
       "customer_prices"?: (components["schemas"]["CustomerPrice"])[];
+      "variant_options"?: (components["schemas"]["VariantOption"])[];
       "customers"?: (components["schemas"]["Customer"])[];
       "payment_terms"?: (components["schemas"]["PaymentTerms"])[];
       "location_products"?: (components["schemas"]["LocationProduct"])[];

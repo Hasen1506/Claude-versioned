@@ -5,7 +5,6 @@ import { validateDataset } from "../server/engine/core.ts";
 import { postActual } from "../server/engine/execution.ts";
 import { runActuals } from "../server/engine/planning.ts";
 import { buildQmView, createQmLot, recordQmDecision, toggleProductInspection } from "../server/engine/quality.ts";
-import { buildVariantsView, commitVariantOrder, configureVariant } from "../server/engine/variants.ts";
 import { exportAccounting, exportEinvoiceJson } from "../server/engine/commercial.ts";
 import { salesAction } from "../server/engine/selling.ts";
 
@@ -100,42 +99,6 @@ test("Section 5A: QM split Usage Decision posts Pass, Rework (spawns RWK WO), Sc
   assert.equal(decided.view.kpis.scrap_rate_pct, 10);
   assert.equal(decided.view.defect_pareto[0]?.code, "DIM-OOT");
   assert.equal(decided.view.defect_pareto[0]?.qty, 30);
-});
-
-test("Section 5B: Configurable Product Variants (Super-BOM) explodes BOM, checks ATP, and books valid MTO sales order", () => {
-  const base = loadSampleDataset();
-  const view = buildVariantsView(base);
-  assert.ok(view.models.length > 0, "should infer configurable models from FG production sources");
-  assert.ok(view.customers.length > 0, "should list customers");
-
-  const model = view.models[0];
-  const selections = { grade: "hd", finish: "coat", pack: "custom" };
-  const cfg = configureVariant(base, { model_id: model.id, selections, qty: 20 });
-  assert.equal(cfg.ok, true);
-  assert.ok(cfg.variant_sku.includes("-CFG-HD-CTD-OEM"));
-  assert.ok(cfg.unit_price > model.base_price, "upgrades should increase selling price");
-  assert.ok(cfg.gross_margin_pct > 0, "gross margin should be positive");
-  assert.ok(cfg.bom_lines.length > 0, "Super-BOM should explode component lines");
-
-  const booked = commitVariantOrder(base, {
-    model_id: model.id,
-    selections,
-    qty: 20,
-    customer: view.customers[0].id,
-    note: "Export customer trial batch",
-  });
-  assert.equal(booked.ok, true);
-  assert.ok(booked.order_id?.startsWith("CTO-"));
-  assert.equal(booked.variant_sku, cfg.variant_sku);
-
-  // Variant SKU, MTO LP, Production Source, and Sales Order all exist and pass dataset validation cleanly
-  assert.ok((booked.dataset.products ?? []).some((p) => p.id === cfg.variant_sku));
-  assert.ok((booked.dataset.production_sources ?? []).some((ps) => ps.product === cfg.variant_sku));
-  assert.ok((booked.dataset.demand ?? []).some((d) => d.id === booked.order_id && d.kind === "sales_order"));
-
-  const validation = validateDataset(booked.dataset);
-  const errors = validation.issues.filter((i) => i.severity === "error");
-  assert.equal(errors.length, 0, `Committed variant dataset should have 0 blocking validation errors, got: ${JSON.stringify(errors)}`);
 });
 
 test("Section 5C: GST E-Invoice (NIC IRP v1.1 JSON) export generates valid structured invoices", () => {

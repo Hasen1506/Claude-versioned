@@ -166,7 +166,6 @@ describe("Audit Hardening: Safe DOM Target Guards & Document Titles", () => {
       { id: "schedule", label: "Detailed scheduling (PP/DS)" },
     ];
     assert.equal(pageLabelFor("executive", samplePages), "Executive Brief");
-    assert.equal(pageLabelFor("verticals", samplePages), "Verticals Hub");
     assert.equal(pageLabelFor("msme", samplePages), "MSME Ops");
     assert.equal(pageLabelFor("schedule", samplePages), "Detailed scheduling (PP/DS)");
     assert.equal(pageLabelFor("custom", samplePages), "Custom");

@@ -1,11 +1,11 @@
 // What-if Side-by-Side Scenario Lab: compare up to four scenarios against today's baseline with dynamic company-aware
-// shock presets, visual bar comparison strip, winner callout, grouped lever builder, sweeps, and Monte Carlo Risk Twin.
+// shock presets, visual bar comparison strip, winner callout, grouped lever builder, sweeps and the risk test.
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { CaseInfo, VersionMeta, WhatIfChip, WhatIfResult, WhatIfScenarioOut } from "../api/types";
 import { Badge, Empty, Panel, Reading, StageHeader, Tabs } from "../components/ui";
 import { money, pct, qty } from "../lib/format";
-import { href } from "../lib/router";
+import { go, href, useRoute } from "../lib/router";
 import { cleanCompanyDisplayName } from "../lib/safeMath";
 import { store, useReadOnly, useStore } from "../state/store";
 import { RiskOverTime, Sweep } from "./WhatIfSweep";
@@ -51,7 +51,8 @@ export function WhatIf() {
   const [res, setRes] = useState<WhatIfResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [view, setView] = useState<"side" | "sweep" | "risk">("side");
+  const sub = useRoute()[1];
+  const view = sub === "sweep" || sub === "risk" ? sub : "side";
   // stored versions of this company, each can be a column (read on the server, chips go on top)
   const [versions, setVersions] = useState<VersionMeta[]>([]);
   const [verId, setVerId] = useState("");
@@ -228,17 +229,17 @@ export function WhatIf() {
   const a = scen[active];
   return (
     <div>
-      <StageHeader title="What-if scenarios" kicker={<>Stress-test up to three scenarios against today's live plan simultaneously — compare total cost, OTIF service, sales at risk, inventory, and bottleneck load without altering your live data.</>}
-        how={<>Every scenario clones the working copy, applies your levers, and runs the full MRP/DRP supply engine. Column 1 is always your Baseline. When a scenario wins, click <b>Keep as a version</b> to branch it into <a href={href("versions")}>Versions &amp; branches</a>.</>} />
+      <StageHeader title="What-if scenarios" kicker={<>Compare up to three changes with today's plan: cost, service, late sales, stock and machine load. Your data stays as it is.</>}
+        how={<>Every scenario copies your data, applies your changes and makes a full plan. Column 1 is always today's plan. When a scenario wins, click <b>Keep as a version</b> to branch it into <a href={href("versions")}>Versions &amp; branches</a>.</>} />
       <div className="content">
         <Tabs
           tabs={[
             { id: "side", label: "Side by side" },
             { id: "sweep", label: "Sweep one change" },
-            { id: "risk", label: "Risk Twin (Monte Carlo)" },
+            { id: "risk", label: "Risk test" },
           ]}
           value={view}
-          onChange={setView}
+          onChange={(v) => go("whatif", v === "side" ? null : v)}
         />
         {view === "sweep" ? <Sweep ds={ds} /> : view === "risk" ? <RiskTwin ds={ds} /> : <>
         {kase && <Panel title={kase.title} actions={<Badge sev="info">Example case</Badge>}>

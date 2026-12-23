@@ -4,13 +4,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, PickList, PutawayProposal, RefillProposal, WarehouseAction, WarehouseTask, WarehouseView } from "../api/types";
-import { Badge, Edits, Empty, Panel, Reading, StageHeader, StatTile, Tabs } from "../components/ui";
-import { day, money, pct, plural, qty } from "../lib/format";
+import { Badge, Edits, Empty, Panel, StageHeader, StatTile, Tabs } from "../components/ui";
+import { day, pct, plural, qty } from "../lib/format";
 import { Loc, Msg, Prod, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
 import { store, useStore } from "../state/store";
 
-type View = "bins" | "putaway" | "refill" | "picking" | "tasks" | "expiry";
+type View = "bins" | "putaway" | "refill" | "picking" | "tasks";
 
 /** Places that have bins, first the one asked for. */
 export function binPlaces(ds: Dataset): string[] {
@@ -142,11 +142,6 @@ export function Warehouse({ route }: { route: string[] }) {
 
   if (!places.length) {
     return <div>{head}<div className="content stack">
-      <Tabs<View> value={view === "expiry" ? "expiry" : "bins"} onChange={(x) => go("warehouse", x)} tabs={[
-        { id: "bins", label: "Rack setup" },
-        { id: "expiry", label: "FEFO Expiry & RMA" },
-      ]} />
-      {view === "expiry" ? <ExpiryRmaView ds={ds} /> : (
         <Panel><Empty title="No warehouse racks configured yet">
           <p>Generate a structured 12-bin Fast-Pick + Reserve rack layout in one click and automatically slot current on-hand inventory, or configure <a href={href("data", "bins")}>bins manually</a>.</p>
           {stockablePlaces.length > 0 && (
@@ -167,7 +162,6 @@ export function Warehouse({ route }: { route: string[] }) {
             </Edits>
           )}
         </Empty></Panel>
-      )}
     </div></div>;
   }
   return (
@@ -184,7 +178,6 @@ export function Warehouse({ route }: { route: string[] }) {
         { id: "refill", label: "Refill picking bins" },
         { id: "picking", label: "Waves & picking", count: (ds.waves ?? []).filter((w) => w.location === loc).length || undefined },
         { id: "tasks", label: "Open tasks", count: open.length },
-        { id: "expiry", label: "FEFO Expiry & RMA" },
       ]} />
       {err && <div className="banner error" role="alert"><Badge sev="error">Could not read the bins</Badge>{err}</div>}
       {v && v.notes.map((n) => <div key={n} className="banner warning"><Badge sev="warning">Check</Badge><span><Msg text={n} /></span></div>)}
@@ -193,7 +186,6 @@ export function Warehouse({ route }: { route: string[] }) {
       {view === "refill" && <Refill ds={ds} loc={loc} />}
       {view === "picking" && <Picking ds={ds} loc={loc} />}
       {view === "tasks" && <Tasks ds={ds} tasks={open} />}
-      {view === "expiry" && <ExpiryRmaView ds={ds} />}
     </div></div>
   );
 }
@@ -508,128 +500,5 @@ function Tasks({ ds, tasks }: { ds: Dataset; tasks: WarehouseTask[] }) {
           </div></Edits></td></tr>)}</tbody>
       </table>
     </Panel></>);
-}
-
-
-/** Phase 9.4: FEFO Shelf-Life Expiry Risk & Reverse Logistics RMA Control */
-function ExpiryRmaView({ ds }: { ds: Dataset }) {
-  const [data, setData] = useState<Awaited<ReturnType<typeof api.warehouseExpiryRma>> | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-
-  useEffect(() => {
-    let live = true;
-    api.warehouseExpiryRma(ds).then(
-      (res) => { if (live) { setData(res); setErr(null); } },
-      (e) => { if (live) setErr(String(e)); },
-    );
-    return () => { live = false; };
-  }, [ds]);
-
-  if (err) return <div className="banner error" role="alert"><Badge sev="error">Expiry &amp; RMA error</Badge>{err}</div>;
-  if (!data) return <Panel><p className="muted small">Scanning shelf-life lots and reverse logistics returns…</p></Panel>;
-
-  const ex = data.expiry_summary;
-  const rma = data.rma_summary;
-  const bucketBadge = (b: string) =>
-    b === "expired" ? <Badge sev="error">Expired</Badge>
-      : b === "critical_14d" ? <Badge sev="error">≤ 14 days</Badge>
-      : b === "watch_45d" ? <Badge sev="warning">15–45 days</Badge>
-      : <Badge sev="ok">Healthy</Badge>;
-
-  return (
-    <div className="stack" data-testid="warehouse-expiry-rma">
-      <div className="grid-auto">
-        <StatTile label="Shelf-life capital at risk" value={money(ex.total_at_risk_value, data.currency)} sub={`${ex.tracked_batches} tracked lots (≤ 45d)`} tone={ex.total_at_risk_value > 0 ? "hl" : undefined} />
-        <StatTile label="Critical (≤ 14 days)" value={money(ex.critical_14d_value + ex.expired_value, data.currency)} sub={`${qty(ex.critical_14d_qty + ex.expired_qty)} units priority FEFO`} />
-        <StatTile label="Watch window (15–45d)" value={money(ex.watch_45d_value, data.currency)} sub={`${qty(ex.watch_45d_qty)} units to pull forward`} />
-        <StatTile label="Reverse logistics (RMA)" value={qty(rma.total_rma_units)} sub={`${rma.total_rma_lines} return/quarantine lines`} />
-        <StatTile label="RMA recovery rate" value={pct(rma.recovery_rate, 0)} sub={`${money(rma.recoverable_value, data.currency)} recoverable`} />
-      </div>
-
-      <Panel flush title={`FEFO Shelf-Life Risk Register (${data.batches.length} lots)`}>
-        {data.batches.length === 0 ? (
-          <Empty title="No shelf-life constrained stock">
-            Set <code>shelf_life_days</code> on perishable or pharma products (or add batches in <a href={href("data", "batches")}>Master Data</a>) to track FEFO expiry risk.
-          </Empty>
-        ) : (
-          <div className="table-wrap">
-            <table className="t">
-              <thead>
-                <tr>
-                  <th>Batch / Lot</th>
-                  <th>Product</th>
-                  <th>Location</th>
-                  <th>Status</th>
-                  <th className="num">Days left</th>
-                  <th>Expires on</th>
-                  <th className="num">Qty</th>
-                  <th className="num">Capital at risk</th>
-                  <th>Recommended FEFO action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.batches.map((b) => (
-                  <tr key={`${b.batch_id}-${b.location}`}>
-                    <td className="mono"><b>{b.batch_id}</b></td>
-                    <td>{b.product_name} <span className="faint small">{b.product}</span></td>
-                    <td>{b.location_name}</td>
-                    <td>{bucketBadge(b.bucket)}</td>
-                    <td className="num"><b>{b.days_remaining} d</b></td>
-                    <td>{day(b.expires_on)}</td>
-                    <td className="num">{qty(b.qty)}</td>
-                    <td className="num">{money(b.value_at_risk, data.currency)}</td>
-                    <td className="small">{b.recommended_action}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
-
-      <Panel flush title={`Reverse Logistics & RMA Disposition (${data.rmas.length})`}>
-        {data.rmas.length === 0 ? (
-          <Empty title="No active returns or quality holds">Customer returns, supplier returns, and quality-inspection movements automatically appear here with disposition recovery estimates.</Empty>
-        ) : (
-          <div className="table-wrap">
-            <table className="t">
-              <thead>
-                <tr>
-                  <th>Ref</th>
-                  <th>Date</th>
-                  <th>Product</th>
-                  <th>Location</th>
-                  <th className="num">Qty</th>
-                  <th>Disposition</th>
-                  <th className="num">Gross value</th>
-                  <th className="num">Recoverable</th>
-                  <th>Reason</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.rmas.map((r) => (
-                  <tr key={r.id}>
-                    <td className="mono">{r.id}</td>
-                    <td>{day(r.date)}</td>
-                    <td>{r.product_name}</td>
-                    <td>{r.location_name}</td>
-                    <td className="num">{qty(r.qty)}</td>
-                    <td><Badge sev={r.disposition === "Restock" || r.disposition === "Vendor Claim" ? "ok" : "warning"}>{r.disposition}</Badge></td>
-                    <td className="num">{money(r.value, data.currency)}</td>
-                    <td className="num"><b>{money(r.recovery_value, data.currency)}</b></td>
-                    <td className="small">{r.reason}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
-      <Reading
-        formula="FEFO (First-Expired, First-Out) ranks all dated batches and shelf-life governed stock by remaining days until expiry against planning start."
-        soWhat="Liquidate or prioritize ≤ 14-day lots in wave picking before write-off, and route RMAs to highest-recovery disposition."
-      />
-    </div>
-  );
 }
 

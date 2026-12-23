@@ -148,45 +148,6 @@ export function resourceHoursPerDay(r: NonNullable<Dataset["resources"]>[number]
   return (r.shifts_per_day ?? 1) * (r.hours_per_shift ?? 8) * (r.units ?? 1) * (r.efficiency ?? 1);
 }
 
-export function unitValueOf(ds: Dataset, locId: string, prodId: string): { value: number; basis: string } {
-  const lp = (ds.location_products ?? []).find((x) => x.location === locId && x.product === prodId);
-  if (lp?.unit_cost && lp.unit_cost > 0) return { value: lp.unit_cost, basis: "location_cost" };
-  const prod = (ds.products ?? []).find((p) => p.id === prodId);
-  const pur = (ds.purchasing_sources ?? []).find((s) => s.product === prodId && (!s.location || s.location === locId) && !s.blocked)
-    ?? (ds.purchasing_sources ?? []).find((s) => s.product === prodId && (!s.location || s.location === locId));
-  if (pur?.price && pur.price > 0) {
-    return {
-      value: Math.round(toCompanyCurrency(ds, pur.price * (1 + (pur.duty_rate ?? 0)), pur.currency) * 100) / 100,
-      basis: "purchase_price",
-    };
-  }
-  const ps = (ds.production_sources ?? []).find((s) => s.product === prodId && s.location === locId)
-    ?? (ds.production_sources ?? []).find((s) => s.product === prodId);
-  if (ps) {
-    let bomCost = 0;
-    const outQty = Math.max(1e-9, ps.output_qty ?? 1);
-    for (const line of ps.components ?? []) {
-      const compPur = (ds.purchasing_sources ?? []).find((x) => x.product === line.product && !x.blocked)
-        ?? (ds.purchasing_sources ?? []).find((x) => x.product === line.product);
-      const compProd = (ds.products ?? []).find((p) => p.id === line.product);
-      const compUnit = compPur?.price
-        ? toCompanyCurrency(ds, compPur.price * (1 + (compPur.duty_rate ?? 0)), compPur.currency)
-        : compProd?.price
-          ? compProd.price * 0.5
-          : 10;
-      bomCost += (compUnit * (line.qty ?? 1)) / Math.max(0.01, 1 - (line.scrap ?? 0)) / outQty;
-    }
-    const resById = new Map((ds.resources ?? []).map((r) => [r.id, r]));
-    const runCost =
-      (ps.operations ?? []).reduce((sum, r) => {
-        const resObj = r.resource ? resById.get(r.resource) : undefined;
-        return sum + (r.run_hours_per_unit ?? 0) * (resObj?.cost_per_hour ?? 350);
-      }, 0) + (ps.conversion_cost_per_unit ?? 0);
-    if (bomCost + runCost > 0) return { value: Math.round((bomCost + runCost) * 100) / 100, basis: "bom_rollup" };
-  }
-  if (prod?.price && prod.price > 0) return { value: Math.round(prod.price * 0.6 * 100) / 100, basis: "price_margin" };
-  return { value: 10, basis: "default" };
-}
 
 export function buildNetworkView(ds: Dataset): NetworkView {
   const layerMap: Record<string, number> = {

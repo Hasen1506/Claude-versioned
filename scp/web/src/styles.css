@@ -281,6 +281,8 @@
 }
 
 * { box-sizing: border-box; }
+/* the browser gives form controls its own typeface */
+button, input, select, textarea { font-family: inherit; }
 html, body, #root { height: 100%; }
 body {
   margin: 0;
@@ -1681,7 +1683,7 @@ table.t tr.group-start td { border-top: 1px solid var(--border-strong); }
 }
 .exec-bar-item { display: flex; flex-direction: column; gap: 4px; }
 .exec-bar-track { display: flex; align-items: center; gap: 8px; }
-.exec-bar-tag { font-size: 12px; font-family: var(--mono); width: 32px; flex: none; }
+.exec-bar-tag { font-size: 12px; width: 36px; flex: none; }
 .exec-bar-rail { flex: 1; height: 8px; background: var(--surface-3); overflow: hidden; }
 .exec-bar-fill { height: 100%; transition: width 280ms cubic-bezier(0.16, 1, 0.3, 1); }
 .exec-bar-fill.base { background: var(--text-3); }
@@ -2843,6 +2845,12 @@ tr.is-dragging {
   text-align: left;
   transition: border-color 120ms ease, background-color 120ms ease;
 }
+.var-choice-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.var-choice-top > span { white-space: nowrap; }
+.var-group { border: 0; padding: 0; margin: 0; min-width: 0; }
+.var-group > legend { padding: 0; margin-bottom: 8px; color: var(--text-2); font-size: 13px; font-weight: 600; }
+.var-order { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.panel-inset { padding: 14px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .var-choice:hover {
   border-color: var(--ink);
   background: var(--surface-2);
@@ -5319,7 +5327,7 @@ main :is(p, li, .reading, .banner, .sub, td .small) a:not(.btn, .tab, [class*="c
   .table-wrap:has(> table.t.cards) { max-height: none !important; }
   .table-wrap table.t.cards > tbody > tr.why-row { grid-template-columns: minmax(0, 1fr); padding-top: 0; }
   .table-wrap table.t.cards > tbody > tr:not(:has(> td:first-child input[type="checkbox"])) { padding-left: 14px; }
-  .table-wrap table.t.cards > tbody > tr:not(:has(> td:first-child input[type="checkbox"])) > td:nth-child(-n+2)::before { display: none; }
+  .table-wrap table.t.cards > tbody > tr:not(:has(> td:first-child input[type="checkbox"])) > td:nth-child(-n+2):not(.num)::before { display: none; }
   .table-wrap table.t.cards > tbody > tr > td[colspan], .table-wrap table.t.cards > tbody > tr:not(:has(> td:first-child input[type="checkbox"])) > td:first-child { grid-column: 1 / -1; }
   .table-wrap table.t.cards > tbody > tr > td:has(> .edits .input) { grid-column: 1 / -1; }
   .table-wrap table.t.cards > tbody > tr > td:empty, table.t.cards > tfoot > tr > td:empty { display: none; }
@@ -5329,3 +5337,8 @@ main :is(p, li, .reading, .banner, .sub, td .small) a:not(.btn, .tab, [class*="c
   table.t.cards > tfoot > tr > td.num.faint { margin-left: auto; }
   .cards .input { width: 100%; }
 }
+
+/* Risk test */
+.risk-causes { display: grid; gap: 14px; }
+.risk-causes .bar-track { margin: 5px 0; }
+@media (max-width: 640px) { .exec-action-row { flex-direction: column; align-items: stretch; } .exec-action-row > .btn { align-self: flex-start; } .exec-sim-bars { grid-template-columns: minmax(0, 1fr); } }

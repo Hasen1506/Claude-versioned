@@ -78,7 +78,6 @@ export const NAV: NavGroup[] = [
       { id: "group", label: "Group companies", question: "What do the group's companies sell each other, at what price, and what profit is still in stock between them?", optional: true },
     ] },
     { id: "tower", label: "Performance", question: "Are we hitting our targets, and what needs following up?", run: "tower" },
-    { id: "verticals", label: "Industry views", question: "Sales channels, working capital, shelf life, spares, carbon and supplier scores." },
   ] },
   { label: "Setup", items: [
     { ...setup, tabs: [

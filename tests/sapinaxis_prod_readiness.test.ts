@@ -7,7 +7,6 @@ import { createQmLot, recordQmDecision } from "../server/engine/quality.ts";
 import { runPlan } from "../server/engine/core.ts";
 import { runSchedule } from "../server/engine/schedule.ts";
 import { runSop } from "../server/engine/sop.ts";
-import { buildVerticalsHub } from "../server/engine/verticals.ts";
 import { runValuation } from "../server/engine/analytics.ts";
 import { buildAccountingView } from "../server/engine/commercial.ts";
 import { runPromise, runInventory } from "../server/engine/planning.ts";
@@ -94,7 +93,6 @@ test("Prod Readiness 1: Adversarial pathological datasets never crash or emit Na
       ["inventory", runInventory(ds)],
       ["valuation", runValuation(ds)],
       ["accounting", buildAccountingView(ds)],
-      ["verticals", buildVerticalsHub(ds)],
     ] as const;
 
     for (const [eng, res] of outputs) {
