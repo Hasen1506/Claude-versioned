@@ -399,7 +399,7 @@ export function buildResourceDailyLoad(
   if (!resource || !res.origin) return [];
   const totalDays = Math.min(maxDays, Math.max(1, Math.ceil(res.span_hours / 24)));
   const ops = res.ops.filter((o) => o.resource === resourceId);
-  const originMs = new Date(res.origin).getTime();
+  const originMs = Date.parse(`${res.origin.slice(0, 10)}T00:00:00Z`);
   const units = Math.max(1, resource.units || 1);
 
   const out: ResourceDailyLoad[] = [];
@@ -433,7 +433,7 @@ export function buildResourceDailyLoad(
     const utilizationPct = availableHours > EPS ? (totalLoadHours / availableHours) * 100 : totalLoadHours > EPS ? 100 : 0;
     const dt = new Date(originMs + dayStart * 3600_000);
     const isoDate = dt.toISOString().slice(0, 10);
-    const dateLabel = dt.toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
+    const dateLabel = dt.toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" });
 
     out.push({
       dayIndex: d,

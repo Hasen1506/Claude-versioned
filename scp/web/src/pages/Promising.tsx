@@ -334,7 +334,7 @@ const STEP_COLOR: Record<CtpStep["kind"], string> = {
 /** CTP chain as a small Gantt: each step's window, earliest at the top. */
 function CtpTimeline({ steps }: { steps: CtpStep[] }) {
   const tip = useTooltip();
-  const t = (d: string) => new Date(d + "T00:00:00").getTime() / 86400_000;
+  const t = (d: string) => Date.parse(d + "T00:00:00Z") / 86400_000;
   const starts = steps.map((s) => t(s.start ?? s.end!));
   const ends = steps.map((s) => t(s.end ?? s.start!));
   const lo = Math.min(...starts), hi = Math.max(...ends, lo + 1);
@@ -346,7 +346,7 @@ function CtpTimeline({ steps }: { steps: CtpStep[] }) {
     <div>
       <svg className="chart" viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="What has to happen first">
         {ticks.map((v) => <g key={v}><line x1={x(v)} x2={x(v)} y1={TOP - 4} y2={H} className="gridline" />
-          <text x={x(v) + 3} y={TOP - 8}>{new Date(v * 86400_000).toLocaleDateString("en-GB", { day: "2-digit", month: "short" })}</text></g>)}
+          <text x={x(v) + 3} y={TOP - 8}>{new Date(v * 86400_000).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" })}</text></g>)}
         {steps.map((s, i) => {
           const y = TOP + i * RH + 4;
           const a = x(starts[i]), b = x(ends[i]);

@@ -102,3 +102,13 @@ test("UI-21: on a phone the page's own tab is in view and cards stay inside the 
     expect(out, hash).toBe(0);
   }
 });
+
+test.describe("read in India", () => {
+  test.use({ timezoneId: "Asia/Kolkata" });
+  test("the shop floor starts at six, not at half past eleven", async ({ page }) => {
+    // The factory's first shift starts at 06:00, and MO-0007-01 is released with it, wherever the page is read.
+    await openExample(page, "chennai_port_pumps", "schedule/orders");
+    await expect(page.locator("tr", { hasText: "MO-0007-01" }).first()).toContainText(/ 06:00/);
+    await expect(page.locator("main table").first()).not.toContainText(/ 11:30/);
+  });
+});

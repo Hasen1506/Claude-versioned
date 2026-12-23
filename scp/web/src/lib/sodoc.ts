@@ -2,7 +2,7 @@
 // own to print, save as PDF or download, and the text of an e-mail; and (N124) the statement of account and the payment
 // reminder. Built from the selling view and the company's data; nothing is sent from here.
 import type { Dataset, InvoiceView, OrderView } from "../api/types";
-import { exactMoney, qty } from "./format";
+import { addDays, exactMoney, qty } from "./format";
 import { namesOf } from "./names";
 import { moneyRounder } from "../../../../server/engine/money";
 import { lineRate, taxParts, taxSplit } from "../../../../server/engine/prices";
@@ -184,7 +184,7 @@ export function statementDocument(customer: string, invoices: InvoiceView[], asO
   }).join("");
   const total = reminder ? o.overdueAmount : o.owed;
   const title = reminder ? (reminder === 1 ? "Payment reminder" : `Payment reminder ${reminder}`) : "Statement of account";
-  const payBy = new Date(new Date(asOf + "T00:00:00").getTime() + 7 * 86400_000).toISOString().slice(0, 10);
+  const payBy = addDays(asOf, 7);
   const words = !reminder ? `<p>This is what we have open for you on ${esc(long(asOf))}. If your records differ, please tell us.</p>`
     : reminder === 1 ? `<p>Our records show the invoices below as unpaid past their due date. Perhaps they were overlooked: please pay
       ${m(total)} by ${esc(long(payBy))}, quoting the invoice numbers. If you have paid in the last few days, thank you, and please disregard this.</p>`
