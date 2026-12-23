@@ -15,7 +15,7 @@ export async function settled(page: Page) {
   await page.waitForFunction(() => {
     const w = window as unknown as { __seen?: { key: string; at: number } };
     const main = document.querySelector("main");
-    if (main?.querySelector(".status.running")) { w.__seen = undefined; return false; }   // one slow step can take longer than 400 ms
+    if (main?.querySelector(".status.running, [aria-busy=true]")) { w.__seen = undefined; return false; }   // one slow step can take longer than 400 ms
     const key = `${location.hash}|${main?.textContent?.length}|${document.documentElement.scrollHeight}`;
     if (w.__seen?.key !== key) { w.__seen = { key, at: performance.now() }; return false; }
     return performance.now() - w.__seen.at > 400;
