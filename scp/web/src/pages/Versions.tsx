@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Comparison, Dataset, PlanSummary, PublicationPreview, VersionMeta } from "../api/types";
-import { Badge, Edits, Empty, Panel, Reading, SectionBand, StageHeader, StatTile } from "../components/ui";
+import { Badge, Edits, Empty, Panel, Reading, SectionBand, StageHeader, StatTile, PickRow } from "../components/ui";
 import { day, money, pct, qty } from "../lib/format";
 import { go, href } from "../lib/router";
 import { confirmAction } from "../components/ConfirmDialog";
@@ -177,7 +177,7 @@ export function Versions() {
 
   return (
     <div>
-      <StageHeader title="Versions and what-ifs" kicker={<>Save today's data as a <b>base version</b>. To try a change, save it as a
+      <StageHeader title="Versions" kicker={<>Save today's data as a <b>base version</b>. To try a change, save it as a
         {" "}<b>scenario</b> of that base, then compare the two side by side, data and plan. Keep the scenario as the next base, or drop it.</>}
         howLabel="How versions work" how={<>Base versions retain their contents. Scenario saves, discards and promotions apply to the fingerprint shown.
           A promotion creates the next base in that lineage. Reopen a scenario to review changes saved by someone else.</>} />
@@ -309,10 +309,10 @@ export function CompareView({ c, currency }: { c: Comparison; currency: string }
                 <tbody>
                   {c.diff.collections.map((col) => (
                     <Fragment key={col.collection}>
-                      <tr className="clickable" onClick={() => setOpen(open === col.collection ? null : col.collection)}>
+                      <PickRow onPick={() => setOpen(open === col.collection ? null : col.collection)}>
                         <td><b>{col.collection.replace(/_/g, " ")}</b></td><td className="num">{col.added || ""}</td>
                         <td className="num">{col.removed || ""}</td><td className="num">{col.changed || ""}</td>
-                      </tr>
+                      </PickRow>
                       {open === col.collection && col.items.map((it) => (
                         <tr key={`${col.collection}|${it.key}`}>
                           <td colSpan={4} className="small">

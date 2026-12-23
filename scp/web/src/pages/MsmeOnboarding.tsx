@@ -171,7 +171,7 @@ export function MsmeOnboarding({ ds }: { ds?: Dataset | null }) {
                 />
               </label>
               <label className="msme-field">
-                <span>Industry blueprint</span>
+                <span>Industry</span>
                 <select
                   className="select"
                   value={industry}
@@ -498,7 +498,7 @@ export function MsmeOnboarding({ ds }: { ds?: Dataset | null }) {
             <div className="msme-kpi-grid" style={{ marginBottom: 14 }}>
               <div className="msme-kpi-card">
                 <div className="msme-kpi-label">Company &amp; Blueprint</div>
-                <div className="msme-kpi-val" style={{ fontSize: 17 }}>{companyName || "New Company"}</div>
+                <div className="msme-kpi-val" style={{ fontSize: 16 }}>{companyName || "New Company"}</div>
                 <div className="msme-kpi-sub">{indProfile.shortLabel} · {isInr ? `GST ${gstRatePct}%` : `Tax ${gstRatePct}%`} · {currency}</div>
               </div>
               <div className="msme-kpi-card">
@@ -515,7 +515,7 @@ export function MsmeOnboarding({ ds }: { ds?: Dataset | null }) {
               </div>
               <div className="msme-kpi-card">
                 <div className="msme-kpi-label">Auto-configured</div>
-                <div className="msme-kpi-val" style={{ fontSize: 17 }}>6-day calendar</div>
+                <div className="msme-kpi-val" style={{ fontSize: 16 }}>6-day calendar</div>
                 <div className="msme-kpi-sub">{isInr ? "Safety stock, Tally XML & GSTR-1" : "Safety stock, invoicing & tax export"}</div>
               </div>
             </div>

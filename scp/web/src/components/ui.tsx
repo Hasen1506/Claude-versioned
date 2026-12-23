@@ -1,5 +1,6 @@
 import { GLOSSARY } from "../lib/glossary";
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { Children, cloneElement, isValidElement, useEffect, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { showDetail } from "./detail";
 import { useReadOnly } from "../state/store";
 
 export type Severity = "error" | "warning" | "info" | "ok";
@@ -76,24 +77,11 @@ export function Tabs<T extends string>({ tabs, value, onChange }: {
   );
 }
 
-export type MeterTone = "coral" | "blue" | "emerald" | "amber" | "violet" | "pink" | "slate";
-
-/** Tactile segmented micro-tick bar (36 vertical ticks) inspired by modern executive SaaS KPI cards. */
-export function TickMeter({ pct, tone = "blue", ticks = 36 }: { pct: number; tone?: MeterTone; ticks?: number }) {
-  const clamped = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
-  const filled = Math.round((clamped / 100) * ticks);
-  return (
-    <div className={`tick-meter tone-${tone}`} aria-hidden="true">
-      {Array.from({ length: ticks }, (_, i) => (
-        <span key={i} className={`tick-seg ${i < filled ? "on" : ""}`} />
-      ))}
-    </div>
-  );
-}
+export type BarTone = "coral" | "blue" | "emerald" | "amber" | "violet" | "pink" | "slate";
 
 /** Spacious proportional split bar (used for channel mix, aging buckets, and vertical allocations). */
 export function PropBar({ label, meta, value, pct, tone = "coral" }: {
-  label: string; meta?: string; value: ReactNode; pct: number; tone?: MeterTone;
+  label: string; meta?: string; value: ReactNode; pct: number; tone?: BarTone;
 }) {
   const clamped = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
   return (
@@ -112,12 +100,12 @@ export function PropBar({ label, meta, value, pct, tone = "coral" }: {
   );
 }
 
-export function StatTile({ label, value, sub, tone, meter, delta, deltaTone }: {
+/** A number, what it is, and one line comparing it. Nothing is drawn that has no data behind it. */
+export function StatTile({ label, value, sub, tone, delta, deltaTone }: {
   label: string;
   value: ReactNode;
   sub?: ReactNode;
   tone?: "hl" | "ink";
-  meter?: { pct: number; tone?: MeterTone };
   delta?: string;
   deltaTone?: "good" | "warn" | "bad" | "neutral";
 }) {
@@ -125,7 +113,6 @@ export function StatTile({ label, value, sub, tone, meter, delta, deltaTone }: {
     <div className={`panel tile ${tone ?? ""}`}>
       <div className="label">{label}</div>
       <div className="value">{value}</div>
-      {meter && <TickMeter pct={meter.pct} tone={meter.tone ?? "blue"} />}
       {(delta || sub) && (
         <div className="sub">
           {delta && <span className={`tile-delta ${deltaTone ?? "neutral"}`}>{delta}</span>}
@@ -184,7 +171,9 @@ export function StageHeader({ title, kicker, answer, how, howLabel = "How this i
   n?: string; title: string; kicker?: ReactNode; answer?: ReactNode; how?: ReactNode; howLabel?: string; right?: ReactNode;
 }) {
   const [howOpen, setHowOpen] = useState(false);
-  const howBtn = how ? (
+  // With an answer to show, the page's description is background: it opens with the explanation.
+  const about = answer ? kicker : null;
+  const howBtn = how || about ? (
     <button
       type="button"
       className="stage-how-toggle"
@@ -200,24 +189,35 @@ export function StageHeader({ title, kicker, answer, how, howLabel = "How this i
       <div className="stage-head-top">
         <div className="stage-head-titles">
           <h1 className="title">{title}</h1>
-          {kicker && <div className="kicker">{kicker}</div>}
+          {answer ? <div className="stage-head-answer">{answer}</div> : kicker && <div className="kicker">{kicker}</div>}
         </div>
-        {(right || (!answer && howBtn)) && (
+        {(right || howBtn) && (
           <div className="stage-head-actions row wrap">
-            {!answer && howBtn}
+            {howBtn}
             {right}
           </div>
         )}
       </div>
-      {answer && (
-        <div className="stage-head-meta">
-          <div className="stage-head-answer">{answer}</div>
-          {howBtn}
-        </div>
-      )}
-      {how && howOpen && <div className="stage-head-how">{how}</div>}
+      {howOpen && (how || about) && <div className="stage-head-how">{about && <p>{about}</p>}{how}</div>}
     </header>
   );
+}
+
+/** A table row that opens something. A click anywhere in it works; for a keyboard and a screen reader the first
+ *  words of its first cell (or of `cell`) are a real button. When what it opens is out of sight, as on a phone where
+ *  the detail sits below the list, the page moves there and offers the way back. */
+export function PickRow({ onPick, selected, cell = 0, children }: { onPick: () => void; selected?: boolean; cell?: number; children: ReactNode }) {
+  const pick = (e: MouseEvent<HTMLTableRowElement>) => {
+    onPick();
+    showDetail(e.currentTarget);
+  };
+  let at = -1;
+  const cells = Children.toArray(children).map((c) => {
+    if (!isValidElement<{ children?: ReactNode }>(c) || c.type !== "td" || ++at !== cell) return c;
+    const [first, ...rest] = Children.toArray(c.props.children);
+    return cloneElement(c, {}, <button type="button" className="row-pick" aria-current={selected ? "true" : undefined}>{first}</button>, ...rest);
+  });
+  return <tr className={`clickable ${selected ? "selected" : ""}`} onClick={pick}>{cells}</tr>;
 }
 
 /** Recalculate one page's result. "Plan everything" in the top bar does every page; this is for one. */

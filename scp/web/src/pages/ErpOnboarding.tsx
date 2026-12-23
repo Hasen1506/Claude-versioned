@@ -94,8 +94,8 @@ export function ErpOnboarding({ ds }: { ds: Dataset }) {
   return (
     <div data-testid="erp-onboarding-view">
       <StageHeader
-        title="Universal Multi-Sheet ERP Onboarding"
-        kicker="Drop one multi-sheet Excel workbook (.xlsx) or a batch of SAP/Oracle/NetSuite CSV exports. We auto-detect every tab, fuzzy-map headers, bootstrap missing master nodes, repair anomalies, and generate an instant live plan."
+        title="Bring in a workbook"
+        kicker="Drop one Excel workbook, or several CSV files exported from your ERP. Each tab is recognised and its columns matched; you see what will change before anything is saved."
         right={
           <div className="row" style={{ gap: 8 }}>
             <a className="btn" href={href("setup", "hygiene")}>
@@ -181,7 +181,7 @@ export function ErpOnboarding({ ds }: { ds: Dataset }) {
                 sub={`${Object.values(preview.counts).reduce((a, b) => a + b, 0)} rows parsed`}
               />
               <StatTile
-                label="Auto-bootstrapped nodes"
+                label="Places and products added"
                 value={preview.bootstrappedLocations.length + preview.bootstrappedProducts.length}
                 sub={`${preview.bootstrappedLocations.length} places · ${preview.bootstrappedProducts.length} SKUs`}
               />
@@ -283,7 +283,7 @@ export function ErpOnboarding({ ds }: { ds: Dataset }) {
 
               {(preview.bootstrappedLocations.length > 0 || preview.bootstrappedProducts.length > 0) && (
                 <div className="banner" style={{ marginTop: 12 }}>
-                  <Badge sev="info">Auto-bootstrap</Badge>
+                  <Badge sev="info">Added for you</Badge>
                   <span>
                     Missing master nodes discovered in stock/demand will be created automatically:{" "}
                     {preview.bootstrappedLocations.length > 0 && (

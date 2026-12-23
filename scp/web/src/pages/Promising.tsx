@@ -3,8 +3,7 @@ import { api } from "../api/client";
 import type { AtpNode, CtpStep, Dataset, DemandRecord, OrderPromise, PromiseResult, ScheduleLine, SubstituteOffer, WhyStep } from "../api/types";
 import { BucketChart } from "../components/charts";
 import {
-  Badge, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, type Severity, useTooltip,
-} from "../components/ui";
+  Badge, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, type Severity, useTooltip, PickRow } from "../components/ui";
 import { addDays, day, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { Loc, Prod, namesOf, useNames } from "../lib/names";
 import { checkBlocked, orderProblems, orderWarnings } from "../lib/orderchecks";
@@ -106,7 +105,7 @@ export function Promising({ route }: { route: string[] }) {
     {res.kpis.at_risk_orders > 0 && (
       <div className="banner error"><Badge sev="error">{res.kpis.at_risk_orders} promises at risk</Badge>
         <span>Committed confirmations exceed the current supply. Run backorder processing to decide who keeps what.</span>
-        <span className="spacer" /><a className="btn sm" href={href("promise", "bop")}>Open BOP</a></div>
+        <span className="spacer" /><a className="btn sm" href={href("promise", "bop")}>Re-decide scarce stock</a></div>
     )}
     <Nav view={view} res={res} />
     {view === "orders" && <Orders res={res} sel={route[2]} ds={ds} onDone={setDone} />}
@@ -149,7 +148,7 @@ function Kpis({ res }: { res: PromiseResult }) {
       <StatTile label="Confirmed" value={pct(k.qty ? k.confirmed_qty / k.qty : 1)} sub={`${qty(k.confirmed_qty)} of ${qty(k.qty)} units`} />
       <StatTile label="Unconfirmed" value={qty(k.unconfirmed_qty)} sub={k.unpriced_unconfirmed && !k.value_unconfirmed ? "units on backorder (no prices set)"
         : `${money(k.value_unconfirmed, res.currency)} of sales on backorder${k.unpriced_unconfirmed ? `, plus ${plural(k.unpriced_unconfirmed, "order")} without a price` : ""}`} />
-      <StatTile label="Beyond RLT" value={qty(k.rlt_lines)} sub="lines confirmed without supply behind them" />
+      <StatTile label="Beyond lead time" value={qty(k.rlt_lines)} sub="lines confirmed without supply behind them" />
       <StatTile label="Capable-to-promise" value={qty(k.ctp_lines)} sub="lines quoted on new supply" />
       <StatTile label="Alternative location" value={qty(k.alternative_lines)} sub="lines shipped from a second choice" />
     </div>
@@ -186,7 +185,7 @@ function Orders({ res, sel, ds, onDone }: { res: PromiseResult; sel?: string; ds
               {rows.map((o) => {
                 const [sev, label] = STATUS[o.status];
                 return (
-                  <tr key={o.order} className={`clickable ${o.order === sel ? "selected" : ""}`} onClick={() => go("promise", "orders", o.order === sel ? undefined : o.order)}>
+                  <PickRow key={o.order} selected={o.order === sel} onPick={() => go("promise", "orders", o.order === sel ? undefined : o.order)}>
                     <td><b>{o.order}</b>{refOf(ds, o.order) && <div className="faint small">{refOf(ds, o.order)}</div>}
                       {o.complete_delivery && <div className="faint small">complete delivery</div>}</td>
                     <td title={o.location}>{n.loc(o.location)}</td><td title={o.product}>{n.prod(o.product)}</td><td className="num">{o.priority}</td><td className="num">{qty(o.qty)}</td>
@@ -201,7 +200,7 @@ function Orders({ res, sel, ds, onDone }: { res: PromiseResult; sel?: string; ds
                     <td><div className="chips">{o.lines.map((l, i) => <LineChip key={i} l={l} />)}
                       {o.unconfirmed > 1e-6 && <span className="chip" style={{ borderColor: "var(--critical)" }}><b>{qty(o.unconfirmed)}</b>&nbsp;open</span>}</div></td>
                     <td className="num">{o.value === null || o.value === undefined ? <span className="faint">no price</span> : money(o.value, res.currency)}</td>
-                  </tr>
+                  </PickRow>
                 );
               })}
             </tbody>
@@ -242,7 +241,7 @@ function Orders({ res, sel, ds, onDone }: { res: PromiseResult; sel?: string; ds
         </div>
       )}
       <Reading formula="ATP(d) = min over later days e of [Σ receipts(≤ e) − Σ outflows(≤ e)] — the look-ahead keeps a new promise from taking stock an earlier promise needs later. Beyond the replenishment lead time everything is confirmable."
-        soWhat="Commit promises to persist the schedule lines; after that, every check (and MRP's supply changes) is measured against them, and backorder processing decides who gives way in a shortage." />
+        soWhat="Save the promised dates and every later check is measured against them. In a shortage, backorder processing decides who gives way." />
     </div>
   );
 }
@@ -382,10 +381,10 @@ function Atp({ res, sel }: { res: PromiseResult; sel?: string }) {
           <table className="t">
             <tbody>
               {res.nodes.map((x) => (
-                <tr key={key(x)} className={`clickable ${key(x) === key(cur) ? "selected" : ""}`} onClick={() => go("promise", "atp", key(x))}>
+                <PickRow key={key(x)} selected={key(x) === key(cur)} onPick={() => go("promise", "atp", key(x))}>
                   <td><b><Prod id={x.product} /></b><div className="faint small"><Loc id={x.location} /></div></td>
                   <td className="num">{x.shortage_date ? <Badge sev="error">short</Badge> : <span className="muted">{qty(x.available[0] ?? 0)}</span>}</td>
-                </tr>
+                </PickRow>
               ))}
             </tbody>
           </table>
@@ -696,14 +695,14 @@ function Bop({ ds, busy, onCommit }: { ds: Dataset; busy: boolean; onCommit: () 
           ))}
         </div>
       </Panel>
-      {err && <div className="banner error"><Badge sev="error">BOP failed</Badge>{err}</div>}
+      {err && <div className="banner error"><Badge sev="error">Not re-decided</Badge>{err}</div>}
       {!cur ? <Panel><Empty title="Nothing re-decided yet"><i>Re-decide who gets scarce stock</i> shows each order's promise before and after; nothing is saved until you press <i>Save these new promised dates</i>.</Empty></Panel> : <>
         {cur.issues.filter((issue) => issue.code === "BOP_GROUP_STOPPED").map((issue) =>
           <div className="banner warning" key={issue.object_id}><Badge sev="warning">{issue.object_id}</Badge>{issue.message}</div>)}
         <div className="grid-auto">
           <StatTile label="Gained" value={qty(cur.bop.filter((b) => b.outcome === "gained").length)} sub="orders" />
           <StatTile label="Lost" value={qty(cur.bop.filter((b) => b.outcome === "lost").length)} sub="orders to call" />
-          <StatTile label="On time after BOP" value={`${cur.kpis.on_time_orders} / ${cur.kpis.orders}`} sub={pct(cur.kpis.qty ? cur.kpis.on_time_qty / cur.kpis.qty : 1)} />
+          <StatTile label="On time after" value={`${cur.kpis.on_time_orders} / ${cur.kpis.orders}`} sub={pct(cur.kpis.qty ? cur.kpis.on_time_qty / cur.kpis.qty : 1)} />
         </div>
         <Panel flush title="Gain / loss log" actions={<Edits><button className="btn sm accent" onClick={onCommit} disabled={busy} title="Saves the new promised dates on the orders in your data. Undo reverts it.">Save these new promised dates</button></Edits>}>
           <div className="table-wrap" style={{ maxHeight: 520 }}>
@@ -712,13 +711,13 @@ function Bop({ ds, busy, onCommit }: { ds: Dataset; busy: boolean; onCommit: () 
                 <th className="num">On time before → after</th><th className="num">Confirmed before → after</th><th>Outcome</th></tr></thead>
               <tbody>
                 {cur.bop.map((b) => (
-                  <tr key={b.order} className="clickable" onClick={() => go("promise", "orders", b.order)}>
+                  <PickRow key={b.order} onPick={() => go("promise", "orders", b.order)}>
                     <td><b>{b.order}</b></td><td><Loc id={b.location} /></td><td><Prod id={b.product} /></td><td className="num">{b.priority}</td>
                     <td>{b.segment ?? <span className="faint">—</span>}</td><td>{b.strategy ?? <span className="faint">keep</span>}</td>
                     <td className="num">{qty(b.before_on_time)} → <b>{qty(b.after_on_time)}</b></td>
                     <td className="num">{qty(b.before_confirmed)} → <b>{qty(b.after_confirmed)}</b></td>
                     <td>{out[b.outcome] ? <Badge sev={out[b.outcome]}>{b.outcome}</Badge> : <span className="muted">{b.outcome}</span>}</td>
-                  </tr>
+                  </PickRow>
                 ))}
               </tbody>
             </table>
@@ -771,7 +770,7 @@ function SettingsView({ ds }: { ds: Dataset }) {
   }
   return (
     <div className="grid-2" style={{ alignItems: "start" }}>
-      <Panel title="Checking rules and BOP segments">
+      <Panel title="Checking rules and customer groups">
         <SchemaForm defName="PromiseSettings" value={(ds.promising ?? {}) as unknown as Obj} errors={errors}
           onChange={(next) => store.update((d) => { d.promising = next as unknown as Dataset["promising"]; })} />
       </Panel>

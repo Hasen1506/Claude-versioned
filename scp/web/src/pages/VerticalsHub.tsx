@@ -78,7 +78,7 @@ export function VerticalsHub({ ds }: { ds: Dataset }) {
   return (
     <div data-testid="verticals-hub">
       <StageHeader
-        title="Verticals Intelligence Hub"
+        title="Industry views"
         kicker={
           hub
             ? `${activeMeta.blurb} Recommended for ${ds.settings?.company_name || "this workspace"}: ${LENSES.find((l) => l.id === hub.recommended_vertical)?.label}.`
@@ -141,33 +141,24 @@ export function VerticalsHub({ ds }: { ds: Dataset }) {
                   <StatTile
                     label="Horizon Channel Revenue"
                     value={money(hub.omnichannel.summary.total_revenue, cur)}
-                    meter={{ pct: 78, tone: "coral" }}
                     delta={`${hub.omnichannel.summary.active_channels} active channels`}
                     deltaTone="good"
                   />
                   <StatTile
                     label="Blended Gross Margin"
                     value={`${hub.omnichannel.summary.blended_margin_pct.toFixed(1)}%`}
-                    meter={{ pct: Math.min(100, hub.omnichannel.summary.blended_margin_pct * 1.4), tone: "emerald" }}
                     delta={`${hub.omnichannel.summary.promo_event_count} promo spikes modeled`}
                     deltaTone="good"
                   />
                   <StatTile
                     label="14-Day Stockout Risk"
                     value={money(hub.omnichannel.summary.stockout_risk_value, cur)}
-                    meter={{
-                      pct: hub.omnichannel.summary.total_revenue > 0
-                        ? Math.min(100, (hub.omnichannel.summary.stockout_risk_value / hub.omnichannel.summary.total_revenue) * 300 + 8)
-                        : 10,
-                      tone: hub.omnichannel.summary.stockout_risk_value > 0 ? "amber" : "emerald",
-                    }}
                     delta={hub.omnichannel.summary.stockout_risk_value > 0 ? "SKUs under 14 days cover" : "All SKUs covered > 14d"}
                     deltaTone={hub.omnichannel.summary.stockout_risk_value > 0 ? "warn" : "good"}
                   />
                   <StatTile
                     label="Weighted Return / RTO"
                     value={`${hub.omnichannel.summary.avg_rto_pct.toFixed(1)}%`}
-                    meter={{ pct: Math.min(100, hub.omnichannel.summary.avg_rto_pct * 8), tone: hub.omnichannel.summary.avg_rto_pct > 6 ? "coral" : "blue" }}
                     delta="Blended across D2C, Q-Com & B2B"
                   />
                 </div>
@@ -240,32 +231,23 @@ export function VerticalsHub({ ds }: { ds: Dataset }) {
                   <StatTile
                     label="Cash Conversion Cycle"
                     value={`${hub.working_capital.summary.ccc_days} days`}
-                    meter={{ pct: Math.min(100, Math.max(12, hub.working_capital.summary.ccc_days)), tone: hub.working_capital.summary.ccc_days <= 45 ? "emerald" : "amber" }}
                     delta={`DIO ${hub.working_capital.summary.dio_days}d + DSO ${hub.working_capital.summary.dso_days}d − DPO ${hub.working_capital.summary.dpo_days}d`}
                     deltaTone={hub.working_capital.summary.ccc_days <= 45 ? "good" : "warn"}
                   />
                   <StatTile
                     label="Inventory Value & Turns"
                     value={money(hub.working_capital.summary.total_inventory_value, cur)}
-                    meter={{ pct: Math.min(100, hub.working_capital.summary.inventory_turns * 10), tone: "blue" }}
                     delta={`${hub.working_capital.summary.inventory_turns.toFixed(1)}× annualized turns`}
                     deltaTone="good"
                   />
                   <StatTile
                     label="Open Receivables (AR)"
                     value={money(hub.working_capital.summary.open_receivables, cur)}
-                    meter={{ pct: Math.min(100, (hub.working_capital.summary.dso_days / 90) * 100), tone: "violet" }}
                     delta={`DSO ${hub.working_capital.summary.dso_days} days · AP ${money(hub.working_capital.summary.open_payables, cur)}`}
                   />
                   <StatTile
                     label="Cash Release Opportunity"
                     value={money(hub.working_capital.summary.excess_cash_release, cur)}
-                    meter={{
-                      pct: hub.working_capital.summary.total_inventory_value > 0
-                        ? Math.min(100, (hub.working_capital.summary.excess_cash_release / hub.working_capital.summary.total_inventory_value) * 100 + 8)
-                        : 8,
-                      tone: hub.working_capital.summary.excess_cash_release > 0 ? "coral" : "emerald",
-                    }}
                     delta={`${hub.working_capital.slow_stock.length} items above 75 days cover`}
                     deltaTone={hub.working_capital.summary.excess_cash_release > 0 ? "warn" : "good"}
                   />
@@ -333,30 +315,23 @@ export function VerticalsHub({ ds }: { ds: Dataset }) {
                   <StatTile
                     label="Tracked FEFO Lots"
                     value={qty(hub.expiry_rma.expiry_summary.tracked_batches)}
-                    meter={{ pct: Math.min(100, hub.expiry_rma.expiry_summary.tracked_batches * 15 + 15), tone: "blue" }}
                     delta="Active shelf-life monitored stock"
                   />
                   <StatTile
                     label="Expiry Value at Risk (≤45d)"
                     value={money(hub.expiry_rma.expiry_summary.total_at_risk_value, cur)}
-                    meter={{
-                      pct: hub.expiry_rma.expiry_summary.total_at_risk_value > 0 ? 64 : 6,
-                      tone: hub.expiry_rma.expiry_summary.total_at_risk_value > 0 ? "coral" : "emerald",
-                    }}
                     delta={`${qty(hub.expiry_rma.expiry_summary.expired_qty + hub.expiry_rma.expiry_summary.critical_14d_qty)} urgent units`}
                     deltaTone={hub.expiry_rma.expiry_summary.total_at_risk_value > 0 ? "bad" : "good"}
                   />
                   <StatTile
                     label="Healthy Shelf-Life Stock"
                     value={money(hub.expiry_rma.expiry_summary.healthy_value, cur)}
-                    meter={{ pct: 82, tone: "emerald" }}
                     delta={`${qty(hub.expiry_rma.expiry_summary.healthy_qty)} units > 45 days left`}
                     deltaTone="good"
                   />
                   <StatTile
                     label="RMA Recovery Rate"
                     value={pct(hub.expiry_rma.rma_summary.recovery_rate, 0)}
-                    meter={{ pct: hub.expiry_rma.rma_summary.recovery_rate * 100, tone: "violet" }}
                     delta={`${hub.expiry_rma.rma_summary.total_rma_lines} return lines · ${money(hub.expiry_rma.rma_summary.recoverable_value, cur)}`}
                   />
                 </div>
@@ -433,32 +408,23 @@ export function VerticalsHub({ ds }: { ds: Dataset }) {
                   <StatTile
                     label="Spares Fill Readiness"
                     value={`${hub.spares_mro.summary.fill_readiness_pct.toFixed(1)}%`}
-                    meter={{ pct: hub.spares_mro.summary.fill_readiness_pct, tone: hub.spares_mro.summary.fill_readiness_pct >= 85 ? "emerald" : "amber" }}
                     delta={`${hub.spares_mro.summary.tracked_skus} SKUs classified`}
                     deltaTone={hub.spares_mro.summary.fill_readiness_pct >= 85 ? "good" : "warn"}
                   />
                   <StatTile
                     label="Lumpy / Intermittent SKUs"
                     value={qty(hub.spares_mro.summary.lumpy_or_intermittent)}
-                    meter={{
-                      pct: hub.spares_mro.summary.tracked_skus > 0
-                        ? (hub.spares_mro.summary.lumpy_or_intermittent / hub.spares_mro.summary.tracked_skus) * 100
-                        : 0,
-                      tone: "violet",
-                    }}
                     delta="Requires Croston / SBA Poisson policy"
                   />
                   <StatTile
                     label="A-Critical Shortfalls"
                     value={qty(hub.spares_mro.summary.critical_shortfalls)}
-                    meter={{ pct: Math.min(100, hub.spares_mro.summary.critical_shortfalls * 25 + 6), tone: hub.spares_mro.summary.critical_shortfalls > 0 ? "coral" : "emerald" }}
                     delta={hub.spares_mro.summary.critical_shortfalls > 0 ? "Below recommended AOG buffer" : "All A-Critical buffers met"}
                     deltaTone={hub.spares_mro.summary.critical_shortfalls > 0 ? "bad" : "good"}
                   />
                   <StatTile
                     label="Downtime Risk Exposure"
                     value={money(hub.spares_mro.summary.total_downtime_exposure, cur)}
-                    meter={{ pct: hub.spares_mro.summary.total_downtime_exposure > 0 ? 58 : 8, tone: hub.spares_mro.summary.total_downtime_exposure > 0 ? "amber" : "emerald" }}
                     delta="Projected outage cost if buffer unreplenished"
                   />
                 </div>
@@ -532,32 +498,23 @@ export function VerticalsHub({ ds }: { ds: Dataset }) {
                   <StatTile
                     label="Total Footprint (Scope 1–3)"
                     value={`${qty(hub.batch_carbon.carbon.total_co2_kg)} kg`}
-                    meter={{ pct: 74, tone: "blue" }}
                     delta={`Transport ${qty(hub.batch_carbon.carbon.scope3_transport_kg)} kg · Plant ${qty(hub.batch_carbon.carbon.scope12_plant_kg)} kg`}
                   />
                   <StatTile
                     label="Modal-Shift CO₂ Abatement"
                     value={`${qty(hub.batch_carbon.carbon.modal_shift_saving_kg)} kg`}
-                    meter={{
-                      pct: hub.batch_carbon.carbon.scope3_transport_kg > 0
-                        ? Math.min(100, (hub.batch_carbon.carbon.modal_shift_saving_kg / hub.batch_carbon.carbon.scope3_transport_kg) * 100)
-                        : 15,
-                      tone: "emerald",
-                    }}
                     delta="Shift eligible air/truck lanes to sea/rail"
                     deltaTone="good"
                   />
                   <StatTile
                     label="Recall Containment Scope"
                     value={`${qty(hub.batch_carbon.recall.total_affected_units)} units`}
-                    meter={{ pct: 52, tone: "coral" }}
                     delta={`Est. recall exposure ${money(hub.batch_carbon.recall.containment_value, cur)}`}
                     deltaTone="warn"
                   />
                   <StatTile
                     label="Traceability Chain"
                     value={`${hub.batch_carbon.recall.upstream_suppliers.length} → ${hub.batch_carbon.recall.downstream_customers.length}`}
-                    meter={{ pct: 90, tone: "violet" }}
                     delta={`Suppliers to downstream orders for ${hub.batch_carbon.recall.matched_batch || hub.batch_carbon.recall.matched_product}`}
                   />
                 </div>
@@ -704,28 +661,24 @@ export function VerticalsHub({ ds }: { ds: Dataset }) {
                   <StatTile
                     label="Avg Composite Score"
                     value={`${hub.supplier_scorecard.summary.avg_composite_score} / 100`}
-                    meter={{ pct: hub.supplier_scorecard.summary.avg_composite_score, tone: hub.supplier_scorecard.summary.avg_composite_score >= 80 ? "emerald" : "amber" }}
                     delta={`${hub.supplier_scorecard.summary.supplier_count} active suppliers evaluated`}
                     deltaTone={hub.supplier_scorecard.summary.avg_composite_score >= 80 ? "good" : "warn"}
                   />
                   <StatTile
                     label="Supplier OTIF Rate"
                     value={pct(hub.supplier_scorecard.summary.avg_otif, 1)}
-                    meter={{ pct: hub.supplier_scorecard.summary.avg_otif * 100, tone: "blue" }}
                     delta={`Annualized spend ${money(hub.supplier_scorecard.summary.total_annualized_spend, cur)}`}
                     deltaTone="good"
                   />
                   <StatTile
                     label="Single-Sourced SKUs"
                     value={qty(hub.supplier_scorecard.summary.single_sourced_skus)}
-                    meter={{ pct: Math.min(100, hub.supplier_scorecard.summary.single_sourced_skus * 16 + 10), tone: hub.supplier_scorecard.summary.single_sourced_skus > 0 ? "amber" : "emerald" }}
                     delta="Qualify secondary sources to de-risk"
                     deltaTone={hub.supplier_scorecard.summary.single_sourced_skus > 0 ? "warn" : "good"}
                   />
                   <StatTile
                     label="Open CAPA Actions"
                     value={qty(hub.supplier_scorecard.summary.open_capa_count)}
-                    meter={{ pct: Math.min(100, hub.supplier_scorecard.summary.open_capa_count * 14 + 8), tone: hub.supplier_scorecard.summary.watchlist_or_critical > 0 ? "coral" : "emerald" }}
                     delta={`${hub.supplier_scorecard.summary.watchlist_or_critical} supplier(s) on Watchlist / Critical`}
                     deltaTone={hub.supplier_scorecard.summary.watchlist_or_critical > 0 ? "bad" : "good"}
                   />

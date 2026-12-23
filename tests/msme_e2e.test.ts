@@ -14,12 +14,14 @@ import {
   exportGstr1Csv,
   salesAction,
 } from "../server/engine/commercial";
-import { runSales } from "../server/engine/planning";
+import { runPurchasing, runSales } from "../server/engine/planning";
 import {
   normalizeShopifyOrders,
   parseTallyXmlImport,
 } from "../server/company/reading.ts";
 import { validateDataset, runPlan } from "../server/engine/core";
+import { runTower } from "../server/engine/tower";
+import { getExample } from "../server/examples";
 
 describe("Sections 1-4 End-to-End MSME & Billing Suite", () => {
   const sampleInput = {
@@ -70,14 +72,30 @@ describe("Sections 1-4 End-to-End MSME & Billing Suite", () => {
     const ds = buildMsmeDataset(sampleInput);
     const plan = runPlan(ds as any);
     const sales = runSales(ds as any);
-    const digest = buildMsmeDigest(ds, plan as any, sales as any, null, null);
+    const buying = runPurchasing(ds as any);
+    const digest = buildMsmeDigest(ds, plan as any, sales as any, buying as any, null);
 
     assert.equal(digest.companyName, "Deccan Appliances Pvt Ltd");
     assert.equal(digest.currency, "INR");
     assert.ok(digest.ordersOnTimePct !== null);
-    assert.ok(digest.buysThisWeek.length > 0, "Expected urgent raw material buys");
+    assert.equal(digest.buysThisWeek.length, buying.totals.due_now, "the purchases to place are Buying's own");
     assert.ok(digest.makesThisWeek.length > 0, "Expected production batches to make");
     assert.ok(digest.openOrdersCount >= 3, "Expected initial customer sales orders");
+  });
+
+  it("this week's purchases, their value and slow stock are the engine's own figures", () => {
+    const ds = getExample("kitchenware_network") as any;
+    const plan = runPlan(ds), buying = runPurchasing(ds), tower = runTower(ds);
+    const digest = buildMsmeDigest(ds, plan as any, runSales(ds) as any, buying as any, tower as any);
+    assert.equal(digest.buysCount, buying.totals.due_now);
+    assert.equal(digest.buysValue, buying.totals.due_now_value);
+    assert.equal(digest.buysThisWeek.reduce((s, b) => s + b.value, 0), buying.totals.due_now_value, "the list adds up to the tile");
+    assert.equal(digest.slowStockValue, tower.kpis.find((k: any) => k.id === "excess_obsolete")!.numerator);
+    const week = new Date(Date.parse(ds.settings.planning_start) + 7 * 864e5).toISOString().slice(0, 10);
+    assert.ok(digest.makesThisWeek.length > 0 && digest.makesThisWeek.every((m) => m.startDate < week), "only production that starts this week");
+    const empty = buildMsmeDigest(ds, null, null, null, null);
+    assert.equal(empty.buysCount, null, "nothing calculated is not zero");
+    assert.equal(empty.slowStockValue, null);
   });
 
   it("Section 2: Quick GST Invoice auto-detects CGST+SGST vs IGST, renders Bank/UPI HTML, Tally Prime XML & GSTR-1 CSV", () => {

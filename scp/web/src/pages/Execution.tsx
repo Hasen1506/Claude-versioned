@@ -3,8 +3,7 @@ import { api } from "../api/client";
 import type { AccuracySeries, ActualsView, Dataset, GoodsMovement, OpenOrderRow, PostAction, ProductionUsageInput, RollReport, ShortOrder, StockRow, YieldRow } from "../api/types";
 import { BucketChart } from "../components/charts";
 import {
-  Badge, Edits, Empty, MoreRows, Panel, Provenance, Reading, ROW_LIMIT, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term,
-} from "../components/ui";
+  Badge, Edits, Empty, MoreRows, Panel, Provenance, Reading, ROW_LIMIT, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, PickRow } from "../components/ui";
 import { day, pct, plural, qty } from "../lib/format";
 import { Loc, Msg, namesOf, Prod, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
@@ -68,7 +67,7 @@ export function Execution({ route }: { route: string[] }) {
   const start = ds.settings.planning_start;
 
   const head = (
-    <StageHeader title="Stock & actuals" kicker="What actually happened: goods received, used and shipped, stock on hand, and how the forecast compared with real sales."
+    <StageHeader title="Stock and actuals" kicker="What actually happened: goods received, used and shipped, stock on hand, and how the forecast compared with real sales."
       how={<>Every goods movement (receipts, issues, deliveries, scrap, counts) is added up into stock; firm orders are received and
         closed as their goods arrive; past forecast is measured against actual sales. Moving the plan to a new start date recomputes
         all of it from the full journal. Planned orders inside the <Term t="Firm zone">firm zone</Term> are made firm with the supply plan
@@ -258,7 +257,7 @@ function UnbookedBanner({ res, ds }: { res: ActualsView; ds: Dataset }) {
         changes {what}. The planning start stays where it is.</span>
       <span className="spacer" />
       <Edits><button className="btn sm accent" onClick={book} disabled={busy}>{busy ? "Counting…" : "Count them now"}</button></Edits>
-      {err && <span className="small" style={{ color: "var(--error-text)" }}>{err}</span>}
+      {err && <span className="small" style={{ color: "var(--critical-text)" }}>{err}</span>}
     </div>
   );
 }
@@ -829,12 +828,12 @@ function Accuracy({ res, sel }: { res: ActualsView; sel?: string }) {
               <th className="num">WMAPE</th><th className="num">Bias</th><th>Accuracy</th></tr></thead>
             <tbody>
               {a.series.map((s) => (
-                <tr key={key(s)} className={`clickable ${cur && key(cur) === key(s) ? "selected" : ""}`} onClick={() => go("execution", "accuracy", key(s))}>
+                <PickRow key={key(s)} selected={cur && key(cur) === key(s)} onPick={() => go("execution", "accuracy", key(s))} cell={1}>
                   <td><Loc id={s.location} /></td><td><Prod id={s.product} /></td><td className="num">{qty(s.forecast)}</td><td className="num">{qty(s.actual)}</td>
                   <td className="num">{qty(s.abs_error)}</td><td className="num">{pct(s.wmape, 1)}</td>
                   <td className="num">{s.bias === null ? "—" : `${s.bias > 0 ? "+" : ""}${pct(s.bias, 1)}`}</td>
                   <td>{s.accuracy === null ? <span className="faint">no sales</span> : <Badge sev={sevOf(s.accuracy)}>{pct(s.accuracy, 0)}</Badge>}</td>
-                </tr>
+                </PickRow>
               ))}
             </tbody>
           </table>

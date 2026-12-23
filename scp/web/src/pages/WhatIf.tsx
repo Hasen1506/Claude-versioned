@@ -228,7 +228,7 @@ export function WhatIf() {
   const a = scen[active];
   return (
     <div>
-      <StageHeader title="What if… side by side" kicker={<>Stress-test up to three scenarios against today's live plan simultaneously — compare total cost, OTIF service, sales at risk, inventory, and bottleneck load without altering your live data.</>}
+      <StageHeader title="What-if scenarios" kicker={<>Stress-test up to three scenarios against today's live plan simultaneously — compare total cost, OTIF service, sales at risk, inventory, and bottleneck load without altering your live data.</>}
         how={<>Every scenario clones the working copy, applies your levers, and runs the full MRP/DRP supply engine. Column 1 is always your Baseline. When a scenario wins, click <b>Keep as a version</b> to branch it into <a href={href("versions")}>Versions &amp; branches</a>.</>} />
       <div className="content">
         <Tabs

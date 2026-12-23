@@ -61,7 +61,7 @@ function CapacityPage({ ds, sel }: { ds: Dataset; sel?: string }) {
   const overDays = worst.reduce((a, m) => a + m.over.length, 0);
 
   const head = (
-    <StageHeader title="Capacity levelling" kicker="Day by day, where the supply plan asks a machine or crew for more hours than it has, which orders make up that load, and what planning within capacity would move."
+    <StageHeader title="Load levelling" kicker="Day by day, where the supply plan asks a machine or crew for more hours than it has, which orders make up that load, and what planning within capacity would move."
       how={<>Each step of an order puts its hours on its machine, spread evenly over the working days the plan gives it. A day is over when that load
         is more than the day's productive hours (shifts × units × efficiency, with any capacity change that day). Weekly totals can look fine while single days are not.</>}
       answer={plan?.ok ? (worst.length
@@ -250,7 +250,6 @@ function MachineView({ ds, m, plan, stale }: { ds: Dataset; m: MachineLoad; plan
                     type="button"
                     data-testid={`cap-day-${d.from}`}
                     className={`cap-day-tile ${isSelected ? "is-sel" : ""} ${isOver ? "is-over" : ""} ${isDropTarget ? "is-drop" : ""} ${draggingId && !past ? "is-drop-ready" : ""}`}
-                    aria-label={`${day(d.from)}: ${qty(d.load)} of ${qty(d.cap)} h`}
                     aria-pressed={isSelected}
                     title={`${day(d.from)}: ${qty(d.load)} of ${qty(d.cap)} h${past ? "" : " · drop a planned run here to move it"}`}
                     onClick={() => setPick(d.idx)}

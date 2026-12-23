@@ -25,7 +25,7 @@ export function Inventory({ route }: { route: string[] }) {
   const view = ((route[1] as View) || "overview") as View;
 
   const head = (
-    <StageHeader title="Buffer placement" kicker="Where to hold safety stock across the network, and how much, for the service you promise customers. Each product's own policy is on Inventory policy."
+    <StageHeader title="Buffer stock" kicker="Where to hold safety stock across the network, and how much, for the service you promise customers. Each product's own policy is on Inventory policy."
       how={<>The guaranteed-service model (<Term t="MEIO" />) tries every placement of buffers along each product's path and keeps the one
         that is cheapest to hold for the <Term t="Service level">service level</Term> promised to customers. <Term t="DDMRP" /> sizes
         decoupling buffers with red, yellow and green zones. Pooling shows what holding stock in fewer places would save.</>}
@@ -153,7 +153,7 @@ function ServiceCost({ res, ds }: { res: InventoryResult; ds: Dataset }) {
           </svg>
         </div>
         <div className="frontier-inspector">
-          <div style={{ fontSize: 22, fontWeight: 700, fontFamily: "var(--display)" }}>{level(active.service_level)} service level</div>
+          <div style={{ fontSize: 24, fontWeight: 700, fontFamily: "var(--display)" }}>{level(active.service_level)} service level</div>
           <p className="small muted" style={{ margin: "2px 0 12px" }}>The chance of not running out while waiting for a replenishment. Your default is {level(target)}.</p>
           <div className="stack" style={{ gap: 8 }}>
             {row("Every place covers itself", money(active.single_ss_value, cur))}

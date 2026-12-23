@@ -123,6 +123,7 @@ function buildPharmaColdChain(): Dataset {
     schema_version: "1",
     settings: {
       company_name: "Helios Biologics (Pharma Cold-Chain)",
+      industry: "process_pharma",
       currency: "USD",
       planning_start: start,
       horizon_days: 84,
@@ -238,6 +239,7 @@ function buildAutoTier1Ev(): Dataset {
     schema_version: "1",
     settings: {
       company_name: "VoltaDrive Mobility (EV Tier-1 Auto)",
+      industry: "discrete_mfg",
       currency: "EUR",
       planning_start: start,
       horizon_days: 84,
@@ -338,6 +340,7 @@ function buildApparelOmnichannel(): Dataset {
     schema_version: "1",
     settings: {
       company_name: "Meridian Apparel Co. (Omnichannel Fashion)",
+      industry: "retail_omnichannel",
       currency: "USD",
       planning_start: start,
       horizon_days: 84,
@@ -429,6 +432,7 @@ function buildCpgFreshDairy(): Dataset {
     schema_version: "1",
     settings: {
       company_name: "Verdant Farms Dairy (Fresh CPG)",
+      industry: "process_pharma",
       currency: "USD",
       planning_start: start,
       horizon_days: 56,
@@ -514,6 +518,7 @@ function buildSemiconElectronics(): Dataset {
     schema_version: "1",
     settings: {
       company_name: "Apex Silicon Systems (Semiconductor & AI)",
+      industry: "hightech_aero",
       currency: "USD",
       planning_start: start,
       horizon_days: 126,
@@ -598,6 +603,7 @@ function buildD2cQuickCommerce(): Dataset {
   return {
     settings: {
       company_name: "Velora Botanics D2C & Quick-Commerce",
+      industry: "retail_omnichannel",
       currency: "INR",
       planning_start: start,
       horizon_days: 112,
@@ -697,6 +703,7 @@ function buildWholesaleDistributor(): Dataset {
   return {
     settings: {
       company_name: "Bharat TradeLink Wholesale Distribution",
+      industry: "wholesale_distribution",
       currency: "INR",
       planning_start: start,
       horizon_days: 112,
@@ -788,6 +795,7 @@ function buildAerospaceMroSpares(): Dataset {
   return {
     settings: {
       company_name: "AeroTurbine MRO & Critical Spares",
+      industry: "hightech_aero",
       currency: "USD",
       planning_start: start,
       horizon_days: 112,
@@ -849,6 +857,7 @@ function buildSpecialtyChemicals(): Dataset {
   return {
     settings: {
       company_name: "NordChem Specialty Coatings & Batch Process",
+      industry: "process_pharma",
       currency: "EUR",
       planning_start: start,
       horizon_days: 112,

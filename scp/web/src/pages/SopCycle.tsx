@@ -255,7 +255,7 @@ const GATE_META: Record<string, { role: string; outcome: string }> = {
   },
   supply: {
     role: "Supply / Plant Operations Lead",
-    outcome: "Solves the HiGHS LP finite capacity plan, surfaces bottlenecks, and commits feasible supply & fill rate.",
+    outcome: "Works out the plan that fits capacity, names the bottlenecks, and commits the supply.",
   },
   pre: {
     role: "Finance & S&OP Process Lead",
@@ -306,7 +306,7 @@ function GateChecklist({ s, f, ds, note }: { s: CycleStep; f: CycleFigures | nul
   } else if (s.step === "supply") {
     const solved = f?.fill_rate !== null && f?.fill_rate !== undefined;
     checks.push({
-      label: "HiGHS LP capacity plan solved",
+      label: "Capacity plan worked out",
       ok: solved,
       detail: solved ? `${pct(f!.fill_rate!)} of demand supplied` : "Solving finite supply plan…",
     });
@@ -396,7 +396,7 @@ function StepPanel({ c, s, ds, revision, act, owners, mayOwn, unit, setUnit }: {
       {!isNext && s.status !== "signed" && <div className="banner info"><Badge sev="info">Waiting</Badge>
         <span>Sign off <b>{c.steps.find((x) => x.step === c.next)?.label}</b> first to unlock this gate in sequence.</span></div>}
       {isNext && live.error && <div className="banner error"><Badge sev="error">Figures not worked out</Badge>{live.error}</div>}
-      {isNext && !f && !live.error && <p className="faint small" style={{ margin: 0 }}>Working out the figures{s.step === "supply" || s.step === "pre" || s.step === "exec" ? " (solving the HiGHS LP capacity plan)" : ""}…</p>}
+      {isNext && !f && !live.error && <p className="faint small" style={{ margin: 0 }}>Working out the figures{s.step === "supply" || s.step === "pre" || s.step === "exec" ? " (working out the capacity plan)" : ""}…</p>}
 
       {isNext && <Edits><div
         className="stack"

@@ -1,6 +1,7 @@
 {
  "schema_version": "1",
  "settings": {
+  "industry": "discrete_mfg",
   "company_name": "Kaveri Kitchenware Pvt Ltd (fictional)",
   "currency": "INR",
   "company_tax_id": "27AAJCK4821M1Z3",

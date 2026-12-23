@@ -2,6 +2,7 @@
 // and sends the purchase orders that need no release. It sits with the supply plan (Enterprise 8.4, N350): firming is
 // the planner's job, not the storekeeper's.
 import { useMemo, useState } from "react";
+import { addDays, firmCandidates } from "../lib/firm";
 import { api } from "../api/client";
 import type { Dataset, PlannedOrder } from "../api/types";
 import { Badge, Edits, Empty, Panel } from "../components/ui";
@@ -11,18 +12,6 @@ import { Loc, namesOf, Prod } from "../lib/names";
 import { poDocument, poEmail } from "../lib/podoc";
 import { isStale, store, useStore } from "../state/store";
 
-const addDays = (iso: string, n: number) => {
-  const d = new Date(iso + "T00:00:00Z");
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
-};
-
-/** The planned orders that can be firmed now: convertible, starting inside the firm zone, not a customer's own. */
-export function firmCandidates(ds: Dataset, orders: PlannedOrder[]): PlannedOrder[] {
-  const limit = addDays(ds.settings.planning_start, ds.execution?.firm_zone_days ?? 14);
-  return orders.filter((o) => o.start_date < limit && o.convertible
-    && !(ds.locations ?? []).some((l) => l.id === o.location && l.type === "customer"));
-}
 
 /** Where a planned order comes from, by its source record: the supplier of a purchasing source, the start of a lane. */
 function SourceFrom({ ds, id }: { ds: Dataset; id?: string | null }) {

@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset } from "../api/types";
 import { Panel, StageHeader, StatTile } from "../components/ui";
-import { day, money, qty } from "../lib/format";
+import { day, money, plural, qty } from "../lib/format";
 import { buildMsmeDigest } from "../lib/msmeModel";
 import { go, href } from "../lib/router";
 import { download } from "../lib/tabular";
@@ -23,7 +23,7 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
   const plan = useStore((s) => s.runs.plan.data);
   const sales = useStore((s) => s.runs.sales.data);
   const buying = useStore((s) => s.runs.purchasing.data);
-  const finance = useStore((s) => s.runs.finance.data);
+  const tower = useStore((s) => s.runs.tower.data);
   const planning = useStore((s) => s.planning);
   const fresh = useStore(planFreshness);
 
@@ -37,8 +37,8 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
   }, [plan, planning]);
 
   const digest = useMemo(
-    () => buildMsmeDigest(ds, plan, sales, buying, finance),
-    [ds, plan, sales, buying, finance],
+    () => buildMsmeDigest(ds, plan, sales, buying, tower),
+    [ds, plan, sales, buying, tower],
   );
 
   const cur = digest.currency;
@@ -64,8 +64,8 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
   return (
     <div data-testid="msme-home">
       <StageHeader
-        title={`Today's Actions · ${digest.companyName}`}
-        kicker="Everything your business needs to buy, make, ship, and collect this week — in plain English."
+        title="This week"
+        kicker={`What to buy, make, ship and collect at ${digest.companyName}.`}
         right={
           <div className="row wrap" style={{ gap: 8 }}>
             <button
@@ -74,7 +74,7 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
               onClick={() => go("msme", "billing")}
               data-testid="msme-new-invoice-btn"
             >
-              {cur === "INR" ? "+ New GST Invoice" : "+ New Tax Invoice"}
+              {cur === "INR" ? "New GST invoice" : "New tax invoice"}
             </button>
             <button
               type="button"
@@ -92,7 +92,7 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
               onClick={() => void quickExport("gstr1")}
               data-testid="msme-gstr1-btn"
             >
-              {exporting === "gstr1" ? "Preparing…" : cur === "INR" ? "GSTR-1 CSV" : "Tax Return CSV"}
+              {exporting === "gstr1" ? "Preparing…" : cur === "INR" ? "GSTR-1 CSV" : "Tax return CSV"}
             </button>
             <button
               type="button"
@@ -100,7 +100,7 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
               onClick={() => go("msme", "onboarding")}
               data-testid="msme-setup-btn"
             >
-              10-Min Setup
+              Set up
             </button>
           </div>
         }
@@ -127,60 +127,14 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
           </div>
         )}
 
-        {/* 4 Plain-English Top KPI Cards with signature micro-tick meters */}
         <section className="msme-kpi-grid" aria-label="Key business health numbers">
-          <StatTile
-            label="Orders on time"
-            value={digest.ordersOnTimePct != null ? `${digest.ordersOnTimePct.toFixed(1)}%` : "—"}
-            meter={{
-              pct: digest.ordersOnTimePct ?? 0,
-              tone: (digest.ordersOnTimePct ?? 100) >= 92 ? "emerald" : (digest.ordersOnTimePct ?? 0) >= 80 ? "amber" : "coral",
-            }}
-            delta={
-              digest.lateOrdersCount > 0
-                ? `${digest.lateOrdersCount} delivery ${digest.lateOrdersCount === 1 ? "risk" : "risks"} to fix`
-                : `${digest.openOrdersCount} open orders on track`
-            }
-            deltaTone={digest.lateOrdersCount > 0 ? "warn" : "good"}
-          />
-          <StatTile
-            label="Cash to collect"
-            value={money(digest.cashReceivable, cur)}
-            meter={{
-              pct: digest.cashReceivable > 0 ? Math.max(12, 100 - (digest.cashOverdue / digest.cashReceivable) * 100) : 100,
-              tone: digest.cashOverdue > 0 ? "coral" : "blue",
-            }}
-            delta={
-              digest.cashOverdue > 0
-                ? `${money(digest.cashOverdue, cur)} overdue`
-                : "No overdue invoices"
-            }
-            deltaTone={digest.cashOverdue > 0 ? "bad" : "good"}
-          />
-          <StatTile
-            label="Buy this week"
-            value={`${digest.urgentBuysCount} ${digest.urgentBuysCount === 1 ? "order" : "orders"}`}
-            meter={{
-              pct: Math.min(100, digest.urgentBuysCount * 16 + 20),
-              tone: "blue",
-            }}
-            delta={`Est. ${money(digest.urgentBuysValue, cur)} spend`}
-            deltaTone="neutral"
-          />
-          <StatTile
-            label="Slow stock cash"
-            value={money(digest.cashTrappedInExcess, cur)}
-            meter={{
-              pct: Math.min(100, digest.excessStock.length * 18 + (digest.cashTrappedInExcess > 0 ? 22 : 8)),
-              tone: digest.cashTrappedInExcess > 0 ? "amber" : "emerald",
-            }}
-            delta={
-              digest.bottleneckMachine && digest.peakMachineLoadPct != null
-                ? `${digest.bottleneckMachine} at ${digest.peakMachineLoadPct}%`
-                : `${digest.excessStock.length} items > 8 wks cover`
-            }
-            deltaTone={digest.cashTrappedInExcess > 0 ? "warn" : "good"}
-          />
+          <StatTile label="Demand met on time" value={digest.ordersOnTimePct != null ? `${digest.ordersOnTimePct.toFixed(1)}%` : "—"}
+            sub={plural(digest.openOrdersCount, "open customer order")} />
+          <StatTile label="Cash to collect" value={money(digest.cashReceivable, cur)}
+            delta={digest.cashOverdue > 0 ? `${money(digest.cashOverdue, cur)} overdue` : "Nothing overdue"} deltaTone={digest.cashOverdue > 0 ? "bad" : "good"} />
+          <StatTile label="To order this week" value={digest.buysCount ?? "—"} sub={digest.buysValue != null ? `worth ${money(digest.buysValue, cur)}` : "not calculated yet"} />
+          <StatTile label="Slow stock" value={digest.slowStockValue != null ? money(digest.slowStockValue, cur) : "—"}
+            sub={digest.slowStockValue != null ? "not needed, or far more than needed" : "not calculated yet"} />
         </section>
 
         {/* Primary 2-Column Action Board */}
@@ -188,7 +142,7 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
           {/* 1. What to Buy This Week */}
           <Panel
             flush
-            title="1. What to buy this week"
+            title="What to buy this week"
             actions={
               <a className="btn sm ghost" href={href("buying")}>
                 Open Buying →
@@ -207,12 +161,13 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
                       <th>Material</th>
                       <th>Supplier</th>
                       <th className="num">Qty</th>
-                      <th>Need by</th>
-                      <th className="num">Est. cost</th>
+                      <th>Order by</th>
+                      <th>Arrives</th>
+                      <th className="num">Value</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {digest.buysThisWeek.slice(0, 6).map((b) => (
+                    {digest.buysThisWeek.map((b) => (
                       <tr key={b.id}>
                         <td>
                           <b>{b.productName}</b>
@@ -222,8 +177,9 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
                         <td className="num mono">
                           {qty(b.qty)} {b.uom}
                         </td>
-                        <td className={b.urgent ? "msme-urgent-date" : ""}>{day(b.dueDate)}</td>
-                        <td className="num mono">{money(b.estValue, cur)}</td>
+                        <td className={b.late ? "msme-urgent-date" : ""}>{day(b.orderDate)}</td>
+                        <td>{day(b.dueDate)}</td>
+                        <td className="num mono">{money(b.value, cur)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -235,16 +191,16 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
           {/* 2. Customer Orders & Billing Queue */}
           <Panel
             flush
-            title="2. Orders, invoicing & collections"
+            title="Orders, invoicing & collections"
             actions={
               <button type="button" className="btn sm primary" onClick={() => go("msme", "billing")}>
-                Open Billing Studio →
+                Open Billing →
               </button>
             }
           >
             {digest.billingQueue.length === 0 ? (
               <div className="pad muted small">
-                All customer orders are billed and paid. Create a new GST invoice anytime in Billing Studio.
+                All customer orders are billed and paid. Create a new GST invoice anytime in Billing.
               </div>
             ) : (
               <div className="table-wrap">
@@ -261,7 +217,7 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
                       <tr key={item.id}>
                         <td>
                           <b>{item.customerName}</b>
-                          <div className={`small ${item.urgent ? "msme-urgent-date" : "muted"}`}>
+                          <div className={`small ${item.kind === "overdue" ? "msme-urgent-date" : "muted"}`}>
                             {item.summary}
                           </div>
                         </td>
@@ -281,7 +237,7 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
           {/* 3. What to Make This Week */}
           <Panel
             flush
-            title="3. What to make on the shop floor"
+            title="What to make on the shop floor"
             actions={
               <a className="btn sm ghost" href={href("execution")}>
                 Post output &amp; stock →
@@ -304,7 +260,7 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {digest.makesThisWeek.slice(0, 6).map((m) => (
+                    {digest.makesThisWeek.map((m) => (
                       <tr key={m.id}>
                         <td>
                           <b>{m.productName}</b>
@@ -328,7 +284,7 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
           {/* 4. Excess / Slow-Moving Stock Warnings */}
           <Panel
             flush
-            title="4. Slow stock tying up working capital"
+            title="Slow stock tying up working capital"
             actions={
               <a className="btn sm ghost" href={href("demand")}>
                 Check sales forecast →
@@ -337,30 +293,15 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
           >
             {digest.excessStock.length === 0 ? (
               <div className="pad muted small">
-                Healthy stock turns — no item is sitting past 8 weeks of sales cover.
+                {digest.slowStockValue === null ? "Not calculated yet." : "Nothing is held far beyond what the plan needs."}
               </div>
             ) : (
               <div className="table-wrap">
                 <table className="t" aria-label="Slow stock tying up cash">
-                  <thead>
-                    <tr>
-                      <th>Item</th>
-                      <th className="num">On hand</th>
-                      <th className="num">Cover</th>
-                      <th className="num">Cash tied up</th>
-                    </tr>
-                  </thead>
+                  <thead><tr><th>Item</th><th className="num">Cash tied up</th></tr></thead>
                   <tbody>
                     {digest.excessStock.map((ex) => (
-                      <tr key={`${ex.productId}-${ex.locationName}`}>
-                        <td>
-                          <b>{ex.productName}</b>
-                          <div className="faint small">{ex.locationName}</div>
-                        </td>
-                        <td className="num mono">{qty(ex.onHand)}</td>
-                        <td className="num mono">{ex.weeksOfCover} wks</td>
-                        <td className="num mono">{money(ex.tiedUpCash, cur)}</td>
-                      </tr>
+                      <tr key={ex.label}><td>{ex.label}</td><td className="num mono">{money(ex.value, cur)}</td></tr>
                     ))}
                   </tbody>
                 </table>
@@ -373,7 +314,7 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
         <div className="msme-mode-footer">
           <div>
             <b>Need deep planning tools?</b> Your exact same company data works live in{" "}
-            <b>Expert Planner</b> mode (multi-echelon MRP, MILP S&amp;OP, PP/DS Gantt, WMS bins, and 19-model forecasting).
+            <b>Expert Planner</b> mode (capacity plan, shop-floor schedule, warehouse bins and forecast settings).
           </div>
           <div className="row" style={{ gap: 8 }}>
             <button

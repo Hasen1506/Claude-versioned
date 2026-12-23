@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, PayablesView, PoAction, PoActionInput, PoActionResponse, PurchasingView, StockType, SupplierInvoiceView, TransportActionResponse } from "../api/types";
-import { Badge, Edits, Empty, Panel, Reading, StatTile } from "../components/ui";
+import { Badge, Edits, Empty, Panel, Reading, StatTile, PickRow } from "../components/ui";
 import { day, exactMoney, hasMoney, moneyDigits, qty, unitMoney } from "../lib/format";
 import { Loc, Msg, Prod, namesOf } from "../lib/names";
 import { go, href } from "../lib/router";
@@ -219,21 +219,21 @@ export function Invoices({ res, ds, sel, po }: { res: PurchasingView; ds: Datase
                 <th className="num">Open</th><th>Status</th></tr></thead>
               <tbody>
                 {pay.invoices.map((i) => (
-                  <tr key={i.id} className={`clickable ${i.id === sel ? "selected" : ""}`} onClick={() => go("buying", "invoices", i.id)}>
+                  <PickRow key={i.id} selected={i.id === sel} onPick={() => go("buying", "invoices", i.id)}>
                     <td><b>{i.id}</b>{i.kind !== "invoice" && <div className="faint small">{KIND[i.kind].toLowerCase()}{i.return_id ? ` for ${i.return_id}` : ""}</div>}</td>
                     <td><Loc id={i.supplier} /></td><td>{i.reference || "—"}</td><td>{day(i.date)}</td>
                     <td>{!isCredit(i.kind) ? day(i.due_date) : "—"}{i.days_overdue > 0 && <Badge sev="error">{i.days_overdue} d overdue</Badge>}</td>
                     <td className="num">{exactMoney(isCredit(i.kind) ? -i.total : i.total, i.currency)}</td>
                     <td className="num">{hasMoney(i.open, i.currency) ? exactMoney(isCredit(i.kind) ? -i.open : i.open, i.currency) : ""}</td>
                     <td><Badge sev={INV_SEV[i.status]}>{i.status}</Badge></td>
-                  </tr>
+                  </PickRow>
                 ))}
               </tbody>
             </table>
           </div>
         )}
       </Panel>
-      {cur && <InvoiceDetail key={cur.id} inv={cur} ds={ds} />}
+      {cur && <div data-detail><InvoiceDetail key={cur.id} inv={cur} ds={ds} /></div>}
       {domestic ? <p className="small muted">Invoice the unbilled goods already received on the invoice date at the saved purchase order price.</p>
         : <Reading formula={<>Each line is checked when entered: the quantity against what arrived and is not yet invoiced, the price against the order's
         (more than {Math.round((ds.purchasing?.price_tolerance ?? 0.02) * 1000) / 10} % and {exactMoney(ds.purchasing?.amount_tolerance ?? 1, res.currency)} over blocks it).</>}
@@ -430,7 +430,7 @@ export function Owed({ res, ds }: { res: PurchasingView; ds: Dataset }) {
                   <tr key={`${r.kind}:${r.company}:${r.supplier}`}>
                     <td><b>{r.name}</b><div className="faint small">{r.supplier}{r.company ? ` · ${r.company}` : ""}</div></td><td className="small">{r.terms}</td>
                     <td className="num">{exactMoney(r.open, res.currency)}</td>
-                    <td className="num">{r.overdue ? <b style={{ color: "var(--error-text)" }}>{exactMoney(r.overdue, res.currency)}</b> : ""}</td>
+                    <td className="num">{r.overdue ? <b style={{ color: "var(--critical-text)" }}>{exactMoney(r.overdue, res.currency)}</b> : ""}</td>
                     <td className="num">{r.due_soon ? exactMoney(r.due_soon, res.currency) : ""}</td>
                     <td className="num">{r.blocked ? exactMoney(r.blocked, res.currency) : ""}</td>
                     <td className="num">{r.not_invoiced ? exactMoney(r.not_invoiced, res.currency) : ""}</td>

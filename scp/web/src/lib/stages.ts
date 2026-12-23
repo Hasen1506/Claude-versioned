@@ -16,7 +16,7 @@ export const STAGES: Stage[] = [
   { id: "sop", n: "05", name: "S&OP", sub: "constrained plan" },
   { id: "plan", n: "06", name: "Supply", sub: "MRP / DRP" },
   { id: "schedule", n: "07", name: "Scheduling", sub: "finite sequence" },
-  { id: "promise", n: "08", name: "Promising", sub: "ATP · CTP · BOP" },
+  { id: "promise", n: "08", name: "Promising", sub: "what can ship, and when" },
   { id: "execution", n: "09", name: "Execution", sub: "orders & actuals" },
   { id: "finance", n: "10", name: "Finance", sub: "cost · value · NPV" },
   { id: "tower", n: "11", name: "Control tower", sub: "KPIs & worklist" },

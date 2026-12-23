@@ -171,7 +171,7 @@ function HistogramSvg({
         return (
           <g key={f}>
             <line x1={PAD_L} x2={W - PAD_R} y1={y} y2={y} className="gridline" />
-            <text x={PAD_L - 6} y={y + 3} textAnchor="end" className="mono" style={{ fontSize: 10, fill: "var(--text-3)" }}>
+            <text x={PAD_L - 6} y={y + 3} textAnchor="end" className="mono" style={{ fontSize: 12, fill: "var(--text-3)" }}>
               {Math.round(maxCount * f)}
             </text>
           </g>
@@ -186,7 +186,7 @@ function HistogramSvg({
           <g key={i}>
             <rect x={bx} y={by} width={bw} height={Math.max(1, bh)} fill={isTail ? tailColor : color} opacity={isTail ? 0.85 : 0.78} rx={1} />
             {(i === 0 || i === Math.floor(bins.length / 2) || i === bins.length - 1) && (
-              <text x={bx + bw / 2} y={H - 10} textAnchor="middle" className="mono" style={{ fontSize: 10, fill: "var(--text-2)" }}>
+              <text x={bx + bw / 2} y={H - 10} textAnchor="middle" className="mono" style={{ fontSize: 12, fill: "var(--text-2)" }}>
                 {b.label}
               </text>
             )}
@@ -195,12 +195,12 @@ function HistogramSvg({
       })}
       {/* P50 median line */}
       <line x1={toX(p50)} x2={toX(p50)} y1={PAD_T - 4} y2={PAD_T + plotH} stroke="var(--ink)" strokeWidth={1.6} strokeDasharray="3 2" />
-      <text x={Math.min(W - 44, Math.max(PAD_L + 4, toX(p50) + 4))} y={PAD_T + 8} style={{ fontSize: 10, fontWeight: 700, fill: "var(--ink)" }}>
+      <text x={Math.min(W - 44, Math.max(PAD_L + 4, toX(p50) + 4))} y={PAD_T + 8} style={{ fontSize: 12, fontWeight: 700, fill: "var(--ink)" }}>
         P50
       </text>
       {/* Tail VaR line */}
       <line x1={toX(tailVal)} x2={toX(tailVal)} y1={PAD_T - 4} y2={PAD_T + plotH} stroke={tailColor} strokeWidth={1.6} />
-      <text x={Math.min(W - 56, Math.max(PAD_L + 4, toX(tailVal) + 4))} y={PAD_T + 19} style={{ fontSize: 10, fontWeight: 700, fill: tailColor }}>
+      <text x={Math.min(W - 56, Math.max(PAD_L + 4, toX(tailVal) + 4))} y={PAD_T + 19} style={{ fontSize: 12, fontWeight: 700, fill: tailColor }}>
         {tailLabel}
       </text>
     </svg>
@@ -421,7 +421,7 @@ export function RiskTwin({ ds }: { ds: Dataset }) {
                   <div key={d.id} className="bar-row" style={{ gridTemplateColumns: "1fr 120px 64px" }}>
                     <div>
                       <div className="small"><b>{d.label}</b></div>
-                      <div className="faint" style={{ fontSize: 11 }}>{d.note}</div>
+                      <div className="faint" style={{ fontSize: 12 }}>{d.note}</div>
                     </div>
                     <div className="bar-track">
                       <div className="bar-fill" style={{ width: `${Math.min(100, Math.max(4, d.share_pct))}%` }} />

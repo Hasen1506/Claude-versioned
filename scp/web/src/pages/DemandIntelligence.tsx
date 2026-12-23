@@ -532,7 +532,7 @@ function SensingBarChart({ buckets }: { buckets: SensedBucket[] }) {
           return (
             <g key={t}>
               <line x1={padL} x2={W - padR} y1={y} y2={y} stroke="var(--border)" strokeDasharray={t > 0 ? "3 3" : undefined} />
-              <text x={padL - 8} y={y + 3} textAnchor="end" fontSize="10" fill="var(--text-3)">
+              <text x={padL - 8} y={y + 3} textAnchor="end" fontSize="12" fill="var(--text-3)">
                 {qty(Math.round(maxVal * t))}
               </text>
             </g>
@@ -554,10 +554,10 @@ function SensingBarChart({ buckets }: { buckets: SensedBucket[] }) {
               <rect x={x3} y={yOf(b.open_orders_qty)} width={barW} height={hOf(b.open_orders_qty)} rx={2} fill="var(--series-2)">
                 <title>{`W${b.week_index} Open orders: ${qty(b.open_orders_qty)}`}</title>
               </rect>
-              <text x={cx} y={H - 24} textAnchor="middle" fontSize="11" fontWeight="600" fill="var(--text)">
+              <text x={cx} y={H - 24} textAnchor="middle" fontSize="12" fontWeight="600" fill="var(--text)">
                 W{b.week_index} · {day(b.start_date)}
               </text>
-              <text x={cx} y={H - 10} textAnchor="middle" fontSize="10" fill="var(--text-3)">
+              <text x={cx} y={H - 10} textAnchor="middle" fontSize="12" fill="var(--text-3)">
                 w={Math.round(b.weight * 100)}% · {signedPct(b.delta_pct)}
               </text>
             </g>
@@ -872,7 +872,7 @@ function CausalWorkbench({ ds }: { ds: Dataset }) {
                       </td>
                       <td
                         className="num"
-                        style={{ color: s.margin_delta >= 0 ? "var(--ok)" : "var(--err)", fontWeight: 600 }}
+                        style={{ color: s.margin_delta >= 0 ? "var(--good-text)" : "var(--critical-text)", fontWeight: 600 }}
                       >
                         {s.margin_delta >= 0 ? "+" : "−"}
                         {money(Math.abs(s.margin_delta), cur)}

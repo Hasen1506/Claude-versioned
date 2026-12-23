@@ -2,8 +2,7 @@ import { useMemo, useState } from "react";
 import type { CapacityAppraisal, CashView, Dataset, FinanceResult, ServeRow } from "../api/types";
 import { BucketChart } from "../components/charts";
 import {
-  Badge, Empty, Panel, Provenance, Reading, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, RunButton, Term,
-} from "../components/ui";
+  Badge, Empty, Panel, Provenance, Reading, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, RunButton, Term, PickRow } from "../components/ui";
 import { day, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { earnings, listNames } from "../lib/earnings";
 import { useNames } from "../lib/names";
@@ -359,7 +358,7 @@ function Capacity({ res, cur, ds, sel }: { res: FinanceResult; cur: string; ds: 
         <p>Add or edit a capacity option above (pick any resource from your company, enter added weekly hours &amp; Capex), then click <b>Appraise investments</b>.</p>
       </Empty></Panel> : <>
         <div className="banner info"><Badge sev="info">S&amp;OP {res.sop_mode} mode</Badge>
-          Savings are computed by HiGHS LP shadow prices first, then confirmed by re-solving the entire S&amp;OP plan with the extra hours; NPV discounts net cash over each asset's life.</div>
+          Each saving is confirmed by working out the whole capacity plan again with the extra hours. NPV discounts net cash over each asset's life.</div>
         <Panel flush title={`Appraisal results (${opts.length})`}>
           <div className="table-wrap">
             <table className="t" data-testid="capacity-appraisal-table">
@@ -368,7 +367,7 @@ function Capacity({ res, cur, ds, sel }: { res: FinanceResult; cur: string; ds: 
                 <th className="num">Capex</th><th className="num">NPV</th><th className="num">IRR</th><th className="num">Payback</th><th>Verdict</th></tr></thead>
               <tbody>
                 {opts.map((o) => (
-                  <tr key={o.id} className={`clickable ${cur_?.id === o.id ? "selected" : ""}`} onClick={() => go("finance", "capacity", o.id)}>
+                  <PickRow key={o.id} selected={cur_?.id === o.id} onPick={() => go("finance", "capacity", o.id)}>
                     <td><b>{o.name}</b><div className="faint small">{o.id}</div></td>
                     <td>{o.resource}</td>
                     <td className="num">{qty(o.added_hours_per_week)}</td>
@@ -381,13 +380,13 @@ function Capacity({ res, cur, ds, sel }: { res: FinanceResult; cur: string; ds: 
                     <td className="num">{o.irr !== null ? pct(o.irr, 1) : "—"}</td>
                     <td className="num">{o.payback_years !== null ? `${o.payback_years.toFixed(1)} y` : "never"}</td>
                     <td>{o.npv > 0 ? <Badge sev="ok">Invest</Badge> : <Badge sev="warning">Not worth it</Badge>}</td>
-                  </tr>
+                  </PickRow>
                 ))}
               </tbody>
             </table>
           </div>
         </Panel>
-        {cur_ && <OptionDetail o={cur_} cur={cur} />}
+        {cur_ && <div data-detail><OptionDetail o={cur_} cur={cur} /></div>}
       </>}
     </div>
   );

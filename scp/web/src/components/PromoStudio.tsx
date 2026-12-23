@@ -196,7 +196,7 @@ export function PromoStudio({
       className="promo-studio"
       title={
         <div className="row wrap" style={{ gap: 8 }}>
-          <h3>Multi-Store Promo &amp; Event Studio</h3>
+          <h3>Promotions and events</h3>
           <Badge sev="info">{existingEvents.length} active events</Badge>
         </div>
       }

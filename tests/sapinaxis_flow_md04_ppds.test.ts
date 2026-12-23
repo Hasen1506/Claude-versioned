@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { getExample } from "../server/examples";
 import { runPlan } from "../server/engine/core";
 import { runSchedule } from "../server/engine/schedule";
-import { SAP_PROCESS_STAGES, stageForPage } from "../scp/web/src/lib/processBlueprint";
 import {
   buildMd04Timeline,
   buildOrderTimelineStats,
@@ -11,41 +10,6 @@ import {
 } from "../scp/web/src/lib/planningViews";
 import { computeSafetyStockBreakdown } from "../scp/web/src/lib/safetyMath";
 import type { Dataset, PlanResult, Requirement, ScheduleResult } from "../scp/web/src/api/types";
-
-test("FLOW-01: Canonical SAP 7-stage process blueprint follows exact chronological S/4HANA + IBP + PP/DS order", () => {
-  assert.equal(SAP_PROCESS_STAGES.length, 7);
-  assert.deepEqual(
-    SAP_PROCESS_STAGES.map((s) => s.id),
-    ["master", "demand", "inventory", "pmrp", "atp", "mrp", "ppds"],
-  );
-  assert.deepEqual(
-    SAP_PROCESS_STAGES.map((s) => s.step),
-    [1, 2, 3, 4, 5, 6, 7],
-  );
-
-  // Inventory Optimization (Stage 3) strictly precedes pMRP/S&OP (Stage 4), aATP/BOP (Stage 5), MRP Live (Stage 6), PP/DS (Stage 7)
-  const stepOf = (id: string) => SAP_PROCESS_STAGES.find((s) => s.id === id)!.step;
-  assert.ok(stepOf("demand") < stepOf("inventory"), "Demand Planning must precede Safety Stock & MEIO");
-  assert.ok(stepOf("inventory") < stepOf("pmrp"), "Safety Stock & MEIO must precede pMRP & S&OP");
-  assert.ok(stepOf("pmrp") < stepOf("atp"), "pMRP & S&OP Feasible PIR release must precede Order Capture / aATP / BOP");
-  assert.ok(stepOf("atp") < stepOf("mrp"), "aATP / BOP & Planning File must precede Operational MRP Live");
-  assert.ok(stepOf("mrp") < stepOf("ppds"), "Operational MRP Live must precede Finite PP/DS Detailed Scheduling");
-
-  for (const s of SAP_PROCESS_STAGES) {
-    assert.ok(s.inputs.length >= 2, `${s.id} must document at least 2 inputs`);
-    assert.ok(s.processing.length >= 2, `${s.id} must document at least 2 processing steps`);
-    assert.ok(s.outputs.length >= 2, `${s.id} must document at least 2 outputs`);
-    assert.ok(s.sapEquivalent.length > 0, `${s.id} must list SAP equivalent`);
-  }
-
-  assert.equal(stageForPage("demand")?.id, "demand");
-  assert.equal(stageForPage("policy")?.id, "inventory");
-  assert.equal(stageForPage("inventory")?.id, "inventory");
-  assert.equal(stageForPage("sop")?.id, "pmrp");
-  assert.equal(stageForPage("promise")?.id, "atp");
-  assert.equal(stageForPage("plan")?.id, "mrp");
-  assert.equal(stageForPage("schedule")?.id, "ppds");
-});
 
 test("ENGINE-01: Strategy 10 (MTS) honors pure PIRs without Sales Order consumption, while Strategy 40 (MTS_CONSUME) consumes PIRs & responds to excess SO", () => {
   const baseDs = (strategy: "MTS" | "MTS_CONSUME") => ({

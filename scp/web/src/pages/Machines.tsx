@@ -86,7 +86,7 @@ function MachinesPage({ ds, sel }: { ds: Dataset; sel?: string }) {
     : (x.shifts_per_day ?? 1) * (x.hours_per_shift ?? 8);
   return (
     <div>
-      <StageHeader title="Machines & shifts" kicker={<>When each machine, line or crew works, and how much it can do. The supply plan, the capacity plan
+      <StageHeader title="Machines and shifts" kicker={<>When each machine, line or crew works, and how much it can do. The supply plan, the capacity plan
         and the shop floor schedule all read these hours.</>}
         how={<>Like a work centre's capacity in SAP: named shifts with their clock times and breaks, the weekdays each runs,
           and <b>capacity changes</b> for a period (a second shift from November, a week of maintenance). Productive hours =
@@ -303,18 +303,18 @@ function WeekBars({ week }: { week: { t: number; c: ReturnType<typeof dayCap> }[
       <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ maxWidth: "100%" }} role="img" aria-label="Working hours in a sample week">
         {[0, 6, 12, 18, 24].map((h) => <g key={h}>
           <line x1={x(h)} x2={x(h)} y1={0} y2={H - 16} stroke="var(--border)" />
-          <text x={x(h)} y={H - 4} fontSize={10} textAnchor="middle" fill="var(--text-3)">{String(h).padStart(2, "0")}:00</text></g>)}
+          <text x={x(h)} y={H - 4} fontSize={12} textAnchor="middle" fill="var(--text-3)">{String(h).padStart(2, "0")}:00</text></g>)}
         {week.map(({ t, c }, i) => {
           const y = i * row + 3;
           const bars: [number, number][] = [];
           for (const [a, b] of c.wins) { bars.push([a, Math.min(b, 24)]); }
           const prev = i > 0 ? week[i - 1].c.wins.filter(([, b]) => b > 24).map(([, b]) => [0, b - 24] as [number, number]) : [];
           return <g key={t}>
-            <text x={0} y={y + 11} fontSize={11} fill="var(--text-2)">{WD[weekday(t)]} {new Date(t).getUTCDate()}</text>
-            {!c.wins.length && !prev.length && <text x={x(0) + 4} y={y + 11} fontSize={10} fill="var(--text-3)">{c.units === 0 ? "shut down" : "not working"}</text>}
+            <text x={0} y={y + 11} fontSize={12} fill="var(--text-2)">{WD[weekday(t)]} {new Date(t).getUTCDate()}</text>
+            {!c.wins.length && !prev.length && <text x={x(0) + 4} y={y + 11} fontSize={12} fill="var(--text-3)">{c.units === 0 ? "shut down" : "not working"}</text>}
             {[...prev, ...bars].map(([a, b], k) => <rect key={k} x={x(a)} y={y} width={Math.max(1, x(b) - x(a))} height={row - 6} rx={2}
               fill="var(--series-1)" opacity={c.units > 1 ? 1 : 0.85}><title>{`${a.toFixed(2)}–${b.toFixed(2)} h`}</title></rect>)}
-            {c.wins.length > 0 && <text x={W - 4} y={y + 11} fontSize={10} textAnchor="end" fill="var(--text-3)">{qty(hoursOf(c))} h</text>}
+            {c.wins.length > 0 && <text x={W - 4} y={y + 11} fontSize={12} textAnchor="end" fill="var(--text-3)">{qty(hoursOf(c))} h</text>}
           </g>;
         })}
       </svg>

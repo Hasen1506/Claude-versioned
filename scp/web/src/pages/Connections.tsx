@@ -384,7 +384,7 @@ function Mail({ id, owner }: { id: string; owner: boolean }) {
       {setup.mail ? <p className="small" style={{ marginTop: 0 }}>Live SMTP is configured — the server sends mail from <b>{setup.sender}</b>. Purchase orders,
         order confirmations, GST invoices, credit notes, and payment reminders can be sent directly with PDF attachments.</p>
         : <p className="small muted" style={{ marginTop: 0 }}><b>Preview mode (SMTP not configured):</b> No live SMTP server is configured on this server (<code>SMTP_HOST</code> is unset).
-          Any message queued here is logged honestly as <b>preview only</b> and never leaves the server. Use <b>Quotes &amp; Invoices → Billing Studio</b> to print/save PDF or copy ready-made Email &amp; WhatsApp text.</p>}
+          Any message queued here is logged honestly as <b>preview only</b> and never leaves the server. Use <b>Quotes &amp; Invoices → Billing</b> to print/save PDF or copy ready-made Email &amp; WhatsApp text.</p>}
     </Panel>
     <Panel title="Worklist reminders">
       <p className="small muted" style={{ marginTop: 0 }}>On the days set, each person who owns open exceptions on the <a href={href("tower")}>worklist</a> gets one
