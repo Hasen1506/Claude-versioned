@@ -208,6 +208,9 @@ interface Kpis {
 /** How urgent the next order of a node is: the day it is needed, 0 for demand or 1 for reserve stock, its priority. */
 type Urgency = [need: Day, reserve: 0 | 1, priority: number, work: number];
 
+/** Machine hours kept for a node that is planned later, and what it needs made in turn. */
+interface Hold { node: Node; qty: number; took: number; need: Day; ready: Day; hours: [string, Day, number][]; parts: Hold[] }
+
 class Planner {
   private b: Buckets;
   private start: Day;
@@ -1429,7 +1432,8 @@ class Planner {
     let placed: Record<number, string> | null = null;
     const baseAvail = sch.available_date;
     if (opt.kind === "make" && ds.settings.capacity_constrained) {
-      [sch, placed] = this.fit(opt, qty, target, sch);
+      this.freeHolds(node, qty);
+      [sch, placed] = this.fitWithParts(opt, qty, target, sch);
       past = past && sch.start_date <= this.start;
     }
     const countKey = `${node}\u0002${opt.kind}`;
@@ -1507,16 +1511,7 @@ class Planner {
           st.supplies.push({ kind: "co_product", id: oid, date: sch.available_date, qty: cq, avail_date: sch.available_date, fixed: false, segment: null });
         }
       }
-      for (const w of sch.ops) {
-        if (w.resource === null) continue; // done outside by a supplier
-        if (w.daily) {
-          for (const [r, daily] of w.daily) this.load(r, w.start, w.end, 0, oid, prod, false, daily);
-          continue;
-        }
-        this.load(placed?.[w.seq] ?? w.resource, w.start, w.end, w.machine_hours, oid, prod, false);
-        if (w.labor_resource && w.labor_hours > 0) this.load(w.labor_resource, w.start, w.end, w.labor_hours, oid, prod, false);
-        for (const t of w.tools) this.load(t, w.start, w.end, w.machine_hours, oid, prod, false);
-      }
+      for (const [r, w, daily] of this.hoursOf(sch, placed)) this.load(r, w.start, w.end, 0, oid, prod, false, daily);
     } else if (opt.kind === "transfer") {
       const ln: TransportLane = ds.laneById.get(opt.source_id)!;
       need(`T:${oid}`, ln.origin, prod, Math.max(this.start, sch.start_date), qty, "transfer");
@@ -1526,6 +1521,16 @@ class Planner {
       const bi = this.b.indexOf(sch.ship_date ?? sch.start_date);
       if (bi >= 0 && bi < this.b.length) this.loads(this.supplierLoad, opt.source_id)[bi] += qty;
     }
+  }
+
+  /** The hours by day a run takes on every machine, crew and tool. */
+  private hoursOf(sch: Schedule, placed: Record<number, string> | null): [string, OpWindow, [Day, number][]][] {
+    return sch.ops.filter((w) => w.resource !== null).flatMap((w): [string, OpWindow, [Day, number][]][] => {
+      if (w.daily) return [...w.daily].map(([r, daily]) => [r, w, daily]);
+      const on: [string, number][] = [[placed?.[w.seq] ?? w.resource!, w.machine_hours],
+        ...(w.labor_resource && w.labor_hours > 0 ? [[w.labor_resource, w.labor_hours] as [string, number]] : []), ...w.tools.map((t): [string, number] => [t, w.machine_hours])];
+      return on.map(([r, h]) => [r, w, this.spread(r, w.start, w.end, h)]);
+    });
   }
 
   /** An operation's hours spread evenly over the working days of its window. */
@@ -1583,7 +1588,7 @@ class Planner {
     const extra = new Map<string, number>();
     const choice: Record<number, string> = {};
     this.otUsed = new Map();
-    const used = (rid: string, d: Day) => (this.resDaily.get(rid)?.get(d) ?? 0) + (extra.get(`${rid}\u0002${d}`) ?? 0);
+    const used = (rid: string, d: Day) => (this.resDaily.get(rid)?.get(d) ?? 0) + (this.keptHours.get(`${rid}\u0002${d}`) ?? 0) + (extra.get(`${rid}\u0002${d}`) ?? 0);
     const fits = (rid: string, spread: [Day, number][]) => !this.ds.resourceById.get(rid)!.finite ||
       spread.every(([d, h]) => used(rid, d) + h <= this.cap(rid, d) + (overtime ? this.ot(rid, d) : 0) + 1e-6);
     const take = (rid: string, spread: [Day, number][]) => {
@@ -1627,9 +1632,113 @@ class Planner {
     return choice;
   }
 
+  // What is made to go into something else is planned after everything it goes into, when the hours before it are long
+  // given away. So an order keeps hours for the parts it needs made as soon as it has its own, and what is sold as it is
+  // and also goes into something else keeps them when its day comes up. The hours are handed back as those parts are planned.
+  private holds = new Map<Node, Hold[]>();
+  private keptHours = new Map<string, number>();
+  /** What a node has on hand or coming that nobody has asked for yet. */
+  private spare = new Map<Node, number>();
+
+  private occupy(hours: [string, Day, number][], sign: 1 | -1): void {
+    for (const [r, d, h] of hours) add(this.keptHours, `${r}\u0002${d}`, sign * h);
+  }
+  private limited(sch: Schedule, placed: Record<number, string> | null): [string, Day, number][] {
+    return this.hoursOf(sch, placed).filter(([r]) => this.ds.resourceById.get(r)?.finite).flatMap(([r, , daily]) => daily.map(([d, h]): [string, Day, number] => [r, d, h]));
+  }
+
+  /** Keep the hours to make `qty` of a node for `need`; null when it is there, bought, or needs no limited machine. */
+  private hold(node: Node, qty: number, need: Day): Hold | null {
+    const st = this.state.get(node);
+    if (!st || qty <= EPS) return null;
+    if (!this.spare.has(node)) {
+      this.spare.set(node, (this.isCustomer(node) || st.lp.direct_production || st.lp.strategy === "MTO" ? 0 : st.lp.on_hand) + sum(this.receiptsAt.get(node) ?? [], (rc) => expectedQty(rc)));
+    }
+    const took = Math.min(qty, Math.max(0, this.spare.get(node)!));
+    add(this.spare, node, -took);
+    const h: Hold = { node, qty: qty - took, took, need, ready: need, hours: [], parts: [] };
+    const opt = h.qty > EPS ? this.choose(node, need, h.qty) : null;
+    if (!opt || opt.kind === "buy") {
+      add(this.spare, node, took);
+      return null;
+    }
+    const ls = st.lp.lot_sizing, ps = opt.kind === "make" ? this.ds.productionSourceById.get(opt.source_id)! : null;
+    const lot = Math.max(h.qty, ls.min_qty ?? 0, ps?.min_lot ?? 0, ls.policy === "FIXED" && ls.fixed_qty ? Math.ceil(h.qty / ls.fixed_qty - 1e-9) * ls.fixed_qty : 0);
+    const before = { ot: this.otUsed, first: this.wentFirst };
+    try {
+      let sch = schedule(this.ds, opt, lot, { available: need }), placed: Record<number, string> | null = null;
+      if (sch.start_date < this.start) sch = schedule(this.ds, opt, lot, { start: this.start });
+      if (ps) [sch, placed] = this.fit(opt, lot, need, sch);
+      h.hours = ps ? this.limited(sch, placed) : [];
+      this.occupy(h.hours, 1);
+      h.parts = this.partsOf(opt, lot, sch).flatMap(([n, q, d]) => this.hold(n, q, d) ?? []);
+      h.ready = sch.available_date + Math.max(0, ...h.parts.map((p) => p.ready - p.need));
+    } catch (e) {
+      if (!(e instanceof NoWorkingTime)) throw e;
+    }
+    this.otUsed = before.ot;
+    this.wentFirst = before.first;
+    if (!h.hours.length && !h.parts.length) {
+      add(this.spare, node, took);
+      return null;
+    }
+    h.took -= lot - h.qty; // what the lot makes beyond this need is there for the next one
+    add(this.spare, node, lot - h.qty);
+    if (!this.holds.has(node)) this.holds.set(node, []);
+    this.holds.get(node)!.push(h);
+    return h;
+  }
+
+  private free(h: Hold): void {
+    this.occupy(h.hours, -1);
+    add(this.spare, h.node, h.took);
+    const list = this.holds.get(h.node)!;
+    list.splice(list.indexOf(h), 1);
+    for (const p of h.parts) if (this.holds.get(p.node)?.includes(p)) this.free(p);
+  }
+
+  /** An order for a node is about to be placed: the hours kept for that much of it, needed first first, are its own now. */
+  private freeHolds(node: Node, qty: number): void {
+    const list = [...(this.holds.get(node) ?? [])].sort((a, b) => a.need - b.need);
+    for (let left = qty; left > EPS && list.length;) {
+      const h = list.shift()!;
+      left -= h.qty;
+      this.free(h);
+    }
+  }
+
+  /** What an order takes from other nodes, how much and by when. */
+  private partsOf(opt: SupplyOption, qty: number, sch: Schedule): [Node, number, Day][] {
+    if (opt.kind === "transfer") return [[nodeKey(this.ds.laneById.get(opt.source_id)!.origin, nodeProd(opt.node)), qty, Math.max(this.start, sch.start_date)]];
+    if (opt.kind !== "make") return [];
+    const ps = this.ds.productionSourceById.get(opt.source_id)!;
+    return needs(this.ds, ps, sch.ops.length ? sch.ops[0].start : sch.start_date, [], qty).map((n): [Node, number, Day] =>
+      [nodeKey(n.location || ps.location, n.product), needQty(n, qty), Math.max(this.start, sch.component_dates?.get(n.product) ?? sch.start_date)]);
+  }
+
+  /** Where a make order fits together with the parts that have to be made for it. When those cannot be ready in time, the
+   *  order comes after them. */
+  private fitWithParts(opt: SupplyOption, qty: number, target: Day, sch: Schedule): [Schedule, Record<number, string> | null] {
+    let got = this.fit(opt, qty, target, sch);
+    const kept = this.otUsed, own = this.limited(...got);
+    this.occupy(own, 1);
+    const parts = this.partsOf(opt, qty, got[0]).flatMap(([n, q, d]) => this.hold(n, q, d) ?? []);
+    this.occupy(own, -1);
+    this.otUsed = kept;
+    if (!sch.ops.length || !parts.some((p) => p.ready > p.need)) return got;
+    for (const p of parts) this.free(p);
+    const again = this.partsOf(opt, qty, got[0]).flatMap(([n, q, d]) => this.hold(n, q, d) ?? []);
+    const wait = Math.max(0, ...again.map((p) => p.ready - p.need));
+    const from = wait > 0 ? this.fill(opt, got[0], true, this.ds.settings.capacity_overtime, locationCalendar(this.ds, nodeLoc(opt.node)).nextWorkday(got[0].ops[0].start + wait), true) : got;
+    if (from) got = from;
+    if (wait <= 0) this.otUsed = kept;
+    return got;
+  }
+
   /** Where a make order fits the machines: as planned, else earlier or later (by the levelling direction). */
   private fit(opt: SupplyOption, qty: number, target: Day, sch: Schedule): [Schedule, Record<number, string> | null] {
     const s = this.ds.settings;
+    if (!sch.ops.length) return [sch, null]; // no steps, no machine to fit: a lead time only
     let got = this.placement(opt, sch);
     if (got && sch.available_date > target) return this.sooner(opt, qty, target, this.otUsed, this.fill(opt, sch, true, false, undefined, true), [sch, got]);
     if (got) return [sch, got];
@@ -1677,7 +1786,7 @@ class Planner {
     const width = was.map((w) => cal.workdaysBetween(w.start, w.end)), gap = was.map((w, i) => (i ? cal.workdaysBetween(was[i - 1].end, w.start) : 0));
     const before = cal.workdaysBetween(sch.start_date, was[0].start), after = cal.workdaysBetween(was[n - 1].end, sch.due_date);
     const extra = new Map<string, number>(), choice: Record<number, string> = {}, out: OpWindow[] = [];
-    const used = (rid: string, d: Day) => (this.resDaily.get(rid)?.get(d) ?? 0) + (extra.get(`${rid}\u0002${d}`) ?? 0);
+    const used = (rid: string, d: Day) => (this.resDaily.get(rid)?.get(d) ?? 0) + (this.keptHours.get(`${rid}\u0002${d}`) ?? 0) + (extra.get(`${rid}\u0002${d}`) ?? 0);
     const last = this.b.end + 31;
     this.otUsed = new Map();
 
@@ -1731,7 +1840,7 @@ class Planner {
         }
       }
       const whole = width[i] ? cal.addWorkdays(from, forward ? width[i] : -width[i]) : from;   // never shorter than its lead time
-      if (forward) out[i] = { ...w, start: best ? Math.min(from, best.lo) : from, end: shares ? (best?.hi ?? from) + 1 : Math.max(whole, best ? cal.nextWorkday(best.hi + 1) : whole), daily: best?.daily };
+      if (forward) out[i] = { ...w, start: best ? (k ? Math.min(from, best.lo) : best.lo) : from, end: shares ? (best?.hi ?? from) + 1 : Math.max(whole, best ? cal.nextWorkday(best.hi + 1) : whole), daily: best?.daily };
       else out[i] = { ...w, start: Math.min(width[i] ? whole : from, best?.lo ?? whole), end: shares ? (best?.hi ?? from) + 1 : from, daily: best?.daily };
     }
     const early = !forward && out[n - 1].daily ? cal.nextWorkday(Math.max(...[...out[n - 1].daily!.values()].flat().map(([d]) => d)) + 1) : null;
@@ -1829,18 +1938,46 @@ class Planner {
       .sort((a, b) => a.date - b.date || waits(a) - waits(b) || a.priority - b.priority || this.tie(a, b));
     const left = supplies.map((s) => s.qty);
     let i = 0;
+    const given: [number, Req, number][] = [];
     for (const r of reqs) {
       let need = r.qty;
       while (need > EPS && i < supplies.length) {
         const take = Math.min(need, left[i]);
         if (take > EPS) {
-          put(supplies[i].kind, supplies[i].id, r.id, take);
+          given.push([i, r, take]);
           left[i] -= take;
           need -= take;
         }
         if (left[i] <= EPS) i++;
       }
     }
+    const short = (r: Req, k: number) => supplies[k].avail_date > r.date;
+    if (given.some(([k, r]) => short(r, k)) && reqs.some((r) => r.parent_order !== null)) {
+      // Not enough in time for all of them. Who starts first is no reason to get the parts: a long run for a later order
+      // starts before a short one for an earlier order. What is there goes to what customers are waiting for first.
+      const last = given.reduce((m, [k]) => Math.max(m, k), 0);
+      supplies.forEach((s, k) => (left[k] = s.qty));
+      given.length = 0;
+      const due = new Map(reqs.map((r) => [r, this.wantedOn(r)]));
+      const urgent = [...reqs].sort((a, b) => due.get(a)! - due.get(b)! || a.priority - b.priority || a.date - b.date || this.tie(a, b))
+        .flatMap((r) => this.usedOn(r).map(([on, qty]) => ({ r, on, need: qty })));
+      const take = (u: (typeof urgent)[number], k: number) => {
+        const q = Math.min(u.need, left[k]);
+        if (q <= EPS) return;
+        const same = given.find(([j, r]) => j === k && r === u.r);
+        if (same) same[2] += q; else given.push([k, u.r, q]);
+        left[k] -= q;
+        u.need -= q;
+      };
+      // the newest that is still in time, so that what is there earlier stays for those who need it earlier; else the first to come
+      const byArrival = supplies.map((s, k) => k).sort((a, b) => supplies[a].avail_date - supplies[b].avail_date || a - b);
+      for (const u of urgent) {
+        for (let j = byArrival.length - 1; j >= 0; j--) if (byArrival[j] <= last && supplies[byArrival[j]].avail_date <= u.on) take(u, byArrival[j]);
+        for (const k of byArrival) take(u, k);
+      }
+      given.sort((a, b) => a[0] - b[0] || a[1].date - b[1].date);
+    }
+    for (const [k, r, q] of given) put(supplies[k].kind, supplies[k].id, r.id, q);
     supplies.forEach((s, k) => {
       if (s.kind === "order") this.orderById.get(s.id)!.lot_excess = Math.max(0, left[k]);
     });
@@ -1869,6 +2006,38 @@ class Planner {
     }
     this.pegAt.set(node, [first, this.pegs.length]);
   }
+
+  /** A requirement by the day it is used up: a run of several days works its parts off day by day. */
+  private usedOn(r: Req): Chunk[] {
+    const at = this.runs.get(r.parent_order ?? ""), run = at && this.lastStep(at.opt, at.sch, at.placed);
+    if (!run || r.date < run.w.start || run.daily.length < 2) return [[r.date, r.qty]]; // for a step before the last, all of it
+    const out: Chunk[] = [];
+    let done = 0, used = 0;
+    for (const [d, h] of run.daily) {
+      done += h;
+      const share = r.qty * Math.min(1, Math.max(0, (done - run.setup) / Math.max(run.hours - run.setup, EPS)));
+      const by = this.ds.whole(r.product) ? Math.min(r.qty, Math.ceil(share - 1e-6)) : share;
+      if (by > used + 1e-9) out.push([Math.max(d, r.date), by - used]);
+      used = Math.max(used, by);
+    }
+    return out.length ? out : [[r.date, r.qty]];
+  }
+
+  /** The day the customer at the end of the chain wants what a requirement is for. Work for stock comes after all of them. */
+  private wantedOn(r: Req): Day {
+    if (r.parent_order === null) return r.date;
+    const known = this.wanted.get(r.parent_order);
+    if (known !== undefined) return known;
+    let first = Infinity;
+    for (const p of this.pegsOfSupply.get(r.parent_order) ?? []) {
+      const of = this.reqById.get(p.requirement_id);
+      if (of) first = Math.min(first, this.wantedOn(of));
+    }
+    if (first === Infinity) first = this.b.end + (this.orderById.get(r.parent_order)?.need_date ?? r.date);
+    this.wanted.set(r.parent_order, first);
+    return first;
+  }
+  private wanted = new Map<string, Day>();
 
   // ------------------------------------------------------------------ run
   private pegsOn(r: Req): Peg[] {
@@ -1926,6 +2095,7 @@ class Planner {
         const waited = this.waitForParts(o, (d) => Math.min(1, ...partsBy.map((marks) => marks.reduce((x, [c, on]) => (on <= d ? Math.max(x, Math.min(1, c)) : x), 0))));
         if (waited) return waited;
       }
+      const cal = locationCalendar(this.ds, o.location);
       let made = 0;
       const base = (this.output.get(o.id) ?? [[o.available_date, o.qty] as Chunk]).map(([d, q]): [number, Day] => [(made += q) / o.qty, d]);
       const cuts = [...new Set([...steps.flatMap(([, marks]) => marks.map(([x]) => Math.min(1, x))), ...base.map(([x]) => Math.min(1, x)), 1])]
@@ -1935,15 +2105,16 @@ class Planner {
       for (const x of cuts) {
         if (x - prev <= 1e-12) continue;
         const mid = (prev + x) / 2;
-        let delay = 0;
+        const ready = base.find(([c]) => c >= mid - 1e-12)?.[1] ?? o.available_date;
+        let on = ready;
         let late = false;
         for (const [need, marks] of steps) {
           const d = marks.find(([c]) => c >= mid - 1e-12)?.[1] ?? beyond;
           late ||= d >= beyond;
-          delay = Math.max(delay, d - need);
+          // work that starts later takes as many working days as it was planned to
+          if (d > need && !late) on = Math.max(on, o.kind === "make" ? cal.addWorkdays(cal.nextWorkday(d), cal.workdaysBetween(need, ready)) : ready + d - need);
         }
-        const ready = base.find(([c]) => c >= mid - 1e-12)?.[1] ?? o.available_date;
-        add(out, late ? beyond : ready + delay, (x - prev) * o.qty);
+        add(out, late ? beyond : on, (x - prev) * o.qty);
         prev = x;
       }
       return [...out].map(([d, q]) => [d, Math.round(q * 1e9) / 1e9] as Chunk).sort((a, b) => a[0] - b[0]);
@@ -2062,6 +2233,18 @@ class Planner {
     };
   }
 
+  /** The own demand of a node that waits for what it goes into: its hours are kept when its day comes up. */
+  private *holdOwn(node: Node): Generator<Urgency, void> {
+    const own: [Day, number, number][] = this.state.get(node)!.reqs.map((r) => [r.date, r.qty, r.priority]);
+    for (const [r, days] of this.indep.get(node) ?? []) {
+      for (const [d, q] of this.split(node, r.date, r.qty, r.kind === "forecast" ? days : null)) if (d < this.b.end) own.push([Math.max(d, this.start), q, r.priority]);
+    }
+    for (const [d, q, priority] of own.sort((a, b) => a[0] - b[0] || a[2] - b[2])) {
+      yield [d, 0, priority, this.work(node, q)];
+      this.hold(node, q, d);
+    }
+  }
+
   /** Limited hours go to what is needed first, whichever product it is; on the same day to real demand before stock
    *  kept in reserve, then by the demand's priority. A node is planned once everything that can ask it for something
    *  is. What is made waits until nothing else is left to plan, so that a product sold through a warehouse competes for
@@ -2075,16 +2258,17 @@ class Planner {
     }
     const makes = (n: Node) => (this.net.options.get(n) ?? []).some((o) => o.kind === "make");
     let ready = this.net.order.filter((n) => waits.get(n) === 0);
+    const asked = new Set<Node>();
     while (ready.length) {
       const rest = ready.filter((n) => !makes(n));
       const now = rest.length ? rest : ready;
       ready = rest.length ? ready.filter(makes) : [];
-      type Turn = { rank: number; no: number; at: Urgency; steps: Generator<Urgency, void> };
+      type Turn = { rank: number; no: number; at: Urgency; steps: Generator<Urgency, void>; done?: () => void };
       const before = (a: Turn, b: Turn) => a.at[0] - b.at[0] || a.at[1] - b.at[1] || a.at[2] - b.at[2] || a.at[3] - b.at[3] || a.rank - b.rank || a.no - b.no;
       const line: Turn[] = [];
       const queue = (t: Turn) => {
         const step = t.steps.next();
-        if (step.done) return;
+        if (step.done) return t.done?.();
         t.at = step.value;
         let lo = 0, hi = line.length; // most urgent last
         while (lo < hi) {
@@ -2093,9 +2277,16 @@ class Planner {
         }
         line.splice(lo, 0, t);
       };
+      const turn = (n: Node, steps: Generator<Urgency, void>, done?: () => void) =>
+        queue({ rank: this.rank.get(nodeProd(n)) ?? 0, no: this.nodeNo.get(n)!, at: [0, 0, 0, 0], steps, done });
+      if (!rest.length) for (const n of this.net.order) {
+        if (waits.get(n)! <= 0 || asked.has(n) || !makes(n)) continue;
+        asked.add(n);
+        turn(n, this.holdOwn(n));
+      }
       for (const n of now) {
         this.seed(n);
-        queue({ rank: this.rank.get(nodeProd(n)) ?? 0, no: this.nodeNo.get(n)!, at: [0, 0, 0, 0], steps: this.planNode(n) });
+        turn(n, this.planNode(n), () => this.freeHolds(n, Infinity));
       }
       for (let t = line.pop(); t; t = line.pop()) queue(t);
       for (const n of now) for (const m of next.get(n) ?? []) {

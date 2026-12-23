@@ -5,9 +5,10 @@ import test from "node:test";
 import { computePlanBundle } from "../server/engine/core.ts";
 import { runEntry } from "../server/engine/promise/run.ts";
 import { applySchedule, runSchedule } from "../server/engine/schedule.ts";
-import { company, dice, shuffled } from "./golden/random.ts";
+import { company, dice, mixed, shuffled } from "./golden/random.ts";
 
 const seeds = (n: number) => [...Array(n).keys()].map((i) => i + 1);
+const both = (n: number) => seeds(n).flatMap((seed): [string, any][] => [[`seed ${seed}`, company(seed)], [`mixed seed ${seed}`, mixed(seed)]]);
 const near = (a: number, b: number, what: string, slack = 0.01) => assert.ok(Math.abs(a - b) <= slack, `${what}: ${a} against ${b}`);
 const total = (list: any[], f: (x: any) => number) => list.reduce((t, x) => t + f(x), 0);
 /** What each customer order gets on time. */
@@ -18,10 +19,10 @@ const onTime = (ds: any): Record<string, number> => {
 const sum = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0);
 
 test("RANDOM-STOCK stock adds up: what was there and came in is what went out and is left", () => {
-  for (const seed of seeds(300)) {
-    const ds = company(seed), { plan, requirements, pegs } = computePlanBundle(ds), made = plan.orders.filter((o) => o.kind === "make");
+  for (const [seed, ds] of both(300)) {
+    const { plan, requirements, pegs } = computePlanBundle(ds), made = plan.orders.filter((o) => o.kind === "make");
     for (const l of ds.location_products) {
-      const here = (x: any) => x.location === l.location && x.product === l.product, at = `seed ${seed} ${l.product} at ${l.location}`;
+      const here = (x: any) => x.location === l.location && x.product === l.product, at = `${seed} ${l.product} at ${l.location}`;
       const came = l.on_hand + total(ds.receipts.filter(here), (r) => r.qty) + total(plan.orders.filter(here), (o) => o.qty);
       const sold = total(ds.demand.filter(here), (d) => d.qty);
       const sentOn = total(plan.orders.filter((o) => o.kind === "transfer" && o.origin === l.location && o.product === l.product), (o) => o.qty);
@@ -40,38 +41,38 @@ test("RANDOM-STOCK stock adds up: what was there and came in is what went out an
     }
     // nothing is handed out twice, and nobody is handed more than they need
     const given = (key: "supply_id" | "requirement_id", id: string) => total(pegs.filter((p) => p[key] === id), (p) => p.qty);
-    for (const o of plan.orders) assert.ok(given("supply_id", o.id) <= o.qty + 0.01, `seed ${seed}: ${o.id} hands out more than it brings`);
-    for (const r of ds.receipts) assert.ok(given("supply_id", r.id) <= r.qty + 0.01, `seed ${seed}: ${r.id} hands out more than it brings`);
-    for (const r of requirements) near(given("requirement_id", r.id), r.qty, `seed ${seed}: supply for ${r.id}`);
+    for (const o of plan.orders) assert.ok(given("supply_id", o.id) <= o.qty + 0.01, `${seed}: ${o.id} hands out more than it brings`);
+    for (const r of ds.receipts) assert.ok(given("supply_id", r.id) <= r.qty + 0.01, `${seed}: ${r.id} hands out more than it brings`);
+    for (const r of requirements) near(given("requirement_id", r.id), r.qty, `${seed}: supply for ${r.id}`);
   }
 });
 
 test("RANDOM-HOURS no machine is planned for more hours than it has", () => {
-  for (const seed of seeds(300)) {
-    const ds = company(seed), { ops } = runSchedule(ds), machine = new Map<string, any[]>();
+  for (const [seed, ds] of both(300)) {
+    const { ops } = runSchedule(ds), machine = new Map<string, any[]>();
     for (const o of ops) machine.set(o.resource!, [...(machine.get(o.resource!) ?? []), o]);
     for (const [id, list] of machine) {
       list.sort((a, b) => a.setup_start - b.setup_start);
-      for (let i = 1; i < list.length; i++) assert.ok(list[i].setup_start >= list[i - 1].end - 1e-6, `seed ${seed}: ${id} runs ${list[i].order} and ${list[i - 1].order} at once`);
+      for (let i = 1; i < list.length; i++) assert.ok(list[i].setup_start >= list[i - 1].end - 1e-6, `${seed}: ${id} runs ${list[i].order} and ${list[i - 1].order} at once`);
     }
     for (const r of computePlanBundle(ds).plan.resources) for (const b of r.buckets) {
-      assert.ok(b.load_hours <= b.capacity_hours + 0.01, `seed ${seed}: ${r.resource} has ${b.load_hours} h of work in ${b.capacity_hours} h`);
+      assert.ok(b.load_hours <= b.capacity_hours + 0.01, `${seed}: ${r.resource} has ${b.load_hours} h of work in ${b.capacity_hours} h`);
     }
   }
 });
 
 test("RANDOM-ROWS the order of the rows changes nothing", () => {
-  for (const seed of seeds(300)) {
-    const ds = company(seed), d = dice(seed + 9999);
-    assert.deepEqual(onTime(Object.fromEntries(Object.entries(ds).map(([k, v]) => [k, Array.isArray(v) ? shuffled(v, d) : v]))), onTime(ds), `seed ${seed}`);
+  for (const [seed, ds] of both(300)) {
+    const d = dice(seed.length * 1000 + Number(seed.split(" ").pop()));
+    assert.deepEqual(onTime(Object.fromEntries(Object.entries(ds).map(([k, v]) => [k, Array.isArray(v) ? shuffled(v, d) : v]))), onTime(ds), `${seed}`);
   }
 });
 
 test("RANDOM-NAMES what products are called changes nothing", () => {
-  const other: Record<string, string> = { AX: "ZZ", BY: "MM", CZ: "BB", PQ: "YY", RS: "AA" };
-  for (const seed of seeds(300)) {
-    const ds = company(seed), renamed = JSON.parse(JSON.stringify(ds).replace(/"(MK-|BUY-)?(AX|BY|CZ|PQ|RS)"/g, (_, a, b) => `"${a ?? ""}${other[b]}"`));
-    assert.deepEqual(onTime(renamed), onTime(ds), `seed ${seed}`);
+  const other: Record<string, string> = { AX: "ZZ", BY: "MM", CZ: "BB", PQ: "YY", RS: "AA", HF: "CC" };
+  for (const [seed, ds] of both(300)) {
+    const renamed = JSON.parse(JSON.stringify(ds).replace(/"(MK-|BUY-)?(AX|BY|CZ|PQ|RS|HF)"/g, (_, a, b) => `"${a ?? ""}${other[b]}"`));
+    assert.deepEqual(onTime(renamed), onTime(ds), `${seed}`);
   }
 });
 

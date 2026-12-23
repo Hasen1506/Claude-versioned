@@ -19,10 +19,12 @@ export interface SchedOrderSpec {
   group: string;
   qty: number;
   releaseHr: number;
+  couldHr: number; // the first hour its bought parts allow: before its release, when starting then saves a customer
   dueHr: number; // when the first of it is wanted
   whole: boolean; // comes in whole units only
   pool: Want[]; // everything wanted from this product's runs here, soonest first: the run that is done first serves it first
   priority: number;
+  readyFrom: ((startHr: number) => number) | null; // when it is ready if it starts then, where the recipe gives a lead time in days
   afterHr: number; // hours between the end of the run and the goods being ready to use
   mrpStartDate: string;
   mrpDueDate: string;
@@ -252,7 +254,7 @@ export function buildOrderSpecs(
     // Parts: each is there when the supply the plan gives it to this order arrives. The step that uses it waits.
     const partsFrom: SchedOrderSpec["partsFrom"] = [];
     const missingParts: string[] = [];
-    let heldForParts = 0;
+    let heldForParts = 0, couldHr = ord.firm ? releaseHr : dayStart;
     if (waitForParts) {
       const usedAt = new Map((source ? needs(data, source) : []).map((n) => [n.product, n.operation]));
       for (const r of partsOf.get(ord.id) ?? []) {
@@ -270,6 +272,7 @@ export function buildOrderSpecs(
           partsFrom.push({ supply: id, product: r.product, available: hr, scheduled: true, needHr });
         }
         if (made.length && from.every((x) => here.has(x))) continue;
+        couldHr = Math.max(couldHr, hr);
         if (hr <= releaseHr) continue;
         step.partsHr = Math.max(step.partsHr, hr);
         heldForParts = Math.max(heldForParts, hr - needHr);
@@ -280,6 +283,20 @@ export function buildOrderSpecs(
     const partsReadyHr = Math.max(releaseHr, ...steps.map((x) => x.partsHr));
 
     const totalWorkHours = steps.reduce((s, st) => s + st.setupHours + st.runHours, 0);
+    const known = new Map<number, number>();
+    const readyFrom = source && source.fixed_lead_time_workdays !== null ? (startHr: number) => {
+      const on = Math.floor(startHr / 24);
+      if (!known.has(on)) {
+        let end = startHr;
+        try {
+          end = (scheduleMake(data, source, ord.qty, { start: toDay(origin) + on }).due_date - toDay(origin)) * 24 + dayStart;
+        } catch (e) {
+          if (!(e instanceof NoWorkingTime)) throw e;
+        }
+        known.set(on, end);
+      }
+      return known.get(on)!;
+    } : null;
     const frozen = ord.firm && frozenDays > 0 && releaseDay <= frozenDays;
 
     specs.push({
@@ -289,6 +306,7 @@ export function buildOrderSpecs(
       group,
       qty: ord.qty,
       releaseHr,
+      couldHr: Math.min(releaseHr, couldHr),
       dueHr,
       mrpStartDate: ord.startDate,
       mrpDueDate: ord.dueDate,
@@ -297,6 +315,7 @@ export function buildOrderSpecs(
       whole: data.whole(ord.product),
       pool,
       priority: Math.min(9, ...wants.map((w) => w.priority)),
+      readyFrom,
       afterHr: Math.max(0, grAfter(data, ord.location, ord.product, toDay(ord.dueDate)) - toDay(ord.dueDate)) * 24,
       partsReadyHr,
       heldForParts,
