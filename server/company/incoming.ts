@@ -189,11 +189,11 @@ export function takeStock(ds: Dataset, rows: Row[], on: string | null): Taken {
     if (seen.has(name(r))) no("listed twice in this message");
     if (!(cur.location_products ?? []).some((x) => x.location === location && x.product === product)) no(`${product} is not planned at ${location}: add it there first`);
     seen.add(name(r));
-    const res = postActual(cur, { action: "count", counts: [{ location, product, qty }], date: on });
+    const res = postActual(cur, { action: "count", counts: [{ location, product, qty }], date: on, sheet: false, note: `Stock sent as ${n(qty)}` });
     if (!res.report.ok || !res.dataset) return no(res.report.message);
     const id = res.report.movements[0] ?? null;
     if (!id) return { dataset: cur, result: { status: "unchanged", message: `${n(qty)} on hand, as here`, id: null } };
-    const diff = res.dataset.movements!.find((m) => m.id === id)!.qty;
+    const diff = res.dataset.movements!.filter((m) => res.report.movements.includes(m.id)).reduce((t, m) => t + m.qty, 0);
     return { dataset: res.dataset, result: { status: "applied", message: `${n(qty)} on hand: ${diff > 0 ? "+" : "−"}${n(Math.abs(diff))} posted`, id } };
   });
 }
@@ -227,7 +227,7 @@ export function takePostings(ds: Dataset, rows: Row[]): Taken {
     const qty = num(r.qty, "quantity"), date = day(r.date, "date");
     if (qty !== null && qty <= 0) no("the quantity must be more than 0");
     const before = new Set((cur.movements ?? []).map((m) => m.id));
-    const res = postActual(cur, { action, order: order ? ourOrder(cur, order) : null, qty, date, final: yes(r.final), location: str(r.location) || null, product: str(r.product) || null, note: str(r.note) });
+    const res = postActual(cur, { action, order: order ? ourOrder(cur, order) : null, qty, date, final: yes(r.final), location: str(r.location) || null, product: str(r.product) || null, note: str(r.note), batch: str(r.batch) || null, expires_on: day(r.expires_on, "expiry date"), supplier_batch: str(r.supplier_batch) || null });
     if (!res.report.ok || !res.dataset) return no(res.report.message);
     const movements = res.dataset.movements!.map((m) => (before.has(m.id) ? m : { ...m, erp_ref: ref }));
     return { dataset: { ...res.dataset, movements }, result: { status: "applied", message: res.report.message, id: res.report.movements[0] ?? null } };

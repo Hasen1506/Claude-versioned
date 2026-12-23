@@ -52,7 +52,7 @@ export function CycleCounts({ ds }: { ds: Dataset }) {
     <Panel title="Cycle counts by ABC class" actions={<span className="faint small">Count often what moves the most value, the rest less</span>}>
       <div className="stack">
         <Edits><div className="row wrap small" style={{ gap: 12 }}>
-          <select className="select" aria-label="Place for cycle counts" value={loc} onChange={(e) => setPlace(e.target.value)}>
+          <select className="select" style={{ maxWidth: 320 }} aria-label="Place for cycle counts" value={loc} onChange={(e) => setPlace(e.target.value)}>
             {places.map((l) => <option key={l} value={l}>{nm.loc(l)}</option>)}
           </select>
           {(["A", "B", "C"] as Cls[]).map((c) => <label key={c} className="row" style={{ gap: 4 }}>{c} counted

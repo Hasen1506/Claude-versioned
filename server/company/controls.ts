@@ -22,13 +22,14 @@ const without = (r: Rec, drop: Set<string>) => Object.fromEntries(Object.entries
 const low = (x: unknown) => String(x ?? "").trim().toLowerCase();
 
 /** Why this save is not allowed, or null. */
-export function refusal(before: Doc, changes: RecordChange[], email: string, isKey: boolean): string | null {
+export function refusal(before: Doc, changes: RecordChange[], email: string, isKey: boolean, id = ""): string | null {
   const finance = rec(before.finance);
   const grants = rec(finance.control_roles) as Record<string, string[]>;
   const closed = String(finance.closed_through ?? "");
   const me = low(email);
   const needed = new Set<string>();
   let correction = 0, largest = 0;
+  const sheets: Rec[] = [];
 
   for (const c of changes) {
     const a = rec(c.before), b = rec(c.after);
@@ -55,6 +56,7 @@ export function refusal(before: Doc, changes: RecordChange[], email: string, isK
       largest = Math.max(largest, value);
       needed.add("inventory_adjustment");
     }
+    if (c.list === "inventory_docs" && b.status === "posted" && a.status !== "posted") sheets.push(b);
     if (c.list === "movements" && b.type === "scrap") needed.add("inventory_adjustment");
     if (onlyWorking(c)) needed.add("planning");
     else if (c.list === "sales_orders" && a.credit_block && !b.credit_block) needed.add("credit_release");
@@ -64,8 +66,11 @@ export function refusal(before: Doc, changes: RecordChange[], email: string, isK
   }
 
   const limits = finance.inventory_count_limits as { item_minor: number; document_minor: number; reviewers?: string[] } | null | undefined;
-  if (limits && (largest * 100 > limits.item_minor || correction * 100 > limits.document_minor) && !(limits.reviewers ?? []).some((r) => low(r) === me)) {
-    return `This stock correction is worth ${correction.toFixed(2)}, above the limit an owner set. One of the reviewers has to post it: ${(limits.reviewers ?? []).join(", ") || "none is named"}.`;
+  const over = !!limits && (largest * 100 > limits.item_minor || correction * 100 > limits.document_minor);
+  if (over && sheets.some((d) => list(d.items).some((i) => i.counted_by === id))) return `This stock correction is worth ${correction.toFixed(2)}, above the limit an owner set, and you counted it yourself. Another reviewer has to post it from the count sheet.`;
+  if (over && sheets.some((d) => !/Reviewed: \S/.test(String(d.note ?? "")))) return `This stock correction is worth ${correction.toFixed(2)}, above the limit an owner set. A reviewer posts it from the count sheet, with the reason.`;
+  if (over && !(limits!.reviewers ?? []).some((r) => low(r) === me)) {
+    return `This stock correction is worth ${correction.toFixed(2)}, above the limit an owner set. One of the reviewers has to post it: ${(limits!.reviewers ?? []).join(", ") || "none is named"}.`;
   }
   if (!isKey && Object.keys(grants).length) {
     const missing = [...needed].filter((op) => !(grants[op] ?? []).some((e) => low(e) === me));
@@ -87,6 +92,21 @@ export function stampEntrants(before: Doc, after: Doc, email: string): Doc {
     if (next.some((r, i) => r !== rows[i])) out = { ...out, [name]: next };
   }
   return out;
+}
+
+/** A counted quantity carries who counted it, as signed in, whatever the browser said. */
+export function stampCounts(before: Doc, after: Doc, id: string): Doc {
+  const known = new Map(list(before.inventory_docs).map((d) => [d.id, d])), rows = list(after.inventory_docs), key = (i: Rec) => JSON.stringify([i.location, i.product, i.batch ?? null, i.stock_type ?? "unrestricted"]);
+  const next = rows.map((d) => {
+    const was = known.get(d.id), old = new Map(list(was?.items).map((i) => [key(i), i]));
+    if (was && same(was, d)) return d;
+    return { ...d, items: list(d.items).map((i) => {
+      const o = old.get(key(i)), counted = i.counted ?? null, same_ = !!o && (o.counted ?? null) === counted;
+      const by = counted === null ? null : same_ && (o!.counted_by ?? null) === (i.counted_by ?? null) ? o!.counted_by ?? null : id;
+      return (i.counted_by ?? null) === by ? i : { ...i, counted_by: by };
+    }) };
+  });
+  return next.some((r, i) => !same(r, rows[i])) ? { ...after, inventory_docs: next } : after;
 }
 
 /** Whoever releases an order or a blocked invoice is the person (or the key) that saves it, whatever the browser said. */

@@ -16,7 +16,7 @@ import type { ItemResult } from "./incoming.ts";
 import { merge, type MergeReport } from "./merge.ts";
 import type { Mapping } from "./reading.ts";
 import { releaseProblem } from "../engine/purchases.ts";
-import { refusal, stampEntrants, stampReleases } from "./controls.ts";
+import { refusal, stampCounts, stampEntrants, stampReleases } from "./controls.ts";
 import { applyHeld, changedRecords, fieldChanges, labelOf, outOfScope, same, splitMaster, summarise, type Doc, type FieldChange, type Held, type ListChange } from "./rights.ts";
 
 export type Role = "owner" | "planner" | "viewer";
@@ -251,6 +251,7 @@ export function commitCompanyDataset(c: Company, actor: Actor, dataset: Dataset,
   const before = c.dataset as unknown as Doc;
   let after = actor.via === "member" ? stampEntrants(before, dataset as unknown as Doc, actor.email) : dataset as unknown as Doc;
   if (actor.via !== "supplier") after = stampReleases(before, after, actor.via === "key" ? `${actor.name} (key)` : actor.email);
+  if (actor.via !== "supplier") after = stampCounts(before, after, actor.id);
   let changed = changedRecords(before, after);
   if (!changed.length) return { saved: false, summary: "nothing changed", held: null, own, dataset: null };
 
@@ -267,7 +268,7 @@ export function commitCompanyDataset(c: Company, actor: Actor, dataset: Dataset,
     }
   }
 
-  const no = actor.via === "supplier" ? null : refusal(before, changed, actor.email, actor.via === "key");
+  const no = actor.via === "supplier" ? null : refusal(before, changed, actor.email, actor.via === "key", actor.id);
   if (no) throw new Refused(no, 403);
   const unreleased = releaseProblem(before as unknown as Dataset, after as unknown as Dataset, actor.role === "owner" && actor.via === "member");
   if (unreleased) throw new Refused(unreleased, 403);

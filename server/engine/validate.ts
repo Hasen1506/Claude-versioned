@@ -1,7 +1,9 @@
 // The data check: what in a dataset would make the plan wrong (issues), which unfinished records are left out until
 // they are fixed (set_aside), and what is still missing before the company can be planned (setup).
 // Every rule has a stable code and a severity; errors stop planning, warnings are planned around.
+import { balances, knownReferences } from "./journal.ts";
 import { readDays } from "./money.ts";
+import { batchBalances, lotsAt } from "./stocklots.ts";
 import { DatasetRejected, fieldWords, isRecord, shapeErrors, type ShapeError } from "../checkShape.ts";
 import type { Dataset, Issue, RuleInfo, SetupItem, ValidationResult } from "../types.ts";
 
@@ -861,70 +863,34 @@ type Add = (code: string, type: string, id: unknown, message: string, hint?: str
 type Ref = (kind: string, value: unknown, type: string, id: unknown, field: string) => boolean;
 type Place = (v: unknown, allowed: string[], type: string, id: unknown, field: string, what: string) => void;
 
-const SIGN: Record<string, number> = { issue: -1, sale: -1, transfer_out: -1, scrap: -1, return: -1 };
-const signed = (m: Rec) => (SIGN[m.type] ?? 1) * (m.reversal_of ? -m.qty : m.qty);
-
 function journalRules(ix: Index, add: Add): void {
   const movements = ix.l("movements");
-  if (!movements.length) return;
-  const asOf: string = ix.settings.planning_start;
-  const weekAgo = plus(asOf, -7);
+  const asOf: string = ix.settings.planning_start, ds = ix.ds as Dataset;
   const batches = first(ix.l("batches"), (b) => key(b.product, b.id));
-  const free = movements.filter((m) => !m.sales_order);
-  // a place with no movement before the plan starts has its on-hand as its opening balance
-  const started = new Set(movements.filter((m) => m.date < asOf).map((m) => key(m.location, m.product)));
-  const openings: Rec[] = [...ix.lps.values()].filter((lp) => lp.on_hand > EPS && !started.has(key(lp.location, lp.product)))
-    .map((lp) => ({ id: "", date: plus(asOf, -1), type: "opening", location: lp.location, product: lp.product, qty: lp.on_hand }));
-  const byNode = new Map<string, Rec[]>();
-  for (const m of [...free, ...openings].sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.id).localeCompare(String(b.id)))) {
-    push(byNode, key(m.location, m.product), m);
+  for (const [k, b] of balances(ds)) {
+    const [location, product] = k.split("\u0001"), id = `${location}/${product}`, onHand: number = ix.lps.get(key(location, product))?.on_hand ?? 0;
+    if (b.journal !== null && Math.abs(b.journal - onHand) > EPS) {
+      add("STOCK_NOT_SYNCED", "location_product", id, `On-hand ${num(onHand)}, but the opening stock and every movement since come to ${num(b.journal)}`, "Count it: the difference is posted and the two agree again", "on_hand");
+    }
+    if (b.negative_on) add("NEGATIVE_STOCK", "location_product", id, `Stock goes negative on ${b.negative_on}`, "A receipt is missing or posted late; post it, or a count adjustment");
   }
-  const quality = !!ix.ds.execution?.quality_in_planning;
-  for (const [k, all] of byNode) {
-    const before = all.filter((m) => m.date < asOf);
-    const [location, product] = k.split("\u0000");
-    const id = `${location}/${product}`;
-    const onHand: number = ix.lps.get(k)?.on_hand ?? 0;
-    const expiry = (m: Rec): string | undefined => (m.batch ? batches.get(key(product, m.batch))?.expires_on : undefined);
-    const type = (m: Rec) => m.stock_type ?? "unrestricted";
-    let usable = 0, balance = 0, dip: string | null = null, negative: string | null = null;
-    for (const m of before) {
-      const gone = (expiry(m) ?? "9999") < asOf;
-      if (!gone && (type(m) === "unrestricted" || (type(m) === "quality" && quality))) usable += signed(m);
-      if (type(m) !== "unrestricted") continue;
-      balance += signed(m);
-      if (balance < -EPS) dip ??= m.date;
-      else if (dip !== null) {
-        if (negative === null && dip >= weekAgo && m.type !== "adjustment" && m.type !== "opening") negative = dip;
-        dip = null;
-      }
+  if (batches.size && movements.length) {
+    const lots = batchBalances(ds);
+    for (const lp of ix.lps.values()) {
+      const expired = lotsAt(ds, lp.location, lp.product, asOf, lots).filter((l) => l.expired && l.stock_type !== "blocked").reduce((t, l) => t + l.qty, 0);
+      if (expired > EPS) add("STOCK_EXPIRED", "location_product", `${lp.location}/${lp.product}`, `${num(expired)} in batches past their expiry date: not planned, promised or shipped`, "Scrap them (Execution → Stock), or block them while you decide");
     }
-    negative ??= dip;
-    const planning = Math.round(usable * 1e6) / 1e6;
-    if (before.length && Math.abs(Math.max(0, usable) - onHand) > EPS) {
-      add("STOCK_NOT_SYNCED", "location_product", id, `On-hand ${onHand.toFixed(2)} but the journal says ${planning.toFixed(2)} usable`,
-        "Roll forward (or sync stock) so on-hand is derived from the movements", "on_hand");
-    }
-    const lots = new Map<string, { qty: number; expires?: string; type: string }>();
-    for (const m of all) {
-      const lk = key(m.batch ?? "", type(m));
-      const lot = lots.get(lk) ?? { qty: 0, expires: expiry(m), type: type(m) };
-      lot.qty += signed(m);
-      lots.set(lk, lot);
-    }
-    const expired = [...lots.values()].reduce((sum, l) => sum + (l.type !== "blocked" && (l.expires ?? "9999") < asOf && Math.abs(l.qty) > EPS ? l.qty : 0), 0);
-    if (expired > EPS) add("STOCK_EXPIRED", "location_product", id, `${expired.toFixed(2)} in batches past their expiry date`, "Scrap them (Execution → Stock), or block them while you decide");
-    if (negative !== null) add("NEGATIVE_STOCK", "location_product", id, `Stock goes negative on ${negative}`, "A receipt is missing or posted late; post it, or a count adjustment");
   }
+  if (!movements.length) return;
   const known = new Set(movements.map((m) => m.id));
-  const orderIds = new Set([...ix.l("receipts"), ...ix.l("demand"), ...ix.l("closed_orders")].map((r) => r.id).filter(Boolean));
+  const orderIds = knownReferences(ds);
   for (const m of movements) {
     if (m.reversal_of && !known.has(m.reversal_of)) add("REVERSAL_UNKNOWN", "movement", m.id, `Takes back ${m.reversal_of}, which is not in the journal`, "Fix the movement it reverses", "reversal_of");
     if (m.batch && !batches.has(key(m.product, m.batch))) add("BATCH_UNKNOWN", "movement", m.id, `Batch ${m.batch} of ${m.product} has no batch record: its expiry date is not known`, "Add the batch with its expiry date", "batch");
     if (ix.products.get(m.product)?.serial_numbers && !["adjustment", "status"].includes(m.type) && m.serials?.length && m.serials.length !== Math.round(Math.abs(m.qty))) {
       add("SERIALS_COUNT", "movement", m.id, `${m.serials.length} serial numbers for ${num(m.qty)} units`, "Give one serial number per unit", "serials");
     }
-    if (m.reference && !orderIds.has(m.reference)) add("MOVEMENT_REF_UNKNOWN", "movement", m.id, "The reference matches no receipt, sales order or closed order", "Fix the reference, or leave it empty for an unplanned movement", "reference");
+    if (m.reference && !orderIds.has(m.reference)) add("MOVEMENT_REF_UNKNOWN", "movement", m.id, "The reference matches no order, return, inspection or count here", "Fix the reference, or leave it empty for an unplanned movement", "reference");
   }
 }
 

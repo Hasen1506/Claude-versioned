@@ -3,19 +3,19 @@ import { api } from "../api/client";
 import type { AccuracySeries, ActualsView, Dataset, GoodsMovement, OpenOrderRow, PostAction, ProductionUsageInput, RollReport, ShortOrder, StockRow, YieldRow } from "../api/types";
 import { BucketChart } from "../components/charts";
 import {
-  Badge, Edits, Empty, MoreRows, Panel, Provenance, Reading, ROW_LIMIT, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, PickRow } from "../components/ui";
+  Badge, CardTable, Edits, Empty, MoreRows, Panel, Provenance, Reading, ROW_LIMIT, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, PickRow } from "../components/ui";
 import { day, pct, plural, qty } from "../lib/format";
 import { Loc, Msg, namesOf, Prod, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
-import { SchemaForm, type Obj } from "../schema/SchemaForm";
 import { isStale, store, useFreshResult, useReadOnly, useStore } from "../state/store";
+import { Batches } from "./Batches";
 import { CycleCounts } from "./CycleCounts";
 import { Quality } from "./Quality";
 import {
   daysBetween, hasDetail, LotFields, lotExtra, LotsDetail, NO_LOT, PhysicalInventory, postAct, ShortOrders, StockRules, StockTypeCells, type LotInput,
 } from "./ExecutionStock";
 
-type View = "stock" | "count" | "orders" | "quality" | "journal" | "roll" | "accuracy" | "yield";
+type View = "stock" | "batches" | "count" | "orders" | "quality" | "journal" | "roll" | "accuracy" | "yield";
 
 // The last roll-forward report, kept across tab switches (the roll itself is an undoable dataset edit).
 type RollSnapshot = { report: RollReport; on: Dataset };
@@ -29,32 +29,9 @@ const addDays = (iso: string, n: number) => {
 
 const INFLOW = new Set(["opening", "receipt"]);
 
-function nextMovementId(ds: Dataset): string {
-  let n = 0;
-  for (const m of ds.movements ?? []) {
-    const x = /^GM-(\d+)$/.exec(m.id);
-    if (x) n = Math.max(n, Number(x[1]));
-  }
-  return `GM-${String(n + 1).padStart(5, "0")}`;
-}
-
-function post(m: Omit<GoodsMovement, "id">) {
-  store.update((d) => {
-    d.movements = [...(d.movements ?? []), { ...m, id: nextMovementId(d) } as GoodsMovement];
-  });
-}
-
 /** Post through the engine (ship, receive with parts issued, count), keep the new dataset and re-read the journal. */
 async function postActual(ds: Dataset, action: PostAction, extra: Parameters<typeof api.postActual>[2]): Promise<string> {
   return (await postAct(ds, action, extra)).text;
-}
-
-/** Book the journal into the starting position again without moving the planning start (a late posting, a count). */
-async function rebook(ds: Dataset) {
-  const out = await api.roll(ds, ds.settings.planning_start);
-  store.replace(out.dataset, ds);
-  lastRoll = { report: out.report, on: out.dataset };
-  await store.run("actuals");
 }
 
 export function Execution({ route }: { route: string[] }) {
@@ -68,9 +45,9 @@ export function Execution({ route }: { route: string[] }) {
 
   const head = (
     <StageHeader title="Stock and actuals" kicker="What actually happened: goods received, used and shipped, stock on hand, and how the forecast compared with real sales."
-      how={<>Every goods movement (receipts, issues, deliveries, scrap, counts) is added up into stock; firm orders are received and
-        closed as their goods arrive; past forecast is measured against actual sales. Moving the plan to a new start date recomputes
-        all of it from the full journal. Planned orders inside the <Term t="Firm zone">firm zone</Term> are made firm with the supply plan
+      how={<>Every goods movement (receipts, issues, deliveries, scrap, counts) changes the stock at once; firm orders are received and
+        closed as their goods arrive. Starting a new week moves the plan to a later day and measures the past forecast against
+        what was sold. Planned orders inside the <Term t="Firm zone">firm zone</Term> are made firm with the supply plan
         (Supply → Firm orders).</>}
       answer={res && actualsAnswer(res, (ds.movements ?? []).reduce((m, x) => (x.date > m ? x.date : m), ""))}
       right={<>
@@ -80,6 +57,7 @@ export function Execution({ route }: { route: string[] }) {
   const body = (children: React.ReactNode) => <div>{head}<div className="content">{children}</div></div>;
   const nav = <Nav view={view} res={res} ds={ds} />;
   if (view === "journal") return body(<>{nav}<Journal ds={ds} /></>);
+  if (view === "batches") return body(<>{nav}<Batches ds={ds} /></>);
   if (view === "count") return body(<>{nav}<Count ds={ds} res={res ?? null} /></>);
   if (view === "quality") return body(<>{nav}<Quality ds={ds} embedded /></>);
   if (view === "roll") return body(<>{nav}<Roll ds={ds} /></>);
@@ -97,7 +75,6 @@ export function Execution({ route }: { route: string[] }) {
   return body(<>
     {stale && <StaleMark what="journal view" onRerun={() => store.run("actuals")} busy={run.running} />}
     {nav}
-    {!stale && <UnbookedBanner res={res} ds={ds} />}
     {view === "stock" && <Stock res={res} ds={ds} />}
     {view === "orders" && <Orders res={res} ds={ds} />}
     {view === "accuracy" && <Accuracy res={res} sel={route[2]} />}
@@ -108,8 +85,9 @@ export function Execution({ route }: { route: string[] }) {
 function Nav({ view, res, ds }: { view: View; res: ActualsView | null; ds: Dataset }) {
   return (
     <Tabs<View> value={view} onChange={(v) => go("execution", v)} tabs={[
-      { id: "stock", label: "Stock from movements", count: res?.stock.length },
+      { id: "stock", label: "Stock", count: res?.stock.length },
       { id: "count", label: "Count stock" },
+      ...(ds.batches?.length || view === "batches" ? [{ id: "batches" as View, label: "Batches and expiry", count: ds.batches?.length }] : []),
       { id: "orders", label: "Goods in & out", count: res?.open_orders.length },
       { id: "journal", label: "Movement journal", count: ds.movements?.length ?? 0 },
       { id: "roll", label: "Start a new week" },
@@ -134,134 +112,78 @@ function actualsAnswer(res: ActualsView, last: string) {
 
 function Stock({ res, ds }: { res: ActualsView; ds: Dataset }) {
   const nm = useNames();
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [find, setFind] = useState("");
-  const [only, setOnly] = useState<"" | "held" | "expiring">("");
+  const [only, setOnly] = useState<"" | "held" | "expiring" | "check">("");
   const off = res.stock.filter((r) => Math.abs(r.difference) > 1e-6);
   const held = res.stock.filter((r) => r.quality > 1e-6 || r.blocked > 1e-6);
   const expired = res.stock.filter((r) => r.expired > 1e-6);
   const soon = res.stock.filter((r) => r.lots.some((l) => l.expires_on && !l.expired && l.qty > 1e-6 && daysBetween(res.as_of, l.expires_on) <= 7));
+  const neg = res.stock.filter((r) => r.negative_on);
   const q = find.trim().toLowerCase();
   const shown = res.stock.filter((r) => (!q || nm.loc(r.location).toLowerCase().includes(q) || nm.prod(r.product).toLowerCase().includes(q)
     || r.lots.some((l) => (l.batch ?? "").toLowerCase().includes(q)) || r.serials.some((s) => s.toLowerCase() === q))
-    && (only !== "held" || held.includes(r)) && (only !== "expiring" || expired.includes(r) || soon.includes(r)));
-  const neg = res.stock.filter((r) => r.negative_on);
-  const setup = res.stock.filter((r) => r.opening_from_setup).length;
-  const sync = async () => {
-    setBusy(true);
-    setErr(null);
-    try {
-      await rebook(ds);
-    } catch (e) {
-      setErr(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    && (only !== "held" || held.includes(r)) && (only !== "expiring" || expired.includes(r) || soon.includes(r)) && (only !== "check" || off.includes(r) || neg.includes(r)));
   return (
     <div className="stack">
       <div className="grid-auto">
-        <StatTile label="Movements" value={qty(res.movements)} sub={setup ? `plus ${plural(setup, "opening balance")} from setup` : `${qty(res.stock.reduce((a, r) => a + r.movements, 0))} before ${day(res.as_of)} are in stock`} />
-        <StatTile label="Out of sync" value={qty(off.length)} sub="on-hand ≠ Σ movements" tone={off.length ? "hl" : undefined} />
-        <StatTile label="Negative stock" value={qty(neg.length)} sub="a receipt missing or late" />
-        <StatTile label="Unmatched references" value={qty(res.unmatched.length)} sub="no open or closed order" />
-        <StatTile label="In inspection or blocked" value={qty(held.length)} sub="places planning counts less at" />
-        <StatTile label="Expired or expiring" value={qty(expired.length + soon.length)} sub={expired.length ? `${plural(expired.length, "place")} past the date` : "within 7 days"}
+        <StatTile label="Movements" value={qty(res.movements)} sub="posted so far, all in the stock below" />
+        <StatTile label="To check" value={qty(new Set([...off, ...neg]).size)} sub="don't match the movements, or went below zero" tone={off.length || neg.length ? "hl" : undefined} />
+        <StatTile label="In inspection or blocked" value={qty(held.length)} sub="places with stock that is held back" />
+        <StatTile label="Expired or expiring" value={qty(new Set([...expired, ...soon]).size)} sub={expired.length ? `${plural(expired.length, "place")} past the date` : "within 7 days"}
           tone={expired.length ? "hl" : undefined} />
+        {res.unmatched.length > 0 && <StatTile label="Unknown references" value={qty(res.unmatched.length)} sub="movements naming no order here" />}
       </div>
-      {done && <div className="banner info"><Badge sev="ok">Posted</Badge><span>{done}</span><span className="spacer" />
+      {done && <div className="banner info" role="status"><Badge sev="ok">Posted</Badge><span>{done}</span><span className="spacer" />
         <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setDone(null)}>✕</button></div>}
-      {err && <div className="banner error"><Badge sev="error">Sync failed</Badge>{err}</div>}
-      {off.length > 0 && !res.unbooked?.needed && (
-        <div className="banner warning"><Badge sev="warning">{off.length} nodes out of sync</Badge>
-          <span>On-hand in the planning policies differs from the journal. Syncing adopts the journal without moving the planning start.</span>
-          <span className="spacer" /><Edits><button className="btn sm" onClick={sync} disabled={busy}>{busy ? "Syncing…" : "Sync stock from journal"}</button></Edits></div>
-      )}
-      <Panel flush title="On-hand reconciliation" actions={<div className="row" style={{ gap: 8 }}>
+      {off.length > 0 && <div className="banner warning"><Badge sev="warning">{plural(off.length, "place")} to count</Badge>
+        <span>The stock there is not what its opening balance and movements add up to. Count it: the difference is posted, and both agree again.</span>
+        <span className="spacer" /><a className="btn sm" href={href("execution", "count")}>Count stock</a></div>}
+      <Panel flush title="Stock by place" actions={<div className="row wrap" style={{ gap: 8 }}>
         <input className="input" style={{ width: 220 }} placeholder="Place, product, batch or serial" value={find} onChange={(e) => setFind(e.target.value)} aria-label="Find stock" />
         <select className="input" style={{ width: 190 }} value={only} onChange={(e) => setOnly(e.target.value as typeof only)} aria-label="Show">
-          <option value="">Every place</option><option value="held">In inspection or blocked</option><option value="expiring">Expired or expiring</option>
+          <option value="">Every place</option><option value="held">In inspection or blocked</option><option value="expiring">Expired or expiring</option><option value="check">To check</option>
         </select></div>}>
-        <div className="table-wrap" style={{ maxHeight: 560 }}>
-          <table className="t">
-            <thead><tr><th style={{ width: 24 }} /><th>Location</th><th>Product</th><th className="num">Planning on-hand</th><th className="num">Σ movements</th>
-              <th className="num">Difference</th><th className="num" title="Now, this week's postings included: received, not yet released from quality inspection">Inspection</th>
-              <th className="num" title="Now: held back, planning does not count it">Blocked</th><th className="num" title="Now: past its expiry date, planning does not count it">Expired</th>
-              <th className="num" title="Shipped to this place and not yet received">In transit</th><th>In / out</th><th className="num">Movements</th><th>Last</th></tr></thead>
+        {shown.length === 0 ? <Empty title="No stock like that" /> : <div className="table-wrap" style={{ maxHeight: 560 }}>
+          <CardTable label="Stock by place">
+            <thead><tr><th>Place</th><th>Product</th><th className="num">In stock</th><th className="num" title="Not held back and not past its expiry date">Free to use</th>
+              <th className="num" title="Received, not yet released from quality inspection">Inspection</th><th className="num" title="Held back: planning does not count it">Blocked</th>
+              <th className="num" title="Past its expiry date: planning does not count it">Expired</th><th className="num" title="Shipped to this place and not yet received">On the way</th>
+              <th>Last moved</th><th><span className="sr">Details</span></th></tr></thead>
             <tbody>
               {shown.slice(0, ROW_LIMIT).map((r) => <StockLine key={`${r.location}|${r.product}`} r={r} ds={ds} asOf={res.as_of} onDone={setDone} />)}
             </tbody>
-          </table>
-        </div>
+          </CardTable>
+        </div>}
         <MoreRows shown={Math.min(shown.length, ROW_LIMIT)} total={shown.length} what="places" how="Find a place, product, batch or serial to narrow the list." />
       </Panel>
-      <Reading formula="on-hand(node) = Σ signed movements dated before the planning start: + opening, receipt; − issue, sale, transfer issue, scrap; ± count adjustment. Planning counts the stock that is free to use and not past its expiry date, and stock in quality inspection unless the company says otherwise; blocked stock never."
-        soWhat="Once a place has movements, change its stock with a count, not by typing on-hand: post what happened, then start a new week and the plan starts from the physical truth." />
+      <Reading formula="Stock = opening balance + received − used − sold − shipped − scrapped ± count differences. The plan starts from the stock that is not blocked and not past its expiry date."
+        soWhat="Change stock by posting what happened, or by counting it. A figure typed over the stock leaves no trace of why it changed." />
       <StockRules ds={ds} />
     </div>
   );
 }
 
 function StockLine({ r, ds, asOf, onDone }: { r: StockRow; ds: Dataset; asOf: string; onDone: (msg: string) => void }) {
+  const nm = useNames();
   const [open, setOpen] = useState(false);
-  const detail = hasDetail(r);
-  const inflow = Object.entries(r.by_type).filter(([t]) => INFLOW.has(t)).reduce((a, [, v]) => a + v, 0) + Math.max(0, r.by_type.adjustment ?? 0);
-  const outflow = -Object.entries(r.by_type).filter(([t]) => !INFLOW.has(t) && t !== "adjustment").reduce((a, [, v]) => a + v, 0) + Math.max(0, -(r.by_type.adjustment ?? 0));
-  const scale = Math.max(inflow, outflow, 1);
+  const moves = Object.entries(r.by_type).map(([t, v]) => `${TYPE_TEXT[t] ?? t}: ${v > 0 ? "+" : ""}${qty(v)}`).join(" · ");
   return (<>
     <tr>
-      <td>{detail && <button className="btn sm ghost" style={{ padding: "0 6px" }} onClick={() => setOpen(!open)} aria-expanded={open}
-        aria-label={`Batches and stock of ${r.product} at ${r.location}`}>{open ? "▾" : "▸"}</button>}</td>
-      <td><Loc id={r.location} /></td><td><Prod id={r.product} />{r.counting && <> <Badge sev="info">counting</Badge></>}
-        {Object.entries(r.held ?? {}).map(([so, q]) => <span key={so} title={`Held for sales order ${so}: only that order may use it, and it is not in the figures beside it`}>
-          {" "}<Badge sev="info">{qty(q)} held for {so}</Badge></span>)}</td>
-      <td className="num">{qty(r.master_on_hand)}{r.opening_from_setup && <> <span title="Stock entered at setup is the opening balance; starting a new week writes it into the journal"><Badge sev="info">opening</Badge></span></>}</td>
-      <td className="num">{r.movement_stock === null ? <span className="faint">—</span> : qty(r.movement_stock)}</td>
-      <td className="num">{Math.abs(r.difference) > 1e-6 ? <Badge sev="warning">{r.difference > 0 ? "+" : ""}{qty(r.difference)}</Badge> : <span className="faint">0</span>}
-        {r.negative_on && <> <Badge sev="error">negative {day(r.negative_on)}</Badge></>}</td>
+      <td><Loc id={r.location} /></td><td><Prod id={r.product} /></td>
+      <td className="num"><b>{qty(r.master_on_hand)}</b>
+        {Math.abs(r.difference) > 1e-6 && <div><Badge sev="warning">movements give {qty(r.movement_stock)}</Badge></div>}
+        {r.negative_on && <div><Badge sev="warning">below zero {day(r.negative_on)}</Badge></div>}</td>
       <StockTypeCells r={r} />
-      <td style={{ minWidth: 140 }} title={Object.entries(r.by_type).map(([t, v]) => `${t}: ${qty(v)}`).join(" · ")}>
-        {r.movements > 0 && <div className="flowbar">
-          <span style={{ width: `${(inflow / scale) * 100}%`, background: "var(--series-1)" }} />
-          <span style={{ width: `${(outflow / scale) * 100}%`, background: "var(--series-2)" }} />
-        </div>}
-      </td>
-      <td className="num">{r.movements || ""}</td><td>{r.last_date ? day(r.last_date) : ""}</td>
+      <td title={moves || undefined}>{r.last_date && <>{day(r.last_date)}<div className="faint small">{plural(r.movements, "movement")}</div></>}</td>
+      <td className="nowrap">{(hasDetail(r) || r.master_on_hand > 1e-6) && <button className="btn sm ghost" aria-expanded={open} aria-label={`${open ? "Close" : r.lots.length > 1 ? plural(r.lots.length, "part") : "Open"} ${nm.prod(r.product)} at ${nm.loc(r.location)}: batches, holds and scrap`}
+        onClick={() => setOpen(!open)}>{open ? "Close" : r.lots.length > 1 ? plural(r.lots.length, "part") : "Open"}</button>}</td>
     </tr>
-    {open && <tr className="sub"><td colSpan={13}><LotsDetail r={r} ds={ds} asOf={asOf} onDone={onDone} /></td></tr>}
+    {open && <tr className="sub"><td colSpan={10}><LotsDetail r={r} ds={ds} asOf={asOf} onDone={onDone} /></td></tr>}
   </>);
 }
 
 // ------------------------------------------------------------------------------------------------
-/** Postings dated before the planning start that the starting position does not reflect yet (Q15). */
-function UnbookedBanner({ res, ds }: { res: ActualsView; ds: Dataset }) {
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const u = res.unbooked;
-  if (!u?.needed) return null;
-  const what = [u.stock && `stock at ${plural(u.stock, "place")}`, u.orders && plural(u.orders, "order"),
-    u.accuracy_weeks && `forecast accuracy for ${plural(u.accuracy_weeks, "week")}`,
-    !u.accuracy_weeks && u.history_days && `sales history for ${plural(u.history_days, "day")}`,
-    u.closed && `deliveries on ${plural(u.closed, "closed order")}`].filter(Boolean).join(", ");
-  const book = async () => {
-    setBusy(true);
-    setErr(null);
-    try { await rebook(ds); } catch (e) { setErr(String(e)); } finally { setBusy(false); }
-  };
-  return (
-    <div className="banner warning" role="status" style={{ marginBottom: 12 }}>
-      <Badge sev="warning">Not counted yet</Badge>
-      <span>Movements dated before {day(ds.settings.planning_start)} were posted after the plan started from them. Counting them
-        changes {what}. The planning start stays where it is.</span>
-      <span className="spacer" />
-      <Edits><button className="btn sm accent" onClick={book} disabled={busy}>{busy ? "Counting…" : "Count them now"}</button></Edits>
-      {err && <span className="small" style={{ color: "var(--critical-text)" }}>{err}</span>}
-    </div>
-  );
-}
-
 /** Where each product is kept: planning policies, production (and its parts), purchasing, routes that name it, the journal. */
 function stockNodes(ds: Dataset): [string, string][] {
   const type = new Map((ds.locations ?? []).map((l) => [l.id, l.type]));
@@ -305,7 +227,7 @@ function stockNodes(ds: Dataset): [string, string][] {
 function Count({ ds, res }: { ds: Dataset; res: ActualsView | null }) {
   const nm = useNames();
   const start = ds.settings.planning_start;
-  const [on, setOn] = useState(addDays(start, -1));
+  const [on, setOn] = useState(start);
   const [place, setPlace] = useState("");
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -316,7 +238,7 @@ function Count({ ds, res }: { ds: Dataset; res: ActualsView | null }) {
   const places = [...new Set(rows.map((r) => r[0]))];
   const now = (l: string, p: string) => {
     const r = res?.stock.find((x) => x.location === l && x.product === p);
-    if (r) return r.movement_stock ?? r.master_on_hand;
+    if (r) return r.master_on_hand;
     return (ds.location_products ?? []).find((x) => x.location === l && x.product === p)?.on_hand ?? 0;
   };
   const changed = Object.entries(edits).filter(([, v]) => v.trim() !== "" && Number.isFinite(Number(v)));
@@ -352,9 +274,7 @@ function Count({ ds, res }: { ds: Dataset; res: ActualsView | null }) {
             <option value="">Every place</option>
             {places.map((l) => <option key={l} value={l}>{nm.loc(l)}</option>)}
           </select>
-          <span className="faint small">{on < start
-            ? `The plan starts ${day(start)} from these counts. A place with no stock recorded gets them as its opening balance; any other gets the difference as a count adjustment.`
-            : `A count after ${day(start)} is posted as a count adjustment and counts when you start a new week past it.`}</span>
+          <span className="faint small">What differs from the books is posted on this day, and the stock is what you counted from then on.</span>
         </div>
         {msg && <div className="banner info" style={{ marginTop: 10 }}><Badge sev="ok">Saved</Badge><span>{msg}</span></div>}
         {err && <div className="banner error" style={{ marginTop: 10 }}><Badge sev="error">Not saved</Badge>{err}</div>}
@@ -373,7 +293,7 @@ function Count({ ds, res }: { ds: Dataset; res: ActualsView | null }) {
                   <tr key={k}>
                     <td><Loc id={l} /></td><td><Prod id={p} /></td>
                     <td className="num" style={cur < 0 ? { color: "var(--warning-text)" } : undefined}
-                      title={cur < 0 ? "Below zero by the journal: more went out than was recorded coming in. Count what is there." : undefined}>{qty(cur)}</td>
+                      title={cur < 0 ? "Below zero: more went out than was recorded coming in. Count what is there." : undefined}>{qty(cur)}</td>
                     <td className="num"><input className="input" type="number" min={0} step="any" style={{ width: 110, textAlign: "right" }}
                       value={edits[k] ?? ""} placeholder={qty(Math.max(0, cur))} onChange={(e) => setEdits({ ...edits, [k]: e.target.value })}
                       aria-label={`Counted ${nm.prod(p)} at ${nm.loc(l)}`} /></td>
@@ -385,8 +305,8 @@ function Count({ ds, res }: { ds: Dataset; res: ActualsView | null }) {
           </table>
         </div>
       </Edits></Panel>
-      <Reading formula="count − stock by the journal on that day = the opening balance (nothing recorded yet) or a count adjustment (±)."
-        soWhat="Counting keeps the journal, the stock the plan starts from and the shelf in agreement; typing on-hand in the planning policies does not." />
+      <Reading formula="Difference posted = counted − stock in the books. A place that had no stock gets the count as its first."
+        soWhat="The count itself is kept, also when it finds what the books say: that is what the counting accuracy is measured on." />
     </div>
   );
 }
@@ -461,8 +381,7 @@ function Orders({ res, ds }: { res: ActualsView; ds: Dataset }) {
       <div className="row" style={{ gap: 10 }}>
         <label className="small muted" htmlFor="post-date">Posting date</label>
         <input id="post-date" type="date" className="input" style={{ width: 170 }} value={postDate} onChange={(e) => setPostDate(e.target.value)} />
-        <span className="faint small">What you post lands in the journal on this date. From {day(ds.settings.planning_start)} on it counts when you
-          start a new week; an earlier date is a late posting, counted with one click.</span>
+        <span className="faint small">The day it happened. The stock and the order change as soon as you post.</span>
       </div>
       <div className="row wrap" style={{ gap: 10 }}>
         <label className="small muted" htmlFor="goods-place">Place</label>
@@ -549,7 +468,7 @@ function Orders({ res, ds }: { res: ActualsView; ds: Dataset }) {
               <tbody>
                 {closed.map((c) => {
                   const onTime = !!c.last_delivery && c.last_delivery <= c.due_date;
-                  const inFull = c.delivered_qty >= c.ordered_qty * (1 - (ds.execution?.delivery_tolerance ?? 0.02)) - 1e-6;
+                  const inFull = c.delivered_qty >= c.ordered_qty * (1 - (ds.execution?.delivery_tolerance ?? 0)) - 1e-6;
                   return (
                     <tr key={`${c.kind}|${c.id}`}><td><b>{c.id}</b></td><td>{c.kind}</td><td><Prod id={c.product} /></td><td className="num">{qty(c.ordered_qty)}</td>
                       <td className="num">{qty(c.delivered_qty)}</td><td>{day(c.due_date)}</td><td>{c.last_delivery ? day(c.last_delivery) : "—"}</td>
@@ -636,6 +555,7 @@ function signedQty(m: GoodsMovement): number {
 
 function Journal({ ds }: { ds: Dataset }) {
   const [type, setType] = useState<(typeof TYPES)[number]>("all");
+  const [form, setForm] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [find, setFind] = useState("");
@@ -645,68 +565,102 @@ function Journal({ ds }: { ds: Dataset }) {
     setErr(null);
     try { setDone(await postActual(ds, "reverse", { movement: m.id })); } catch (e) { setErr(String(e)); } finally { setBusy(null); }
   };
-  const [draft, setDraft] = useState<Obj>(() => ({ date: ds.settings.planning_start, type: "receipt", location: "", product: "", qty: 0, final: false, note: "" }));
   const [err, setErr] = useState<string | null>(null);
   const q = find.trim().toLowerCase();
   const rows = [...(ds.movements ?? [])].filter((m) => (type === "all" || m.type === type)
     && (!q || [m.id, m.doc, m.batch, m.reference, m.product, m.location, ...(m.serials ?? [])].some((x) => (x ?? "").toLowerCase().includes(q))))
     .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id.localeCompare(a.id)));
-  const submit = () => {
-    const m = draft as unknown as GoodsMovement;
-    if (!m.location || !m.product || !m.qty) { setErr("Location, product and a non-zero quantity are required."); return; }
-    if (m.type !== "adjustment" && m.type !== "status" && m.qty < 0) { setErr("Only count differences and stock changes take a negative quantity."); return; }
-    setErr(null);
-    post({ ...m, reference: m.reference || null, counterparty: m.counterparty || null });
-    setDraft({ ...draft, qty: 0, reference: "", note: "" });
-  };
   return (
-    <div className="grid-2" style={{ alignItems: "start", gridTemplateColumns: "minmax(0, 1.6fr) minmax(300px, 1fr)" }}>
-      <Panel flush title="Goods movements" actions={<div className="row" style={{ gap: 8 }}>
+    <div className="stack">
+      {form && <WithoutOrder ds={ds} close={() => setForm(false)} />}
+      <Panel flush title="Goods movements" actions={<div className="row wrap" style={{ gap: 8 }}>
         <input className="input" style={{ width: 200 }} placeholder="Document, batch, order, serial" value={find} onChange={(e) => setFind(e.target.value)} aria-label="Find movements" />
         <select className="input" style={{ width: 150 }} value={type} onChange={(e) => setType(e.target.value as (typeof TYPES)[number])} aria-label="Movement type filter">
           {TYPES.map((t) => <option key={t} value={t}>{t === "all" ? "All types" : TYPE_TEXT[t] ?? t}</option>)}
-        </select></div>}>
+        </select>
+        {!form && <Edits><button className="btn sm" onClick={() => setForm(true)}>Post goods without an order</button></Edits>}</div>}>
         {done && <div className="banner info" style={{ margin: 12 }}><Badge sev="ok">Reversed</Badge><span>{done}</span><span className="spacer" />
           <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setDone(null)}>✕</button></div>}
-        {rows.length === 0 ? <Empty title="No movements">Post the first one on the right.</Empty> : (
+        {err && <div className="banner error" role="alert" style={{ margin: 12 }}><Badge sev="error">Not reversed</Badge><span>{err.replace(/^Error:\s*/, "")}</span></div>}
+        {rows.length === 0 ? <Empty title="No movements">Receiving, shipping, using, scrapping and counting goods all show here.</Empty> : (
           <div className="table-wrap" style={{ maxHeight: 620 }}>
-            <table className="t nowrap">
-              <thead><tr><th>Id</th><th>Document</th><th>Date</th><th>Type</th><th>Location</th><th>Product</th><th className="num">Qty</th><th>Batch</th>
-                <th>Reference</th><th>Counterparty</th><th /></tr></thead>
+            <CardTable label="Goods movements">
+              <thead><tr><th>Date</th><th>What</th><th>Product</th><th>Place</th><th className="num">Quantity</th><th>Batch</th><th>For</th><th>Document</th><th><span className="sr">Reverse</span></th></tr></thead>
               <tbody>
                 {rows.slice(0, 400).map((m) => {
                   const signed = signedQty(m);
                   const gone = reversed.has(m.id);
                   return (
-                    <tr key={m.id} className={m.date >= ds.settings.planning_start ? "" : "dim"}>
-                      <td className="faint">{m.id}</td><td className="faint">{m.doc ?? ""}</td><td>{day(m.date)}</td>
+                    <tr key={m.id}>
+                      <td>{day(m.date)}</td>
                       <td>{TYPE_TEXT[m.type] ?? m.type}{m.final && <> <Badge sev="info">final</Badge></>}
                         {m.reversal_of && <> <Badge sev="info">reverses {m.reversal_of}</Badge></>}{gone && <> <Badge sev="warning">reversed</Badge></>}</td>
-                      <td><Loc id={m.location} /></td><td><Prod id={m.product} /></td>
+                      <td><Prod id={m.product} /></td><td><Loc id={m.location} /></td>
                       <td className="num" style={{ color: signed < 0 ? "var(--warning-text)" : undefined }}
                         title={m.serials?.length ? `Serial numbers: ${m.serials.join(", ")}` : undefined}>{signed > 0 ? "+" : ""}{qty(signed)}</td>
-                      <td>{m.batch ?? ""}{m.stock_type && m.stock_type !== "unrestricted" && <span className="faint small"> {STOCK_TEXT[m.stock_type]}</span>}</td>
-                      <td>{m.reference ?? ""}</td><td>{m.counterparty ? <Loc id={m.counterparty} /> : ""}</td>
+                      <td>{m.batch}{m.stock_type && m.stock_type !== "unrestricted" && <span className="faint small"> {STOCK_TEXT[m.stock_type]}</span>}</td>
+                      <td>{m.reference}{m.counterparty && <div className="faint small"><Loc id={m.counterparty} /></div>}{m.note && !m.counterparty && <div className="faint small">{m.note}</div>}</td>
+                      <td className="faint small">{m.doc && <>{m.doc} · </>}{m.id}</td>
                       <td>{!m.reversal_of && !gone && <Edits><button className="btn sm ghost" disabled={!!busy} onClick={() => reverse(m)}
                         aria-label={`Reverse ${m.id}`} title={m.doc ? `Take back every movement of ${m.doc}` : "Take this movement back"}>Reverse</button></Edits>}</td>
                     </tr>
                   );
                 })}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         )}
       </Panel>
-      <div className="stack">
-        <Panel title="Post a movement">
-          <SchemaForm defName="GoodsMovement" value={draft} onChange={setDraft} hide={["id", "doc", "reversal_of", "serials"]} compact />
-          {err && <div className="banner error" style={{ marginTop: 8 }}>{err}</div>}
-          <div className="row" style={{ marginTop: 10 }}><Edits><button className="btn accent" onClick={submit}>Post movement</button></Edits></div>
-        </Panel>
-        <Reading formula="Receipts, issues and transfer issues carry the firm order they belong to as reference; sales carry the sales order and the customer. Mark the last delivery ‘final’ to close an order short."
-          soWhat="Movements dated before the planning start are history already counted; later ones take effect when you roll forward past them." />
-      </div>
+      <Reading formula="In: received, returned by customers. Out: used, sold, shipped to another place, scrapped, sent back. A stock change moves goods between free, in inspection and blocked."
+        soWhat="Nothing here is edited or deleted. A mistake is reversed: the opposite movement is posted, and the order it belonged to is open again." />
     </div>
+  );
+}
+
+/** Goods that belong to no order: taken in, used up by the company itself, or thrown away. */
+function WithoutOrder({ ds, close }: { ds: Dataset; close: () => void }) {
+  const nm = useNames();
+  const [what, setWhat] = useState<"goods_in" | "goods_out" | "scrap">("goods_in");
+  const [place, setPlace] = useState("");
+  const [product, setProduct] = useState("");
+  const [amount, setAmount] = useState("");
+  const [on, setOn] = useState(ds.settings.planning_start);
+  const [why, setWhy] = useState("");
+  const [lot, setLot] = useState<LotInput>(NO_LOT);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const rows = useMemo(() => stockNodes(ds), [ds]);
+  const places = [...new Set(rows.map((r) => r[0]))].sort((a, b) => nm.loc(a).localeCompare(nm.loc(b)));
+  const products = rows.filter((r) => r[0] === place).map((r) => r[1]).sort((a, b) => nm.prod(a).localeCompare(nm.prod(b)));
+  const ready = !!place && !!product && Number(amount) > 0 && (what === "scrap" || !!why.trim());
+  const submit = async () => {
+    setBusy(true); setErr(null); setMsg(null);
+    try {
+      setMsg(await postActual(ds, what, { location: place, product, qty: Number(amount), date: on, note: why.trim(), ...lotExtra(lot) }));
+      setAmount(""); setWhy(""); setLot(NO_LOT);
+    } catch (e) { setErr(String(e).replace(/^Error:\s*/, "")); } finally { setBusy(false); }
+  };
+  return (
+    <Panel title="Goods without an order" actions={<button className="btn sm ghost" onClick={close}>Close</button>}>
+      <Edits><form className="grid-auto" style={{ gap: 12, alignItems: "end" }} onSubmit={(e) => { e.preventDefault(); if (ready && !busy) void submit(); }}>
+        <label className="field"><span className="label">What happened</span><select className="input" aria-label="What happened" value={what} onChange={(e) => setWhat(e.target.value as typeof what)}>
+          <option value="goods_in">Came in without an order</option><option value="goods_out">Taken for our own use</option><option value="scrap">Scrapped</option></select></label>
+        <label className="field"><span className="label">Place</span><select className="input" aria-label="Place" value={place} onChange={(e) => { setPlace(e.target.value); setProduct(""); }}>
+          <option value="">Choose…</option>{places.map((l) => <option key={l} value={l}>{nm.loc(l)}</option>)}</select></label>
+        <label className="field"><span className="label">Product</span><select className="input" aria-label="Product" value={product} disabled={!place} onChange={(e) => setProduct(e.target.value)}>
+          <option value="">{place ? "Choose…" : "Choose a place first"}</option>{products.map((p) => <option key={p} value={p}>{nm.prod(p)}</option>)}</select></label>
+          <label className="field"><span className="label">How many</span><input className="input" type="number" min={0} step="any" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+          <label className="field"><span className="label">On</span><input className="input" type="date" value={on} onChange={(e) => setOn(e.target.value)} /></label>
+        {product && <LotFields ds={ds} product={product} value={lot} onChange={setLot} receiving={what === "goods_in"} />}
+        <label className="field"><span className="label">Why{what === "scrap" ? " (optional)" : ""}</span><input className="input" value={why} maxLength={200} onChange={(e) => setWhy(e.target.value)}
+          placeholder={what === "goods_in" ? "Free samples from the supplier" : what === "goods_out" ? "Trade fair" : "Damaged by a forklift"} /></label>
+        <div><button className="btn accent" type="submit" disabled={busy || !ready}>{busy ? "Posting…" : "Post"}</button></div>
+      </form></Edits>
+      {msg && <div className="banner info" role="status" style={{ marginTop: 10 }}><Badge sev="ok">Posted</Badge><span>{msg}</span></div>}
+      {err && <div className="banner error" role="alert" style={{ marginTop: 10 }}><Badge sev="error">Not posted</Badge><span>{err}</span></div>}
+      <p className="small muted" style={{ marginTop: 10 }}>Goods of an order are posted on <a href={href("execution", "orders")}>Goods in &amp; out</a>, so the order knows about them. Stock that is simply wrong is <a href={href("execution", "count")}>counted</a>.</p>
+    </Panel>
   );
 }
 
@@ -741,18 +695,18 @@ function Roll({ ds }: { ds: Dataset }) {
   };
   return (
     <div className="stack">
-      <Panel title="Roll the plan forward">
+      <Panel title="Start the plan from a later day">
         <div className="row" style={{ gap: 12, flexWrap: "wrap" }}>
           <span className="muted">From <b>{day(start)}</b> to</span>
-          <input type="date" className="input" style={{ width: 170 }} value={to} min={start} onChange={(e) => setTo(e.target.value)} aria-label="Roll forward to" />
-          <Edits><button className="btn accent" onClick={roll} disabled={busy || to < start}>{busy ? "Moving…" : "Move the plan to this date"}</button></Edits>
-          <span className="faint small">{pending.length} movement{pending.length === 1 ? "" : "s"} fall in this window. Undo reverts the roll.</span>
+          <input type="date" className="input" style={{ width: 170 }} value={to} min={addDays(start, 1)} onChange={(e) => setTo(e.target.value)} aria-label="Roll forward to" />
+          <Edits><button className="btn accent" onClick={roll} disabled={busy || to <= start}>{busy ? "Moving…" : "Move the plan to this date"}</button></Edits>
+          <span className="faint small">{pending.length ? `${plural(pending.length, "movement")} posted in these days.` : "Nothing is posted in these days yet: post what came in, went out and was sold first."} You can undo it.</span>
         </div>
-        {err && <div className="banner error" style={{ marginTop: 10 }}><Badge sev="error">Roll failed</Badge>{err}</div>}
+        {err && <div className="banner error" style={{ marginTop: 10 }}><Badge sev="error">Not moved</Badge>{err}</div>}
       </Panel>
       {rep && <RollResult rep={rep} />}
-      <Reading formula="New start = the roll date. On-hand = Σ movements before it; open qty = ordered − received (or delivered); elapsed forecast dropped, a straddling period keeps its remaining share; each elapsed week logged as forecast vs actual."
-        soWhat="Every quantity is recomputed from the original order quantities and the whole journal, so rolling twice, or re-rolling after a late posting, gives the same answer." />
+      <Reading formula="Forecast for days that are over is dropped; a week under way keeps its remaining days' share. Each week that is over is logged as forecast against what was sold."
+        soWhat="Stock and orders do not change here: they changed when the goods were posted. What was not delivered stays open and is planned from the first day." />
     </div>
   );
 }
@@ -760,18 +714,18 @@ function Roll({ ds }: { ds: Dataset }) {
 function RollResult({ rep }: { rep: RollReport }) {
   return (
     <>
-      <SectionBand step="✓" title={`Rolled from ${day(rep.from_date)} to ${day(rep.to_date)}`} />
+      <SectionBand step="✓" title={`The plan now starts on ${day(rep.to_date)}`} />
       <div className="grid-auto">
-        <StatTile label="Stock changes" value={qty(rep.stock.length)} sub="nodes whose on-hand moved" />
-        <StatTile label="Orders closed" value={qty(rep.closed.length)} sub={`${rep.orders.length - rep.closed.length} reduced`} />
-        <StatTile label="Forecast consumed" value={qty(rep.forecast_dropped)} sub={`${rep.forecast_prorated} periods pro-rated`} />
-        <StatTile label="History added" value={qty(rep.history_added)} sub="sales days, now forecast input" />
-        <StatTile label="Accuracy logged" value={qty(rep.accuracy.length)} sub="series-weeks" />
+        <StatTile label="Stock moved" value={qty(rep.stock.length)} sub={`products at a place, since ${day(rep.from_date)}`} />
+        <StatTile label="Orders finished" value={qty(rep.orders.filter((o) => o.closed).length)} sub={`${qty(rep.orders.filter((o) => !o.closed).length)} delivered in part`} />
+        <StatTile label="Forecast periods over" value={qty(rep.forecast_dropped)} sub={`${rep.forecast_prorated} more are under way`} />
+        <StatTile label="Sales recorded" value={qty(rep.history_added)} sub="deliveries, now part of the sales history" />
+        <StatTile label="Forecast measured" value={qty(rep.accuracy.length)} sub="products and places, week by week" />
       </div>
       {rep.warnings.map((w, i) => <div key={i} className="banner warning"><Badge sev="warning">Check</Badge><Msg text={w} /></div>)}
       <div className="grid-2" style={{ alignItems: "start" }}>
-        <Panel flush title="Stock">
-          {rep.stock.length === 0 ? <Empty title="No stock changes" /> : (
+        <Panel flush title="Stock, first day to last">
+          {rep.stock.length === 0 ? <Empty title="No goods moved in these days" /> : (
             <div className="table-wrap" style={{ maxHeight: 360 }}>
               <table className="t"><thead><tr><th>Location</th><th>Product</th><th className="num">Before</th><th className="num">After</th><th className="num">Δ</th></tr></thead>
                 <tbody>{rep.stock.map((s) => <tr key={`${s.location}|${s.product}`}><td><Loc id={s.location} /></td><td><Prod id={s.product} /></td><td className="num">{qty(s.before)}</td>
@@ -779,8 +733,8 @@ function RollResult({ rep }: { rep: RollReport }) {
             </div>
           )}
         </Panel>
-        <Panel flush title="Orders">
-          {rep.orders.length === 0 ? <Empty title="No deliveries in the window" /> : (
+        <Panel flush title="Orders delivered">
+          {rep.orders.length === 0 ? <Empty title="Nothing was delivered in these days" /> : (
             <div className="table-wrap" style={{ maxHeight: 360 }}>
               <table className="t"><thead><tr><th>Order</th><th>Kind</th><th>Product</th><th className="num">Open before</th><th className="num">Open after</th><th /></tr></thead>
                 <tbody>{rep.orders.map((o) => <tr key={`${o.kind}|${o.id}`}><td><b>{o.id}</b></td><td>{o.kind}</td><td><Prod id={o.product} /></td>

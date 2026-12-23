@@ -636,6 +636,9 @@ function Returns({ res, ds }: { res: SalesView; ds: Dataset }) {
   const [reason, setReason] = useState("");
   const [stock, setStock] = useState<"quality" | "blocked" | "unrestricted">("quality");
   const pickd = shipped.find((x) => x.l.id === line);
+  const batches = [...new Set((ds.movements ?? []).filter((m) => m.type === "sale" && m.reference === line && m.batch).map((m) => m.batch!))];
+  const [batch, setBatch] = useState("");
+  const lot = batches.length > 1 ? (batches.includes(batch) ? batch : "") : batches[0] ?? "";
   return <div className="stack">
     {banners}
     <Panel title="A customer sends goods back">
@@ -649,8 +652,10 @@ function Returns({ res, ds }: { res: SalesView; ds: Dataset }) {
           <label className="field"><span className="label">Why</span><input value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Why it comes back" /></label>
           <label className="field"><span className="label">Into</span><select value={stock} onChange={(e) => setStock(e.target.value as typeof stock)} aria-label="Comes back into">
             <option value="quality">quality inspection</option><option value="blocked">blocked stock</option><option value="unrestricted">stock ready to sell</option></select></label>
-          <button className="btn sm accent" disabled={busy || !pickd || n <= 0} onClick={() => pickd && run("create_return", {
-            customer: pickd.o.customer, product: pickd.l.product, qty: n, order: pickd.l.id, reason, stock_type: stock })}>Agree the return</button>
+          {batches.length > 1 && <label className="field"><span className="label">Batch</span><select value={lot} onChange={(e) => setBatch(e.target.value)} aria-label="Batch that comes back">
+            <option value="">Which one?</option>{batches.map((b) => <option key={b}>{b}</option>)}</select></label>}
+          <button className="btn sm accent" disabled={busy || !pickd || n <= 0 || (batches.length > 1 && !lot)} onClick={() => pickd && run("create_return", {
+            customer: pickd.o.customer, product: pickd.l.product, qty: n, order: pickd.l.id, reason, stock_type: stock, ...(lot ? { batch: lot } : {}) })}>Agree the return</button>
         </div></Edits>}
     </Panel>
     <Panel flush title="Returns">

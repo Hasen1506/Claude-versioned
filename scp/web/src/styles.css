@@ -5330,7 +5330,7 @@ main :is(p, li, .reading, .banner, .sub, td .small) a:not(.btn, .tab, [class*="c
   .table-wrap table.t.cards > tbody > tr:not(:has(> td:first-child input[type="checkbox"])) > td:nth-child(-n+2):not(.num)::before { display: none; }
   .table-wrap table.t.cards > tbody > tr > td[colspan], .table-wrap table.t.cards > tbody > tr:not(:has(> td:first-child input[type="checkbox"])) > td:first-child { grid-column: 1 / -1; }
   .table-wrap table.t.cards > tbody > tr > td:has(> .edits .input) { grid-column: 1 / -1; }
-  .table-wrap table.t.cards > tbody > tr > td:empty, table.t.cards > tfoot > tr > td:empty { display: none; }
+  .table-wrap table.t.cards > tbody > tr > td:empty, .table-wrap table.t.cards > tbody > tr > td.none, table.t.cards > tfoot > tr > td:empty { display: none; }
   table.t.cards > tfoot { display: block; }
   table.t.cards > tfoot > tr { display: flex; align-items: center; gap: 10px; padding: 8px 14px; }
   table.t.cards > tfoot > tr > td { border: 0; padding: 0; background: none; }

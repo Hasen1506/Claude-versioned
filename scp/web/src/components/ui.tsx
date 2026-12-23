@@ -47,7 +47,7 @@ export function Edits({ children }: { children: ReactNode }) {
 export function CardTable({ children, className, label }: { children: ReactNode; className?: string; label?: string }) {
   const table = useRef<HTMLTableElement>(null);
   useLayoutEffect(() => {
-    const heads = [...(table.current?.tHead?.rows[0]?.cells ?? [])].map((c) => c.textContent?.trim() ?? "");
+    const heads = [...(table.current?.tHead?.rows[0]?.cells ?? [])].map((c) => (c.querySelector(".sr") ? "" : c.textContent?.trim() ?? ""));   // a heading only screen readers get names a button that says it itself
     for (const body of table.current?.tBodies ?? []) for (const row of body.rows) {
       if (row.cells.length !== heads.length) continue;
       [...row.cells].forEach((cell, i) => { if (heads[i] && cell.dataset.label !== heads[i]) cell.dataset.label = heads[i]!; });

@@ -3741,7 +3741,7 @@ export interface components {
     };
     "PostRequest": {
       "dataset": components["schemas"]["Dataset"];
-      "action": ("ship" | "receive" | "deliver" | "count" | "move" | "scrap" | "scrap_expired" | "reverse" | "shorten" | "count_doc" | "count_book" | "count_enter" | "count_post" | "count_cancel" | "cycle_count");
+      "action": ("ship" | "receive" | "deliver" | "count" | "move" | "goods_in" | "goods_out" | "scrap" | "scrap_expired" | "reverse" | "shorten" | "count_doc" | "count_book" | "count_enter" | "count_post" | "count_cancel" | "cycle_count");
       "order"?: (string | null);
       "qty"?: (number | null);
       "date"?: (string | null);

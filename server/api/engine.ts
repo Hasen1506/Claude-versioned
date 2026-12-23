@@ -5,6 +5,7 @@ import { buildNetworkView, runLevelPreview, runPlan, runPlanTrace, validateDatas
 import { RULES } from "../engine/validate.ts";
 import { applySchedule, compareSchedules, releaseForecast, releaseSop, runActuals, runForecast, runInventory, runInventoryPolicy, applyInventoryPolicy, applyPlacement, serviceFrontier, runPromise, runPurchasing, runSales, runSchedule, runSop, runValueAdd } from "../engine/planning.ts";
 import { createOneOffPo, createPurchaseOrders, purchasingAction } from "../engine/buying.ts";
+import { batchBook } from "../engine/journal.ts";
 import { getProductionUsage, postActual, rollForward } from "../engine/execution.ts";
 import { runAccounting, runAsk, runCycleCounts, runFinance, runIntercompany, runOutside, runScenarioProof, runStrategyAdvisor, runTransport, runValuation, runWarehouse } from "../engine/analytics.ts";
 import { exportAccounting } from "../engine/commercial.ts";
@@ -172,6 +173,7 @@ export function engineRoutes(): Router {
     const asOf = (req.body as { as_of?: string | null })?.as_of ?? undefined;
     res.json(runActuals(datasetIn(req.body), asOf));
   });
+  r.post("/actuals/batches", (req, res) => { res.json(batchBook(datasetIn(req.body))); });
   r.post("/actuals/roll", (req, res) => {
     const b = bodyOf(req) as unknown as { dataset?: Dataset; as_of?: string };
     res.json(rollForward(datasetIn(b), String(b.as_of ?? "")));

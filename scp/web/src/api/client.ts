@@ -17,6 +17,7 @@ import type {
   PublicationPreview,
 } from "./types";
 import type { components } from "./schema";
+import type { BatchView } from "../../../../server/engine/batchTypes";
 import type { PriceTestAsk, PriceTestResult } from "../../../../server/engine/priceTestTypes";
 import type { RiskConfig, RiskResult } from "../../../../server/engine/riskTypes";
 import { applyPatch, type Patch } from "../lib/patch";
@@ -413,6 +414,8 @@ export const api = {
   intercompanyAct: (dataset: Dataset, action: IntercompanyAction, extra: Partial<IntercompanyActionInput> = {}) =>
     write<IntercompanyActionResponse>("/api/intercompany/act", dataset, { action, ...extra }),
   /** Cycle counting: each stocked product's ABC class, its last count and when it is next due (Enterprise 6.2). */
+  /** Every batch: where it lies, how long it keeps, where it came from and who got it. */
+  batches: (ds: Dataset) => planPost<BatchView>("/api/actuals/batches", ds),
   cycleCounts: (ds: Dataset, location?: string) =>
     planPost<CyclePlan>(`/api/cycle-counts${location ? `?location=${encodeURIComponent(location)}` : ""}`, ds),
   /** A place's bins with what each holds, and the stock in no bin (Enterprise 6.1). */

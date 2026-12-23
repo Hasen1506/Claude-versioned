@@ -846,17 +846,13 @@ test("Invariant 14: CODP strategy advisor P:D ratio & Pareto 80/15/5 ABC cycle c
   // Pareto ABC cycle counts
   const cc = runCycleCounts(ds);
   assert.ok(cc.rows.length > 0);
-  assert.equal(cc.classes.length, 3);
   const totalClassItems = cc.classes.reduce((s, c) => s + c.items, 0);
   assert.equal(totalClassItems, cc.rows.length, "ABC class item totals must equal row count");
-  const totalShare = cc.rows.reduce((s, r) => s + r.share, 0);
-  assert.ok(Math.abs(totalShare - 1) < 0.02, `Pareto shares must sum to ~1.0, got ${totalShare}`);
-  const clsA = cc.classes.find((c) => c.cls === "A")!;
-  const clsB = cc.classes.find((c) => c.cls === "B")!;
-  const clsC = cc.classes.find((c) => c.cls === "C")!;
-  assert.equal(clsA.per_year, 12);
-  assert.equal(clsB.per_year, 4);
-  assert.equal(clsC.per_year, 2);
+  for (const place of new Set(cc.rows.map((r) => r.location))) {
+    const share = cc.rows.filter((r) => r.location === place).reduce((s, r) => s + r.share, 0);
+    assert.ok(Math.abs(share - 1) < 0.02, `The shares of ${place} must add up to 1, got ${share}`);
+  }
+  assert.deepEqual(cc.classes.map((c) => [c.cls, c.per_year]), [["A", 12], ["B", 4], ["C", 1]]);
 });
 
 test("Invariant 15: 3-Way AP invoice verification, customer credit limits, balanced Double-Entry GL & CSV export", () => {

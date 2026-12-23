@@ -29,7 +29,6 @@ import type {
   AccountingView,
   AskAnswer,
   Comparison,
-  CyclePlan,
   Dataset,
   FinanceResult,
   IntercompanyView,
@@ -43,7 +42,7 @@ import type {
   WarehouseView,
   WhatIfResult,
 } from "../types.ts";
-import { unitValueOf, unitValues } from "./unitvalue.ts";
+import { unitValueOf } from "./unitvalue.ts";
 
 // ---------------------------------------------------------------------------
 // Finance & Cost-to-Serve
@@ -1156,96 +1155,7 @@ export function runOutside(ds: Dataset, asOf?: string): OutsideView {
   return runOutsideEngine(ds, asOf);
 }
 
-export function runCycleCounts(ds: Dataset, location?: string): CyclePlan {
-  const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
-  const horizonDays = Math.max(1, ds.settings?.horizon_days ?? 84);
-  const annualScale = 365 / horizonDays;
-
-  // Estimate annual usage value per (location|product) from plan requirements + on_hand fallback
-  const bundle = computePlanBundle(ds);
-  const usageQtyByKey = new Map<string, number>();
-  for (const req of bundle.requirements) {
-    const k = `${req.location}|${req.product}`;
-    usageQtyByKey.set(k, (usageQtyByKey.get(k) ?? 0) + req.qty);
-  }
-
-  const worth = unitValues(ds);
-  const items = (ds.location_products ?? [])
-    .filter((lp) => !location || lp.location === location)
-    .map((lp) => {
-      const k = `${lp.location}|${lp.product}`;
-      const uv = worth(lp.location, lp.product).value;
-      const annQty = (usageQtyByKey.get(k) ?? 0) * annualScale;
-      const usedVal = Math.round((annQty > 0 ? annQty * uv : (lp.on_hand ?? 0) * uv) * 100) / 100;
-      const lastCount = (ds.movements ?? [])
-        .filter((m) => m.location === lp.location && m.product === lp.product && m.type === "adjustment")
-        .map((m) => m.date)
-        .sort()
-        .pop() ?? null;
-      return { lp, usedVal, lastCount };
-    })
-    .sort((a, b) => b.usedVal - a.usedVal);
-
-  const totalVal = Math.max(1e-6, items.reduce((s, it) => s + it.usedVal, 0));
-  let cum = 0;
-  const classCounts: Record<"A" | "B" | "C", { items: number; value: number; perYear: number }> = {
-    A: { items: 0, value: 0, perYear: 12 },
-    B: { items: 0, value: 0, perYear: 4 },
-    C: { items: 0, value: 0, perYear: 2 },
-  };
-
-  const rows: CyclePlan["rows"] = items.map((it) => {
-    const share = it.usedVal / totalVal;
-    const prevPct = cum / totalVal;
-    cum += it.usedVal;
-    const cls: "A" | "B" | "C" = prevPct < 0.8 ? "A" : prevPct < 0.95 ? "B" : "C";
-    const perYear = classCounts[cls].perYear;
-    classCounts[cls].items += 1;
-    classCounts[cls].value += it.usedVal;
-    const intervalDays = Math.round(365 / perYear);
-    const nextDue = it.lastCount ? addDays(it.lastCount, intervalDays) : start;
-    const overdue = Math.max(0, diffDays(nextDue, start));
-    return {
-      location: it.lp.location,
-      product: it.lp.product,
-      cls,
-      by_hand: false,
-      used_value: it.usedVal,
-      share: Math.round(share * 10000) / 10000,
-      per_year: perYear,
-      last_counted: it.lastCount,
-      next_due: nextDue,
-      due: nextDue <= start,
-      overdue_days: overdue,
-      on_doc: null,
-    };
-  });
-
-  const classes: CyclePlan["classes"] = (["A", "B", "C"] as const).map((cls) => {
-    const clsRows = rows.filter((r) => r.cls === cls);
-    const countedRows = clsRows.filter((r) => r.last_counted !== null);
-    return {
-      cls,
-      per_year: classCounts[cls].perYear,
-      items: classCounts[cls].items,
-      due: clsRows.filter((r) => r.due).length,
-      counted: countedRows.length,
-      exact: countedRows.length,
-      accuracy: countedRows.length > 0 ? 1 : null,
-      difference_value: 0,
-    };
-  });
-
-  return {
-    as_of: start,
-    location: location ?? null,
-    rows,
-    classes,
-    due: rows.filter((r) => r.due).length,
-    currency: ds.settings?.currency ?? "INR",
-    notes: [],
-  };
-}
+export { cycleCounts as runCycleCounts } from "./counting.ts";
 
 export function runScenarioProof(id: string): ScenarioReport | null {
   const info = SCENARIOS.find((s) => s.id === id);

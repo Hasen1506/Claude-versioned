@@ -16,13 +16,13 @@ interface Command { id: string; base_revision: number; posting_date: string; kin
 export const ENGINE_COMMIT = (process.env.SCP_COMMIT || process.env.RENDER_GIT_COMMIT || "").slice(0, 40);
 
 const HERE: Record<string, string[]> = {
-  sales: ["pay"], purchasing: ["pay_invoice", "enter_invoice", "cancel_invoice", "release_invoice", "reverse_invoice_payment"], stock: ["count", "reverse"], transport: ["settle"],
+  sales: ["pay"], purchasing: ["pay_invoice", "enter_invoice", "cancel_invoice", "release_invoice", "reverse_invoice_payment"], stock: ["count", "reverse", "count_book", "count_enter", "count_post"], transport: ["settle"],
 };
-function perform(ds: Dataset, k: Command): Outcome {
+function perform(ds: Dataset, k: Command, by: string): Outcome {
   if (!HERE[k.kind]?.includes(k.action)) throw new Refused(`This server can't post '${k.action}' (${k.kind.replace(/_/g, " ")}) yet. Nothing was changed.`, 501);
   const req = { ...k.parameters, action: k.action, date: k.posting_date };
   const out = (k.kind === "sales" ? salesAction(ds, req as Parameters<typeof salesAction>[1]) : k.kind === "purchasing" ? purchasingAction(ds, req as Parameters<typeof purchasingAction>[1])
-    : k.kind === "stock" ? postActual(ds, req as Parameters<typeof postActual>[1]) : executeTransportAction(ds, k.action, req)) as { dataset: Dataset | null; report?: { ok?: boolean; message?: string } };
+    : k.kind === "stock" ? postActual(ds, { ...req, counted_by: by } as Parameters<typeof postActual>[1]) : executeTransportAction(ds, k.action, req)) as { dataset: Dataset | null; report?: { ok?: boolean; message?: string } };
   if (!out.dataset || out.report?.ok === false) throw new Refused(out.report?.message || "The action was refused. Nothing was changed.", 422);
   return { dataset: out.dataset, result: { report: out.report } };
 }
@@ -46,7 +46,7 @@ function read(body: Row): Command {
 export const run = (c: Company, actor: Actor, user: User, body: Row) => {
   const k = read(body);
   if (k.kind === "scenario_publication") throw new Refused("Publish a scenario from its own page.", 422);
-  return execute(c, actor, user, k, (ds) => perform(ds, k));
+  return execute(c, actor, user, k, (ds) => perform(ds, k, actor.id));
 };
 
 function execute(c: Company, actor: Actor, user: User, k: Command, operation: (ds: Dataset) => Outcome) {

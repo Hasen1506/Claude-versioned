@@ -29,6 +29,7 @@ const CHART_OF_ACCOUNTS: S["AccountRow"][] = [
   { code: "5210", name: "Inventory Count Variance", group: "Expenses", nature: "expense", ledger: "general" },
   { code: "5220", name: "Purchase Price Variance (PRD)", group: "Expenses", nature: "expense", ledger: "general" },
   { code: "5230", name: "Supplier Cash Discounts", group: "Expenses", nature: "expense", ledger: "general" },
+  { code: "5240", name: "Goods In and Out Without an Order", group: "Expenses", nature: "expense", ledger: "general" },
 ];
 
 export function buildAccountingView(ds: Dataset): AccountingView {

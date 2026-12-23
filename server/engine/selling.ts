@@ -7,7 +7,7 @@ import { issueDelivery, postActual, reversedMoves, shipsFrom } from "./execution
 import { moneyRounder, readDays } from "./money.ts";
 import { deliveredOn, linesTogether, nextOrder, orderedQty, promisedWords, salesOrder, takeLine } from "./orders.ts";
 import { customerRate, lineRate, priceLine, taxParts, taxSplit } from "./prices.ts";
-import { readyStock } from "./quality.ts";
+import { readyStock } from "./stocklots.ts";
 import { count, currencyOf, EPS, isDay, nameOf, no, numbered, r6, says, sum, swap, today } from "./say.ts";
 
 type List<K extends keyof Dataset> = NonNullable<Dataset[K]> extends (infer T)[] ? T : never;
@@ -256,8 +256,8 @@ const ACTIONS: Record<string, (ds: Dataset, q: SalesRequest, day: string) => Don
       const from = a.ship_from || shipsFrom(ds, d) || no(`${id} has no place to ship from. Add a route from a plant or warehouse to ${nameOf(ds, d.location)}.`);
       const got = shelf.take(from, d.product, want);
       if (got < want - EPS) {
-        const { inspection, blocked } = readyStock(ds, from, d.product), held = [inspection ? `${inspection} in inspection` : "", blocked ? `${blocked} blocked` : ""].filter(Boolean).join(", ");
-        short.push(`${id}: ${got || "none"} of ${want} ${nameOf(ds, d.product)} can be picked at ${nameOf(ds, from)}${held ? ` (${held}: release it first)` : ""}`);
+        const { inspection, blocked, expired } = readyStock(ds, from, d.product), held = [inspection ? `${inspection} in inspection` : "", blocked ? `${blocked} blocked: release it first` : "", expired ? `${expired} past the expiry date` : ""].filter(Boolean).join(", ");
+        short.push(`${id}: ${got || "none"} of ${want} ${nameOf(ds, d.product)} can be picked at ${nameOf(ds, from)}${held ? ` (${held})` : ""}`);
       }
       if (got <= EPS) continue;
       used.set(id, (used.get(id) ?? 0) + got);
@@ -415,17 +415,21 @@ const ACTIONS: Record<string, (ds: Dataset, q: SalesRequest, day: string) => Don
       const left = r6(sum(sold, (m) => m.qty) - sum((ds.returns ?? []).filter((r) => r.order === q.order), (r) => r.received_qty ?? r.qty));
       if (qty > left + EPS) no(`${left} of ${q.order} were shipped and not returned yet.`);
     }
+    // it comes back in the batch it was sold in, so it doesn't keep any longer than it did
+    const lots = [...new Set(sold.map((m) => m.batch).filter(Boolean) as string[])], batch = q.batch || (lots.length === 1 ? lots[0] : null);
+    if (lots.length > 1 && !batch) no(`${q.order} was sold in batches ${lots.join(", ")}. Say which one comes back.`);
+    if (batch && lots.length && !lots.includes(batch)) no(`${q.order} had nothing of batch ${batch}: it was sold in ${lots.join(", ")}.`);
     const price = (line ? netPrice(ds, line) : sellingPriceOf(ds, customer, product)) ?? no(`${nameOf(ds, product)} has no price, so there is nothing to pay back. Give it a price first.`);
     const at = q.location || sold[0]?.location, place = (ds.locations ?? []).find((l) => l.id === at && l.type !== "supplier" && l.type !== "customer") ?? no("Say which plant or warehouse the goods come back to.");
     const id = numbered((ds.returns ?? []).map((r) => r.id), "RET");
-    const r = { id, customer, order: q.order || null, product, qty, price, location: place.id, reason: (q.reason ?? "").slice(0, 200), created_on: day, stock_type: q.stock_type ?? "quality", batch: q.batch ?? null, received_on: null, received_qty: null, movements: [], credit_note: null, note: q.note ?? "" };
+    const r = { id, customer, order: q.order || null, product, qty, price, location: place.id, reason: (q.reason ?? "").slice(0, 200), created_on: day, stock_type: q.stock_type ?? "quality", batch, received_on: null, received_qty: null, movements: [], credit_note: null, note: q.note ?? "" };
     return [{ ...ds, returns: [...(ds.returns ?? []), r as List<"returns">] }, { documents: [id], message: `Return ${id}: ${qty} ${nameOf(ds, product)} from ${nameOf(ds, customer)} expected at ${nameOf(ds, place.id)}${q.reason ? ` (${q.reason})` : ""}.` }];
   },
   receive_return(ds, q, day) {
     const r = returned(ds, q.id), qty = q.qty != null ? Number(q.qty) : r.qty, into = q.stock_type ?? r.stock_type;
     if (r.received_on) no(`${r.id} came back on ${r.received_on} already.`);
     if (!Number.isFinite(qty) || qty <= EPS || qty > r.qty + EPS) no(`Receive between 0 and ${r.qty}.`);
-    const p = postActual(ds, { action: "take_back", order: r.id, location: r.location, product: r.product, qty, date: day, stock_type: into, note: `Customer return ${r.id}${r.reason ? `: ${r.reason}` : ""}` });
+    const p = postActual(ds, { action: "take_back", order: r.id, location: r.location, product: r.product, qty, date: day, stock_type: into, batch: q.batch || r.batch || undefined, note: `Customer return ${r.id}${r.reason ? `: ${r.reason}` : ""}` });
     if (!p.dataset || !p.report.ok) return no(p.report.message);
     const next = { ...p.dataset, returns: p.dataset.returns!.map((x) => (x.id === r.id ? { ...x, received_on: day, received_qty: r6(qty), stock_type: into, movements: p.report.movements } : x)) };
     return [next, { documents: [r.id], movements: p.report.movements, message: `${r.id}: ${qty} ${nameOf(ds, r.product)} back at ${nameOf(ds, r.location)} into ${into === "quality" ? "quality inspection" : into === "blocked" ? "blocked stock" : "stock ready to sell"}. Credit it to pay the customer back.` }];
