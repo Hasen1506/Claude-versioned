@@ -10,7 +10,9 @@ const EPS = 1e-9;
 export class SalesLimits {
   used = new Map<string, number>();
   private limits: Allocation[];
-  constructor(private ds: Data) {
+  private ds: Data;
+  constructor(ds: Data) {
+    this.ds = ds;
     this.limits = ds.allocations;
     if (!this.limits.length) return;
     // what went out before now came out of the limits already
