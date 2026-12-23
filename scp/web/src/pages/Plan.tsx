@@ -52,7 +52,7 @@ export function Plan({ route }: { route: string[] }) {
       </button></>} />
   );
   const body = (children: React.ReactNode) => <div>{head}<div className="content">{children}</div></div>;
-  if (run.error) return body(<div className="banner error"><Badge sev="error">Plan failed</Badge>{run.error}</div>);
+  if (run.error) return body(<div className="banner error" role="alert"><Badge sev="error">Plan failed</Badge>{run.error}</div>);
   if (!plan) {
     return body(<>
       <SolverIO answers="What to make, buy and move, when, where, and how much: with stock, capacity load and exceptions."
@@ -582,7 +582,7 @@ function PegTree({ plan, orderId }: { plan: PlanResult; orderId: string }) {
           ].filter(([n]) => (n as number) > 1e-6).map(([n, why]) => `${qty(n as number)} ${why}`).join(", ")}.</div>
         )}
       </div>
-      {tr.error && <div className="banner error">What this order serves could not be read: {tr.error}</div>}
+      {tr.error && <div className="banner error" role="alert">What this order serves could not be read: {tr.error}</div>}
       {!tr.data && !tr.error && <div className="faint small" role="status">Reading what this order serves and depends on…</div>}
       {tr.data && <>
       <div>

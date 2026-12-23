@@ -613,6 +613,9 @@ function undoDocuments(ds: Dataset, m: Moves[number], challan?: string): void {
   if (ret) Object.assign(ret, { received_on: null, received_qty: null, movements: [] });
 }
 
+/** Goods that came from another place of the company: taken out of there on the same order. */
+const movedElsewhere = (ds: Dataset, m: Moves[number]) => m.type === "receipt" && (ds.movements ?? []).some((x) => x.type === "transfer_out" && x.reference === m.reference && x.product === m.product);
+
 /** A reversed receipt, delivery or issue leaves that much open on its order again; an order it had closed comes back. */
 function reopen(ds: Dataset, m: Moves[number]): void {
   const sale = m.type === "sale";
@@ -622,7 +625,10 @@ function reopen(ds: Dataset, m: Moves[number]): void {
   let order = list.find((o) => o.id === m.reference);
   if (!order && (sale || m.type === "receipt")) {
     const at = (ds.closed_orders ?? []).findIndex((c) => c.id === m.reference && c.source_order && main(c));
-    if (at < 0) return;
+    if (at < 0) {
+      if (movedElsewhere(ds, m)) throw new PostingRefused(`${m.reference}, the transfer these goods came on, is not on record any more, so they would be neither here nor on the way. Post what is really in stock as a count instead. Nothing was posted.`);
+      return;
+    }
     order = ds.closed_orders!.splice(at, 1)[0].source_order as unknown as OpenReceipt;
     list.push(order);
   }

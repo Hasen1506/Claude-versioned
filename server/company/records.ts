@@ -352,7 +352,8 @@ export function mergeInto(c: Company, actor: Actor, mine: Dataset, base: Dataset
   const since = Object.entries(c.saves).filter(([r]) => Number(r) > baseRevision).map(([, s]) => s);
   const onlyMine = since.length === c.revision - baseRevision && since.every((s) => s.by_id === actor.id);
   const who = onlyMine ? "you" : c.updated_by;
-  const { merged, report } = merge(base as unknown as Doc, mine as unknown as Doc, c.dataset as unknown as Doc, o.choose, onlyMine);
+  const { merged, report } = merge(base as unknown as Doc, mine as unknown as Doc, c.dataset as unknown as Doc, o.choose, onlyMine, onlyMine ? "You, in another window," : who);
+  if (report.cannot) throw new Refused(report.cannot, 409, { revision: c.revision, updated_by: who, updated_at: c.updated_at, cannot: report.cannot });
   if (o.cleanOnly && report.clashes.length && !onlyMine) {
     throw new Refused(`${who} saved this company after you opened it and changed ${report.clashes.length} of the same records.`, 409,
       { revision: c.revision, updated_by: who, updated_at: c.updated_at, conflicts: report.conflicts });

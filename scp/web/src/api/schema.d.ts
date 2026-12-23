@@ -236,6 +236,8 @@ export interface components {
       "level": string;
       "by": string;
       "on": string;
+      /** What the order was worth then, in the company's currency. */
+      "value"?: (number | null);
     };
     "ApprovalSetting": {
       "approval": boolean;
@@ -2797,6 +2799,8 @@ export interface components {
       "renumbered": (string)[];
       "summary": string;
       "clashes": (components["schemas"]["Clash"])[];
+      /** What the other person had ordered already, so that it is not ordered twice. */
+      "left_out": (string)[];
     };
     "MergeResult": {
       "meta": components["schemas"]["CompanyMeta"];

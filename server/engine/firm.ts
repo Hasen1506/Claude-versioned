@@ -8,9 +8,11 @@ import { toDay, toIso } from "./plan/time.ts";
 type Receipt = NonNullable<Dataset["receipts"]>[number];
 export type Reservation = NonNullable<Receipt["reservations"]>[number];
 
-/** The next free number of a series, e.g. WO-0007; numbers of closed orders are never used again. */
+/** The next free number of a series, e.g. WO-0007; the number of a closed order, or of one goods were posted on, is
+ *  never used again. */
 export function freeNumber(ds: Dataset, prefix: string): string {
-  const used = [...(ds.receipts ?? []), ...(ds.closed_orders ?? [])].map((r) => Number(new RegExp(`^${prefix}-(\\d+)$`).exec(r.id)?.[1] ?? 0));
+  const series = new RegExp(`^${prefix}-(\\d+)$`);
+  const used = [...(ds.receipts ?? []).map((r) => r.id), ...(ds.closed_orders ?? []).map((c) => c.id), ...(ds.movements ?? []).map((m) => m.reference ?? "")].map((id) => Number(series.exec(id)?.[1] ?? 0));
   return `${prefix}-${String(used.reduce((a, b) => Math.max(a, b), 0) + 1).padStart(4, "0")}`;
 }
 

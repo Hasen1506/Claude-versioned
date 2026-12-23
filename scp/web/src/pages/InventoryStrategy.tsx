@@ -64,7 +64,7 @@ export function StrategyView({ ds }: { ds: Dataset }) {
       </p>
     </Panel>
   );
-  if (res.error) return <div className="stack">{intro}<div className="banner error"><Badge sev="error">Not worked out</Badge>{res.error}</div></div>;
+  if (res.error) return <div className="stack">{intro}<div className="banner error" role="alert"><Badge sev="error">Not worked out</Badge>{res.error}</div></div>;
   if (!adv) return <div className="stack">{intro}<div className="banner info" role="status">Working out the lead times…</div></div>;
   if (!adv.rows.length) return <div className="stack">{intro}<Panel><Empty title="Nothing sold yet"><p>{adv.notes[0]}</p></Empty></Panel></div>;
 

@@ -3,6 +3,8 @@
  * work, a closed accounting period, a second person for payments, and the size of stock corrections. Nothing is
  * enforced until an owner sets it. An owner sets the rules and is bound by them like everyone else.
  */
+import type { Dataset } from "../types.ts";
+import { orderValue, type PurchaseOrder } from "../engine/purchases.ts";
 import { MASTER, onlyWorking, same, type Doc, type RecordChange } from "./rights.ts";
 
 type Rec = Record<string, unknown>;
@@ -109,7 +111,8 @@ export function stampCounts(before: Doc, after: Doc, id: string): Doc {
   return next.some((r, i) => !same(r, rows[i])) ? { ...after, inventory_docs: next } : after;
 }
 
-/** Whoever releases an order or a blocked invoice is the person (or the key) that saves it, whatever the browser said. */
+/** Whoever releases an order or a blocked invoice is the person (or the key) that saves it, for what the order is worth
+ *  in that save, whatever the browser said. */
 export function stampReleases(before: Doc, after: Doc, who: string): Doc {
   const change = (doc: Doc, name: string, stamp: (r: Rec, was: Rec) => Rec): Doc => {
     const known = new Map(list(before[name]).map((r) => [r.id, r])), rows = list(after[name]), next = rows.map((r) => stamp(r, rec(known.get(r.id))));
@@ -117,6 +120,9 @@ export function stampReleases(before: Doc, after: Doc, who: string): Doc {
   };
   return change(change(after, "supplier_invoices", (r, was) => ((r.released_by || r.released_on) && r.released_by !== who && !(was.released_by === r.released_by && was.released_on === r.released_on) ? { ...r, released_by: who } : r)), "purchase_orders", (r, was) => {
     const had = new Set(list(was.approvals).map((a) => JSON.stringify(a)));
-    return list(r.approvals).some((a) => !had.has(JSON.stringify(a)) && a.by !== who) ? { ...r, approvals: list(r.approvals).map((a) => (had.has(JSON.stringify(a)) ? a : { ...a, by: who })) } : r;
+    const fresh = list(r.approvals).filter((a) => !had.has(JSON.stringify(a)));
+    if (!fresh.length) return r;
+    const value = orderValue(after as unknown as Dataset, r as unknown as PurchaseOrder);
+    return fresh.some((a) => a.by !== who || a.value !== value) ? { ...r, approvals: list(r.approvals).map((a) => (fresh.includes(a) ? { ...a, by: who, value } : a)) } : r;
   });
 }

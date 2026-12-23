@@ -124,7 +124,7 @@ function Links({ supplier, name }: { supplier: string; name: string }) {
       }}>Make a link</button>
       <span className="faint small">What they send is saved as your change, in the History. It stops working if you can no longer change this company.</span>
     </div>
-    {e && <div className="banner error">{e}</div>}
+    {e && <div className="banner error" role="alert">{e}</div>}
   </Panel>;
 }
 
@@ -162,7 +162,7 @@ function TheirView({ v, ds }: { v: PortalView; ds: Dataset }) {
       <span className="small muted">For their system:</span>
       {pos.map((po) => <button key={po} className="btn sm ghost" onClick={() => void xml(po)} aria-label={`${po} as UBL`}>{po} as UBL Order</button>)}
     </div>}
-    {err && <div className="banner error">{err}</div>}
+    {err && <div className="banner error" role="alert">{err}</div>}
   </Panel>;
 }
 

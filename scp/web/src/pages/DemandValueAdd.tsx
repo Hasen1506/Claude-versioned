@@ -41,7 +41,7 @@ export function ValueAddView({ ds }: { ds: Dataset }) {
         <a href={href("demand", "settings")}>forecast settings</a>, value-add lag).</p>}
     </Panel>
   );
-  if (res.error) return <div className="stack">{intro}<div className="banner error"><Badge sev="error">Not worked out</Badge>{res.error}</div></div>;
+  if (res.error) return <div className="stack">{intro}<div className="banner error" role="alert"><Badge sev="error">Not worked out</Badge>{res.error}</div></div>;
   if (!va) return <div className="stack">{intro}<div className="banner info" role="status">Working out the value add…</div></div>;
   if (!va.measured) {
     return <div className="stack">{intro}<Panel><Empty title={va.waiting ? `${va.waiting} kept forecasts are waiting for their sales` : "No forecast kept yet"}>

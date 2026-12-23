@@ -47,7 +47,7 @@ export function Buying({ route }: { route: string[] }) {
         <RunButton running={run.running} has={!!res} onClick={() => store.run("purchasing")} /></>} />
   );
   const body = (children: React.ReactNode) => <div>{head}<div className="content">{children}</div></div>;
-  if (run.error) return body(<div className="banner error"><Badge sev="error">Could not list purchasing</Badge>{run.error}</div>);
+  if (run.error) return body(<div className="banner error" role="alert"><Badge sev="error">Could not list purchasing</Badge>{run.error}</div>);
   if (!res) {
     return body(<>
       <SolverIO answers="What to order now and from whom, every purchase order with the state of each line, and each supplier's delivery record."

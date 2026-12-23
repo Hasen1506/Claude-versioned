@@ -99,7 +99,7 @@ export function Selling({ route }: { route: string[] }) {
         <RunButton running={run.running} has={!!res} onClick={() => store.run("sales")} /></>} />
   );
   const body = (children: React.ReactNode) => <div>{head}<div className="content">{children}</div></div>;
-  if (run.error) return body(<div className="banner error"><Badge sev="error">Could not list selling</Badge>{run.error}</div>);
+  if (run.error) return body(<div className="banner error" role="alert"><Badge sev="error">Could not list selling</Badge>{run.error}</div>);
   if (!res) {
     return body(<>
       <SolverIO answers="Every order with its lines, what is due to ship, what is waiting for an invoice, unpaid invoices and each customer's credit position."

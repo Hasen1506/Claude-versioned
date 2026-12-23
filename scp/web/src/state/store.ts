@@ -11,7 +11,7 @@ import { makePatch, patchIsSmall, type Patch } from "../lib/patch";
 import { leavingScreen } from "../lib/router";
 import { postedProblem } from "../../../../server/engine/posted";
 import { keepSteps, stepsFor } from "./undoStore";
-import { shelve } from "./shelf";
+import { dropCopiesOf, shelve } from "./shelf";
 import { capturePlanMetrics, computeImpactDelta, type ImpactDelta, type PlanMetricsSnapshot } from "../lib/impact";
 import type { CompanyCommand, CompanyDoc, CompanyMeta, PlanTrace, User, ActualsView, PurchasingView, SalesView, Dataset, FinanceResult, TowerResult, ForecastResult, InventoryResult, NetworkView, PlanResult, PromiseResult, ScheduleResult, SopResult, SchemaError, ValidationResult } from "../api/types";
 
@@ -64,7 +64,11 @@ export interface WorkingSnapshot extends WorkingContext {
 
 /** Signed in to the server (Phase I). Roadmap D: `token` is a marker ("cookie:…", no secret: the session itself is
  *  in an HttpOnly cookie); a real token here was kept before the change and is swapped for the cookie once. */
-export interface Session { token: string; user: User }
+export interface Session {
+  token: string; user: User;
+  /** The server no longer knows this sign-in: what is open stays, and signing in again saves it. */
+  ended?: boolean;
+}
 
 /** The company kept on the server that the working copy belongs to. `live`: the working copy is the company's
  *  data and is saved to it as you go; not live: a plan version of the company is open instead (saved in Versions). */
@@ -90,7 +94,7 @@ export interface SaveState {
   at: string | null;          // time of the last save
   error: string | null;
   /** Someone else saved after the working copy's revision: who, when, which revision. */
-  conflict: { by: string; at: string; revision: number } | null;
+  conflict: { by: string; at: string; revision: number; cannot?: string } | null;   // `cannot`: why the two can't be merged
   /** A newer save by someone else was seen while nothing here was unsaved. */
   newer: { by: string; at: string; revision: number } | null;
   /** This browser could not keep the working copy (storage full or blocked). */
@@ -458,15 +462,17 @@ async function saveNow(note = ""): Promise<void> {
     } catch (e) {
       if (epoch !== loadEpoch || !store.currentContext(context) || state.company?.id !== c.id) return;
       if (e instanceof ApiError && e.status === 409 && typeof e.body.revision === "number") {
-        if (await mergeQuietly(c, ds, rev)) return;
+        const merged = await mergeQuietly(c, ds, rev);
+        if (merged === true) return;
         if (!store.currentContext(context)) return;
         set({ save: { ...state.save, status: "conflict", error: e.message, newer: null,
           conflict: { by: e.body.self ? "You (in another window)" : String(e.body.updated_by ?? "someone"),
-            at: String(e.body.updated_at ?? ""), revision: e.body.revision } } });
+            at: String(e.body.updated_at ?? ""), revision: e.body.revision, ...(merged ? { cannot: merged } : {}) } } });
       } else if (e instanceof ApiError && e.status === 401) {
-        set({ save: { ...state.save, status: "failed", error: "Your sign-in has expired: sign in again to save" } });
+        signInEnded();
       } else if (e instanceof ApiError && (e.status === 403 || e.status === 404)) {
         set({ save: { ...state.save, status: "failed", error: e.message } });
+        void checkNewer();   // the role may have changed: the banner then says so
       } else {
         set({ save: { ...state.save, status: "failed", error: "The server could not be reached; trying again shortly" } });
         clearTimeout(saveTimer);
@@ -479,6 +485,14 @@ async function saveNow(note = ""): Promise<void> {
   if (state.save.status === "saved" && unsaved(state)) scheduleSave(200);
 }
 
+/** The server does not know this sign-in any more. The company and what was changed in it stay open: signing in again
+ *  saves it. */
+function signInEnded() {
+  set({ session: state.session && { ...state.session, ended: true },
+    save: { ...state.save, ...(unsaved(state) ? { status: "failed", error: "Your sign-in has ended: sign in again to save" } : {}) } });
+  persistSession();
+}
+
 /** A merge needs the save the working copy was made from; one saved before every save was kept may be gone. */
 function noBase(e: unknown): never {
   if (e instanceof ApiError && e.status === 409 && e.body.base === "missing") {
@@ -489,8 +503,8 @@ function noBase(e: unknown): never {
 
 /** A save refused because a colleague saved first: merge the two when no record was changed by both (the server
  *  refuses otherwise, and the planner chooses), save that, and carry on from it. Edits made while the merge ran are
- *  merged onto its result the same way. False when it could not merge. */
-async function mergeQuietly(c: OpenCompany, ds: Dataset, rev: number): Promise<boolean> {
+ *  merged onto its result the same way. False when it could not merge, or the reason when the two can't both be. */
+async function mergeQuietly(c: OpenCompany, ds: Dataset, rev: number): Promise<boolean | string> {
   const context = store.captureContext();
   try {
     let base: Dataset | undefined = baseDoc && baseRev === c.revision ? baseDoc : undefined;
@@ -508,13 +522,15 @@ async function mergeQuietly(c: OpenCompany, ds: Dataset, rev: number): Promise<b
     const rep = r.report;
     const note = r.merged_with === "you"
       ? "You saved this company from another window too; both are kept, and where both changed a record your later change is."
-      : [`${r.merged_with || "Someone"} saved while you were working; both sets of changes are kept (${rep.summary}).`,
+      : [rep.left_out?.length
+          ? `${r.merged_with || "Someone"} had already ordered the same suggestions, so they are ordered once: ${rep.left_out.join("; ")}. Your own order for them was left out; change that one if you wanted another date.`
+          : `${r.merged_with || "Someone"} saved while you were working; both sets of changes are kept (${rep.summary}).`,
         rep.renumbered.length ? `Renumbered: ${rep.renumbered.join(", ")}.` : ""].filter(Boolean).join(" ");
     // undo would bring back a copy without the colleague's changes, and autosave would then undo them on the server
     adopt(r.dataset as unknown as Dataset, r.meta, note, r.held ? heldNote(r.held.summary) : null);
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    return e instanceof ApiError && typeof e.body.cannot === "string" ? e.body.cannot : false;
   }
 }
 
@@ -561,8 +577,13 @@ async function checkNewer() {
     const m = (await api.companies()).find((x) => x.id === c.id);
     if (!m || !store.currentContext(context) || !state.company?.live) return;
     if (m.role !== state.company.role || (m.pending ?? 0) !== (state.company.pending ?? 0) || !!m.approval !== !!state.company.approval) {
+      const may = state.company.role === "viewer" && m.role !== "viewer";
       set({ company: { ...state.company, role: m.role, ...fromMeta(m) } });
+      persistCompany();
+      if (may && unsaved(state)) scheduleSave(100);
     }
+    // made a viewer in the middle of a change: it can't be saved here, and it is the planner's to keep or drop
+    if (m.role === "viewer" && unsaved(state)) return;
     if (m.revision > state.company.revision && !saving) {
       // a viewer has nothing of their own to lose: show them the latest plan, not the one they opened
       if (m.role === "viewer") {
@@ -574,8 +595,9 @@ async function checkNewer() {
       // nothing unsaved here: nothing to lose, but say so rather than change the page under the planner's hands
       if (!unsaved(state)) set({ save: { ...state.save, newer } });
     }
-  } catch {
-    /* offline: the next save says so */
+  } catch (e) {
+    // offline: the next save says so
+    if (e instanceof ApiError && e.status === 401 && store.currentContext(context) && !state.session?.ended) signInEnded();
   }
 }
 collab.onSaved(() => { void checkNewer(); });
@@ -584,7 +606,7 @@ if (typeof window !== "undefined") setInterval(() => { void checkNewer(); }, CHE
 if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => { if (!document.hidden) void checkNewer(); });
 if (typeof window !== "undefined") {
   window.addEventListener("beforeunload", (e) => {
-    if (unsaved(state) && canEdit(state.company)) { void saveNow(); e.preventDefault(); }
+    if (unsaved(state)) { void saveNow(); e.preventDefault(); }
   });
 }
 
@@ -623,7 +645,12 @@ async function check() {
   } catch (e) {
     if (rev !== state.revision) return;
     if (e instanceof SchemaRejected) set({ schemaErrors: e.errors, validation: null, checking: false, engineError: null });
-    else set({ engineError: String(e), checking: false });
+    else {
+      // a server that works only for signed-in people answers this too: the engine is well, the sign-in has ended
+      const out = e instanceof ApiError && e.status === 401 && !!state.session;
+      set({ engineError: out ? null : String(e), checking: false });
+      if (out && !state.session?.ended) void checkNewer();
+    }
   }
 }
 
@@ -672,10 +699,12 @@ function markExample(yes: boolean) {
   untouchedExample = yes;
   try { if (yes) localStorage.setItem(EXAMPLE_KEY, "1"); else localStorage.removeItem(EXAMPLE_KEY); } catch { /* kept for this visit only */ }
 }
-/** Before another company takes this one's place: what exists only in this browser goes on the shelf. */
+/** Before another company takes this one's place: what exists only in this browser goes on the shelf, be it a company or
+ *  changes the server did not get. */
 function keepReplaced() {
-  if (state.dataset && !state.company && !untouchedExample) {
-    void shelve(state.dataset).catch(() => set({ save: { ...state.save, localError: "This browser could not keep the company that was open before" } }));
+  const c = state.company, changes = !!c && (c.live ? unsaved(state) : isModified(state));
+  if (state.dataset && (c ? changes : !untouchedExample)) {
+    void shelve(state.dataset, changes ? state.session?.user.id : undefined).catch(() => set({ save: { ...state.save, localError: "This browser could not keep the company that was open before" } }));
   }
 }
 
@@ -761,16 +790,20 @@ export const store = {
 
   // ---- sign-in and the company on the server (Phase I) --------------------------------------------------------
   signedIn(session: { user: User; token?: string }) {
+    const was = state.session?.user.id;
+    if (state.company && was && was !== session.user.id) store.clear();   // somebody else's company, not this person's
     // the session itself is in the HttpOnly cookie the sign-in set; the store keeps a marker (roadmap D)
     set({ session: { token: cookieSession(), user: session.user } });
     persistSession();
     if (state.company?.live && unsaved(state)) scheduleSave(100);
+    scheduleCheck();   // what the server would not check while signed out
   },
 
   /** Sign out. The company open from the server is closed on this browser (it stays on the server). */
   async signOut() {
     try { await api.signOut(); } catch { /* signed out here anyway */ }
-    if (state.company) store.clear();
+    if (state.company) store.clear(false);
+    if (state.session) void dropCopiesOf(state.session.user.id).catch(() => undefined);
     set({ session: null });
     persistSession();
   },
@@ -778,7 +811,7 @@ export const store = {
   /** Open a company kept on the server: its latest save becomes the working copy. */
   openCompany(doc: CompanyDoc, before: WorkingContext, moved = false) {
     store.assertWorking(before, true);
-    if (!moved) keepReplaced();   // the one open now is this very company, just put on the server
+    if (!moved && state.company?.id !== doc.meta.id) keepReplaced();   // not when it is this very company: just put on the server, or read again
     markExample(false);
     loadEpoch++;
     past.length = 0;
@@ -849,6 +882,11 @@ export const store = {
     return result;
   },
 
+  /** Made a viewer with changes unsaved: put them on this browser's shelf as a copy of one's own. */
+  async keepOwnCopy() {
+    if (state.dataset) await shelve(state.dataset, state.session?.user.id);
+  },
+
   /** After a conflict: save the working copy over the colleague's save (theirs stays in the history). */
   async keepMine() {
     const c = state.company;
@@ -898,6 +936,17 @@ export const store = {
     set({ version: v });
   },
 
+  /** The working copy was saved as a scenario of its own and is that scenario from here: later edits are the
+   *  scenario's, not the company's. */
+  becameScenario(version: Omit<WorkingVersion, "savedRevision">, before: WorkingSnapshot) {
+    store.saved(version, before);
+    if (!state.company?.live) return;
+    clearTimeout(saveTimer);
+    set({ company: { ...state.company, live: false }, save: { ...state.save, status: "saved", error: null, conflict: null, newer: null } });
+    persist(state.dataset);
+    persistCompany();
+  },
+
   /** A status change did not save the working copy's data. */
   noteVersion(version: Omit<WorkingVersion, "savedRevision">, before: WorkingSnapshot) {
     store.assertWorking(before);
@@ -907,8 +956,8 @@ export const store = {
     set({ version: v });
   },
 
-  clear() {
-    keepReplaced();
+  clear(keep = true) {
+    if (keep) keepReplaced();
     markExample(false);
     loadEpoch++;
     clearTimeout(saveTimer);
@@ -1190,8 +1239,8 @@ export const store = {
     } catch (e) {
       if (!store.currentContext(context) || !state.company?.live) return;
       if (e instanceof ApiError && (e.status === 401 || e.status === 404)) {
-        set({ save: { ...state.save, status: "failed", error: e.status === 401 ? "Your sign-in has expired: sign in again to save"
-          : `${c.name} is no longer yours to open: it was deleted or you were removed from it` } });
+        if (e.status === 401) signInEnded();
+        else set({ save: { ...state.save, status: "failed", error: `${c.name} is no longer yours to open: it was deleted or you were removed from it` } });
       }
     }
   },

@@ -192,7 +192,7 @@ export function Schedule({ route }: { route: string[] }) {
   if (view === "settings") return body(<><Nav view={view} res={res} /><SettingsView ds={ds} /></>);
   if (view === "methods") return body(<><Nav view={view} res={res} /><Methods ds={ds} res={res} running={run.running} /></>);
   if (view === "setups") return body(<><Nav view={view} res={res} /><SetupMatrix ds={ds} res={res} /></>);
-  if (run.error) return body(<div className="banner error"><Badge sev="error">Scheduling failed</Badge>{run.error}</div>);
+  if (run.error) return body(<div className="banner error" role="alert"><Badge sev="error">Scheduling failed</Badge>{run.error}</div>);
   if (!res) {
     return body(<>
       <SolverIO answers="When each production order runs on which machine, in what sequence, what it spends on changeovers, and which orders finish late."
@@ -210,7 +210,7 @@ export function Schedule({ route }: { route: string[] }) {
   }
   return body(<>
     {stale && <StaleMark what="schedule" onRerun={() => store.run("schedule")} busy={run.running} />}
-    {err && <div className="banner error"><Badge sev="error">That didn't work</Badge>{err}</div>}
+    {err && <div className="banner error" role="alert"><Badge sev="error">That didn't work</Badge>{err}</div>}
     {asking && <UseDates res={res} busy={busy} onYes={useDates} onNo={() => setAsking(false)} />}
     {applied && <div className="banner info"><Badge sev="ok">Dates in the plan</Badge><span>{applied} <a href={href("plan")}>Open the supply plan</a></span>
       <span className="spacer" /><button className="btn sm ghost" aria-label="Dismiss" onClick={() => setApplied(null)}>✕</button></div>}

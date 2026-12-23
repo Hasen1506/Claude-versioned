@@ -128,7 +128,7 @@ export function Firming({ ds }: { ds: Dataset }) {
             : "Records every one of them that needs no release as sent; the rest wait on Buying"}>
           {serverMail ? `E-mail the ${plural(toSend.length, "purchase order")} to the suppliers` : `Send the ${plural(toSend.length, "purchase order")} now`}</button></Edits>}
         <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setMsg(null)}>✕</button></div>}
-      {err && <div className="banner error" style={{ margin: 12 }}><Badge sev="error">Firming failed</Badge>{err}</div>}
+      {err && <div className="banner error" role="alert" style={{ margin: 12 }}><Badge sev="error">Firming failed</Badge>{err}</div>}
       {!plan.data ? <Empty title="No supply plan yet"><button className="btn" onClick={() => store.run("plan")} disabled={plan.running}>Calculate the supply plan</button></Empty>
         : planStale ? <Empty title="The supply plan is out of date"><button className="btn" onClick={() => store.run("plan")} disabled={plan.running}>{plan.running ? "Calculating…" : "Recalculate the supply plan"}</button></Empty>
         : cands.length === 0 ? <Empty title="Nothing to firm">No convertible planned order starts inside the firm zone.</Empty> : (

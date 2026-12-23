@@ -151,10 +151,10 @@ export function Sop({ route }: { route: string[] }) {
         <span className="spacer" /><a className="btn sm primary" href={href("plan")}>Open the supply plan</a>
         <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setReleased(null)}>✕</button></div>
     )}
-    {err && <div className="banner error"><Badge sev="error">Release failed</Badge>{err}</div>}
+    {err && <div className="banner error" role="alert"><Badge sev="error">Release failed</Badge>{err}</div>}
   </>;
   if (view === "settings") return body(<><Nav view={view} res={res} /><Levers ds={ds} /></>);
-  if (run.error) return body(<div className="banner error"><Badge sev="error">No answer</Badge>{run.error}</div>);
+  if (run.error) return body(<div className="banner error" role="alert"><Badge sev="error">No answer</Badge>{run.error}</div>);
   if (!res) {
     return body(<>
       {banners}

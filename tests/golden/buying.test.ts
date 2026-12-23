@@ -318,3 +318,25 @@ test("BUY-21 deliveries at two rates stay owed at their own; a rate must be know
   refused(receive(order(euros(90)), 50), "enter_invoice", { date: "2026-01-13", fx_rate: 0, lines: [{ id: "PO-00001-10", qty: 50 } as never] }, /more than 0/);
   refused(receive(order(shop()), 50), "enter_invoice", { date: "2026-01-13", fx_rate: 2, lines: [{ id: "PO-00001-10", qty: 50 } as never] }, /own currency/);
 });
+
+test("BUY-22 an order that grows after its release goes back to be released", () => {
+  // The limit is 1,00,000. 150 tins at 800 are 1,20,000: over it, released. 3,000 tins at 800 are 24,00,000: nobody released that.
+  const dear = shop({ purchasing: { approval_limit: 100000 } }); dear.purchasing_sources![0] = { ...dear.purchasing_sources![0], price: 800, price_scales: [] };
+  const change = (l: object) => ({ po: "PO-00001", lines: [{ id: "PO-00001-10", ...l } as never] });
+  const ready = must(order(dear, 150), "approve", { po: "PO-00001", by: "boss@x.in" });
+  assert.equal(ready.purchase_orders![0].approvals![0].value, 120000);
+  const grown = act(ready, "change", change({ qty: 3000 }));
+  assert.match(grown.report.message, /24,00,000.* has to be released again/);
+  assert.equal(po(grown.dataset!).status, "awaiting approval");
+  refused(grown.dataset!, "send", { po: "PO-00001" }, /not released/);
+  // a dearer price counts the same: 150 at 900 are 1,35,000
+  assert.equal(po(must(ready, "change", change({ price: 900 }))).status, "awaiting approval");
+  // a smaller order, back up to what was released, and a later date all stay released
+  const less = must(ready, "change", change({ qty: 130 }));
+  assert.equal(po(less).status, "to send");
+  assert.equal(po(must(less, "change", change({ qty: 150, date: "2026-01-26" }))).status, "to send");
+  // released before the value was kept: it still counts, until the order grows
+  const old = structuredClone(ready); delete old.purchase_orders![0].approvals![0].value;
+  assert.equal(po(must(old, "change", change({ date: "2026-01-26" }))).status, "to send");
+  assert.equal(po(must(old, "change", change({ qty: 151 }))).status, "awaiting approval");
+});

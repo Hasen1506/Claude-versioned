@@ -108,7 +108,7 @@ export function LotsDetail({ r, ds, asOf, onDone }: { r: StockRow; ds: Dataset; 
         <Edits><button className="btn sm accent" disabled={!!busy} onClick={() => act("expired", "scrap_expired", {})}>Scrap what has expired</button></Edits></div>}
       {r.serials.length > 0 && <div className="small"><span className="muted">Serial numbers here ({r.serials.length}):</span>{" "}
         <span className="mono">{r.serials.slice(0, 40).join(", ")}{r.serials.length > 40 ? " …" : ""}</span></div>}
-      {err && <div className="banner error"><Badge sev="error">Not posted</Badge>{err}</div>}
+      {err && <div className="banner error" role="alert"><Badge sev="error">Not posted</Badge>{err}</div>}
     </div>
   );
 }

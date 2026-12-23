@@ -324,6 +324,7 @@ export function inferEntityKind(fieldName: string): string | null {
   return null;
 }
 
+const SHOWN = 60;
 /** Custom Swiss-editorial searchable combobox hydrated from live Master Data.
  *  Opens immediately on focus/click showing all available options and matches the app UI seamlessly. */
 export function EntityAutocomplete({
@@ -351,7 +352,7 @@ export function EntityAutocomplete({
   const opts = useMemo(() => refOptions(ds, kind), [ds, kind]);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState(value);
-  const [hi, setHi] = useState(0);
+  const [hi, setHi] = useState(-1);   // none until something is typed or an arrow pressed: passing through picks nothing
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -381,8 +382,11 @@ export function EntityAutocomplete({
   }, [opts, query, matched]);
 
   useEffect(() => {
-    setHi(0);
-  }, [query, open]);
+    if (!open) setHi(-1);
+  }, [open]);
+  useEffect(() => {
+    if (open && hi >= 0) wrapRef.current?.querySelector(".entity-ac-opt.hi")?.scrollIntoView({ block: "nearest" });
+  }, [open, hi]);
 
   const selectOption = (opt: RefOption) => {
     setQuery(opt.id);
@@ -394,6 +398,7 @@ export function EntityAutocomplete({
     setQuery(raw);
     setOpen(true);
     const t = raw.trim();
+    setHi(t ? 0 : -1);
     if (!t) {
       onChange(nullable ? null : "");
       return;
@@ -406,14 +411,15 @@ export function EntityAutocomplete({
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setOpen(true);
-      setHi((i) => Math.min(i + 1, Math.max(0, filtered.length - 1)));
+      setHi((i) => Math.min(i < 0 ? Math.max(0, filtered.findIndex((o) => o.id === value)) : i + 1, Math.min(filtered.length, SHOWN) - 1));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setOpen(true);
       setHi((i) => Math.max(0, i - 1));
     } else if (e.key === "Enter" && open && filtered.length > 0) {
       e.preventDefault();
-      selectOption(filtered[Math.min(hi, filtered.length - 1)]);
+      if (hi < 0) setOpen(false);
+      else selectOption(filtered[Math.min(hi, filtered.length - 1)]);
     } else if (e.key === "Escape") {
       setOpen(false);
     }
@@ -430,6 +436,7 @@ export function EntityAutocomplete({
           aria-expanded={open}
           aria-controls={listId}
           aria-autocomplete="list"
+          aria-activedescendant={open && hi >= 0 ? `${listId}-${hi}` : undefined}
           className={`${className} entity-ac-input`}
           value={query}
           aria-label={ariaLabel}
@@ -438,6 +445,7 @@ export function EntityAutocomplete({
           onClick={() => setOpen(true)}
           onChange={(e) => handleInputChange(e.target.value)}
           onKeyDown={handleKeyDown}
+          onBlur={() => setOpen(false)}
           autoComplete="off"
         />
         <button
@@ -468,14 +476,14 @@ export function EntityAutocomplete({
                 : `No match for “${query.trim()}”`}
             </div>
           ) : (
-            filtered.slice(0, 60).map((o, idx) => (
+            filtered.slice(0, SHOWN).map((o, idx) => (
               <button
                 key={o.id}
+                id={`${listId}-${idx}`}
                 type="button"
                 role="option"
                 aria-selected={o.id === value}
                 className={`entity-ac-opt ${idx === hi ? "hi" : ""} ${o.id === value ? "sel" : ""}`}
-                onMouseEnter={() => setHi(idx)}
                 onMouseDown={(e) => {
                   e.preventDefault();
                   selectOption(o);

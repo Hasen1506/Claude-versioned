@@ -7,6 +7,7 @@
  * also added moves to the next free number, and the records mine added that point at it follow.
  */
 import { KEYS, SINGLE } from "../../scp/web/src/lib/patch.ts";
+import { addPostings, cantBoth, deliveredHistory, orderedOnce } from "./mergePostings.ts";
 import { flat, labelOf, same, type Doc } from "./rights.ts";
 
 type Rec = Record<string, unknown>;
@@ -16,7 +17,7 @@ export interface Clash {
   id: string; list: string; record: string; mine_removed: boolean; theirs_removed: boolean;
   fields: FieldClash[]; kept: Side; group: string;
 }
-export interface MergeReport { mine: number; theirs: number; conflicts: string[]; renumbered: string[]; summary: string; clashes: Clash[] }
+export interface MergeReport { mine: number; theirs: number; conflicts: string[]; renumbered: string[]; summary: string; clashes: Clash[]; left_out: string[]; cannot: string | null }
 
 const isRec = (x: unknown): x is Rec => x !== null && typeof x === "object" && !Array.isArray(x);
 const list = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
@@ -53,56 +54,72 @@ const POINTS_AT: Record<string, string[]> = {
   product: ["products"], substitute: ["products"], component: ["products"], location: ["locations"], origin: ["locations"],
   destination: ["locations"], ship_from: ["locations"], ship_to: ["locations"], supplier: ["locations"], customer: ["locations"],
   resource: ["resources"], calendar: ["calendars"], order: ["demand", "sales_orders", "receipts"], source_order: ["receipts", "demand"],
-  reference: ["receipts", "demand"], po: ["purchase_orders"], purchase_order: ["purchase_orders"], delivery: ["deliveries"],
-  invoice: ["invoices", "supplier_invoices"],
+  reference: ["receipts", "demand", "inventory_docs", "returns", "supplier_returns", "challans"], order_ref: ["receipts", "demand"], sales_order: ["demand"], po: ["purchase_orders"], purchase_order: ["purchase_orders"], delivery: ["deliveries"],
+  invoice: ["invoices", "supplier_invoices"], movement: ["movements"], movements: ["movements"],
 };
+const REVERSAL = /^(Reversal of )(.+)$/;
 
 function renumber(base: Doc, mine: Doc, theirs: Doc, report: MergeReport): Doc {
-  const moved = new Map<string, string>();   // "list\nold" → new
-  for (const name of Object.keys(mine)) {
-    if (SINGLE.includes(name) || !(KEYS[name] ?? ["id"]).includes("id")) continue;
-    const before = new Set(list(base[name]).filter(isRec).map((r) => r.id));
-    const their = new Map(list(theirs[name]).filter(isRec).map((r) => [r.id, r]));
-    const taken = new Set([...their.keys(), ...list(mine[name]).filter(isRec).map((r) => r.id)].map(String));
+  const moved = new Map<string, string>();   // "list\nold" → new; a batch number is its product's own: "batches\nproduct\nold"
+  // orders before their lines, which are numbered after them
+  const heads = ["purchase_orders", "sales_orders"].filter((n) => n in mine);
+  for (const name of [...heads, ...Object.keys(mine).filter((n) => !heads.includes(n))]) {
+    const fields = KEYS[name] ?? ["id"];
+    if (SINGLE.includes(name) || !fields.includes("id")) continue;
+    // numbers are given within the record's product or place where the list is kept that way
+    const within = (r: Rec) => (name === "batches" ? `${String(r.product)}\n` : "");
+    const key = (r: Rec) => (name === "batches" ? `${within(r)}${String(r.id)}` : r.id);
+    const before = new Set(list(base[name]).filter(isRec).map(key));
+    const their = new Map(list(theirs[name]).filter(isRec).map((r) => [key(r), r]));
+    const taken = new Set([...list(theirs[name]), ...list(mine[name])].filter(isRec).map((r) => String(r.id)));
     for (const r of list(mine[name]).filter(isRec)) {
       const id = r.id;
-      if (typeof id !== "string" || before.has(id) || moved.has(`${name}\n${id}`)) continue;
-      // a document's lines are numbered after it: SO-2/10 moves with SO-2
-      const [root, ...rest] = id.split("/");
-      const rootMoved = rest.length ? [...moved].find(([k]) => k.split("\n")[1] === root)?.[1] : undefined;
-      const to = rootMoved ? `${rootMoved}/${rest.join("/")}`
-        : their.has(id) && !same(their.get(id), r) ? nextFree(id, taken) : null;
+      if (typeof id !== "string" || before.has(key(r)) || moved.has(`${name}\n${within(r)}${id}`)) continue;
+      // a document's lines are numbered after it: SO-2/10 moves with SO-2, and PO-2-10 with PO-2
+      const [root, ...rest] = typeof r.po === "string" && id.startsWith(`${r.po}-`) ? [r.po, id.slice(r.po.length)] : id.split("/");
+      const rootMoved = rest.length ? (r.po === root ? moved.get(`purchase_orders\n${root}`) : [...moved].find(([k]) => k.split("\n")[1] === root)?.[1]) : undefined;
+      // two postings that read the same are still two postings
+      const to = rootMoved ? `${rootMoved}${r.po === root ? "" : "/"}${rest.join("/")}`
+        : their.has(key(r)) && (name === "movements" || !same(their.get(key(r)), r)) ? nextFree(id, taken) : null;
       if (!to) continue;
-      moved.set(`${name}\n${id}`, to);
+      moved.set(`${name}\n${within(r)}${id}`, to);
       taken.add(to);
-      report.renumbered.push(`${id} → ${to}`);
+      if (name !== "movements") report.renumbered.push(`${id} → ${to}`);
     }
   }
   if (!moved.size) return mine;
-  const follow = (v: unknown, owner: string): unknown => {
-    if (Array.isArray(v)) return v.map((x) => follow(x, owner));
+  const at = (lists: string[], id: string) => lists.map((t) => moved.get(`${t}\n${id}`)).find(Boolean) ?? id;
+  /** `was`: the record as it was before; what it pointed at then, it still points at. */
+  const follow = (v: unknown, owner: string, was: unknown, product: unknown): unknown => {
+    if (Array.isArray(v)) return v.map((x, i) => follow(x, owner, Array.isArray(was) ? was[i] : undefined, product));
     if (!isRec(v)) return v;
-    const out: Rec = {};
+    const out: Rec = {}, old = isRec(was) ? was : {}, of = v.product ?? product;
     for (const [k, x] of Object.entries(v)) {
-      const targets = k === "id" ? [owner] : POINTS_AT[k] ?? [];
-      out[k] = typeof x === "string" ? targets.map((t) => moved.get(`${t}\n${x}`)).find(Boolean) ?? x : follow(x, "");
+      if (same(x, old[k])) out[k] = x;
+      else if (k === "movements" && Array.isArray(x)) { const had = new Set(list(old[k])); out[k] = x.map((id) => (typeof id !== "string" ? follow(id, "", undefined, of) : had.has(id) ? id : at(["movements"], id))); }
+      else if (typeof x !== "string") out[k] = follow(x, "", old[k], of);
+      else if (k === "id") out[k] = owner === "batches" ? moved.get(`batches\n${String(v.product)}\n${x}`) ?? x : at([owner], x);
+      else if (k === "batch") out[k] = moved.get(`batches\n${String(of)}\n${x}`) ?? x;
+      else if (k === "note" && owner === "movements" && REVERSAL.test(x)) out[k] = x.replace(REVERSAL, (_, words: string, id: string) => words + at(["movements"], id));
+      else out[k] = at(POINTS_AT[k] ?? [], x);
     }
     return out;
   };
-  const added = (name: string) => {
-    const before = index(list(base[name]), KEYS[name] ?? ["id"]);
-    return new Set([...index(list(mine[name]), KEYS[name] ?? ["id"])].filter(([k]) => !before.has(k)).map(([, r]) => r));
-  };
   return Object.fromEntries(Object.entries(mine).map(([name, rows]) => {
     if (SINGLE.includes(name) || !Array.isArray(rows)) return [name, rows];
-    const fresh = added(name);   // a record both already had points at what it always did
-    return [name, rows.map((r) => (fresh.has(r) ? follow(r, name) : r))];
+    const fields = KEYS[name] ?? ["id"], before = index(list(base[name]), fields), was = new Map([...index(rows, fields)].map(([k, r]) => [r, before.get(k)]));
+    return [name, rows.map((r) => (was.get(r) !== undefined && same(was.get(r), r) ? r : follow(r, name, was.get(r), undefined)))];
   }));
 }
 
-export function merge(base: Doc, mineAsMade: Doc, theirs: Doc, choose: Record<string, Side> = {}, preferMine = false): { merged: Doc; report: MergeReport } {
-  const report: MergeReport = { mine: 0, theirs: 0, conflicts: [], renumbered: [], summary: "", clashes: [] };
-  const mine = renumber(base, mineAsMade, theirs, report);
+/** `who` saved first; the reasons name them. */
+export function merge(base: Doc, mineAsMade: Doc, theirs: Doc, choose: Record<string, Side> = {}, preferMine = false, who = "Somebody else"): { merged: Doc; report: MergeReport } {
+  const report: MergeReport = { mine: 0, theirs: 0, conflicts: [], renumbered: [], summary: "", clashes: [], left_out: [], cannot: null };
+  const once = orderedOnce(base, mineAsMade, theirs);
+  report.left_out = once.left;
+  const mine = renumber(base, once.mine, theirs, report);
+  report.cannot = cantBoth(base, mine, theirs, who);
+  const stock = addPostings(base, mine, theirs);
 
   const clash = (id: string, name: string, record: string, b: unknown, m: unknown, t: unknown, byDefault: Side = "theirs") => {
     const kept = preferMine ? "mine" : choose[id] ?? byDefault;
@@ -145,9 +162,15 @@ export function merge(base: Doc, mineAsMade: Doc, theirs: Doc, choose: Record<st
     const present = [b, m, t].filter((x) => x !== undefined && x !== null);
     if (present.every(Array.isArray) && !SINGLE.includes(name)) {
       const fields = KEYS[name] ?? ["id"];
-      const ib = index(list(b), fields), im = index(list(m), fields), it = index(list(t), fields);
-      merged[name] = [...new Set([...it.keys(), ...im.keys()])]
-        .map((k) => pick(`${name} ${k}`, name, k, ib.get(k), im.get(k), it.get(k))).filter((r) => r !== undefined);
+      const typed = (x: unknown) => (name === "history" ? list(x).filter((r) => !(isRec(r) && r.from_journal)) : list(x));
+      const ib = index(typed(b), fields), im = index(typed(m), fields), it = index(typed(t), fields);
+      merged[name] = [...new Set([...it.keys(), ...im.keys()])].map((k) => {
+        const bb = ib.get(k);
+        let mm = im.get(k), tt = it.get(k);
+        if (name === "location_products" && isRec(mm) && isRec(tt)) [mm, tt] = stock.together(isRec(bb) ? bb : undefined, mm, tt);
+        return pick(`${name} ${k}`, name, k, bb, mm, tt);
+      }).filter((r) => r !== undefined);
+      if (name === "history") (merged[name] as unknown[]).push(...deliveredHistory(base, mine, theirs));
       continue;
     }
     if (present.every(isRec)) {
@@ -164,11 +187,14 @@ export function merge(base: Doc, mineAsMade: Doc, theirs: Doc, choose: Record<st
     if (v !== undefined) merged[name] = v;
   }
 
+  report.cannot ??= stock.short(merged, who);
+
   const yours = report.clashes.filter((c) => c.kept === "mine").length, n = report.clashes.length;
   const kept = [report.mine && `${report.mine} of your changes`, report.theirs && `${report.theirs} of theirs`].filter(Boolean);
   report.summary = [
     kept.length ? `kept ${kept.join(" and ")}` : "nothing to merge",
     n && `${n} changed on both sides (${!yours ? "theirs kept" : yours === n ? "yours kept" : `yours kept for ${yours}, theirs for ${n - yours}`})`,
+    report.left_out.length && `ordered already and left out of yours: ${report.left_out.join("; ")}`,
     report.renumbered.length && `renumbered ${report.renumbered.join(", ")}`,
   ].filter(Boolean).join("; ");
   return { merged, report };

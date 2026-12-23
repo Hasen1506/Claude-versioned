@@ -1,0 +1,219 @@
+import type { Page } from "@playwright/test";
+import type { Dataset } from "../../../server/types.ts";
+import { createPurchaseOrders } from "../../../server/engine/buying.ts";
+import { runPlan } from "../../../server/engine/core.ts";
+import { postActual } from "../../../server/engine/execution.ts";
+import { ordered, plant } from "../../../tests/access/plant.ts";
+import { expect, openExample, settled, test } from "./base";
+import { PASSWORD, person } from "./people";
+
+// Two people on one company, and what becomes of a change that could not be saved.
+type Person = Awaited<ReturnType<typeof person>>;
+const COOKIE = { "X-SCP-Session": "cookie" };
+async function shared(owner: Person, dataset: object, planner: Person) {
+  const { id } = await owner.send("POST", "/api/companies", { dataset });
+  const people = await owner.send("POST", `/api/companies/${id}/members`, { email: planner.email, role: "planner" });
+  await planner.send("POST", "/api/auth/invites/accept", { token: people.find((p: { email: string }) => p.email === planner.email).invite_link.split("/").pop() });
+  return id as string;
+}
+async function open(page: Page, name = "Test Plant") {
+  await page.goto("/#/account");
+  await page.getByRole("button", { name: `Open ${name}`, exact: true }).click();
+  await expect(page).toHaveURL(/#\/home/);
+  await settled(page);
+}
+const now = async (p: Person, id: string) => (await (await p.request.get(`/api/companies/${id}`, { headers: COOKIE })).json()) as { dataset: Dataset; meta: { revision: number } };
+/** A change made and saved in another browser. */
+async function saves(p: Person, id: string, edit: (ds: Dataset) => Dataset) {
+  const was = await now(p, id);
+  await p.send("PUT", `/api/companies/${id}`, { dataset: edit(was.dataset), base_revision: was.meta.revision, note: "" });
+}
+const STOCK = "/#/data/location_products/PLANT%7CMOTOR", BLENDERS = "/#/data/location_products/PLANT%7CBLENDER";
+const onHand = (page: Page) => page.locator("#on_hand");
+const setStock = async (page: Page, n: number, at = STOCK) => { await page.goto(at); await onHand(page).fill(String(n)); await onHand(page).press("Tab"); };
+const stock = (ds: Dataset, product: string) => ds.location_products.find((r) => r.location === "PLANT" && r.product === product)!.on_hand;
+const banner = (page: Page) => page.locator(".save-banner");
+const signOutElsewhere = (p: Person) => p.send("POST", "/api/auth/signout", {});
+const failSaves = (page: Page) => page.route("**/api/companies/*", (r) => (r.request().method() === "PUT" ? r.abort() : r.fallback()));
+const closeRecord = (page: Page) => page.goto("/#/home");
+const ourStock = async (page: Page) => { await closeRecord(page); await page.locator(".twin-switcher-btn").click(); return page.getByRole("menuitem", { name: /Test Plant/ }); };
+
+test("a suggestion a colleague already ordered is not ordered twice, and the page says whose order stands", async ({ browser }) => {
+  const [asha, ravi] = await Promise.all([person(browser, "Asha"), person(browser, "Ravi")]);
+  const id = await shared(asha, plant(), ravi);
+  await open(ravi.page);
+  await ravi.page.goto("/#/buying");
+  await expect(ravi.page.getByRole("button", { name: /^Create purchase orders/ })).toBeVisible();
+  await saves(asha, id, (ds) => {
+    const r = createPurchaseOrders(ds, runPlan(ds).orders.filter((o) => o.kind === "buy").map((o) => ({ id: o.id })), "2026-01-06");
+    expect(r.dataset!.purchase_orders).toHaveLength(1);
+    return r.dataset as Dataset;
+  });
+  await ravi.page.getByRole("button", { name: /^Create purchase orders/ }).click();
+  await expect(banner(ravi.page)).toContainText(/Asha had already ordered the same suggestions.*MOTOR, on PO-00001/, { timeout: 15_000 });
+  await expect(banner(ravi.page)).not.toContainText("both sets of changes are kept");
+  expect((await now(asha, id)).dataset.purchase_orders).toHaveLength(1);
+});
+
+test("goods both received on one line: the page says why the two can't be merged, and offers no way to count them twice", async ({ browser }) => {
+  const [asha, ravi] = await Promise.all([person(browser, "Asha"), person(browser, "Ravi")]);
+  const { ds, line } = ordered(), id = await shared(asha, ds, ravi), page = ravi.page;
+  await open(page);
+  await page.goto("/#/execution/orders");
+  await expect(page.getByRole("button", { name: `Receive ${line}`, exact: true })).toBeVisible();
+  await saves(asha, id, (d) => postActual(d, { action: "receive", order: line, qty: 25, date: "2026-01-05" } as never).dataset as Dataset);
+  await page.getByRole("button", { name: `Receive ${line}`, exact: true }).click();
+  await expect(banner(page)).toContainText(`Asha posted goods on ${line} at the same time`, { timeout: 15_000 });
+  await expect(page.getByRole("button", { name: "Merge both" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Replace theirs with mine" })).toHaveCount(0);
+  expect(stock((await now(asha, id)).dataset, "MOTOR")).toBe(25);
+});
+
+test("a planner made a viewer keeps the unsaved change through a colleague's save, and can keep it as a copy", async ({ browser }) => {
+  const [asha, ravi] = await Promise.all([person(browser, "Asha"), person(browser, "Ravi")]), page = ravi.page;
+  const id = await shared(asha, plant(), ravi);
+  await open(page);
+  await page.goto(STOCK);
+  await expect(onHand(page)).toHaveValue("0");
+  await asha.send("POST", `/api/companies/${id}/members`, { email: ravi.email, role: "viewer" });
+  await onHand(page).fill("77");
+  await onHand(page).press("Tab");
+  await expect(banner(page)).toContainText("You can only look at Test Plant now", { timeout: 15_000 });
+  await saves(asha, id, (ds) => ({ ...ds, location_products: ds.location_products.map((r) => (r.product === "BLENDER" ? { ...r, on_hand: 21 } : r)) }));
+  await page.waitForTimeout(1_500);   // the colleague's save has been announced by now
+  await expect(onHand(page)).toHaveValue("77");
+  await page.reload();
+  await expect(onHand(page)).toHaveValue("77");
+  await banner(page).getByRole("button", { name: "Keep them as my own copy" }).click();
+  await expect(banner(page)).toHaveCount(0);
+  await expect(onHand(page)).toHaveValue("0");
+  await (await ourStock(page)).click();
+  await expect(page.getByText(/In this browser only/).first()).toBeVisible();
+  await page.goto(STOCK);
+  await expect(onHand(page)).toHaveValue("77");
+  expect(stock((await now(asha, id)).dataset, "MOTOR")).toBe(0);
+});
+
+test("a sign-in that ends in mid-edit is made again from the page, and the change is then saved", async ({ browser }) => {
+  const asha = await person(browser, "Asha"), page = asha.page;
+  const { id } = await asha.send("POST", "/api/companies", { dataset: plant() });
+  await open(page);
+  await page.goto(STOCK);
+  await expect(onHand(page)).toHaveValue("0");
+  await signOutElsewhere(asha);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));   // back to the tab
+  await expect(banner(page)).toContainText("Everything is saved. Sign in again");
+  await setStock(page, 77);
+  await expect(banner(page)).toContainText("Not saved. Your sign-in has ended", { timeout: 15_000 });
+  await expect(page.getByText("Engine not answering")).toHaveCount(0);
+  await banner(page).getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Sign in again" })).toBeVisible();
+  await expect(page.getByLabel(/^E-?mail/i)).toHaveValue(asha.email);
+  await page.getByLabel(/^Password/).fill(PASSWORD);
+  await page.locator("form").getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByText("Signed in as Asha")).toBeVisible();
+  await expect.poll(async () => stock((await now(asha, id)).dataset, "MOTOR"), { timeout: 15_000 }).toBe(77);
+});
+
+test("somebody else signing in there gets neither the company nor the first person's changes", async ({ browser }) => {
+  const [asha, ravi] = await Promise.all([person(browser, "Asha"), person(browser, "Ravi")]), page = asha.page;
+  await asha.send("POST", "/api/companies", { dataset: plant() });
+  await open(page);
+  await page.goto(STOCK);
+  await signOutElsewhere(asha);
+  await setStock(page, 77);
+  await banner(page).getByRole("button", { name: "Sign in" }).click();
+  await page.getByLabel(/^E-?mail/i).fill(ravi.email);
+  await page.getByLabel(/^Password/).fill(PASSWORD);
+  await page.locator("form").getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByText("Signed in as Ravi")).toBeVisible();
+  await expect(page.getByText("Test Plant")).toHaveCount(0);
+  await page.goto("/#/");
+  await expect(page.getByText("Test Plant")).toHaveCount(0);
+});
+
+test("an example opened over a change that could not be saved asks first, and keeps the change", async ({ browser }) => {
+  const asha = await person(browser, "Asha"), page = asha.page;
+  await asha.send("POST", "/api/companies", { dataset: plant() });
+  await open(page);
+  await failSaves(page);
+  await setStock(page, 77);
+  await expect(banner(page)).toContainText("Not saved", { timeout: 15_000 });
+  const pumps = async () => { await closeRecord(page); await page.locator(".twin-switcher-btn").click(); await page.getByRole("menuitem", { name: /Pumps/ }).first().click(); };
+  await pumps();
+  const ask = page.getByRole("alertdialog");
+  await expect(ask).toContainText("Test Plant has changes that are not saved");
+  await ask.getByRole("button", { name: "Cancel" }).click();
+  await page.goto(STOCK);
+  await expect(onHand(page)).toHaveValue("77");
+  await pumps();
+  await ask.getByRole("button", { name: "Open anyway" }).click();
+  await expect(page.locator(".twin-switcher-btn")).not.toContainText("Test Plant");
+  await (await ourStock(page)).click();
+  await page.goto(STOCK);
+  await expect(onHand(page)).toHaveValue("77");
+});
+
+test("opening the same company again over a change that could not be saved keeps a copy of the change", async ({ browser }) => {
+  const asha = await person(browser, "Asha"), page = asha.page;
+  await asha.send("POST", "/api/companies", { dataset: plant() });
+  await open(page);
+  await failSaves(page);
+  await setStock(page, 77);
+  await expect(banner(page)).toContainText("Not saved", { timeout: 15_000 });
+  await page.goto("/#/account");
+  await page.getByRole("button", { name: "Open Test Plant", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Open anyway" }).click();
+  await expect(page).toHaveURL(/#\/home/);
+  await page.goto(STOCK);
+  await expect(onHand(page)).toHaveValue("0");
+  await (await ourStock(page)).click();
+  await page.goto(STOCK);
+  await expect(onHand(page)).toHaveValue("77");
+});
+
+test("a change made in a new scenario stays in the scenario", async ({ browser }) => {
+  const asha = await person(browser, "Asha"), page = asha.page;
+  const { id } = await asha.send("POST", "/api/companies", { dataset: plant() });
+  await open(page);
+  await page.goto("/#/versions");
+  await page.getByRole("button", { name: "Save as base version" }).click();
+  await page.getByRole("button", { name: /^Save as new scenario/ }).click();
+  await expect(page.getByText("You are looking at")).toBeVisible();
+  await setStock(page, 98, BLENDERS);
+  await page.waitForTimeout(3_000);   // longer than a change waits before it is saved
+  expect(stock((await now(asha, id)).dataset, "BLENDER")).toBe(20);
+  await page.goto("/#/versions");
+  await page.getByRole("button", { name: /^Save to/ }).click();
+  await expect(page.getByText("modified", { exact: true })).toHaveCount(0);
+  expect(stock((await now(asha, id)).dataset, "BLENDER")).toBe(20);
+});
+
+test("Enter in a supplier, product or place that was only passed through changes nothing", async ({ page }) => {
+  await openExample(page, "chennai_port_pumps", "data/purchasing_sources/PIR-M5");
+  for (const field of ["supplier", "product", "location"]) {
+    const box = page.locator(`#${field}`), was = await box.inputValue();
+    expect(was).not.toBe("");
+    await box.focus();
+    await box.press("Enter");
+    await expect(box).toHaveValue(was);
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+  }
+  // and it still picks: with the arrows, or what was typed
+  const box = page.locator("#supplier"), was = await box.inputValue();
+  await box.focus();
+  await box.press("ArrowDown");
+  await expect(page.locator(".entity-ac-opt.hi")).toContainText(was);
+  await box.press(await page.locator(".entity-ac-opt").last().evaluate((e) => e.classList.contains("hi")) ? "ArrowUp" : "ArrowDown");
+  await box.press("Enter");
+  await expect(box).not.toHaveValue(was);
+});
+
+test("goods that can't be posted are announced as refused", async ({ page }) => {
+  const ds = plant();
+  await page.addInitScript((d) => localStorage.setItem("scp.dataset.v1", d), JSON.stringify(ds));
+  await page.goto("/#/execution/orders");
+  await settled(page);
+  await page.getByRole("button", { name: "Deliver SO-00001" }).click();   // 80 ordered, 50 in stock
+  await expect(page.getByRole("alert").filter({ hasText: "Not posted" })).toContainText("50");
+});

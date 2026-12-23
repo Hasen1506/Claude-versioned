@@ -76,14 +76,14 @@ export function Promising({ route }: { route: string[] }) {
     {note && <div className="banner info"><Badge sev="ok">Saved</Badge><span>{note}</span><span className="spacer" />
       <a className="btn sm" href={href("data", "confirmations")}>View the promises</a>
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setNote(null)}>✕</button></div>}
-    {err && <div className="banner error"><Badge sev="error">Not saved</Badge>{err}</div>}
+    {err && <div className="banner error" role="alert"><Badge sev="error">Not saved</Badge>{err}</div>}
     {done && <div className="banner info" role="status"><Badge sev="ok">Saved</Badge><span>{done}</span><span className="spacer" />
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setDone(null)}>✕</button></div>}
   </>;
   if (view === "settings") return body(<><Nav view={view} res={res} /><SettingsView ds={ds} /></>);
   if (view === "simulate") return body(<><Nav view={view} res={res} /><Simulate ds={ds} onDone={setDone} /></>);
   if (view === "bop") return body(<>{banners}<Nav view={view} res={res} /><Bop ds={ds} busy={busy} onCommit={() => commitPromises("bop")} /></>);
-  if (run.error) return body(<div className="banner error"><Badge sev="error">Check failed</Badge>{run.error}</div>);
+  if (run.error) return body(<div className="banner error" role="alert"><Badge sev="error">Check failed</Badge>{run.error}</div>);
   if (!res) {
     return body(<>
       {banners}
@@ -535,7 +535,7 @@ function OrderActions({ o, ds, currency, onDone }: { o: OrderPromise; ds: Datase
           {done > 0 ? `Cancel the ${qty(open)} still open` : "Cancel the order"}</button>
         <span className="faint small">{done > 0 ? "What was delivered stays on the order's record." : "Its promised stock goes back to other orders."} Undo reverses it.</span>
       </div>}
-      {err && <div className="banner error"><Badge sev="error">Not saved</Badge>{err}</div>}
+      {err && <div className="banner error" role="alert"><Badge sev="error">Not saved</Badge>{err}</div>}
     </div>
   );
 }
@@ -637,7 +637,7 @@ function Simulate({ ds, onDone }: { ds: Dataset; onDone: (m: string) => void }) 
           together before it is taken, or a quotation: <a href={href("selling", "new")}>Selling → New order or quotation</a>.</p>
       </Panel>
       <div className="stack">
-        {err && <div className="banner error"><Badge sev="error">Not taken</Badge>{err}</div>}
+        {err && <div className="banner error" role="alert"><Badge sev="error">Not taken</Badge>{err}</div>}
         {!c ? <Panel><Empty title="Enter an order and check it">The answer shows what can ship on the date asked, when the rest follows, and — when stock falls short — how
           new supply would get there in time.</Empty></Panel> : <>
           {!fresh && <div className="banner warning"><Badge sev="warning">Changed</Badge>The order changed since it was checked: check it again before taking it.</div>}
@@ -698,7 +698,7 @@ function Bop({ ds, busy, onCommit }: { ds: Dataset; busy: boolean; onCommit: () 
         </ol>
         <p className="faint small">{own.length ? "Orders in none of these groups keep the dates they were promised." : "You have made no groups yet, so these three are used."}</p>
       </Panel>
-      {err && <div className="banner error"><Badge sev="error">Not re-decided</Badge>{err}</div>}
+      {err && <div className="banner error" role="alert"><Badge sev="error">Not re-decided</Badge>{err}</div>}
       {!cur ? <Panel><Empty title="Nothing re-decided yet"><i>Re-decide who gets scarce stock</i> shows each order's promise before and after; nothing is saved until you press <i>Save these new promised dates</i>.</Empty></Panel> : <>
         {cur.issues.filter((issue) => issue.code === "BOP_GROUP_STOPPED").map((issue) =>
           <div className="banner warning" key={issue.object_id}><Badge sev="warning">{issue.object_id}</Badge>{issue.message}</div>)}

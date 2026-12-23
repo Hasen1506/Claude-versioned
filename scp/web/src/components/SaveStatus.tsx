@@ -36,7 +36,8 @@ export function SaveChip() {
       {label(version ? `${version.id} open · not the live data` : "Not the live data", version?.id ?? "Version")}</a>;
   }
   const [cls, text, short, title] =
-    save.status === "readonly" ? ["", "View only", "View only", "You are a viewer of this company: you can look at everything but not change it"]
+    company.role === "viewer" && dirty ? ["bad", "Not saved", "Not saved", "You can only look at this company now, so your last changes were not saved"]
+    : save.status === "readonly" ? ["", "View only", "View only", "You are a viewer of this company: you can look at everything but not change it"]
     : save.status === "conflict" ? ["bad", "Not saved · saved by someone else", "Not saved", "Someone else saved this company after your changes began"]
     : save.status === "failed" ? ["bad", "Not saved", "Not saved", save.error ?? "The last save failed"]
     : save.status === "saving" ? ["", "Saving…", "Saving…", "Saving your changes to the server"]
@@ -68,6 +69,7 @@ export function SaveBanner() {
 function SavingBanner() {
   const company = useStore((s) => s.company);
   const save = useStore((s) => s.save);
+  const dirty = useStore(unsaved), ended = useStore((s) => !!s.session?.ended);
   const ds = useStore((s) => s.dataset);
   const version = useStore((s) => s.version);
   const [busy, setBusy] = useState(false);
@@ -89,8 +91,8 @@ function SavingBanner() {
   const reopen = async (acknowledged = false) => {
     if (!company) return;
     const current = store.get();
-    const dirty = unsaved(current) || !!current.version && current.version.savedRevision !== current.revision;
-    if (!acknowledged && dirty && !(await confirmAction({
+    const changed = unsaved(current) || !!current.version && current.version.savedRevision !== current.revision;
+    if (!acknowledged && changed && !(await confirmAction({
       title: "Replace unsaved changes?",
       message: `Open ${company.name}'s saved live data and replace your unsaved changes? Save a version or download them first if you want to keep them.`,
       confirmLabel: "Open live data",
@@ -130,13 +132,37 @@ function SavingBanner() {
         && <a className="btn sm" href={href("versions")}>Review live publication in Versions</a>}
     </div>;
   }
+  if (company.role === "viewer" && dirty) {
+    return <div className="banner error save-banner" role="alert">
+      {actionError && <span>{actionError}</span>}
+      <span><b>Not saved.</b> You can only look at {company.name} now: an owner changed your role. What you changed before that is still
+        here, on this screen only.</span>
+      <span className="spacer" />
+      <button className="btn sm accent" disabled={busy} title={`Your changes stay in this browser as a company of your own, in the company menu. ${company.name} opens as it is on the server.`}
+        onClick={async () => {
+          setBusy(true);
+          try { await store.keepOwnCopy(); } catch { setActionError("This browser could not keep a copy: download it instead."); setBusy(false); return; }
+          await reopen(true);
+        }}>Keep them as my own copy</button>
+      <button className="btn sm" onClick={download}>Download them</button>
+      <button className="btn sm ghost" disabled={busy} onClick={async () => {
+        if (!(await confirmAction({
+          title: "Drop unsaved changes?",
+          message: `Drop what you changed and open ${company.name} as it is on the server?`,
+          confirmLabel: "Drop changes",
+          tone: "danger",
+        }))) return;
+        await reopen(true);
+      }}>Drop them</button>
+    </div>;
+  }
   if (save.status === "conflict" && save.conflict && clashes) {
     return <ClashChooser by={save.conflict.by} clashes={clashes} busy={busy}
       onCancel={() => setClashes(null)}
       onMerge={async (choose) => {
         setBusy(true);
         try { setMerged(await store.mergeMine(choose)); setClashes(null); }
-        catch (e) { setMerged(e instanceof Error ? e.message : String(e)); setClashes(null); }
+        catch (e) { setActionError(e instanceof Error ? e.message : String(e)); setClashes(null); }
         finally { setBusy(false); }
       }} />;
   }
@@ -145,17 +171,17 @@ function SavingBanner() {
     return <div className="banner error save-banner" role="alert">
       {actionError && <span>{actionError}</span>}
       <span><b>Not saved: {c.by} saved {company.name} {when(c.at)}</b>, after your changes began. Your changes are still here,
-        on this screen only. <b>Merge</b> keeps both: what only one of you changed is taken, an order you both took
-        under the same number gets the next number, and where you both changed a record you choose whose to keep.</span>
+        on this screen only. {c.cannot ?? <><b>Merge</b> keeps both: what only one of you changed is taken, an order you both took
+        under the same number gets the next number, and where you both changed a record you choose whose to keep.</>}</span>
       <span className="spacer" />
-      <button className="btn sm accent" disabled={busy} onClick={async () => {
+      {!c.cannot && <button className="btn sm accent" disabled={busy} onClick={async () => {
         setBusy(true);
         try {
           const rep = await store.previewMerge();
           if (rep.clashes?.length) setClashes(rep.clashes);
           else setMerged(await store.mergeMine());
-        } catch (e) { setMerged(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
-      }}>Merge both</button>
+        } catch (e) { setActionError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+      }}>Merge both</button>}
       <button className="btn sm" disabled={busy} onClick={async () => {
         if (!(await confirmAction({
           title: `Open ${c.by}'s save?`,
@@ -165,7 +191,7 @@ function SavingBanner() {
         }))) return;
         await reopen(true);
       }}>Open {c.by}'s (drop mine)</button>
-      <button className="btn sm" disabled={busy} title={`Your copy becomes the latest and what ${c.by} changed is undone; their save stays in the history and can be put back`}
+      {!c.cannot && <button className="btn sm" disabled={busy} title={`Your copy becomes the latest and what ${c.by} changed is undone; their save stays in the history and can be put back`}
         onClick={async () => {
           if (!(await confirmAction({
             title: `Replace ${c.by}'s save?`,
@@ -174,7 +200,7 @@ function SavingBanner() {
             tone: "danger",
           }))) return;
           setBusy(true); try { await store.keepMine(); } finally { setBusy(false); }
-        }}>Replace theirs with mine</button>
+        }}>Replace theirs with mine</button>}
       <button className="btn sm ghost" onClick={download}>Download mine</button>
     </div>;
   }
@@ -205,12 +231,18 @@ function SavingBanner() {
       <button className="btn sm ghost" onClick={download}>Download them</button>
     </div>;
   }
+  if (ended && !dirty) {
+    return <div className="banner warning save-banner" role="status">
+      <span><b>Your sign-in has ended.</b> Everything is saved. Sign in again before you change more.</span>
+      <span className="spacer" />
+      <button className="btn sm" onClick={() => go("account")}>Sign in</button>
+    </div>;
+  }
   if (save.status === "failed") {
-    const signIn = save.error?.includes("sign in");
     return <div className="banner error save-banner" role="alert">
       <span><b>Not saved.</b> {save.error}. Your changes are still here.</span>
       <span className="spacer" />
-      {signIn ? <button className="btn sm" onClick={() => go("account")}>Sign in</button>
+      {ended ? <button className="btn sm" onClick={() => go("account")}>Sign in</button>
         : <button className="btn sm" onClick={() => { void store.saveNow(); }}>Try again</button>}
       <button className="btn sm ghost" onClick={download}>Download a copy</button>
     </div>;

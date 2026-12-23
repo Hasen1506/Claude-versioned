@@ -6,6 +6,7 @@ import type { ExampleInfo } from "../api/types";
 import { SapinaxisLogo } from "../components/SapinaxisLogo";
 import figures from "../lib/landingFigures.json";
 import { money } from "../lib/format";
+import { mayLeave } from "../lib/leaving";
 import { go, href } from "../lib/router";
 import { TWIN_CATALOG } from "../lib/twins";
 import { store, useStore } from "../state/store";
@@ -32,6 +33,7 @@ export function LandingPage() {
 
   const openExample = async (id: string) => {
     if (locked) { go("account"); return; }
+    if (!(await mayLeave("the example"))) return;
     const context = store.captureContext(), mine = ++asked.current;
     setBusy(id);
     setFailed(null);

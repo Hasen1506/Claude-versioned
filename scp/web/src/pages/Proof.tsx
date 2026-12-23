@@ -5,6 +5,7 @@ import { Badge, Empty, Panel, SectionBand, SevIcon, StageHeader, StatTile } from
 import { go, href, type Route } from "../lib/router";
 import { STAGES, stageById } from "../lib/stages";
 import { confirmAction } from "../components/ConfirmDialog";
+import { mayLeave } from "../lib/leaving";
 import { store, useStore } from "../state/store";
 
 // The stages a scenario can touch: the planning spine plus versions, which sits outside it.
@@ -77,7 +78,7 @@ export function Proof({ route }: { route: Route }) {
   };
   const runAll = async () => { for (const s of infos ?? []) await run(s.id); };
 
-  if (err && !infos) return <div className="content"><div className="banner error">Engine unreachable: {err}</div></div>;
+  if (err && !infos) return <div className="content"><div className="banner error" role="alert">Engine unreachable: {err}</div></div>;
   if (!infos) return <div className="content faint">Loading scenarios…</div>;
 
   const selected = infos.find((s) => s.id === route[1]) ?? infos[0];
@@ -107,7 +108,7 @@ export function Proof({ route }: { route: Route }) {
           <button className="btn accent" disabled={!!running} onClick={runAll}>{running ? `Running ${name}… ${elapsed}` : `Run all ${infos.length}`}</button>
         </>} />
       <div className="content stack">
-        {err && <div className="banner error">{err}</div>}
+        {err && <div className="banner error" role="alert">{err}</div>}
         {running && <div className="banner info" role="status">
           <span><b>{name}</b> has been running for {elapsed}.{last !== undefined && <> Its last run here took {clock(Math.round(last))}.</>}
             {current?.generated && <> It plans and checks many generated companies, so it takes the longest.</>} The engine answers once the whole run is
@@ -179,6 +180,7 @@ function Scenario({ info, n, report, running, busy, onRun }: {
   const open = useStore((s) => s.dataset);
   const [only, setOnly] = useState(false);
   const openData = async () => {
+    if (!(await mayLeave(info.company))) return;
     if (open && !(await confirmAction({
       title: "Load scenario dataset?",
       message: `Open ${info.company}'s starting data? The company open now stays in the company menu.`,
@@ -245,7 +247,7 @@ function Step({ step }: { step: ScenarioStep }) {
       </div>
       <div className="panel-body flush">
         {step.narrative && <p className="narr">{step.narrative}</p>}
-        {step.error && <div className="banner error" style={{ margin: 12 }}>The step stopped: {step.error}</div>}
+        {step.error && <div className="banner error" role="alert" style={{ margin: 12 }}>The step stopped: {step.error}</div>}
         {step.checks.length > 0 && (
           <table className="t checks">
             <thead><tr><th aria-label="Result" /><th>Checkpoint</th><th>Worked by hand</th><th>Engine</th></tr></thead>
