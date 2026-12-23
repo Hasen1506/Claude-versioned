@@ -6,6 +6,9 @@ import { computePlanBundle, runPlan } from "../../server/engine/core.ts";
 import { postActual } from "../../server/engine/execution.ts";
 import { runPromise } from "../../server/engine/planning.ts";
 import { runSchedule } from "../../server/engine/schedule.ts";
+import { balances } from "../../server/engine/journal.ts";
+import { runTower } from "../../server/engine/tower.ts";
+import { journalLines } from "../../scp/web/src/lib/movements.ts";
 import { base, dem, lp, res, route, T } from "./fixtures.ts";
 import { company, dice, inUse } from "./random.ts";
 
@@ -190,4 +193,51 @@ T("BOTH-68 an older rework order gets its batch from the check it came from, or 
   moved.movements.push(...[-20, 20].map((qty, i) => ({ ...moved.movements[0], id: `GM-0001${i}`, type: "status", qty, stock_type: qty > 0 ? "blocked" : "quality", note: "To be reworked (RWK-1), from inspection QM-1" })));
   looked.quality_lots = [{ id: "QM-1", location: "P", product: "FG", batch: "B0", lot_qty: 20, remaining_qty: 0, status: "closed" }]; looked.receipts[0].note = "Rework from inspection QM-1 [DENT]";
   return [moved, looked, old(), two(old())].map((ds) => [bought(ds), runPlan(ds, true).issues.filter((i) => i.code === "REWORK_BATCH").length]);
+});
+
+// ---- 83: 20 received by mistake and taken back: the journal says a receipt was taken back, not that a count found 20 too few, and neither line can be taken back again.
+const bookAndBack = () => { const ds = base({ receipts: [{ id: "PO", kind: "purchase", source: "PU", location: "P", product: "FG", qty: 20, due_date: "2027-01-04" }], purchasing_sources: [{ id: "PU", supplier: "SUP", location: "P", product: "FG", lead_time_days: 1, price: 10 }] });
+  const a = act(ds, { action: "receive", order: "PO", qty: 20 }).dataset as any; return act(a, { action: "reverse", movement: a.movements[0].id }).dataset as any; };
+T("BOTH-83 a reversal is called what it takes back, and is final", [[["receipt", false], ["receipt taken back", false]], { receipt: 0 }], () => {
+  const ds = bookAndBack();
+  return [journalLines(ds.movements).map((l) => [l.what, l.canReverse]), [...balances(ds).values()][0].by_type];
+});
+test("BOTH-83-RANDOM only a count makes a count difference, and Reverse is there exactly where it isn't done yet", () => {
+  for (let seed = 1; seed <= 100; seed++) {
+    const d = dice(seed);
+    let ds = shelfOf([[20, "2027-01-12"]], [], [{ qty: 60, until: "2027-02-10" }], { receipts: [{ id: "PO", kind: "purchase", source: "PU", location: "P", product: "FG", qty: 50, due_date: "2027-01-04" }] }), counts = 0;
+    for (let n = 0; n < 8; n++) {
+      const qty = d.int(1, 10), date = "2027-01-04", at = { location: "P", product: "FG", batch: "A0", qty, date }, x = postActual(ds, d.pick([{ action: "receive", order: "PO", qty, date }, { action: "scrap", ...at }, { action: "count", ...at }, { action: "move", ...at, to_type: "blocked" }, { action: "reverse", movement: d.pick(ds.movements as { id: string }[]).id, date }]) as never);
+      if (x.report.ok) ds = x.dataset;
+    }
+    const lines = journalLines(ds.movements);
+    counts = lines.filter((l) => l.what === "count difference").length;
+    assert.equal(counts, ds.movements.filter((m: any) => m.type === "adjustment" && !/^Reversal/.test(m.note ?? "")).length, `seed ${seed}`);
+    for (const l of lines) {
+      const said = postActual(ds, { action: "reverse", movement: l.m.id, date: "2027-01-04" } as never).report.message;
+      assert.equal(/already been reversed|changed what the stock/.test(said), !l.canReverse, `seed ${seed}, ${l.m.id} ${l.what}: ${said}`);
+    }
+  }
+});
+
+// ---- 83b: perfect order. 10 wanted on 8 January, 2 days away. All 10 leave on the 5th and are there on the 7th: perfect. In two goes, or on the 7th (there on the 9th): not.
+const shop = (qty = 10, wanted = "2027-01-08", road = 2) => base({ settings: { planning_start: "2027-01-04" }, locations: [{ id: "P", type: "plant" }, { id: "C", type: "customer" }], products: [{ id: "FG", type: "FG", price: 10 }], location_products: [lp({ on_hand: 500 })], lanes: [{ id: "PC", origin: "P", destination: "C", modes: [{ mode: "road", transit_days: road }] }],
+  demand: [dem(qty, wanted, { id: "SO", location: "C" })] });
+const kpi = (ds: any, id: string) => { return runTower({ ...ds, settings: { ...ds.settings, planning_start: "2027-01-18" } }).kpis.find((x) => x.id === id)!.value; };
+const goes = (ds: any, qty: number, date: string) => act(ds, { action: "deliver", order: "SO", ship_from: "P", qty, date }).dataset as any;
+T("BOTH-83b an order that came whole, in time and at once is perfect", [[1, 1, 1], [0, 1, 1], [0, 0, 0]], () => [goes(shop(), 10, "2027-01-05"), goes(goes(shop(), 4, "2027-01-05"), 6, "2027-01-06"), goes(shop(), 10, "2027-01-07")]
+  .map((ds) => [kpi(ds, "perfect_order"), kpi(ds, "otif_requested"), kpi(ds, "fill_rate")]));
+test("BOTH-83b-RANDOM the delivery measures are what the deliveries say, taken back or not", () => {
+  for (let seed = 1; seed <= 150; seed++) {
+    const d = dice(seed), qty = d.int(2, 20), road = d.int(0, 4), wanted = day("2027-01-04", d.int(3, 10)), went: { on: string; qty: number }[] = [];
+    let ds = shop(qty, wanted, road), left = qty, on = 0;
+    while (left > 0) {
+      const n = d.chance(0.5) ? left : d.int(1, left), date = day("2027-01-04", on = Math.min(6, on + d.int(0, 2)));
+      ds = goes(ds, n, date);
+      if (d.chance(0.25)) { ds = act(ds, { action: "reverse", movement: ds.movements.at(-1).id, date }).dataset; continue; }
+      went.push({ on: day(date, road), qty: n }); left -= n;
+    }
+    const inTime = went.filter((w) => w.on <= wanted).reduce((t, w) => t + w.qty, 0), all = inTime === qty;
+    assert.deepEqual(["perfect_order", "otif_requested", "fill_rate"].map((id) => Math.round(kpi(ds, id)! * 1e6)), [all && new Set(went.map((w) => w.on)).size === 1 ? 1e6 : 0, all ? 1e6 : 0, Math.round((inTime / qty) * 1e6)], `seed ${seed}`);
+  }
 });

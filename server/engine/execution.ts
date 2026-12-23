@@ -6,7 +6,7 @@ import { attachQmLotInPlace, getQualityLots } from "./quality.ts";
 import { sellingPriceOf } from "./core.ts";
 import { signedQty } from "./stockbooks.ts";
 import { undoReturn } from "./buying.ts";
-import { cameIn, deliveryLimits, receivedCost, supplierOf } from "./purchases.ts";
+import { cameIn, deliveryLimits, purchaseLines, rateKnown, receivedCost, supplierOf } from "./purchases.ts";
 import { Refused } from "../refused.ts";
 import type { Dataset, S } from "../types.ts";
 import { partsList } from "./firm.ts";
@@ -52,6 +52,18 @@ const daysThere = (ds: Dataset, from: string, to: string, product: string): numb
 
 /** Movements that were taken back, by their id. */
 export const reversedMoves = (ds: Dataset): Set<string> => new Set((ds.movements ?? []).flatMap((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1] ?? []));
+
+/** When the goods of each customer order got there, first to last: the day the customer signed, else the day they left and the usual days on the road. */
+export function arrivals(ds: Dataset): Map<string, { on: string; qty: number }[]> {
+  const back = reversedMoves(ds), signed = new Map((ds.deliveries ?? []).flatMap((d) => (d.pod_on ? (d.movements ?? []).map((m) => [m, d.pod_on!] as const) : []))), out = new Map<string, { on: string; qty: number }[]>();
+  for (const m of ds.movements ?? []) {
+    if (m.type !== "sale" || !m.reference || m.reversal_of || back.has(m.id)) continue;
+    const on = signed.get(m.id) ?? (m.counterparty ? addDays(m.date, daysThere(ds, m.location, m.counterparty, m.product)) : m.date);
+    out.set(m.reference, [...(out.get(m.reference) ?? []), { on, qty: m.qty }]);
+  }
+  for (const all of out.values()) all.sort((a, b) => a.on.localeCompare(b.on));
+  return out;
+}
 
 /** Units of an order moved so far in one direction, reversals taken off. */
 export function movedOn(ds: Dataset, order: string, type: Moves[number]["type"], location: string, product: string): number {
@@ -176,6 +188,8 @@ function post(
     let note = "";
     const kept = limits && limits.extra > 1e-6 ? [req.note, `${limits.extra} more than ordered${req.over_reason?.trim() ? `: ${req.over_reason.trim()}` : ""}`].filter(Boolean).join(". ") : null;
     if (kept) note += ` ${limits!.extra} more than ordered came in and count on the supplier's invoice.`;
+    const abroad = bought ? purchaseLines(next).get(rec.id)?.currency : undefined;
+    if (abroad && !rateKnown(next, abroad)) note += ` No exchange rate is set for ${abroad}: the goods have no value in the books until one is entered (Setup, company).`;
     const from = rec.kind === "transfer" ? transferOrigin(next, rec) : null;
     if (from) {
       const missing = r3(movedOn(next, rec.id, "receipt", rec.location, rec.product) + rQty - movedOn(next, rec.id, "transfer_out", from, rec.product));

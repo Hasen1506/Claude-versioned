@@ -7,6 +7,7 @@ import {
 import { Kept } from "../components/SaveStatus";
 import { addDays, day, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { Loc, Prod, namesOf, useNames } from "../lib/names";
+import { takenBack } from "../lib/movements";
 import { checkBlocked, orderProblems, orderWarnings } from "../lib/orderchecks";
 import { highEnd, safeWords } from "../lib/safe";
 import { Breaks } from "../components/Breaks";
@@ -462,7 +463,7 @@ function OrderActions({ o, ds, currency, onDone }: { o: OrderPromise; ds: Datase
   const [mode, setMode] = useState<null | "change" | "deliver" | "cancel">(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const done = (ds.movements ?? []).filter((m) => m.type === "sale" && m.reference === o.order).reduce((a, m) => a + m.qty, 0);
+  const back = takenBack(ds.movements ?? undefined), done = (ds.movements ?? []).filter((m) => m.type === "sale" && m.reference === o.order && !back.has(m.id)).reduce((a, m) => a + m.qty, 0);
   const ordered = rec ? rec.ordered_qty ?? rec.qty : o.qty;
   const open = Math.max(0, ordered - done);
   const list = listPrice(ds, o.location, o.product);

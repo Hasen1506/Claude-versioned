@@ -516,7 +516,7 @@ export function sendBack(ds: Dataset, line: { order: string; qty: number; batch?
   const l = purchaseLines(ds).get(line.order) ?? no(`${line.order || "A line with no number"} is not a purchase order line.`), q = r6(numberOf(line.qty, `${line.order}: the quantity`));
   if (q <= 0) no(`${l.id}: the quantity sent back must be more than 0.`);
   if (q > l.received + EPS) no(`${l.id}: ${l.received} were received, so ${q} can't go back.`);
-  const cost = l.price === null ? null : r6(toCompanyCurrency(ds, l.price, l.currency));
+  const cost = l.price === null || !rateKnown(ds, l.currency) ? null : r6(toCompanyCurrency(ds, l.price, l.currency));
   const pieces = takeOut(ds, l.location, l.product, q, { from: [o.stock_type], batch: line.batch || null, expired: true, on: o.day, order: l.id, ...o.take });
   const movements = pieces.map((p) => record(ds, { type: "return", date: o.day, location: l.location, product: l.product, qty: p.qty, ...(cost ? { unit_cost: cost } : {}), reference: l.id, counterparty: l.supplier, ...pieceFields(p), stock_type: o.stock_type, note: o.reason }));
   // goods that came on top of the order go back first: the order itself then counts for no less

@@ -250,10 +250,10 @@ export function deliveryLimits(ds: Dataset, r: Receipt, qty: number, reason = ""
   }
   return { refused: null, closes: (v?.under_delivery_tolerance ?? 0) > 0 && total < ordered - EPS && total >= ordered * (1 - v!.under_delivery_tolerance) - EPS, extra };
 }
-/** What one received unit cost in the company's currency: the order's price; null when the order has none. */
+/** What one received unit cost in the company's currency: the order's price; null when the order has none, or no exchange rate is known. */
 export function receivedCost(ds: Dataset, r: Receipt): number | null {
   const l = purchaseLines(ds).get(r.id);
-  return l?.price ? r6(toCompanyCurrency(ds, l.price, l.currency)) : null;
+  return l?.price && rateKnown(ds, l.currency) ? r6(toCompanyCurrency(ds, l.price, l.currency)) : null;
 }
 /** Can an amount in this currency be turned into the company's? */
 export function rateKnown(ds: Dataset, currency: string): boolean {

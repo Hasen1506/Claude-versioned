@@ -285,3 +285,57 @@ test("BOOKS-81 an invoice cancelled in December stays in November's books and ta
   const taxable = (from: string, to: string) => exportGstr1Csv(off, from, to).text.trim().split("\n").slice(1).map((l) => Number(l.split(",")[7]));
   assert.deepEqual([taxable("2026-11-01", nov), taxable("2026-12-01", "2026-12-31"), taxable("2026-11-01", "2026-12-31")], [[3000], [-3000], []]);
 });
+
+/** Sold at 1,000 each: 10 ordered by C, who pays after a week. */
+const sale = (tax = 0, qty = 10): any => { const ds: any = castings(100, 0, { receipts: [], locations: [{ id: "P", type: "plant" }, { id: "C", type: "customer" }, { id: "SUP", type: "supplier" }], demand: [dem(qty, START, { id: "S1", location: "C", price: 1000 })], customers: [{ customer: "C", payment_terms: "Net 7" }], sales: { tax_rate: tax } }); return ds; };
+const sell = (ds: any, action: string, r: object = {}): any => { const x = salesAction(ds, { action, date: START, ...r } as never); assert.ok(x.report.ok, x.report.message); return x.dataset; };
+const comesIn = (ds: any) => { const c = cash(ds); return (c.invoices ?? 0) + (c.to_bill ?? 0); };
+const sendsBack = (ds: any, qty: number) => { const r = sell(ds, "create_return", { customer: "C", order: "S1", product: "FG", qty }); return sell(r, "receive_return", { id: r.returns.at(-1).id }); };
+test("BOOKS-82 goods a customer sent back are no money coming in, credited or not", () => {
+  // 10 at 1,000 left: 10,000 to come. 3 are back: 7,000, whether they were billed or not, and the same once they are credited.
+  for (const billed of [true, false]) {
+    const gone = must(sale(), "deliver", { order: "S1", ship_from: "P", qty: 10 }), ds = billed ? sell(gone, "create_invoices") : gone, back = sendsBack(ds, 3);
+    assert.deepEqual([comesIn(ds), comesIn(back), comesIn(sell(back, "credit_return", { id: back.returns[0].id }))], [10000, 7000, 7000]);
+  }
+});
+test("BOOKS-82-RANDOM what customers will pay is what they kept, however it is billed, sent back and credited", () => {
+  for (let seed = 1; seed <= 150; seed++) {
+    const d = dice(seed), qty = d.int(4, 40), tax = d.pick([0, 0.18]), say: string[] = [];
+    let ds = sale(tax, qty), gone = 0, billed = 0, back = 0;
+    for (let k = 0; k < 7; k++) {
+      const what = d.int(0, 3), open = ds.returns?.find((r: any) => r.received_on && !r.credit_note);
+      if (what === 0 && gone < qty) { const n = d.int(1, qty - gone); ds = must(ds, "deliver", { order: "S1", ship_from: "P", qty: n }); gone += n; say.push(`${n} left`); }
+      else if (what === 1 && gone > billed) { ds = sell(ds, "create_invoices"); billed = gone; say.push("billed"); }
+      else if (what === 2 && gone > back) { const n = d.int(1, gone - back); ds = sendsBack(ds, n); back += n; say.push(`${n} back`); }
+      else if (what === 3 && open) { ds = sell(ds, "credit_return", { id: open.id }); say.push("credited"); }
+      if (tax === 0) near(comesIn(ds), (gone - back) * 1000, `company ${seed}: ${say.join("; ")}`);
+    }
+    const papers = (ds.invoices ?? []).reduce((t: number, i: any) => t + (i.kind === "credit_note" ? -1 : 1) * i.lines.reduce((x: number, l: any) => x + l.qty * l.price * (1 + (l.tax_rate ?? i.tax_rate ?? 0)), 0), 0), loose = (ds.returns ?? []).filter((r: any) => !r.credit_note).reduce((t: number, r: any) => t + r.qty * 1000 * (1 + tax), 0);
+    if (gone && billed === gone) near(comesIn(ds), papers - loose, `with tax, company ${seed}: ${say.join("; ")}`);
+  }
+});
+
+test("BOOKS-82b goods bought in dollars before there was a rate are worth what the first rate makes them", () => {
+  // 10 at 5 dollars, no rate known: no value, and that is said. The rate is entered as 80: 10 x 5 x 80 = 4,000 in stock and not billed.
+  const ds = castings(0, 10); ds.products[0].standard_cost = undefined; delete ds.location_products[0].unit_cost; ds.purchasing_sources[0] = buy({ price: 5, currency: "USD" }); ds.receipts[0].price = 5;
+  const x = postActual(ds, { action: "receive", order: "PO1", qty: 10, date: START } as never), rated = (d: any) => ({ ...d, settings: { ...d.settings, fx_rates: { USD: 80 } } });
+  assert.deepEqual([on(x.dataset, "1400"), /No exchange rate is set for USD/.test(x.report.message), on(rated(x.dataset), "1400"), on(rated(x.dataset), "2110")], [0, true, 4000, -4000]);
+  // received by an earlier version, that wrote 5 down as 5 rupees: it is the same
+  const old = structuredClone(x.dataset) as any; old.movements[0].unit_cost = 5;
+  near(on(rated(old), "1400"), 4000);
+});
+test("BOOKS-82b-RANDOM the day a rate is entered makes no difference to what the goods cost", () => {
+  for (let seed = 1; seed <= 120; seed++) {
+    const d = dice(seed), qty = d.int(5, 40), price = d.int(1, 9), rate = d.pick([80, 1.1, 0.5]), enters = d.int(0, 4), steps = Array.from({ length: 5 }, () => ({ back: d.chance(0.3), n: d.int(1, qty) }));
+    const [early, late] = [0, enters].map((when) => {
+      let ds = castings(0, qty), left = qty; ds.products[0].standard_cost = undefined; delete ds.location_products[0].unit_cost; ds.purchasing_sources[0] = buy({ price, currency: "USD" }); ds.receipts[0].price = price;
+      steps.forEach((s, k) => {
+        if (k === when) ds.settings = { ...ds.settings, fx_rates: { USD: rate } };
+        if (s.back && qty - left >= s.n) { ds = goBack(ds, s.n, true); left += s.n; } else if (left >= s.n) { ds = must(ds, "receive", { order: "PO1", qty: s.n }); left -= s.n; }
+      });
+      near(on(ds, "1400"), (qty - left) * price * rate, `company ${seed}, the rate at step ${when}`);
+      return [on(ds, "1400"), on(ds, "2110"), on(ds, "5220")];
+    });
+    assert.deepEqual(late, early, `company ${seed}`);
+  }
+});

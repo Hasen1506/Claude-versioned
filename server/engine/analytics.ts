@@ -13,7 +13,7 @@ import {
 } from "./core.ts";
 import { runForecast, runInventory, runPromise, runSchedule, runSop } from "./planning.ts";
 import { buildAccountingView } from "./commercial.ts";
-import { buildSalesView, invoiceTotals } from "./selling.ts";
+import { buildSalesView, creditsDue, invoiceTotals } from "./selling.ts";
 import { memoizeEngine } from "./cache.ts";
 import { runIntercompanyEngine } from "./intercompany.ts";
 import { outsideView } from "./outside.ts";
@@ -291,6 +291,8 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
       addCashFlow("invoices", inv.due_date, sign * left, false);
     }
   }
+  // less what customers sent back and is not credited yet
+  for (const c of creditsDue(ds)) addCashFlow("invoices", cashStart, -c.amount, false);
   // Inflows: delivered and not billed yet, billed now
   for (const b of buildSalesView(ds).to_bill) {
     if (b.value != null) addCashFlow("to_bill", addDays(b.delivered_on > cashStart ? b.delivered_on : cashStart, custTermsDays(b.customer)), b.value, false);

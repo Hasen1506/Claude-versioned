@@ -12,7 +12,17 @@ export interface UnitValue { value: number; basis: string }
 const NONE: UnitValue = { value: 0, basis: "none" };
 const cents = (n: number) => Math.round(n * 100) / 100;
 
+/** What depends on a currency nobody gave a rate for has no value here: it is what comes out differently at another rate. */
 function table(raw: Dataset): Map<string, UnitValue> {
+  const s = raw.settings, own = (s?.currency ?? "INR").toUpperCase(), rates = Object.fromEntries(Object.entries(s?.fx_rates ?? {}).map(([c, r]) => [c.toUpperCase(), r]));
+  const unknown = [...new Set((raw.purchasing_sources ?? []).map((p) => (p.currency || own).toUpperCase()))].filter((c) => c !== own && !rates[c]);
+  const out = valuesOf(raw);
+  if (!unknown.length) return out;
+  const other = valuesOf({ ...raw, settings: { ...s, fx_rates: { ...rates, ...Object.fromEntries(unknown.map((c) => [c, 2])) } } } as Dataset);
+  for (const [k, v] of out) if (Math.abs((other.get(k)?.value ?? 0) - v.value) > 1e-9) out.delete(k);
+  return out;
+}
+function valuesOf(raw: Dataset): Map<string, UnitValue> {
   const ds = canonicalPlanInput(raw), g = buildGraph(ds), { unitValue, basis } = rollUp(ds, g), out = new Map<string, UnitValue>();
   for (const node of g.order) {
     const why = basis.get(node)!;

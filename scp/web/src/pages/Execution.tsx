@@ -7,6 +7,7 @@ import {
 import { Kept } from "../components/SaveStatus";
 import { day, pct, plural, qty } from "../lib/format";
 import { Loc, Msg, namesOf, Prod, useNames } from "../lib/names";
+import { journalLines, TYPE_TEXT } from "../lib/movements";
 import { localToday } from "../lib/today";
 import { weeklyReminder, weekUnderWay } from "../lib/newWeek";
 import { go, href } from "../lib/router";
@@ -549,7 +550,6 @@ function PostForm({ o, ds, busy, onPost, onShip }: { o: OpenOrderRow; ds: Datase
 
 // ------------------------------------------------------------------------------------------------
 const TYPES = ["all", "opening", "receipt", "issue", "sale", "transfer_out", "scrap", "return", "adjustment", "status"] as const;
-const TYPE_TEXT: Record<string, string> = { transfer_out: "transfer out", adjustment: "count difference", status: "stock change", return: "back to supplier" };
 const STOCK_TEXT: Record<string, string> = { quality: "inspection", blocked: "blocked" };
 
 /** The quantity as it counts in stock: + in, − out, count differences and stock changes as signed; a reversal the other way. */
@@ -564,7 +564,7 @@ function Journal({ ds }: { ds: Dataset }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [find, setFind] = useState("");
-  const reversed = useMemo(() => new Set((ds.movements ?? []).map((m) => m.reversal_of).filter(Boolean) as string[]), [ds.movements]);
+  const lines = useMemo(() => journalLines(ds.movements ?? undefined), [ds.movements]);
   const reverse = async (m: GoodsMovement) => {
     setBusy(m.id);
     setErr(null);
@@ -572,9 +572,9 @@ function Journal({ ds }: { ds: Dataset }) {
   };
   const [err, setErr] = useState<string | null>(null);
   const q = find.trim().toLowerCase();
-  const rows = [...(ds.movements ?? [])].filter((m) => (type === "all" || m.type === type)
+  const rows = lines.filter(({ m, type: is }) => (type === "all" || is === type)
     && (!q || [m.id, m.doc, m.batch, m.reference, m.product, m.location, ...(m.serials ?? [])].some((x) => (x ?? "").toLowerCase().includes(q))))
-    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id.localeCompare(a.id)));
+    .sort(({ m: a }, { m: b }) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id.localeCompare(a.id)));
   return (
     <div className="stack">
       {form && <WithoutOrder ds={ds} close={() => setForm(false)} />}
@@ -592,21 +592,20 @@ function Journal({ ds }: { ds: Dataset }) {
             <CardTable label="Goods movements">
               <thead><tr><th>Date</th><th>What</th><th>Product</th><th>Place</th><th className="num">Quantity</th><th>Batch</th><th>For</th><th>Document</th><th><span className="sr">Reverse</span></th></tr></thead>
               <tbody>
-                {rows.slice(0, 400).map((m) => {
+                {rows.slice(0, 400).map(({ m, what, reverses, reversed, canReverse }) => {
                   const signed = signedQty(m);
-                  const gone = reversed.has(m.id);
                   return (
                     <tr key={m.id}>
                       <td>{day(m.date)}</td>
-                      <td>{TYPE_TEXT[m.type] ?? m.type}{m.final && <> <Badge sev="info">final</Badge></>}
-                        {m.reversal_of && <> <Badge sev="info">reverses {m.reversal_of}</Badge></>}{gone && <> <Badge sev="warning">reversed</Badge></>}</td>
+                      <td>{what}{m.final && <> <Badge sev="info">final</Badge></>}
+                        {reverses && <> <Badge sev="info">reverses {reverses}</Badge></>}{reversed && <> <Badge sev="warning">reversed</Badge></>}</td>
                       <td><Prod id={m.product} /></td><td><Loc id={m.location} /></td>
                       <td className="num" style={{ color: signed < 0 ? "var(--warning-text)" : undefined }}
                         title={m.serials?.length ? `Serial numbers: ${m.serials.join(", ")}` : undefined}>{signed > 0 ? "+" : ""}{qty(signed)}</td>
                       <td>{m.batch}{m.stock_type && m.stock_type !== "unrestricted" && <span className="faint small"> {STOCK_TEXT[m.stock_type]}</span>}</td>
-                      <td>{m.reference}{m.counterparty && <div className="faint small"><Loc id={m.counterparty} /></div>}{m.note && !m.counterparty && <div className="faint small">{m.note}</div>}</td>
+                      <td>{m.reference}{m.counterparty && <div className="faint small"><Loc id={m.counterparty} /></div>}{m.note && !m.counterparty && !reverses && <div className="faint small">{m.note}</div>}</td>
                       <td className="faint small">{m.doc && <>{m.doc} · </>}{m.id}</td>
-                      <td>{!m.reversal_of && !gone && <Edits><button className="btn sm ghost" disabled={!!busy} onClick={() => reverse(m)}
+                      <td>{canReverse && <Edits><button className="btn sm ghost" disabled={!!busy} onClick={() => reverse(m)}
                         aria-label={`Reverse ${m.id}`} title={m.doc ? `Take back every movement of ${m.doc}` : "Take this movement back"}>Reverse</button></Edits>}</td>
                     </tr>
                   );

@@ -13,7 +13,7 @@ import type { Dataset } from "../types.ts";
 import { bookedRate, sellingPriceOf, toCompanyCurrency } from "./core.ts";
 import { moneyRounder } from "./money.ts";
 import { challansOf, dispatchKey, thirdPartyOf } from "./outsideRecords.ts";
-import { invoiceLines, isCredit, supplierInvoiceTotals } from "./purchases.ts";
+import { invoiceLines, isCredit, rateKnown, supplierInvoiceTotals } from "./purchases.ts";
 import { currencyOf, r6 } from "./say.ts";
 import { unitValues } from "./unitvalue.ts";
 
@@ -199,7 +199,8 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
     if (m.type === "receipt" || (m.type === "return" && ref && lines.has(ref))) {
       // bought goods in, or back to the supplier: owed at the order's price, in stock at the price the books hold
       // (what goes back goes back at what it came in at: the currency has no part in it)
-      const l = ref ? lines.get(ref) : undefined, unit = (qty < 0 && ref ? averageOf(ref) : null) ?? (m.unit_cost || (l?.price ? toCompanyCurrency(ds, l.price, l.currency) : 0) || b.price), owed = ref ? come(ref, m.id, qty, unit) : round(qty * unit), value = b.control === "standard" ? round(qty * b.standard) : qty > 0 ? owed : out;
+      const l = ref ? lines.get(ref) : undefined, known = !l || rateKnown(ds, l.currency), paid = known && l && l.price && m.unit_cost === l.price ? 0 : m.unit_cost;   // the same figure in another currency: it was received before there was a rate
+      const unit = (qty < 0 && ref ? averageOf(ref) : null) ?? (known ? paid || (l?.price ? toCompanyCurrency(ds, l.price, l.currency) : 0) || b.price : paid === l!.price ? b.price : paid || b.price), owed = ref ? come(ref, m.id, qty, unit) : round(qty * unit), value = b.control === "standard" ? round(qty * b.standard) : qty > 0 ? owed : out;
       return book({ ...at, what: qty > 0 ? "goods receipt" : "returned to supplier", amount: value, rest: [{ account: ACCOUNT.received, amount: -owed }, { account: ACCOUNT.price, amount: round(owed - value) }],
         why: qty > 0 ? `Order price (${round(unit)}) against the standard (${round(b.standard)})` : `Sent back at the order's price (${round(unit)}), in stock at ${round(b.price)}` }, b);
     }
@@ -296,7 +297,7 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
   const outside = [
     ...challansOf(ds).filter((c) => !c.cancelled && c.charge > 0).flatMap((c) => c.returns!.map((r, n) => ({ r, n })).filter(({ r }) => r.kind === "processed" && r.qty > 0)
       .map(({ r, n }) => ({ date: r.date, rank: 0, run: owe(r.date, `${c.id}#${n + 1}`, c.id, c.order, { product: r.product, qty: r.qty, unit: c.charge }, ACCOUNT.wip, "job charge") }))),
-    ...thirdPartyOf(ds).flatMap((o) => o.shipments!.map((s, n) => ({ date: s.date, rank: 0, run: owe(s.date, dispatchKey(o.id, n), o.id, o.id, { product: o.product, qty: s.qty, unit: o.cost * bookedRate(ds, { currency: o.currency, fx_rate: s.fx_rate }) }, ACCOUNT.sold, "third-party dispatch") }))),
+    ...thirdPartyOf(ds).flatMap((o) => o.shipments!.map((s, n) => ({ date: s.date, rank: 0, run: owe(s.date, dispatchKey(o.id, n), o.id, o.id, { product: o.product, qty: s.qty, unit: s.fx_rate || rateKnown(ds, o.currency || currency) ? o.cost * bookedRate(ds, { currency: o.currency, fx_rate: s.fx_rate }) : 0 }, ACCOUNT.sold, "third-party dispatch") }))),
     ...thirdPartyOf(ds).flatMap((o) => o.shipments!.flatMap((s, n) => (s.reversed_on ? [{ date: s.reversed_on, rank: 2, run: undo(s.reversed_on, dispatchKey(o.id, n)) }] : []))),
   ];
 

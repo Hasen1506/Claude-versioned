@@ -3,7 +3,7 @@
 import { Refused } from "../refused.ts";
 import type { Dataset, S, SalesView } from "../types.ts";
 import { addDays, diffDays, sellingPriceOf } from "./core.ts";
-import { issueDelivery, postActual, reversedMoves, shipsFrom } from "./execution.ts";
+import { arrivals, issueDelivery, postActual, reversedMoves, shipsFrom } from "./execution.ts";
 import { moneyRounder, readDays } from "./money.ts";
 import { brokenWords, deliveredOn, linesTogether, nextOrder, orderedQty, promisedWords, salesOrder, takeLine } from "./orders.ts";
 import { customerRate, lineRate, priceLine, taxParts, taxSplit } from "./prices.ts";
@@ -83,6 +83,18 @@ export function toBill(ds: Dataset): SalesView["to_bill"] {
     if (!done.has(key)) groups.set(`${x.date}\u0001${key}`, { order: o.id, customer: o.customer, product: o.product, qty: x.qty, price: o.price, value: round(x.qty * o.price), delivered_on: x.date, movements: [key] });
   });
   return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, g]) => g);
+}
+
+/** What customers are still to be paid back, or owe less, for goods that came back and are not credited yet: as crediting them now would make it. */
+export function creditsDue(ds: Dataset): { id: string; customer: string; amount: number }[] {
+  const cur = currencyOf(ds), day = today(ds);
+  let now = ds;
+  return (ds.returns ?? []).filter((r) => r.received_on).flatMap((r) => {
+    const had = new Set((now.invoices ?? []).map((i) => i.id));
+    try { [now] = ACTIONS.credit_return(now, { action: "credit_return", id: r.id } as SalesRequest, day > r.received_on! ? day : r.received_on!); } catch (e) { if (e instanceof Refused) return []; throw e; }   // credited already
+    // goods that were not billed are counted without tax, as what is to be billed is
+    return [{ id: r.id, customer: r.customer, amount: sum(now.invoices!.filter((i) => !had.has(i.id)), (i) => { const t = invoiceTotals(i, cur); return i.reference ? t.total : t.net; }) }];
+  });
 }
 
 /** What a customer stands for, with tax: open orders, shipped and not invoiced, and unpaid less credit notes. */
@@ -328,11 +340,10 @@ const ACTIONS: Record<string, (ds: Dataset, q: SalesRequest, day: string) => Don
     });
     const next = { ...ds, deliveries: swap(ds.deliveries, dl, { ...dl, lines, pod_on: day, pod_by: (q.by ?? "").slice(0, 120), pod_note: (q.note ?? "").slice(0, 200) }) };
     // on time is judged by the day the customer signed, where it is known
-    const signed = new Map(next.deliveries.flatMap((d) => (d.pod_on ? (d.movements ?? []).map((m) => [m, d.pod_on!] as const) : [])));
+    const came = arrivals(next);
     next.closed_orders = (ds.closed_orders ?? []).map((c) => {
-      if (!isSale(c) || !lines.some((l) => l.order === c.id)) return c;
-      const days = salesMoves(ds).filter((m) => m.reference === c.id).map((m) => signed.get(m.id) ?? m.date).sort();
-      return days.length ? { ...c, first_delivery: days[0], last_delivery: days[days.length - 1] } : c;
+      const all = isSale(c) && lines.some((l) => l.order === c.id) ? came.get(c.id) : undefined;
+      return all ? { ...c, first_delivery: all[0].on, last_delivery: all.at(-1)!.on } : c;
     });
     return [next, { documents: [dl.id], message: `${dl.id} delivered on ${day}${q.by ? `, signed by ${q.by}` : ""}.${short.length ? ` Signed for less: ${short.join(", ")}. Agree a return and credit it, or send the rest on a new order.` : ""}` }];
   },
