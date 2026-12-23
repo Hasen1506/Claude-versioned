@@ -7,6 +7,9 @@ import {
   weekdayMon0,
 } from "./core.ts";
 import { memoizeEngine } from "./cache.ts";
+import { freeNumber, reservationsOf } from "./firm.ts";
+import { canonicalPlanInput } from "./plan/input.ts";
+import { needs } from "./plan/structure.ts";
 import type {
   Dataset,
   S,
@@ -1601,7 +1604,8 @@ export function applySchedule(
 
   const applied: S["AppliedOrder"][] = [];
   const skipped: Record<string, string> = {};
-  const existingReceiptIds = new Set(next.receipts.map((r) => r.id));
+  const { plan, requirements } = computePlanBundle(ds), planned = new Map(plan.orders.map((o) => [o.id, o]));
+  const data = canonicalPlanInput(ds);
 
   for (const ord of sched.orders) {
     if (idFilter && !idFilter.has(ord.id)) continue;
@@ -1610,9 +1614,21 @@ export function applySchedule(
     const newStartDate = addDays(origin, Math.floor(firstStartHr / 24));
     const newDueDate = ord.finish_date ?? ord.mrp_due_date;
 
-    const existing = next.receipts.find((r) => r.id === ord.id || r.planned_as === ord.id);
+    const existing = next.receipts.find((r) => r.id === ord.id || r.planned_as === ord.id), proposal = planned.get(ord.id);
+    const source = data.productionSourceById.get(existing?.source ?? proposal?.source_id ?? "");
+    if (!existing && !proposal) { skipped[ord.id] = "not in the current plan: plan again"; continue; }
+    if (proposal && !proposal.convertible) { skipped[ord.id] = "it covers a forecast of a product assembled to order: the customer's order makes it firm"; continue; }
+    // each part is drawn on the day the step that uses it starts
+    const step = new Map((source ? needs(data, source) : []).map((n) => [n.product, n.operation]));
+    const drawnOn = (product: string) => {
+      const at = orderOps.filter((o) => o.seq === step.get(product)).map((o) => o.setup_start);
+      return addDays(origin, Math.floor((at.length ? Math.min(...at) : firstStartHr) / 24));
+    };
+    const step_resources = Object.fromEntries(orderOps.filter((o) => source?.operations.some((s) => s.seq === o.seq && s.resource !== o.resource)).map((o) => [o.seq, o.resource]));
     if (existing) {
       const wasDue = existing.due_date;
+      for (const v of existing.reservations ?? []) v.date = drawnOn(v.product);
+      existing.step_resources = step_resources;
       existing.due_date = newDueDate;
       existing.start_date = newStartDate;
       existing.scheduled = true;
@@ -1630,14 +1646,7 @@ export function applySchedule(
       });
     } else {
       // Firm the planned make order with exact scheduled dates
-      let seq = next.receipts.length + 1;
-      let recId = `WO-${String(seq).padStart(4, "0")}`;
-      while (existingReceiptIds.has(recId)) {
-        seq += 1;
-        recId = `WO-${String(seq).padStart(4, "0")}`;
-      }
-      existingReceiptIds.add(recId);
-      const ps = (next.production_sources ?? []).find((p) => p.location === ord.location && p.product === ord.product);
+      const recId = freeNumber(next, "WO");
       next.receipts.push({
         id: recId,
         kind: "production",
@@ -1647,7 +1656,10 @@ export function applySchedule(
         ordered_qty: ord.qty,
         start_date: newStartDate,
         due_date: newDueDate,
-        source: ps?.id ?? "",
+        source: proposal!.source_id,
+        reservations: reservationsOf(requirements, ord.id, (r) => drawnOn(r.product), origin),
+        step_resources,
+        sales_order: proposal!.sales_order ?? null,
         planned_as: ord.id,
         scheduled: true,
         erp_ref: "",

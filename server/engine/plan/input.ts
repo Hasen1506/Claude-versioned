@@ -11,7 +11,9 @@
 // A missing calendar means Monday to Friday, as in Python. The input is never changed.
 import type { Dataset } from "../../types.ts";
 import { Data, type LotSizing, type LotPolicy, type SafetyStockPolicy, type Shift } from "./model.ts";
-import { toDay, type Day } from "./time.ts";
+import { grAfter, planningMode, scheduleMake, transitWholeDays } from "./leadtime.ts";
+import { needs } from "./structure.ts";
+import { NoWorkingTime, toDay, type Day } from "./time.ts";
 import { batchBalances, readyStock } from "../stocklots.ts";
 
 /** What holding stock costs a year on top of the cost of capital, when the settings don't say. */
@@ -90,7 +92,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
     return s.blocked || s.inspection || s.expired ? s.ready + (inspected ? s.inspection : 0) : Math.max(0, or(lp.on_hand, 0));
   };
 
-  return new Data({
+  const data = new Data({
     settings: {
       currency,
       planning_start: day(s.planning_start) ?? toDay(new Date().toISOString().slice(0, 10)),
@@ -260,4 +262,36 @@ export function canonicalPlanInput(ds: Dataset): Data {
     quality_in_planning: inspected,
     inspection: list((ds as unknown as Raw).quality_lots).filter((l) => l.status !== "closed" && l.remaining_qty > 0).map((l) => ({ location: l.location, product: l.product, qty: l.remaining_qty })),
   });
+  drawsToCome(data, d);
+  return data;
+}
+
+/** An open run or transfer that doesn't say what it still draws from stock (an imported one, say) will draw it when it
+ *  is received: its parts by the parts list, its goods where they leave from. The plan counts on that too. */
+function drawsToCome(data: Data, d: Raw): void {
+  const silent = new Set(list(d.receipts).filter((r) => r.kind !== "purchase" && !r.reservations && !/^RWK-/.test(r.id ?? "")).map((r) => r.id));
+  if (!silent.size) return;
+  const undone = new Set(list(d.movements).map((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1]));
+  for (const rc of data.receipts) {
+    if (!silent.has(rc.id) || rc.qty <= 0) continue;
+    if (rc.kind === "transfer") {
+      const lane = data.laneById.get(rc.source ?? ""), from = lane?.origin ?? (data.locationById.has(rc.source ?? "") ? rc.source! : null);
+      if (!from || from === rc.location) continue;
+      const moved = (type: string, at: string) => list(d.movements).filter((m) => m.reference === rc.id && m.type === type && m.location === at && m.product === rc.product && !undone.has(m.id)).reduce((t, m) => t + or(m.qty, 0), 0);
+      const left = rc.qty + moved("receipt", rc.location) - moved("transfer_out", from);
+      if (left > 1e-6) rc.reservations = [{ location: from, product: rc.product, qty: left, date: rc.start_date ?? rc.due_date - (lane ? transitWholeDays(planningMode(lane).transit_days) : 0) }];
+      continue;
+    }
+    const ps = data.productionSourceById.get(rc.source ?? "") ?? data.production_sources.find((p) => p.location === rc.location && p.product === rc.product);
+    if (!ps) continue;
+    const begun = (rc.ordered_qty ?? rc.qty) - rc.qty > 1e-6;
+    let days: Map<string, Day> | null = null, start = rc.start_date ?? rc.due_date;
+    try {
+      const run = scheduleMake(data, ps, rc.qty, rc.start_date !== null ? { start: rc.start_date } : { available: grAfter(data, rc.location, rc.product, rc.due_date) });
+      days = run.component_dates ?? null; start = run.start_date;
+    } catch (e) { if (!(e instanceof NoWorkingTime)) throw e; }   // no working days: its parts are due with the order
+    rc.reservations = needs(data, ps, start, [], rc.ordered_qty ?? rc.qty).filter((n) => data.productById.has(n.product))
+      .map((n) => ({ location: n.location || rc.location, product: n.product, qty: n.per_unit * rc.qty + (begun ? 0 : n.per_order), date: days?.get(n.product) ?? start }))
+      .filter((v) => v.qty > 1e-6);
+  }
 }

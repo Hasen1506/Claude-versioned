@@ -80,9 +80,12 @@ test("making planned purchases firm makes purchase orders, and the plan no longe
   const r = firmOrders(ds, { ids: [...buy, ...rest].map((o) => o.id).concat("GONE"), plan_sha256: plan.firming_sha256 }), out = r.dataset as Dataset;
   assert.ok(r.report.purchase_orders.length);
   for (const po of r.report.purchase_orders) assert.ok(out.purchase_orders!.some((p) => p.id === po), `${po} exists`);
-  assert.deepEqual(Object.keys(r.report.skipped), ["GONE"]);
-  const again = runPlan(out).orders;
-  assert.equal(again.reduce((t, o) => t + o.qty, 0), 0, "nothing is left to plan");
+  const delivery = rest.find((o) => o.location === "SHOP")!;
+  assert.deepEqual(Object.keys(r.report.skipped).sort(), ["GONE", delivery.id].sort());
+  assert.match(r.report.skipped[delivery.id], /delivery to a customer/);
+  const again = runPlan(out);
+  assert.equal(again.ok, true);
+  assert.deepEqual(again.orders.map((o) => [o.location, o.product, o.qty]), [["SHOP", "MIXER", 80]], "only the delivery is left to plan");
 });
 
 test("a selection made on an older plan is not made firm", () => {

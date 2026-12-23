@@ -2,9 +2,13 @@
  *  making the plan's proposals firm. Each says what it did, or changes nothing. */
 import { Refused } from "../refused.ts";
 import type { Dataset, S } from "../types.ts";
-import { addDays, diffDays, runPlan, sellingPriceOf } from "./core.ts";
+import { addDays, computePlanBundle, diffDays, runPlan, sellingPriceOf } from "./core.ts";
 import { createPurchaseOrders } from "./buying.ts";
 import { reversedMoves } from "./execution.ts";
+import { freeNumber, reservationsOf } from "./firm.ts";
+import { canonicalPlanInput } from "./plan/input.ts";
+import { scheduleMake } from "./plan/leadtime.ts";
+import { toDay, toIso } from "./plan/time.ts";
 import { runPromise } from "./planning.ts";
 import { shipTogether } from "./promise/run.ts";
 
@@ -134,23 +138,34 @@ function cancelled(rest: Dataset, ds: Dataset, d: Demand, on: string): Dataset {
 
 /** Make planned orders firm: production and transfers as open orders, purchases as purchase orders grouped by supplier. */
 export function firmOrders(ds: Dataset, b: { ids?: string[] | null; within_days?: number | null; starts?: Record<string, string> | null; plan_sha256?: unknown }): S["FirmResponse"] {
-  const plan = samePlan(ds, b.plan_sha256), wanted = b.ids?.length ? new Set(b.ids) : null;
+  samePlan(ds, b.plan_sha256);
+  const { plan, requirements } = computePlanBundle(ds), data = canonicalPlanInput(ds), first = ds.settings.planning_start, wanted = b.ids?.length ? new Set(b.ids) : null;
   const picked = plan.orders.filter((o) => (wanted ? wanted.has(o.id) : b.within_days != null && diffDays(ds.settings.planning_start, o.start_date) <= b.within_days));
   const skipped: Record<string, string> = {}, notes: string[] = [];
   for (const id of wanted ?? []) if (!picked.some((o) => o.id === id)) skipped[id] = "not in the plan any more";
   const firmed: S["FirmedOrder"][] = [];
   const made = picked.filter((o) => o.kind !== "buy");
   const next: Dataset = { ...ds, receipts: [...(ds.receipts ?? [])] };
-  const used = new Set([...next.receipts!.map((r) => r.id), ...(ds.closed_orders ?? []).map((c) => c.id)]);
   for (const o of made) {
     const kind = o.kind === "make" ? "production" : "transfer", moved = b.starts?.[o.id];
-    if (moved && !isDay(moved)) { skipped[o.id] = `“${moved}” is not a date`; continue; }
-    const start_date = moved || o.start_date, due_date = moved ? addDays(moved, Math.max(0, diffDays(o.start_date, o.due_date))) : o.due_date;
-    const prefix = kind === "production" ? "WO" : "STO";
-    const receipt_id = `${prefix}-${String(Math.max(0, ...[...used].map((id) => Number(new RegExp(`^${prefix}-(\\d+)$`).exec(id)?.[1] ?? 0))) + 1).padStart(4, "0")}`;
-    used.add(receipt_id);
-    next.receipts!.push({ id: receipt_id, kind, location: o.location, product: o.product, qty: o.qty, ordered_qty: o.qty, start_date, due_date, source: kind === "transfer" ? o.origin || o.source_id : o.source_id, planned_as: o.id } as NonNullable<Dataset["receipts"]>[number]);
-    firmed.push({ planned_id: o.id, receipt_id, kind, location: o.location, product: o.product, qty: o.qty, start_date, due_date, reservations: 0 });
+    if (!o.convertible) { skipped[o.id] = "it covers a forecast of a product assembled to order: the customer's order makes it firm"; continue; }
+    if (ds.locations?.find((l) => l.id === o.location)?.type === "customer") { skipped[o.id] = "it is a delivery to a customer: promise and ship it instead"; continue; }
+    let start_date = o.start_date, due_date = o.due_date;
+    if (moved) {
+      const source = kind === "production" ? data.productionSourceById.get(o.source_id ?? "") : null;
+      if (!isDay(moved)) { skipped[o.id] = `“${moved}” is not a date`; continue; }
+      if (!source) { skipped[o.id] = "only a production run can be moved to another day here"; continue; }
+      if (moved < first) { skipped[o.id] = `a run can't be moved to before ${first}`; continue; }
+      const run = scheduleMake(data, source, o.qty, { start: toDay(moved) });
+      start_date = toIso(run.start_date); due_date = toIso(run.due_date);
+    }
+    // what the order still has to draw, a run's parts or a transfer's goods where they leave from: planned until issued
+    const shift = diffDays(o.start_date, start_date);
+    const reservations = reservationsOf(requirements, o.id, (q) => addDays(q.date, shift), first);
+    const receipt_id = freeNumber(next, kind === "production" ? "WO" : "STO");
+    next.receipts!.push({ id: receipt_id, kind, location: o.location, product: o.product, qty: o.qty, ordered_qty: o.qty, start_date, due_date, source: o.source_id,
+      reservations, step_resources: { ...o.step_resources }, sales_order: o.sales_order ?? null, planned_as: o.id } as NonNullable<Dataset["receipts"]>[number]);
+    firmed.push({ planned_id: o.id, receipt_id, kind, location: o.location, product: o.product, qty: o.qty, start_date, due_date, reservations: reservations.length });
   }
   let dataset = next;
   const buys = picked.filter((o) => o.kind === "buy"), purchase_orders: string[] = [];
