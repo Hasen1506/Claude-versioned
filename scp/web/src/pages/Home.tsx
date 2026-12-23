@@ -6,12 +6,12 @@ import { Edits } from "../components/ui";
 import { api } from "../api/client";
 import type { Dataset, Kpi, PlannedOrder } from "../api/types";
 import { addDays, dayName, money, pct, plural, qty, unitMoney } from "../lib/format";
-import { localToday } from "../lib/today";
 import { href } from "../lib/router";
 import { earliestArrival } from "../lib/situations";
 import { earnings, uncosted } from "../lib/earnings";
 import { guideDone } from "../lib/guide";
 import { Checklist, setupTodo } from "../components/Checklist";
+import { NewWeek } from "../components/NewWeek";
 import { WorkList } from "../components/WorkWaiting";
 import { resolveIndustryProfile } from "../lib/industryProfile";
 import { freshness, PLAN_STEPS, planFreshness, store, useStore, type RunKey } from "../state/store";
@@ -363,7 +363,7 @@ export function Home({ ds }: { ds: Dataset }) {
           {s.company.role === "viewer" ? "A planner or owner approves them." : "Someone other than who made each one approves it."}</span>
         <a href={href("history")}>See {s.company.pending === 1 ? "it" : "them"}</a>
       </div>}
-      {locations.length > 0 && !settingUp && <PlanAge start={start} />}
+      {!settingUp && <NewWeek ds={ds} />}
       {locations.length > 0 && !settingUp && <StockAlert />}
 
       {locations.length === 0 ? (
@@ -438,14 +438,6 @@ function NoDemand({ ds }: { ds: Dataset }) {
       : <p className="muted">Bring in <a href={href("start")}>past sales, a forecast or customer orders</a>.</p>}
     {err && <p className="small" role="alert" style={{ color: "var(--critical-text)" }}>{err}</p>}
   </>);
-}
-
-/** A plan goes stale with the stock it started from. */
-function PlanAge({ start }: { start: string }) {
-  const days = Math.round((Date.parse(localToday()) - Date.parse(start)) / 86_400_000);
-  if (!(days >= 7)) return null;
-  return <div className="banner info" role="status" data-testid="plan-age"><span><b>This plan starts from {plural(days, "day")} ago.</b> Bring in today's stock, sales and open orders to plan from now.</span>
-    <a className="btn sm" href={href("start")}>Update it</a></div>;
 }
 
 /** Stock that doesn't add up comes first: every answer below builds on it. */

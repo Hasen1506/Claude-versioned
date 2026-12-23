@@ -6,7 +6,7 @@ import { applyWhatIfChips } from "../engine/analytics.ts";
 import type { computeCycleFigures } from "../engine/cycle.ts";
 import { changeItem, ItemRefused } from "../engine/tower.ts";
 import { answer, workedOut } from "./answer.ts";
-import { bodyOf, companyOf, datasetIn, isObject, text } from "./request.ts";
+import { bodyOf, companyOf, datasetIn, ipOf, isObject, text } from "./request.ts";
 
 /** The company named in `X-Company` (for its members), or what this browser keeps for itself. */
 export function spaceOf(req: Request): space.Space {
@@ -16,7 +16,7 @@ export function spaceOf(req: Request): space.Space {
 }
 function maybeSpace(req: Request): space.Space | null {
   const company = text(req.get("x-company"));
-  if (!company) return space.browserSpace(text(req.get("x-browser-key")));
+  if (!company) return space.browserSpace(text(req.get("x-browser-key")), ipOf(req));
   const { c, actor } = companyOf(req, "viewer", company);
   return space.companySpace(c, actor);
 }
@@ -55,7 +55,8 @@ export function workspaceRoutes(): Router {
     const changed = applyWhatIfChips(base, chips);
     const parent = text(b.parent) ? null : space.saveBase(s, base, text(b.base_name) || "Base plan", "Saved from What-if");
     const n = `${chips.length} ${chips.length === 1 ? "change" : "changes"}`;
-    const version = space.branch(s, parent?.id ?? text(b.parent), text(b.label) || "What-if scenario", `Kept from What-if with ${n}`, changed);
+    // the plan it starts from is saved by now, so the scenario is too: half of it would be of no use
+    const version = space.branch(parent ? { ...s, guest: undefined } : s, parent?.id ?? text(b.parent), text(b.label) || "What-if scenario", `Kept from What-if with ${n}`, changed);
     res.json({ version, base: parent, notes: [`Saved "${version.name}" with ${n}.`] });
   });
 
@@ -79,7 +80,7 @@ export function workspaceRoutes(): Router {
     const s = maybeSpace(req);
     if (!s) return answer(req, res, "/tower", bodyOf(req));
     const records = space.towerRecords(s);
-    return answer(req, res, "/tower", bodyOf(req), { records, record: s.canWrite, previous: previous(s) }, (seen) => { if (s.canWrite) space.mergeTowerRecords(s, records, seen); });
+    return answer(req, res, "/tower", bodyOf(req), { records, record: space.keepsMore(s), previous: previous(s) }, (seen) => { if (space.keepsMore(s)) space.mergeTowerRecords(s, records, seen); });
   });
   for (const path of ["/tower/fix", "/tower/compare"]) {
     r.post(path, (req, res) => { const s = maybeSpace(req); return answer(req, res, path, bodyOf(req), s ? { records: space.towerRecords(s) } : undefined); });
@@ -91,7 +92,7 @@ export function workspaceRoutes(): Router {
   };
   r.post("/tower/items/:id", (req, res) => {
     const { s, records, record } = itemOf(req);
-    if (!s.canWrite) throw new Refused("Only planners and owners can change the problem list.", 403);
+    space.mayChangeItems(s);
     const b = bodyOf(req);
     const some = (k: string) => (b[k] === undefined ? undefined : text(b[k]));
     try {

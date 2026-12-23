@@ -5,6 +5,7 @@
 import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { files, readJson } from "../files.ts";
+import { guestIsFull, guestKept, guestMayKeep } from "./guests.ts";
 import { Refused } from "../refused.ts";
 import type { ItemRecords, ItemRecord } from "../engine/tower.ts";
 import type { Cycle, CycleFigures, CycleSummary, Dataset, VersionDoc, VersionMeta } from "../types.ts";
@@ -13,22 +14,30 @@ import type { Actor, Company } from "./records.ts";
 type Log = VersionDoc["log"];
 interface Kept { seq: number; versions: { meta: VersionMeta; log: Log }[]; cycles: Cycle[] }
 /** One company's workspace, or one browser's. */
-export interface Space { dir: string; canWrite: boolean; owner: boolean; who: string }
+/** `guest`: the address of somebody without an account, who may keep only so much. */
+export interface Space { dir: string; canWrite: boolean; owner: boolean; who: string; guest?: string }
 
 const MOST_VERSIONS = 200;
 export const companySpace = (c: Pick<Company, "id">, actor: Pick<Actor, "role" | "name">): Space =>
   ({ dir: `companies/${c.id}`, canWrite: actor.role !== "viewer", owner: actor.role === "owner", who: actor.name });
 /** `key` is the random one this browser made for itself; only its hash is kept. */
-export function browserSpace(key: string): Space | null {
-  return key.length >= 16 ? { dir: `browsers/${crypto.createHash("sha256").update(key).digest("hex")}`, canWrite: true, owner: true, who: "Not signed in" } : null;
+export function browserSpace(key: string, address: string): Space | null {
+  return key.length >= 16 ? { dir: `browsers/${crypto.createHash("sha256").update(key).digest("hex")}`, canWrite: true, owner: true, who: "Not signed in", guest: address } : null;
 }
 
 const read = (s: Space): Kept => readJson<Kept>(`${s.dir}/workspace.json`) ?? { seq: 0, versions: [], cycles: [] };
-const keep = (s: Space, k: Kept) => files.write(`${s.dir}/workspace.json`, JSON.stringify(k));
+function write(s: Space, key: string, data: string | Buffer) {
+  files.write(key, data);
+  if (s.guest !== undefined) guestKept(s.guest, Buffer.byteLength(data));
+}
+const keep = (s: Space, k: Kept) => write(s, `${s.dir}/workspace.json`, JSON.stringify(k));
 const now = () => new Date().toISOString();
 function mayWrite(s: Space) {
   if (!s.canWrite) throw new Refused("You can look at this company but not change it. Ask an owner to make you a planner.", 403);
+  if (s.guest !== undefined) guestMayKeep(s.guest);
 }
+/** Whether a calculation may keep what it found along the way: it answers either way. */
+export const keepsMore = (s: Space): boolean => s.canWrite && !(s.guest !== undefined && guestIsFull(s.guest));
 
 /** The same data gives the same text whatever order its fields are in. */
 export function canonical(v: unknown): string {
@@ -64,7 +73,7 @@ function add(s: Space, k: Kept, dataset: Dataset, o: { name: string; note: strin
     note: o.note.trim().slice(0, 1000), created_at: at, updated_at: at, planning_start: dataset.settings.planning_start,
     company: dataset.settings.company_name ?? "", ...measured(dataset),
   };
-  files.write(dataKey(s, id), zlib.gzipSync(JSON.stringify(dataset)));
+  write(s, dataKey(s, id), zlib.gzipSync(JSON.stringify(dataset)));
   k.seq += 1;
   k.versions.push({ meta, log: [{ at, action: o.action, detail: o.detail ?? `by ${s.who}` }] });
   return meta;
@@ -117,7 +126,7 @@ export function updateScenario(s: Space, id: string, dataset: Dataset, sha: stri
   mayWrite(s);
   const k = read(s), v = seen(k, id, sha);
   openScenario(v);
-  files.write(dataKey(s, id), zlib.gzipSync(JSON.stringify(dataset)));
+  write(s, dataKey(s, id), zlib.gzipSync(JSON.stringify(dataset)));
   Object.assign(v.meta, measured(dataset), { updated_at: now(), planning_start: dataset.settings.planning_start, company: dataset.settings.company_name ?? "" });
   v.log.unshift({ at: v.meta.updated_at, action: "saved", detail: `by ${s.who}` });
   keep(s, k);
@@ -264,7 +273,9 @@ export function mergeTowerRecords(s: Space, sent: ItemRecords, found: ItemRecord
   for (const [id, r] of found) if (was(now.get(id)) === was(sent.get(id))) now.set(id, r);
   saveTowerRecords(s, now);
 }
+/** A person changes a problem on the list: refused before it is changed. */
+export const mayChangeItems = (s: Space): void => mayWrite(s);
 export function saveTowerRecords(s: Space, records: ItemRecords): void {
   const next = JSON.stringify([...records.values()]);
-  if (files.read(`${s.dir}/tower.json`)?.toString("utf-8") !== next) files.write(`${s.dir}/tower.json`, next);
+  if (files.read(`${s.dir}/tower.json`)?.toString("utf-8") !== next) write(s, `${s.dir}/tower.json`, next);
 }
