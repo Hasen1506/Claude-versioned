@@ -129,7 +129,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
       lot_sizing: lotSizing(lp.lot_sizing, defPolicy, defPeriods),
       safety_stock: safetyStock(lp.safety_stock, lp.mrp_type),
       safety_time_days: or(lp.safety_time_days, 0), reorder_point: num(lp.reorder_point), max_stock: num(lp.max_stock),
-      planning_time_fence_days: or(lp.planning_time_fence_days, 0), firming_type: positive(num(lp.firming_type)) ?? 3,
+      planning_time_fence_days: or(lp.planning_time_fence_days, 0), firming_type: num(lp.firming_type) ?? 3,
       demand_time_fence_days: or(lp.demand_time_fence_days, 0),
       rescheduling_horizon_days: num(lp.rescheduling_horizon_days),
       reschedule_out_tolerance_days: num(lp.reschedule_out_tolerance_days),
@@ -148,7 +148,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
         consumption_forward_days: num(g.consumption_forward_days),
         rescheduling_horizon_days: num(g.rescheduling_horizon_days),
         reschedule_out_tolerance_days: num(g.reschedule_out_tolerance_days),
-        firming_type: positive(num(g.firming_type)), demand_time_fence_days: num(g.demand_time_fence_days),
+        firming_type: num(g.firming_type), demand_time_fence_days: num(g.demand_time_fence_days),
       };
       for (const k of Object.keys(over)) if (over[k] === null || over[k] === undefined) delete over[k];
       return { id: g.id, ...over };

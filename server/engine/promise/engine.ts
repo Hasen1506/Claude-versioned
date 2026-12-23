@@ -16,11 +16,12 @@ import { nodeKey, nodeLoc, nodeProd, type Data, type Node } from "../plan/model.
 import { buildGraph, supplyOptions, type NetworkGraph, type SupplyOption } from "../plan/network.ts";
 import { entering, needs, needQty } from "../plan/structure.ts";
 import {
-  grAfter, grDays, nominalLeadTimeDays, outboundWorkdays, planningMode, resourceCalendar, runHours, scheduleBuy,
+  finishedOn, grAfter, grDays, nominalLeadTimeDays, outboundWorkdays, planningMode, resourceCalendar, runHours, scheduleBuy,
   scheduleMake, scheduleTransfer, transitWholeDays,
 } from "../plan/leadtime.ts";
 import { changeOn, dayCapacity, NoWorkingTime, toDay, toIso, type Day } from "../plan/time.ts";
 import { expiringLots, type Lot } from "../plan/lots.ts";
+import type { Planned as MrpRun } from "../plan/mrp.ts";
 import { AtpSeries, EPS } from "./atp.ts";
 import { CUSTOMER_GROUPS } from "./groups.ts";
 
@@ -150,6 +151,7 @@ export interface Ship {
 type Action = { kind: "out"; node: Node; day: number; qty: number } | { kind: "cap"; resource: string; day: number; hours: number };
 interface CtpPlan {
   day: number; // availability day at the shipping node
+  early?: number; // how much of it is finished by the day it is needed, the rest following on `day`
   steps: CtpStep[];
   actions: Action[];
 }
@@ -173,6 +175,7 @@ export class Promiser {
   allocUsed = new Map<string, number>();
   private ordersById: Map<string, Planned>;
   private rltMemo = new Map<Node, number>();
+  private boundMemo = new Map<Node, boolean>();
   private sources = new Map<Node, Source[]>(); // what flows into each node and when, for "why this date"
   private quality: Map<Node, number> | null = null;
   private lots: Map<Node, Lot[]> | null = null;
@@ -181,10 +184,14 @@ export class Promiser {
   private held = new Map<string, AtpSeries>();
   private heldSources = new Map<string, Source[]>();
   private heldBuilt = false;
+  private registered: { node: Node; day: number; qty: number; priority: number; line: ScheduleLine }[] = [];
   // free finite capacity per resource and day over the plan horizon (productive hours less the plan's load), for CTP
   private free = new Map<string, number[]>();
+  readonly planned: MrpRun;
 
-  constructor(ds: Dataset, data: Data, plan: Plan, g: NetworkGraph = buildGraph(data)) {
+  constructor(ds: Dataset, data: Data, planned: MrpRun, g: NetworkGraph = buildGraph(data)) {
+    const plan = planned.plan;
+    this.planned = planned;
     this.ds = ds;
     this.data = data;
     this.plan = plan;
@@ -193,13 +200,16 @@ export class Promiser {
     this.origin = data.settings.planning_start;
     this.days = data.settings.horizon_days + 400;
     this.ordersById = new Map(plan.orders.map((o) => [o.id, o]));
-    const end = plan.buckets.length ? Math.max(...plan.buckets.map((b) => toDay(b.end))) : this.origin;
     for (const rp of plan.resources) {
       if (!rp.finite) continue;
       const r = data.resourceById.get(rp.resource)!;
       const cal = resourceCalendar(data, r.id);
-      const load = rp.daily_load ?? {};
-      this.free.set(rp.resource, Array.from({ length: Math.max(0, end - this.origin) }, (_, i) => Math.max(0,
+      // hours of planned orders are taken only when those orders count as supply
+      const load = this.cfg.include_planned_orders ? rp.daily_load ?? {} : {};
+      if (!this.cfg.include_planned_orders) {
+        for (const o of rp.orders ?? []) if (o.firm) for (const [d, h] of Object.entries(o.hours)) load[d] = (load[d] ?? 0) + h;
+      }
+      this.free.set(rp.resource, Array.from({ length: this.days }, (_, i) => Math.max(0,
         dayCapacity(r, cal, this.date(i), data.day_start_hour).productiveHours - (load[toIso(this.date(i))] ?? 0))));
     }
   }
@@ -282,6 +292,20 @@ export class Promiser {
     return out;
   }
 
+  /** Is the product made, here or further up, on machines whose hours run out? Followed as `rlt` is. */
+  private machineBound(node: Node, depth = 0): boolean {
+    const hit = this.boundMemo.get(node);
+    if (hit !== undefined) return hit;
+    if (depth > 3 * MAX_DEPTH) return false;
+    this.boundMemo.set(node, false);
+    const opt = (this.g.options.get(node) ?? []).find((o) => this.optionRlt(node, o, depth) < Infinity);
+    const own = opt?.kind === "make" && this.data.productionSourceById.get(opt.source_id)!.operations.some((op) =>
+      op.resource && op.subcontract === null && [op.resource, ...op.alternatives].every((m) => this.free.has(m)));
+    const bound = !!opt && opt.kind !== "buy" && (own || opt.upstream.some((u) => this.machineBound(u, depth + 1)));
+    this.boundMemo.set(node, bound);
+    return bound;
+  }
+
   /** Stock the promise may count on at the start. Stock in quality inspection counts only when the check includes it. */
   onHand(node: Node): number {
     let q = this.data.locationProductByKey.get(node)?.on_hand ?? 0;
@@ -296,7 +320,7 @@ export class Promiser {
 
   /** Batches at the start with their last day of use, the first to expire first. */
   private expiring(node: Node): Lot[] {
-    this.lots ??= expiringLots(this.data, Infinity, this.cfg.quality_in_promise);
+    this.lots ??= expiringLots(this.data, this.cfg.quality_in_promise);
     return this.lots.get(node) ?? [];
   }
 
@@ -309,7 +333,8 @@ export class Promiser {
   seriesFor(node: Node): AtpSeries {
     const hit = this.series.get(node);
     if (hit) return hit;
-    const rlt = this.cfg.confirm_beyond_rlt ? this.rlt(node) : Infinity;
+    // where machines with limited hours make it, no date is free of a check: the plan's orders and free hours say when
+    const rlt = this.cfg.confirm_beyond_rlt && !this.machineBound(node) ? this.rlt(node) : Infinity;
     const s = new AtpSeries(this.days, rlt < Infinity ? Math.ceil(rlt - 1e-9) : null);
     const stock = this.onHand(node);
     const shelf = this.data.batchManaged(nodeProd(node)) ? this.data.productById.get(nodeProd(node))?.shelf_life_days ?? null : null;
@@ -317,14 +342,14 @@ export class Promiser {
     let undated = stock;
     for (const [last, qty] of [...this.expiring(node)].reverse()) { // more in batches than there is: the first to expire are the ones gone
       const there = Math.min(qty, undated);
-      if (there > EPS) s.addIn(0, there, this.day(last));
+      if (there > EPS) s.addIn(0, there, last === Infinity ? null : this.day(last));
       undated -= Math.max(0, there);
     }
     s.addIn(0, undated, this.tracked(node) ? null : lasts(0));
     if (stock > EPS) this.sourcesAt(node).push([0, "stock", "", stock]);
     for (const r of this.data.receipts) {
       if (nodeKey(r.location, r.product) !== node || r.sales_order) continue;
-      for (const [d, q] of expectedParts(r)) {
+      for (const [d, q] of this.planned.arrivals.get(r.id) ?? expectedParts(r)) {
         const k = this.day(grAfter(this.data, r.location, r.product, d));
         s.addIn(k, q, lasts(k));
         this.sourcesAt(node).push([Math.max(k, 0), "receipt", r.id, q]);
@@ -377,7 +402,7 @@ export class Promiser {
       for (const r of this.data.receipts) {
         if (!r.sales_order) continue;
         const [s, src] = at(nodeKey(r.location, r.product) + "\u0001" + r.sales_order);
-        for (const [d, q] of expectedParts(r)) {
+        for (const [d, q] of this.planned.arrivals.get(r.id) ?? expectedParts(r)) {
           const k = this.day(grAfter(this.data, r.location, r.product, d));
           s.addIn(k, q);
           src.push([Math.max(k, 0), "receipt", r.id, q]);
@@ -419,8 +444,8 @@ export class Promiser {
   }
 
   /** A line's supply as an outflow: from what is held for the order first, the rest from the shared supply (a
-   *  negative quantity gives it back, the shared part first). */
-  private claim(d: Order, node: Node, day: number, qty: number): void {
+   *  negative quantity gives it back, the shared part first). Returns the shared part. */
+  private claim(d: Order, node: Node, day: number, qty: number): number {
     const hs = this.heldFor(node, d.id);
     if (hs) {
       const sum = (a: number[]) => a.reduce((s, x) => s + x, 0);
@@ -431,22 +456,18 @@ export class Promiser {
       }
     }
     if (Math.abs(qty) > EPS) this.seriesFor(node).addOut(day, qty);
+    return qty;
   }
 
-  /** A planned receipt counts on the date the plan projects it, not the date it was wanted: an order whose components
-   *  arrive late is available only when they do. One with an uncovered input (delay -1) confirms nothing. */
+  /** A planned receipt counts on the dates the plan projects it, not the date it was wanted: each part of an order is
+   *  there when it is finished, and what waits for components only when they come. One with an uncovered input (delay -1) confirms nothing. */
   private addPlanned(s: AtpSeries, o: Planned, sources: Source[], lasts: (k: number) => number | null = () => null): void {
     if (o.delay_days < 0) return;
-    const add = (date: string, qty: number) => {
-      const k = this.day(toDay(date));
+    for (const [date, qty] of this.planned.ready.get(o.id) ?? [[toDay(o.available_date), o.qty]]) {
+      const k = this.day(date);
       s.addIn(k, qty, lasts(k));
       sources.push([Math.max(k, 0), "planned", o.id, qty]);
-    };
-    const late = o.projected_available_date;
-    if (!late || late <= o.available_date || o.delay_days <= 0) return add(o.available_date, o.qty);
-    const onTime = Math.min(Math.max(o.projected_on_time_qty ?? 0, 0), o.qty);
-    if (onTime > EPS) add(o.available_date, onTime);
-    if (o.qty - onTime > EPS) add(late, o.qty - onTime);
+    }
   }
 
   ships(d: Order): Ship[] {
@@ -594,15 +615,42 @@ export class Promiser {
     this.useAlloc(this.allocations(d), day, -line.qty);
   }
 
+  /** The registered lines the supply does not cover on the day they ship. The lines are gone through by ship date, the
+   *  more important first; one that is not covered waits, so it doesn't take the goods of the one after it. */
+  uncovered(): ScheduleLine[] {
+    const out: ScheduleLine[] = [];
+    for (const node of new Set(this.registered.map((r) => r.node))) {
+      const s = this.seriesFor(node), c = s.cum();
+      const short = c.findIndex((v, i) => i < Math.min(s.horizon, s.days) && v < -EPS);
+      if (short < 0) continue;
+      const lines = this.registered.filter((r) => r.node === node && r.day >= short && !s.unconditional(r.day))
+        .sort((a, b) => a.day - b.day || a.priority - b.priority);
+      for (const r of lines) s.addOut(r.day, -r.qty);
+      const waits = lines.filter((r) => {
+        s.addOut(r.day, r.qty);
+        if (s.cum()[Math.min(Math.max(r.day, 0), s.days - 1)] >= -EPS) return false;
+        s.addOut(r.day, -r.qty);
+        return true;
+      });
+      for (const r of waits) {
+        s.addOut(r.day, r.qty);
+        out.push(r.line);
+      }
+    }
+    return out;
+  }
+
   /** A persisted schedule line claims its supply as an outflow. */
   register(d: Order, c: Confirmation): ScheduleLine {
     const node = nodeKey(c.ship_from, d.product);
     const day = this.day(toDay(c.ship_date));
-    this.claim(d, node, day, c.qty);
+    const shared = this.claim(d, node, day, c.qty);
     this.addPromised(node, day, c.qty);
     this.useAlloc(this.allocations(d), day, c.qty);
-    return { ship_from: c.ship_from, ship_date: c.ship_date, date: c.date, qty: c.qty, method: c.method ?? "atp",
+    const line: ScheduleLine = { ship_from: c.ship_from, ship_date: c.ship_date, date: c.date, qty: c.qty, method: c.method ?? "atp",
       on_time: toDay(c.date) <= d.date, goods_issue: c.goods_issue ?? null };
+    if (shared > EPS) this.registered.push({ node, day, qty: shared, priority: d.priority, line });
+    return line;
   }
 
   snapshot(): Snapshot {
@@ -630,9 +678,18 @@ export class Promiser {
   // ---- the check ------------------------------------------------------------
   /** Promise `d` and commit the schedule lines, with the chain behind the latest confirmed date. */
   check(d: Order, key: string): OrderPromise {
-    const res = this.decide(d, key);
-    res.why = this.explain(d, res);
-    return res;
+    return this.checkAll([[d, key]])[0];
+  }
+
+  /** Promise orders that stand together: what each can have on the date it asked for first, in the order given, and only
+   *  then what comes late. An order that has to wait never takes the goods that make a later one good on time. */
+  checkAll(orders: [Order, string][]): OrderPromise[] {
+    const begun = orders.map(([d, key]) => this.onDate(d, key));
+    return orders.map(([d], i) => {
+      const res = this.afterDate(d, ...begun[i]);
+      res.why = this.explain(d, res);
+      return res;
+    });
   }
 
   /** Reconfirm only prior Fill quantities on their source, on the same date or later. */
@@ -746,16 +803,17 @@ export class Promiser {
     return out;
   }
 
-  private decide(d: Order, key: string): OrderPromise {
+  /** What the order can have on the date asked, and how much is left to promise later (null: nothing more to do). */
+  private onDate(d: Order, key: string): [OrderPromise, number | null] {
     const q = d.qty;
     const res = blank(key, d);
     res.value = d.qty * (sellingPriceOf(this.ds, d.location, d.product, d.price ?? null) ?? 0);
     const ships = this.ships(d);
     if (!ships.length) res.reason = `No stocking location ships ${d.product} to ${d.location}: add a lane that carries it`;
-    if (!ships.length || q <= EPS) return finish(res);
+    if (!ships.length || q <= EPS) return [finish(res), null];
     const allocs = this.allocations(d);
     let remaining = this.fromHeld(d, key, ships, q, res);
-    if (remaining <= EPS) return this.leadTimeReason(d, finish(res));
+    if (remaining <= EPS) return [this.leadTimeReason(d, finish(res)), null];
     // 1) on time: the first location, then alternatives (alternative-based confirmation)
     for (let k = 0; k < ships.length; k++) {
       const sh = ships[k];
@@ -771,27 +829,46 @@ export class Promiser {
         res.lines.push(this.commitLine(d, sh, i, take, "atp", allocs));
         remaining -= take;
       }
-      if (remaining <= EPS) return this.leadTimeReason(d, finish(res));
+      if (remaining <= EPS) return [this.leadTimeReason(d, finish(res)), null];
     }
-    // 2) the rest from the first location: later ATP dates, else CTP, else beyond RLT
-    const sh = ships[0];
+    return [res, remaining];
+  }
+
+  /** 2) The rest from the first location: later ATP dates, else CTP, else beyond RLT. */
+  private afterDate(d: Order, res: OrderPromise, remaining: number | null): OrderPromise {
+    if (remaining === null) return res;
+    const allocs = this.allocations(d), sh = this.ships(d)[0];
     const s = this.seriesFor(sh.node);
     const i0 = this.shipDay(sh, d.product, d.date);
     const snap = this.snapshot();
     let late = this.late(d, sh, i0, remaining, allocs);
     const lateQty = late.reduce((t, x) => t + x.qty, 0);
     const lateLast = late.length ? Math.max(...late.map((x) => this.day(toDay(x.ship_date)))) : null;
-    if (this.cfg.ctp && !s.unconditional(i0)) {
+    // beyond the usual lead time goods made on limited machines still need the hours: the route is worked out for them
+    // even when the rules promise from new supply only after that time
+    const hours = this.cfg.confirm_beyond_rlt && this.machineBound(sh.node);
+    if ((this.cfg.ctp || hours) && !s.unconditional(i0)) {
       this.restore(snap);
-      const plan = this.ctp(sh.node, remaining, i0, 0, new Set());
+      const plan = this.ctp(sh.node, remaining, i0, 0, new Set(), sh.lane === null);
+      if (plan && !this.cfg.ctp) {
+        const usual = Math.ceil(this.rlt(sh.node) - 1e-9);
+        if (plan.day < usual || i0 < usual) plan.early = undefined;
+        plan.day = Math.max(plan.day, usual);
+      }
       if (plan) {
         const cap = this.allocCap(allocs, plan.day);
         // "beyond the lead time" assumes a machine is free then; where the route has been worked out, that date holds
         const better = lateQty < remaining - EPS || (lateLast !== null && plan.day < lateLast) || late.some((x) => x.method === "rlt");
         if (better && cap >= remaining - EPS) {
           for (const act of plan.actions) this.apply(act);
-          res.lines.push(this.commitLine(d, sh, Math.max(plan.day, i0), remaining, "ctp", allocs));
-          res.ctp = plan.steps;
+          const method = this.cfg.ctp ? "ctp" : "rlt", day = Math.max(plan.day, i0);
+          const early = day > i0 && !d.complete_delivery ? Math.min(plan.early ?? 0, remaining, this.allocCap(allocs, i0)) : 0;
+          for (const [on, qty] of [[i0, early], [day, remaining - early]]) {
+            if (qty <= EPS) continue;
+            s.addIn(on, qty);
+            res.lines.push(this.commitLine(d, sh, on, qty, method, allocs));
+          }
+          if (this.cfg.ctp) res.ctp = plan.steps;
           return finish(res);
         }
       }
@@ -864,7 +941,7 @@ export class Promiser {
   // ---- capable-to-promise ---------------------------------------------------
   /** Earliest day `qty` extra could be available at `node`: from real stock, else by a new transfer, production
    *  (components and finite capacity) or purchase. */
-  private ctp(node: Node, qty: number, need: number, depth: number, path: Set<Node>): CtpPlan | null {
+  private ctp(node: Node, qty: number, need: number, depth: number, path: Set<Node>, direct = false): CtpPlan | null {
     if (depth > MAX_DEPTH || path.has(node)) return null;
     path = new Set(path).add(node);
     let best: CtpPlan | null = null;
@@ -892,7 +969,7 @@ export class Promiser {
             qty, sched.start_date, sched.available_date, `from ${nodeLoc(src)} over ${opt.source_id}`)] };
         }
       } else if (opt.kind === "make") {
-        cand = this.ctpMake(opt.source_id, node, qty, depth, path);
+        cand = this.ctpMake(opt.source_id, node, qty, depth, path, need, direct);
       } else {
         const sched = scheduleBuy(this.data, opt.source_id, { start: this.origin });
         cand = { day: this.day(sched.available_date), actions: [], steps: [step("buy", location, product, qty, sched.start_date,
@@ -903,7 +980,8 @@ export class Promiser {
     return best;
   }
 
-  private ctpMake(psId: string, node: Node, qty: number, depth: number, path: Set<Node>): CtpPlan | null {
+  /** `direct`: the goods go from here to the customer, on the day they are finished. */
+  private ctpMake(psId: string, node: Node, qty: number, depth: number, path: Set<Node>, need: number, direct: boolean): CtpPlan | null {
     const data = this.data;
     const ps = data.productionSourceById.get(psId)!;
     const location = nodeLoc(node);
@@ -911,9 +989,9 @@ export class Promiser {
     const steps: CtpStep[] = [];
     const actions: Action[] = [];
     let start = 0;
-    for (const need of needs(data, ps, this.origin, [], qty)) {
-      const cnode = nodeKey(need.location || location, need.product);
-      const cq = needQty(need, qty);
+    for (const part of needs(data, ps, this.origin, [], qty)) {
+      const cnode = nodeKey(part.location || location, part.product);
+      const cq = needQty(part, qty);
       let k = this.seriesFor(cnode).firstFirm(cq, 0);
       // stock or receipts that free the part only months out must not hide a part that can be bought or made sooner
       const sub = k === null || k > 0 ? this.ctp(cnode, cq, 0, depth + 1, path) : null;
@@ -922,7 +1000,7 @@ export class Promiser {
         steps.push(...sub.steps);
         actions.push(...sub.actions);
       } else if (k !== null) {
-        steps.push(step("component", location, need.product, cq, this.date(k), null, "component available-to-promise"));
+        steps.push(step("component", location, part.product, cq, this.date(k), null, "component available-to-promise"));
         actions.push({ kind: "out", node: cnode, day: k, qty: cq });
       } else {
         return null;
@@ -934,7 +1012,9 @@ export class Promiser {
     const enter = entering(ps);
     let finishDay = start;
     let t = start;
+    let last: { takes: [number, number][]; setup: number; hours: number } | null = null;
     for (const op of [...ps.operations].sort((a, b) => a.seq - b.seq)) {
+      last = null;
       if (!op.resource || op.subcontract !== null) continue;
       const h = op.setup_hours + runHours(op, qty * enter.get(op.seq)!);
       const machines = [op.resource, ...op.alternatives].filter((m) => data.resourceById.has(m));
@@ -949,6 +1029,7 @@ export class Promiser {
       steps.push(step("capacity", location, product, h, this.date(t), this.date(best.last + 1),
         `step ${op.seq}: ${h.toFixed(1)} h on ${best.rid}` + (best.rid !== op.resource ? ` (alternative to ${op.resource})` : "")));
       t = best.last;
+      if (!op.batch_qty) last = { takes: best.takes, setup: op.setup_hours, hours: h };
       finishDay = Math.max(finishDay, best.last + 1);
     }
     let available: Day;
@@ -958,9 +1039,19 @@ export class Promiser {
       if (e instanceof NoWorkingTime) return null;
       throw e;
     }
-    const done = Math.max(this.day(available), this.day(grAfter(data, location, product, this.date(finishDay))));
+    const finished = (k: number) => {
+      const ready = this.day(grAfter(data, location, product, this.date(k)));
+      return direct ? this.day(finishedOn(data, ps, this.origin, this.date(ready))) : ready;
+    };
+    const done = Math.max(direct ? this.day(finishedOn(data, ps, this.date(start), available)) : this.day(available), finished(finishDay));
+    let early = 0;
+    if (last && depth === 0 && done > need && ps.fixed_lead_time_workdays === null) {
+      const hours = last.takes.reduce((s, [k, h]) => (finished(k + 1) <= need ? s + h : s), 0);
+      early = (qty * Math.max(0, hours - last.setup)) / Math.max(EPS, last.hours - last.setup);
+      if (data.whole(product)) early = Math.floor(early + 1e-6);
+    }
     steps.push(step("make", location, product, qty, this.date(start), this.date(done), `new production via ${psId}`));
-    return { day: done, steps, actions };
+    return { day: done, early, steps, actions };
   }
 
   /** The free hours a step takes on a machine from `start`, or null when the plan horizon has not enough. */

@@ -433,23 +433,29 @@ function compete(
   let champion = eligible.find((s) => !COMPARED_ONLY.includes(s.model)) ?? null;
   if (!sporadic && naive && champion && metric(champion) > 0.9 * metric(naive)) champion = naive;
 
-  const refit = (id: ForecastModelId): number[] => run(models.find((m) => m.id === id)!, y, steps);
-  const mix = (members: Score[], weights: number[]) => {
-    const fc = members.map((m) => refit(m.model));
-    return Array.from({ length: steps }, (_, t) => fc.reduce((s, f, i) => s + weights[i] * f[t], 0));
+  /** The models behind a score: one, or the members of an average. */
+  const membersOf = (s: Score): Model[] =>
+    (s.model === "combination" ? combMembers : s.model === "stack_meta" ? stackMembers : [s]).map((m) => models.find((x) => x.id === m.model)!);
+  const predict = (s: Score, train: number[], k: number): number[] => {
+    const fc = membersOf(s).map((m) => run(m, train, k));
+    const weights = s.model === "stack_meta" ? finalWeights : flat(1 / fc.length, fc.length);
+    return Array.from({ length: k }, (_, t) => fc.reduce((a, f, i) => a + weights[i] * f[t], 0));
   };
-  const forecast = !champion
-    ? flat(mean(y), steps)
-    : champion.model === "combination"
-      ? mix(combMembers, flat(1 / combMembers.length, combMembers.length))
-      : champion.model === "stack_meta"
-        ? mix(stackMembers, finalWeights)
-        : refit(champion.model);
+  const forecast = champion ? predict(champion, y, steps) : flat(mean(y), steps);
 
   let sigma = flat(n > 1 ? sd(y) : mean(y) * 0.5, steps);
   let sigmaOneStep: number | null = null;
   if (champion) {
-    const byStep = Array.from({ length: h }, (_, t) => Math.sqrt(mean(champion.preds.map((p, o) => (p[t] - actual[o][t]) ** 2))));
+    // How far the model in use misses, measured from every period of the last season and not only from the few the models
+    // were compared on: a handful of errors says little about how large the next one is.
+    const miss: number[][] = Array.from({ length: h }, () => []);
+    const least = Math.min(origins[0], Math.max(settings.minHistory, 2, ...membersOf(champion).map((m) => m.min)));
+    for (let o = Math.max(least, n - Math.max(season, 12)); o < n; o++) {
+      const k = origins.indexOf(o);
+      const f = k >= 0 ? champion.preds[k] : predict(champion, y.slice(0, o), Math.min(h, n - o));
+      for (let t = 0; t < h && o + t < n; t++) miss[t].push((f[t] - y[o + t]) ** 2);
+    }
+    const byStep = miss.map((m) => Math.sqrt(mean(m)));
     sigmaOneStep = byStep[0];
     sigma = Array.from({ length: steps }, (_, t) => (t < h ? byStep[t] : byStep[h - 1] * Math.sqrt((t + 1) / h)));
   }
@@ -813,8 +819,9 @@ function runForecastUncached(ds: Dataset): ForecastResult {
   });
 
   // ---- WLS-MinT reconciliation of each family's series with a forecast of the family's total ----
+  // Only products somebody put in one family: those without one have nothing in common to learn from.
   const byFamily = new Map<string, Draft[]>();
-  for (const d of drafts) byFamily.set(d.familyName, [...(byFamily.get(d.familyName) ?? []), d]);
+  for (const d of drafts) if (prodById.get(d.series.product)?.family?.trim()) byFamily.set(d.familyName, [...(byFamily.get(d.familyName) ?? []), d]);
   for (const members of byFamily.values()) {
     const hs = members.map((m) => m.h!);
     // only series on one calendar with history to the same day add up to a family history

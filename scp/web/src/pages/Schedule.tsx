@@ -176,8 +176,8 @@ export function Schedule({ route }: { route: string[] }) {
   const head = (
     <StageHeader title="Shop-floor schedule" kicker="Finite-capacity shop-floor scheduling in clock time: run DS Heuristics or the DS Optimizer (Simulated Annealing) on shift calendars and setup matrices."
       how={<>Production orders from the supply plan are sequenced on each machine and line in finite clock time with sequence-dependent <Term t="Changeover">changeovers</Term>, parallel units, alternative machines, and component availability checks. Pick a <b>rule</b> (EDD, SPT, Least Slack, Critical Ratio, Campaign, Backward JIT) or run the <b>optimizer</b> (Multi-Start Simulated Annealing + Local Search minimizing weighted tardiness, setups, earliness &amp; makespan).</>}
-      answer={res && (res.kpis.orders ? <>{res.kpis.late_orders ? <>{res.kpis.late_orders} of {plural(res.kpis.orders, "production order")} finish late,
-        the worst by {hours(res.kpis.max_lateness_hours)}.</> : <>All {plural(res.kpis.orders, "production order")} finish on time.</>}{" "}
+      answer={res && (res.kpis.orders ? <>{res.kpis.late_orders ? <>{res.kpis.late_orders} of {plural(res.kpis.orders, "production order")} finish late:{" "}
+        {qty(res.kpis.late_qty)} units miss a customer's date, the worst by {hours(res.kpis.max_lateness_hours)}.</> : <>All {plural(res.kpis.orders, "production order")} finish on time.</>}{" "}
         {plural(res.kpis.changeovers, "changeover")} take {hours(res.kpis.setup_hours)}.
         {partsCheck ? (res.kpis.waiting_for_parts > 0 && <> {plural(res.kpis.waiting_for_parts, "order")} {res.kpis.waiting_for_parts === 1 ? "waits" : "wait"} for parts before a step can start.</>)
           : <> Parts are assumed to be there (the parts check is off in Settings).</>}</> : <>No production orders fall in the window.</>)}
@@ -300,7 +300,7 @@ export function Kpis({ res }: { res: ScheduleResult }) {
       <div className={`sched-kpi ${k.late_orders ? "is-bad" : ""}`}>
         <span className="sched-kpi-lbl">Late orders</span>
         <span className="sched-kpi-val mono">{k.late_orders} / {k.orders}</span>
-        <span className="sched-kpi-sub">{delta(k.late_orders, b.late_orders, (v) => `${v}`)}</span>
+        <span className="sched-kpi-sub">{k.late_orders ? `${qty(k.late_qty)} units late · ` : ""}{delta(k.late_orders, b.late_orders, (v) => `${v}`)}</span>
       </div>
       <div className="sched-kpi">
         <span className="sched-kpi-lbl">Hours late</span>

@@ -44,16 +44,31 @@ export function weekdayMon0(iso: string): number {
   return (d.getUTCDay() + 6) % 7; // Mon=0 .. Sun=6
 }
 
+const calendarOf = (ds: Dataset, calId: string | null | undefined) => (ds.calendars ?? []).find((c) => c.id === (calId || ds.settings?.default_calendar));
+
+/** Is this day of the week (Monday = 0) worked, holidays aside? */
+export function isWorkingWeekday(ds: Dataset, calId: string | null | undefined, weekday: number): boolean {
+  const days = calendarOf(ds, calId)?.workdays;
+  return (days?.length ? days : [0, 1, 2, 3, 4]).includes(weekday);
+}
+
 export function isWorkday(ds: Dataset, calId: string | null | undefined, iso: string): boolean {
-  const cid = calId || ds.settings?.default_calendar;
-  const cal = (ds.calendars ?? []).find((c) => c.id === cid);
-  if (!cal) {
-    const wd = weekdayMon0(iso);
-    return wd < 5;
+  if ((calendarOf(ds, calId)?.holidays ?? []).includes(iso)) return false;
+  return isWorkingWeekday(ds, calId, weekdayMon0(iso));
+}
+
+/** The share of a quantity for the `days` from `from` that belongs to [a, b): by working days, as the plan spreads it. One
+ *  with no working day in its period falls whole on its first day. */
+export function shareOfPeriod(ds: Dataset, location: string, from: string, days: number, a: string, b: string): number {
+  const cal = (ds.locations ?? []).find((l) => l.id === location)?.calendar;
+  let all = 0, mine = 0;
+  for (let k = 0; k < days; k++) {
+    const d = addDays(from, k);
+    if (!isWorkday(ds, cal, d)) continue;
+    all += 1;
+    if (d >= a && d < b) mine += 1;
   }
-  if ((cal.holidays ?? []).includes(iso)) return false;
-  const wds = cal.workdays && cal.workdays.length > 0 ? cal.workdays : [0, 1, 2, 3, 4];
-  return wds.includes(weekdayMon0(iso));
+  return all ? mine / all : from >= a && from < b ? 1 : 0;
 }
 
 export function fxRateOf(ds: Dataset, currency: string | null | undefined): number {

@@ -32,7 +32,7 @@ export function upsertLocationProduct(loc: string, prod: string, mutate: (lp: Re
         safety_stock: { method: "none", review_period_days: 7, distribution: "normal" },
         safety_time_days: 0,
         planning_time_fence_days: 0,
-        firming_type: 0,
+        firming_type: 3,
         demand_time_fence_days: 0,
         gr_processing_days: 0,
         consumption_backward_days: 14,

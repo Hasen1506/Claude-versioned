@@ -267,7 +267,8 @@ test("AUDIT-09: aATP consumes across multiple future receipt dates (no premature
     },
   });
 
-  // Entry order: SO-LOW arrives first and gets 30 (Jan 8) + 20 (Jan 12) = 50 (tests multi-date split!)
+  // SO-LOW arrives first and is promised 30 (Jan 8) + 20 (Jan 12) = 50 (tests multi-date split!); then SO-STD, then SO-VIP
+  for (const n of [1, 2]) ds.confirmations = commitPromises({ ...ds, demand: ds.demand!.slice(0, n) }, "entry")[0].confirmations;
   const entry = runPromise(ds, "entry");
   const lowEntry = entry.orders.find((o) => o.order === "SO-LOW");
   const stdEntry = entry.orders.find((o) => o.order === "SO-STD");

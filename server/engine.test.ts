@@ -214,7 +214,8 @@ test("Invariant 4: Cumulative look-ahead ATP prevents double-promising and BOP h
     { id: "SO-VIP", kind: "sales_order", location: cust, product: prod, date: reqDate, qty: 80, priority: 1, complete_delivery: false, customer_ref: "", discount: 0, released: true },
   ];
 
-  // Entry order: SO-LOW takes 80, SO-VIP gets only 20 (total confirmed === 100, never 160!)
+  // SO-LOW came first and was promised 80; SO-VIP, taken after it, gets only 20 (total confirmed === 100, never 160!)
+  [ds.confirmations] = [commitPromises({ ...ds, demand: ds.demand.slice(0, 1) }, "entry")[0].confirmations];
   const entry = runPromise(ds, "entry");
   assert.equal(entry.kpis.confirmed_qty, 100, `Total confirmed must equal scarce stock 100, got ${entry.kpis.confirmed_qty}`);
   assert.equal(entry.kpis.unconfirmed_qty, 60);

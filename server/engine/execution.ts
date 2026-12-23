@@ -1,6 +1,6 @@
 import {
   addDays,
-  diffDays,
+  diffDays, shareOfPeriod,
 } from "./core.ts";
 import { attachQmLotInPlace, getQualityLots } from "./quality.ts";
 import { sellingPriceOf } from "./core.ts";
@@ -671,7 +671,7 @@ export function issueDelivery(ds: Dataset, id: string, date: string): S["PoActio
 }
 
 /** The week is over: the plan starts from a later day. What was posted is in the stock and on the orders already, so what
- *  changes is the forecast (elapsed days go, a period under way keeps its share by days), how it compared with what was
+ *  changes is the forecast (elapsed days go, a period under way keeps the share of its working days still to come), how it compared with what was
  *  sold, week by week, and the promises of orders that are gone. */
 export function rollForward(ds: Dataset, asOf: string): S["RollResponse"] {
   const from = ds.settings?.planning_start ?? "", to = asOf;
@@ -686,13 +686,13 @@ export function rollForward(ds: Dataset, asOf: string): S["RollResponse"] {
     if (d.kind !== "forecast" || d.date >= to) return [d];
     const days = Math.max(1, d.period_days ?? 1), end = addDays(d.date, days);
     for (const w of weeks) {
-      const shared = diffDays(d.date > w.start ? d.date : w.start, end < w.end ? end : w.end);
-      if (shared > 0) add(w.forecast, key(d.location, d.product), (d.qty * shared) / days);
+      const share = shareOfPeriod(ds, d.location, d.date, days, w.start, w.end);
+      if (share > 0) add(w.forecast, key(d.location, d.product), d.qty * share);
     }
-    if (end <= to) { report.forecast_dropped += 1; return []; }
+    const left = shareOfPeriod(ds, d.location, d.date, days, to, end);
+    if (left <= 0) { report.forecast_dropped += 1; return []; }
     report.forecast_prorated += 1;
-    const left = diffDays(to, end);
-    return [{ ...d, date: to, qty: r3((d.qty * left) / days), period_days: left }];
+    return [{ ...d, date: to, qty: r3(d.qty * left), period_days: diffDays(to, end) }];
   });
   for (const h of next.history ?? []) {
     const w = weeks.find((x) => h.date >= x.start && h.date < x.end);

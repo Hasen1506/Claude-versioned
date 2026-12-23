@@ -37,7 +37,7 @@ function start(ds: Dataset, mode: Mode): [PromiseResult, Promiser | null] {
     kpis: { orders: 0, qty: 0, on_time_qty: 0, confirmed_qty: 0, unconfirmed_qty: 0, on_time_orders: 0, value_unconfirmed: 0,
       unpriced_unconfirmed: 0, rlt_lines: 0, ctp_lines: 0, alternative_lines: 0, at_risk_orders: 0 },
   };
-  return [res, stopped ? null : new Promiser(ds, data, planData(data).plan)];
+  return [res, stopped ? null : new Promiser(ds, data, planData(data))];
 }
 
 function persisted(ds: Dataset): Map<string, Confirmation[]> {
@@ -71,7 +71,8 @@ function value(ds: Dataset, d: Order, r: OrderPromise): OrderPromise {
   return r;
 }
 
-function entry(ds: Dataset, P: Promiser): OrderPromise[] {
+/** `last`: an order being changed, promised after the others. */
+function entry(ds: Dataset, P: Promiser, last: string | null = null): OrderPromise[] {
   const kept = persisted(ds);
   const orders = salesOrders(ds);
   const out = new Map<string, OrderPromise>();
@@ -84,23 +85,17 @@ function entry(ds: Dataset, P: Promiser): OrderPromise[] {
     r.change = "kept";
     out.set(key, finish(value(ds, d, r)));
   }
-  // which persisted promises does the current supply no longer cover? Promises shipping before the first day the
-  // cumulative balance goes negative are covered; those shipping inside a negative stretch are not
-  for (const [node, s] of P.series) {
-    const c = s.cum();
-    const short = new Set<number>();
-    for (let j = 0; j < Math.min(s.horizon, s.days); j++) if (c[j] < -EPS) short.add(j);
-    if (!short.size) continue;
-    for (const r of out.values()) {
-      if (r.lines.some((x) => nodeKey(x.ship_from, r.product) === node && short.has(P.day(toDay(x.ship_date))))) r.at_risk = true;
-    }
-  }
+  // which persisted promises does the current supply no longer cover on their day?
+  for (const line of P.uncovered()) for (const r of out.values()) if (r.lines.includes(line)) r.at_risk = true;
   const together = singleDelivery(ds);
   const groups = new Map<string, Pair[]>();
-  for (let [key, d] of orders) {
-    if (out.has(key)) continue;
-    if (d.order && together.has(d.order)) d = { ...d, complete_delivery: true };
-    const r = value(ds, d, P.check(d, key));
+  // not promised yet: in the plan's order, what is needed first before what matters more, so both name the same late ones
+  const open = orders.filter(([key]) => !out.has(key))
+    .map(([key, d]): [Order, string] => [d.order && together.has(d.order) ? { ...d, complete_delivery: true } : d, key])
+    .sort(([a, i], [b, j]) => Number(i === last) - Number(j === last) || a.date - b.date || a.priority - b.priority || (i < j ? -1 : 1));
+  const checked = P.checkAll(open);
+  for (const [i, [d, key]] of open.entries()) {
+    const r = value(ds, d, checked[i]);
     out.set(key, r);
     if (d.order && together.has(d.order)) {
       const g = groups.get(d.order);
@@ -331,6 +326,16 @@ export function runEntry(ds: Dataset): PromiseResult {
   return P ? finishRun(ds, P, res, entry(ds, P)) : res;
 }
 
+/** An open order's promise with the plan as it is, every other order served first. */
+export function promiseInPlace(ds: Dataset, id: string): PromiseResult {
+  const [res, P] = start(ds, "check");
+  if (!P) return res;
+  const orders = entry(ds, P, id);
+  finishRun(ds, P, res, orders);
+  res.checked = orders.find((o) => o.order === id) ?? null;
+  return res;
+}
+
 export function runBop(ds: Dataset): PromiseResult {
   const [res, P] = start(ds, "bop");
   if (!P) return res;
@@ -378,7 +383,7 @@ function highEnd(ds: Dataset, data: Data, lines: Order[]): Map<string, Order[]> 
 function safe(ds: Dataset, P: Promiser, lines: Order[], keys: string[]): (S["SafeView"] | null)[] {
   const high = highEnd(ds, P.data, lines);
   if (!high.size) return lines.map(() => null);
-  const Q = new Promiser(ds, P.data, P.plan, P.g);
+  const Q = new Promiser(ds, P.data, P.planned, P.g);
   entry(ds, Q);
   const reserved = new Map<string, number>();
   for (const [prod, recs] of high) {

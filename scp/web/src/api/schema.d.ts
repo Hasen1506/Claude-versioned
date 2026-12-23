@@ -4704,6 +4704,7 @@ export interface components {
       "orders": number;
       "operations": number;
       "late_orders": number;
+      "late_qty": number;
       "waiting_for_parts": number;
       "tardiness_hours": number;
       "earliness_hours": number;
@@ -4811,6 +4812,7 @@ export interface components {
       "completion": number;
       "lateness_hours": number;
       "tardy": boolean;
+      "late_qty": number;
       "baseline_completion": number;
       "mrp_start_date": string;
       "mrp_due_date": string;

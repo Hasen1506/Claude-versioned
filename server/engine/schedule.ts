@@ -6,7 +6,7 @@ import { needs } from "./plan/structure.ts";
 import type { Dataset, S, ScheduleComparison, ScheduleResult } from "../types.ts";
 import { type StartRule, orderByRule, runMetaheuristicOptimize, runLocalSearch } from "./schedule/improve.ts";
 import { type MachineClock, buildResourceClock } from "./schedule/clock.ts";
-import { buildOrderSpecs } from "./schedule/orders.ts";
+import { buildOrderSpecs, type SchedOrderSpec } from "./schedule/orders.ts";
 import { evaluateSequence } from "./schedule/evaluate.ts";
 
 export function runSchedule(
@@ -159,6 +159,26 @@ function runScheduleUncached(
     passes = ls.passes;
     trace = ls.trace;
     mode = "improved";
+  }
+
+  // Work orders already dated by a schedule keep their dates unless something better was found: scheduling again never makes
+  // more of them late than what was sent. What the plan has added since runs after them, or in between where that is no worse.
+  // The order the plan itself starts them in is always tried.
+  const dated = new Map((ds.receipts ?? []).filter((r) => r.kind === "production" && r.scheduled).map((r) => [r.id, r.due_date ?? ""]));
+  if (!manualSeqOrder && !opts?.forceRule && (dated.size || doImprove || useOptimizer)) {
+    const added = (x: SchedOrderSpec) => Number(!dated.has(x.id));
+    // two sent for the same day run as they were sent: the one that was to finish first, then by number
+    const finish = (x: SchedOrderSpec) => dated.get(x.id) ?? "";
+    const sentAs = (x: SchedOrderSpec, y: SchedOrderSpec) => (added(x) ? 0 : finish(x).localeCompare(finish(y)) || x.id.localeCompare(y.id));
+    const between = (x: SchedOrderSpec, y: SchedOrderSpec) => x.releaseHr - y.releaseHr || added(x) - added(y) || sentAs(x, y) || x.dueHr - y.dueHr;
+    const evaluate = (order: SchedOrderSpec[]) => evaluateSequence(ds, order, clocks, origin, dayStart, minorFactor, weights, false, holds, false, backwardBufferDays, baselineCompMap, manualOpMachine);
+    const candidates = [finalEval, evaluate([...baseOrder].sort(between))];
+    const least = (list: (typeof finalEval)[]) => list.reduce((best, e) => (e.kpis.objective < best.kpis.objective - 1e-6 ? e : best));
+    if (dated.size) {
+      const sentLate = (e: typeof finalEval) => e.orders.filter((o) => o.tardy && dated.has(o.id)).length;
+      const asSent = evaluate([...baseOrder].sort((x, y) => added(x) - added(y) || between(x, y)));
+      finalEval = least([asSent, ...candidates.filter((e) => sentLate(e) <= sentLate(asSent) && e.kpis.late_qty <= asSent.kpis.late_qty + 1e-6)]);
+    } else finalEval = least(candidates);
   }
 
   const objWithoutOt = finalEval.kpis.objective;

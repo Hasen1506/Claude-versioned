@@ -41,7 +41,7 @@ export function MaterialImpactBar({
   }
   if (planFresh === "stale" && lp) {
     deltas.push({ label: "Rule", newVal: `${lp.mrp_type ?? "deterministic"} · ${lp.lot_sizing?.policy ?? "L4L"} · ${lp.strategy ?? "MTS_CONSUME"}` });
-    if ((lp.firming_type ?? 0) > 0) {
+    if ((lp.planning_time_fence_days ?? 0) > 0 && lp.firming_type !== 0) {
       deltas.push({ label: "Fixed period", newVal: `orders in the next ${plural(lp.planning_time_fence_days ?? 0, "day")} stay as they are` });
     }
     if ((lp.safety_time_days ?? 0) > 0) {

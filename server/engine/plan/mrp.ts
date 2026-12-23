@@ -12,14 +12,14 @@
 // products is rounded up, stock on hand without batch records expires with the product's shelf life, and overdue
 // receipts and missing exchange rates are reported.
 import type { PlanResult } from "../../types.ts";
-import { cmp, nodeKey, nodeLoc, nodeProd, type Data, type LocationProduct, type Node, type ProductionSource, type Resource,
+import { cmp, group, nodeKey, nodeLoc, nodeProd, type Data, type LocationProduct, type Node, type ProductionSource, type Resource,
   type ScheduledReceipt, type TransportLane } from "./model.ts";
-import { buildGraph, type NetworkGraph, type SupplyOption } from "./network.ts";
+import { buildGraph, rankOfProducts, type NetworkGraph, type SupplyOption } from "./network.ts";
 import { Buckets, dayCapacity, hoursBetween, NoWorkingTime, overtimeBetween, toIso, type Day } from "./time.ts";
-import { batchMultiple, componentDates, grAfter, leadTimeStdDays, locationCalendar, nominalLeadTimeDays, planningMode, resourceCalendar,
-  schedule, scheduleMake, supplierLane, type OpWindow, type Schedule } from "./leadtime.ts";
+import { batchMultiple, componentDates, finishedOn, grAfter, grBefore, leadTimeStdDays, locationCalendar, nominalLeadTimeDays, planningMode, resourceCalendar,
+  runHours, schedule, scheduleMake, supplierLane, type OpWindow, type Schedule } from "./leadtime.ts";
 import { applyModifiers, baseLot, dynamicPeriods } from "./lotsize.ts";
-import { coOutput, needQty, needs, startedFactor } from "./structure.ts";
+import { coOutput, entering, needQty, needs, startedFactor } from "./structure.ts";
 import * as costing from "./costing.ts";
 import * as rates from "./rates.ts";
 import { consume, type IndependentReq } from "./consumption.ts";
@@ -79,6 +79,8 @@ interface NodeBucket {
 export interface Coverage {
   onTimeQty: number; lateQty: number; availDate: string; delayDays: number; limitedBy: string | null;
   limitedAt: string | null; limitedUntil: string | null; firstLateOrder: string | null;
+  /** The day the last of it comes; null when some of it is not covered at all. */
+  arrives: string | null;
 }
 type Severity = "error" | "warning" | "info";
 interface Exc {
@@ -86,6 +88,14 @@ interface Exc {
   resource: string | null; order_id: string | null; date: Day | null; qty: number | null;
 }
 type Chunk = [Day, number]; // available when, quantity
+export interface Planned {
+  plan: PlanResult;
+  coverage: () => Map<string, Coverage>;
+  /** When how much of each planned order is there, what it waits for included. */
+  ready: Map<string, Chunk[]>;
+  /** When how much of each firm receipt comes in, before goods receipt. */
+  arrivals: Map<string, Chunk[]>;
+}
 
 const nf1 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const nf0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
@@ -156,9 +166,9 @@ class Fresh {
   }
 }
 
-/** The end of the planning time fence from the planning start (null: none). */
+/** The end of the planning time fence from the planning start (null: none, or firming type 0, which protects no days). */
 export function fenceEnd(ds: Data, node: Node, lp: LocationProduct): Day | null {
-  if (lp.planning_time_fence_days <= 0) return null;
+  if (lp.planning_time_fence_days <= 0 || lp.firming_type === 0) return null;
   const start = ds.settings.planning_start;
   if (ds.settings.working_day_fences) return locationCalendar(ds, nodeLoc(node)).addWorkdays(start, lp.planning_time_fence_days);
   return start + Math.trunc(lp.planning_time_fence_days);
@@ -196,7 +206,7 @@ interface Kpis {
 }
 
 /** How urgent the next order of a node is: the day it is needed, 0 for demand or 1 for reserve stock, its priority. */
-type Urgency = [need: Day, reserve: 0 | 1, priority: number];
+type Urgency = [need: Day, reserve: 0 | 1, priority: number, work: number];
 
 class Planner {
   private b: Buckets;
@@ -214,6 +224,7 @@ class Planner {
   private exceptions: Exc[] = [];
   private counters = new Map<string, number>();
   private nodeNo: Map<Node, number>;
+  private rank: Map<string, number>;
   private quotaAlloc = new Map<string, number>();
   private resDaily = new Map<string, Map<Day, number>>();
   private resOrders = new Map<string, Map<string, { order: string; product: string; firm: boolean; hours: Map<Day, number> }>>();
@@ -233,12 +244,23 @@ class Planner {
   private reservedAt = new Map<Node, [ScheduledReceipt, ScheduledReceipt["reservations"][number]][]>();
   private otUsed = new Map<string, number>();
   private chunks = new Map<Peg, Chunk[]>();
+  /** What a make order has finished by when: a run of days hands over each day's output as it comes off the line. */
+  private output = new Map<string, Chunk[]>();
+  /** How each make order was placed on its machines. */
+  private runs = new Map<string, { opt: SupplyOption; sch: Schedule; placed: Record<number, string> | null }>();
+  private readyBy = new Map<string, Chunk[]>();
+  private arrivals = new Map<string, Chunk[]>();
   private receiptDates = new Map<string, Day>();
   private byRequirement = new Map<Node, Map<string, Peg[]>>();
   private ds: Data;
   private net: NetworkGraph;
 
-  constructor(ds: Data, net: NetworkGraph) {
+  /** Did a late order take the first free hours, for the sake of what it can hand over early? */
+  wentFirst = false;
+  private mayGoFirst: boolean;
+
+  constructor(ds: Data, net: NetworkGraph, mayGoFirst = true) {
+    this.mayGoFirst = mayGoFirst;
     this.ds = ds;
     this.net = net;
     this.b = new Buckets(ds.settings);
@@ -246,6 +268,7 @@ class Planner {
     this.val = costing.rollUp(ds, net);
     this.flow = rates.horizonFlows(ds, net);
     this.nodeNo = new Map(net.order.map((n, i) => [n, i + 1]));
+    this.rank = rankOfProducts(ds);
   }
 
   private isCustomer(node: Node): boolean {
@@ -277,13 +300,16 @@ class Planner {
       if (!this.state.has(node)) continue;
       if (!this.receiptsAt.has(node)) this.receiptsAt.set(node, []);
       this.receiptsAt.get(node)!.push(rc);
-      this.firmLoad(rc);
       for (const rv of rc.reservations) {
         const rn = nodeKey(rv.location, rv.product);
         if (!this.state.has(rn) || rv.qty <= EPS) continue;
         if (!this.reservedAt.has(rn)) this.reservedAt.set(rn, []);
         this.reservedAt.get(rn)!.push([rc, rv]);
       }
+    }
+    const turn = (rc: ScheduledReceipt) => [rc.start_date ?? rc.due_date, rc.due_date];
+    for (const rc of [...ds.receipts].sort((a, b) => turn(a)[0] - turn(b)[0] || turn(a)[1] - turn(b)[1] || (a.id < b.id ? -1 : 1))) {
+      if (this.state.has(nodeKey(rc.location, rc.product))) this.firmLoad(rc);
     }
   }
 
@@ -321,7 +347,8 @@ class Planner {
     }
     for (const rc of this.receiptsAt.get(node) ?? []) {
       const parts2: [Day, number][] = rc.confirmations.length ? expectedParts(rc)
-        : expectedQty(rc) > EPS ? [[expectedDate(rc), expectedQty(rc)]] : [];
+        : expectedQty(rc) > EPS ? this.handedOver(rc) : [];
+      this.arrivals.set(rc.id, parts2);
       for (const [day, q] of parts2) {
         const d = this.available(rc, day);
         st.supplies.push({ kind: "receipt", id: rc.id, date: d, qty: q, avail_date: d, fixed: rc.scheduled, segment: rc.sales_order });
@@ -337,12 +364,44 @@ class Planner {
     for (const s of brought) st.supplies.push(s);
   }
 
+  /** A firm run hands over what it finishes each day, like the planned order it was: from the day it starts where that
+   *  brings it to its date, else counted back from its date. The day a run is done is a day its goods can be used. */
+  private handedOver(rc: ScheduledReceipt): Chunk[] {
+    const whole: Chunk[] = [[expectedDate(rc), expectedQty(rc)]], due = expectedDate(rc);
+    let ps = this.ds.productionSourceById.get(rc.source ?? "");
+    if (rc.kind !== "production" || rc.start_date === null || !ps || ps.location !== rc.location || ps.product !== rc.product) return whole;
+    ps = this.onItsMachines(ps, rc);
+    const cal = locationCalendar(this.ds, ps.location), qty = expectedQty(rc), opt = { kind: "make", source_id: ps.id } as SupplyOption;
+    const on = (out: Chunk[]) => out.map(([d, q]): Chunk => [cal.prevWorkday(grBefore(this.ds, rc.location, rc.product, d) - 1), q]);
+    const fits = (out: Chunk[]) => out[out.length - 1][0] === due && out[0][0] >= rc.start_date!;
+    try {
+      const booked = this.firmRuns.get(rc.id), ran = booked ? on(this.outputOf(opt, qty, booked, rc.step_resources as Record<number, string>)) : null;
+      if (ran && fits(ran)) return ran;
+      const at = [...(rc.start_date >= this.start ? [{ start: rc.start_date }] : []), { available: grAfter(this.ds, rc.location, rc.product, cal.nextWorkday(due + 1)) }];
+      for (const by of at) {
+        const out = on(this.outputOf(opt, qty, scheduleMake(this.ds, ps, qty, by), rc.step_resources as Record<number, string>));
+        if (fits(out)) return out;
+      }
+    } catch (e) {
+      if (!(e instanceof NoWorkingTime)) throw e;
+    }
+    return whole;
+  }
+
+  /** The routing with the machines the order was given. */
+  private onItsMachines(ps: ProductionSource, rc: ScheduledReceipt): ProductionSource {
+    return { ...ps, operations: ps.operations.map((op) => this.ds.resourceById.has(rc.step_resources[String(op.seq)])
+      ? { ...op, resource: rc.step_resources[String(op.seq)] } : op) };
+  }
+
+  /** The firm runs that start on a day of their own, in the hours they take one after the other. */
+  private firmRuns = new Map<string, Schedule>();
+
   /** A released production order still to finish occupies its machines like a planned order would. */
   private firmLoad(rc: ScheduledReceipt): void {
     let ps = this.ds.productionSourceById.get(rc.source ?? "");
     if (rc.kind !== "production" || !ps || ps.location !== rc.location || ps.product !== rc.product) return;
-    ps = { ...ps, operations: ps.operations.map((op) => this.ds.resourceById.has(rc.step_resources[String(op.seq)])
-      ? { ...op, resource: rc.step_resources[String(op.seq)] } : op) };
+    ps = this.onItsMachines(ps, rc);
     let sch: Schedule;
     try {
       sch = rc.start_date !== null && rc.start_date >= this.start
@@ -353,8 +412,16 @@ class Planner {
       this.exc("FIRM_NO_WORKING_TIME", "error", e.message, { node: nodeKey(rc.location, rc.product), order: rc.id });
       return;
     }
+    if (this.ds.settings.capacity_constrained && rc.start_date !== null && rc.start_date >= this.start && sch.ops.length) {
+      const got = this.fill({ kind: "make", source_id: ps.id } as SupplyOption, sch, true, false, sch.ops[0].start, true);
+      if (got) this.firmRuns.set(rc.id, (sch = got[0]));
+    }
     for (const w of sch.ops) {
       if (w.resource === null) continue;
+      if (w.daily) {
+        for (const [r, daily] of w.daily) this.load(r, w.start, w.end, 0, rc.id, rc.product, true, daily);
+        continue;
+      }
       this.load(rc.step_resources[String(w.seq)] ?? w.resource, w.start, w.end, w.machine_hours, rc.id, rc.product, true);
       if (w.labor_resource && w.labor_hours > 0) this.load(w.labor_resource, w.start, w.end, w.labor_hours, rc.id, rc.product, true);
       for (const t of w.tools) this.load(t, w.start, w.end, w.machine_hours, rc.id, rc.product, true);
@@ -460,7 +527,7 @@ class Planner {
         return this.peg(node, st);
       }
     }
-    const reqs = [...netted].sort((a, b) => a.date - b.date || a.priority - b.priority || cmp(a.id, b.id));
+    const reqs = [...netted].sort((a, b) => a.date - b.date || a.priority - b.priority || this.tie(a, b));
     const receipts = st.supplies.filter((s) => (s.kind === "receipt" || s.kind === "co_product") && s.segment === null)
       .sort((a, b) => a.date - b.date);
     // the buffer is checked where requirements fall, buckets start and targets are set, never on a date where only
@@ -565,7 +632,9 @@ class Planner {
       const [qty, gap] = this.lot(node, lp, mto, shortage, d, there, reqOn, recOn, eoqQty, shelf);
       const ceiling = lp.lot_sizing.policy === "MIN_MAX" && !mto ? gap : null;
       const below = Math.min(shortage, Math.max(0, -avail));
-      yield [need, below > EPS ? 0 : 1, Math.min(9, ...(below > EPS ? reqs.filter((r) => r.date === d).map((r) => r.priority) : []))];
+      const priority = Math.min(9, ...(below > EPS ? reqs.filter((r) => r.date === d).map((r) => r.priority) : []));
+      yield [need, below > EPS ? 0 : 1, priority, this.work(node, qty)];
+      this.asking = priority;
       const first = this.orders.length;
       // assemble to order: what orders need is its own supply, which can be assembled now; the forecast's waits
       const ordered = lp.strategy === "ATO" ? Math.min(below, qty, sum(reqs, (r) => (r.date === d && this.salesOrderOf(r) ? r.qty : 0))) : 0;
@@ -603,7 +672,7 @@ class Planner {
     st.ssByBucket = Array(this.b.length).fill(b.tor);
     st.ssNote = `DDMRP buffer: red to ${f1(b.tor)}, yellow to ${f1(b.toy)}, green to ${f1(b.tog)} (ADU ` +
       `${b.adu.toFixed(2)} a day over a decoupled lead time of ${g(b.dlt)} d)`;
-    const reqs = [...st.reqs].sort((a, c) => a.date - c.date || a.priority - c.priority || cmp(a.id, c.id));
+    const reqs = [...st.reqs].sort((a, c) => a.date - c.date || a.priority - c.priority || this.tie(a, c));
     const reqOn = new Map<Day, number>();
     for (const r of reqs) add(reqOn, r.date, r.qty);
     const window = Math.max(1, Math.ceil(b.dlt - EPS));
@@ -624,7 +693,8 @@ class Planner {
       if (nfp <= b.toy + EPS && q > EPS) {
         const opt = this.choose(node, d, q);
         const need = opt ? schedule(this.ds, opt, q, { start: d }).available_date : d;
-        yield [need, due > supply + EPS ? 0 : 1, 9];
+        yield [need, due > supply + EPS ? 0 : 1, 9, this.work(node, q)];
+        this.asking = 9;
         const n = this.orders.length;
         q = this.supply(node, st, q, need, { shortage: q, belowZero: 0 });
         supply += q;
@@ -780,7 +850,7 @@ class Planner {
   }
 
   private get expiring(): Map<Node, Lot[]> {
-    return (this.expiringMemo ??= expiringLots(this.ds, this.b.end));
+    return (this.expiringMemo ??= expiringLots(this.ds));
   }
 
   /** Batch stock the requirements will not use before it expires is gone the day after: a requirement of its own. */
@@ -1201,6 +1271,152 @@ class Planner {
   }
 
   // ------------------------------------------------------------------ orders
+  /** Of two needs alike in day and priority the order's number decides, and what it is an order for before that: never a product's code. */
+  private tie(a: Req, b: Req): number {
+    const of = (r: Req) => this.rank.get(this.orderById.get(r.parent_order ?? "")?.product ?? "") ?? 0;
+    return of(a) - of(b) || cmp(a.id, b.id);
+  }
+
+  /** The priority of the demand the order being planned is for: what it needs in turn is just as urgent. */
+  private asking = 5;
+
+  /** Machine hours a quantity takes on the first way to make it: of two equally urgent, the shorter goes first. */
+  private work(node: Node, qty: number): number {
+    const opt = (this.net.options.get(node) ?? [])[0];
+    if (opt?.kind !== "make") return 0;
+    const ps = this.ds.productionSourceById.get(opt.source_id)!, enter = entering(ps);
+    return sum(ps.operations, (op) => (op.resource === null ? 0 : op.setup_hours + runHours(op, qty * enter.get(op.seq)!)));
+  }
+
+  /** When how much of a make order is ready: the last step hands over what each day finishes. A batch, a fixed lead time
+   *  or a step done outside comes in one piece. */
+  private outputOf(opt: SupplyOption, qty: number, sch: Schedule, placed: Record<number, string> | null): Chunk[] {
+    const run = this.lastStep(opt, sch, placed);
+    if (!run) return [[sch.available_date, qty]];
+    const { setup, hours, daily, readyOn } = run, out: Chunk[] = [];
+    let done = 0, made = 0;
+    for (const [d, h] of daily) {
+      done += h;
+      const good = this.goodAfter(opt.source_id, qty, (done - setup) / Math.max(hours - setup, EPS)), ready = readyOn(d);
+      if (good - made <= EPS || ready >= sch.available_date) continue;
+      out.push([ready, good - made]);
+      made = good;
+    }
+    if (qty - made > EPS) out.push([sch.available_date, qty - made]);
+    return out;
+  }
+
+  private goodAfter(source: string, qty: number, share: number): number {
+    const good = qty * Math.min(1, Math.max(0, share));
+    return this.ds.whole(this.ds.productionSourceById.get(source)!.product) ? Math.floor(good + 1e-6) : good;
+  }
+
+  /** The last step of a run as it was placed: its hours by day and the day what a day finishes can be used. Null when the
+   *  goods come in one piece. */
+  private lastStep(opt: SupplyOption, sch: Schedule, placed: Record<number, string> | null) {
+    const ds = this.ds, ps = ds.productionSourceById.get(opt.source_id)!;
+    const w = sch.ops[sch.ops.length - 1], op = ps.operations.find((o) => o.seq === w?.seq);
+    if (!w || !op || op.batch_qty || ps.fixed_lead_time_workdays !== null || w.resource === null || sch.ops.length !== ps.operations.length) return null;
+    const rid = placed?.[w.seq] ?? w.resource, r = ds.resourceById.get(rid), cal = locationCalendar(ds, ps.location);
+    if (!r || w.machine_hours <= EPS) return null;
+    const share = Math.min(op.parallel_units || r.units, r.units) / Math.max(1, r.units);
+    // hours booked on a limited machine are what it runs, day by day; without limits it runs whole days from the start
+    let daily = w.daily?.get(rid) ?? (ds.settings.capacity_constrained && r.finite ? this.spread(rid, w.start, w.end, w.machine_hours) : undefined);
+    if (!daily) {
+      daily = [];
+      let left = w.machine_hours;
+      for (let d = w.start; d < w.end && left > EPS; d++) {
+        const h = cal.isWorkday(d) ? Math.min(left, this.cap(rid, d) * share) : 0;
+        if (h > 0) daily.push([d, h]);
+        left -= h;
+      }
+    }
+    const after = cal.workdaysBetween(cal.nextWorkday(w.end), cal.nextWorkday(sch.due_date));
+    const readyOn = (d: Day) => {
+      const next = cal.nextWorkday(d + 1);
+      return grAfter(ds, ps.location, ps.product, after ? cal.addWorkdays(next, after) : next);
+    };
+    return { rid, w, setup: op.setup_hours, hours: w.machine_hours, share, daily: [...daily].sort((a, b) => a[0] - b[0]), readyOn, cal, ps };
+  }
+
+  /** A run whose parts come late waits for them and then takes the hours its machine has left from that day on, share by
+   *  share as the parts come; what it had parts for in time stays where it was planned. `partsBy(d)`: the share of the
+   *  order the parts there on day d are enough for. Null when the run comes in one piece. */
+  private waitForParts(o: Order, partsBy: (d: Day) => number): Chunk[] | null {
+    const at = this.runs.get(o.id), run = at && this.lastStep(at.opt, at.sch, at.placed);
+    if (!at || !run) return null;
+    const { rid, setup, hours, daily, readyOn, share, cal, ps } = run, limited = this.ds.settings.capacity_constrained && this.ds.resourceById.get(rid)!.finite;
+    const planned = new Map(daily), first = daily[0][0], lastPlanned = daily[daily.length - 1][0], end = this.b.end + 31;
+    const uses = limited ? this.usesOf(run) : [];
+    if (limited && this.keepSlots) this.release(run);
+    const free = (d: Day) => {
+      if (!limited) return cal.isWorkday(d) ? this.cap(rid, d) * share : 0;
+      return Math.max(0, Math.min(...uses.map(([r, per]) => (Math.max(this.cap(r, d), this.resDaily.get(r)?.get(d) ?? 0) - (this.taken.get(`${r}\u0002${d}`) ?? 0)) / per)));
+    };
+    const out: Chunk[] = [], asPlanned = (this.output.get(o.id) ?? []).map((c): Chunk => [c[0], c[1]]);
+    let due = 0, done = 0, made = 0, behind = false;
+    for (let d = first; done < hours - 1e-9 && d <= end; d++) {
+      due += planned.get(d) ?? 0;
+      const has = partsBy(d), may = Math.min(due, has > 1e-9 ? setup + has * (hours - setup) : 0);
+      const work = may - done > 1e-9 ? Math.min(may - done, free(d)) : 0;
+      for (const [r, per] of uses) add(this.taken, `${r}\u0002${d}`, work * per);
+      done += work;
+      behind ||= done < due - 1e-9;
+      if (work <= 1e-9) continue;
+      const good = done >= hours - 1e-9 ? o.qty : this.goodAfter(ps.id, o.qty, (done - setup) / Math.max(hours - setup, EPS));
+      if (good - made <= EPS) continue;
+      const ready = behind || d > lastPlanned ? readyOn(d) : null;
+      if (ready !== null) out.push([ready, good - made]);
+      else for (let want = good - made; want > EPS && asPlanned.length;) { // still on plan: there on the day the plan said
+        const take = Math.min(want, asPlanned[0][1]);
+        out.push([asPlanned[0][0], take]);
+        want -= take;
+        if ((asPlanned[0][1] -= take) <= EPS) asPlanned.shift();
+      }
+      made = good;
+    }
+    if (o.qty - made > 1e-9) out.push([this.b.end + 3650, o.qty - made]);
+    return out.sort((a, b) => a[0] - b[0]);
+  }
+  /** The limited machines, people and tools a last step takes, per hour of its machine. */
+  private usesOf({ rid, w, hours }: NonNullable<ReturnType<Planner["lastStep"]>>): [string, number][] {
+    const by = w.daily ?? new Map([[rid, [[w.start, hours] as [Day, number]]]]);
+    return [...by].filter(([r]) => this.ds.resourceById.get(r)!.finite).map(([r, x]): [string, number] => [r, sum(x, (c) => c[1]) / hours]).filter(([, per]) => per > EPS);
+  }
+  /** Hours by machine and day already given out while the runs are lined up again behind their parts, those needed first first. */
+  private taken = new Map<string, number>();
+  /** Every run but those that wait keeps the hours it was planned on; else all of them line up again. */
+  private keepSlots = true;
+  private lineUp(): void {
+    this.taken.clear();
+    for (const [r, days] of this.resDaily) for (const [d, h] of days) this.taken.set(`${r}\u0002${d}`, h);
+    if (this.ds.settings.capacity_constrained && !this.keepSlots) for (const at of this.runs.values()) {
+      const run = this.lastStep(at.opt, at.sch, at.placed);
+      if (run && this.ds.resourceById.get(run.rid)!.finite) this.release(run);
+    }
+  }
+  private release(run: NonNullable<ReturnType<Planner["lastStep"]>>): void {
+    for (const [r, per] of this.usesOf(run)) for (const [d, h] of run.daily) add(this.taken, `${r}\u0002${d}`, -h * per);
+  }
+
+  /** What is finished on the day a customer wants it goes out that day. Planned orders are aimed to be ready the morning
+   *  they are needed; one that comes too late for that and serves customers only counts from the day it is finished. */
+  private toCustomers(o: Order): boolean {
+    const takers = this.pegsOfSupply.get(o.id) ?? [];
+    return o.kind === "make" && takers.length > 0 && takers.every((p) => ["forecast", "sales_order"].includes(this.reqById.get(p.requirement_id)?.kind ?? ""));
+  }
+  private outTheSameDay(): void {
+    for (const st of this.state.values()) for (const s of st.supplies) {
+      if (s.kind !== "order") continue;
+      const o = this.orderById.get(s.id)!, out = this.output.get(o.id);
+      if (!out || o.available_date <= o.need_date) continue;
+      if (!this.toCustomers(o)) continue;
+      const ps = this.ds.productionSourceById.get(o.source_id)!, on = (d: Day) => finishedOn(this.ds, ps, o.start_date, d);
+      if (on(o.available_date) === o.available_date) continue;
+      o.due_date = o.available_date = s.avail_date = on(o.available_date);
+    }
+  }
+
   private createOrder(node: Node, st: State, opt: SupplyOption, qty: number, need: Day): Order {
     const ds = this.ds;
     const fence = fenceEnd(ds, node, st.lp);
@@ -1255,6 +1471,10 @@ class Planner {
       this.exc("START_IN_PAST", "warning", `${order.kind} ${oid}: start would be before today; earliest availability ` +
         `${toIso(sch.available_date)} (${sch.available_date - need} d after need)`, { node, order: oid, when: need, qty });
     }
+    if (opt.kind === "make") {
+      this.output.set(oid, this.outputOf(opt, qty, sch, placed));
+      this.runs.set(oid, { opt, sch, placed });
+    }
     if (placed) this.capacityNotes(order, sch, baseAvail, need, node);
     if (fenced) this.exc("FENCE_SHIFT", "info", `${oid} moved to the planning time fence end ${toIso(fence!)}`, { node, order: oid, when: need, qty });
     this.explode(node, order, opt, sch, placed);
@@ -1267,7 +1487,7 @@ class Planner {
     const need = (id: string, location: string, product: string, date: Day, q: number, kind: Req["kind"]) => {
       const node2 = nodeKey(location, product);
       if (!this.state.has(node2)) throw new Error(`requirement for unplanned node ${location} ${product}`);
-      this.addReq(node2, { id, location, product, date, qty: q, kind, parent_order: oid, priority: 5, consumed_forecast: 0, past_due: false });
+      this.addReq(node2, { id, location, product, date, qty: q, kind, parent_order: oid, priority: this.asking, consumed_forecast: 0, past_due: false });
       if (!this.orderInputs.has(oid)) this.orderInputs.set(oid, []);
       this.orderInputs.get(oid)!.push(id);
     };
@@ -1411,6 +1631,7 @@ class Planner {
   private fit(opt: SupplyOption, qty: number, target: Day, sch: Schedule): [Schedule, Record<number, string> | null] {
     const s = this.ds.settings;
     let got = this.placement(opt, sch);
+    if (got && sch.available_date > target) return this.sooner(opt, qty, target, this.otUsed, this.fill(opt, sch, true, false, undefined, true), [sch, got]);
     if (got) return [sch, got];
     if (s.capacity_overtime) {
       got = this.placement(opt, sch, true);
@@ -1420,7 +1641,7 @@ class Planner {
     if (sch.ops.every((w, i) => !i || w.start >= sch.ops[i - 1].end)) {
       for (const way of ways) for (const ot of way === "earlier" && s.capacity_overtime ? [false, true] : [s.capacity_overtime]) {
         const found = this.fill(opt, sch, way === "later", ot);
-        if (found) return found;
+        if (found) return way === "later" ? this.sooner(opt, qty, target, this.otUsed, this.fill(opt, sch, true, ot, undefined, true), found) : found;
       }
       return [sch, null];
     }
@@ -1434,10 +1655,23 @@ class Planner {
     return [sch, null];
   }
 
+  /** Of two ways to run an order that comes late, the one that has more ready on the day it is needed, or else a day after. */
+  private sooner(opt: SupplyOption, qty: number, target: Day, overtime: Map<string, number>, a: [Schedule, Record<number, string>] | null, b: [Schedule, Record<number, string>]): [Schedule, Record<number, string>] {
+    const cal = locationCalendar(this.ds, nodeLoc(opt.node)), next = cal.nextWorkday(target + 1);
+    const ready = ([sch, on]: [Schedule, Record<number, string>], by: Day) => sum(this.outputOf(opt, qty, sch, on).filter(([d]) => d <= by), (c) => c[1]);
+    const more = a ? ready(a, target) - ready(b, target) : 0;
+    if (this.mayGoFirst && a && a[0].available_date <= b[0].available_date && (more > EPS || (more >= -EPS && ready(a, next) > ready(b, next) + EPS))) {
+      this.wentFirst = true;
+      return a;
+    }
+    this.otUsed = overtime;
+    return b;
+  }
+
   /** The order loaded into the hours its machines, crews and tools have left: backward from when it is needed, or forward
    *  from the first day. A day takes what is still free on it, so a large order runs over as many days as its hours
    *  need, in between the orders planned before it. Null when that would start before today or run past the horizon. */
-  private fill(opt: SupplyOption, sch: Schedule, forward: boolean, overtime: boolean, by?: Day): [Schedule, Record<number, string>] | null {
+  private fill(opt: SupplyOption, sch: Schedule, forward: boolean, overtime: boolean, by?: Day, stay = false): [Schedule, Record<number, string>] | null {
     const ds = this.ds, ps = ds.productionSourceById.get(opt.source_id)!, cal = locationCalendar(ds, ps.location);
     const was = sch.ops, n = was.length;
     const width = was.map((w) => cal.workdaysBetween(w.start, w.end)), gap = was.map((w, i) => (i ? cal.workdaysBetween(was[i - 1].end, w.start) : 0));
@@ -1475,15 +1709,16 @@ class Planner {
     for (let k = 0; k < n; k++) {
       const i = forward ? k : n - 1 - k, w = was[i], shares = width[i] === 0 && i < n - 1;
       let from: Day;
-      if (k === 0) from = forward ? was[0].start : by ?? w.end;
+      if (k === 0) from = by ?? (forward ? was[0].start : w.end);
       else if (forward) from = width[i - 1] === 0 ? out[i - 1].end - 1 : gap[i] ? cal.addWorkdays(out[i - 1].end, gap[i]) : out[i - 1].end;
       else from = shares ? out[i + 1].start + 1 : gap[i + 1] ? cal.addWorkdays(out[i + 1].start, -gap[i + 1]) : out[i + 1].start;
-      if (forward && k === 0 && this.ds.settings.capacity_direction === "earlier" && this.ds.settings.capacity_max_early_days === null) {
+      if (forward && k === 0 && by === undefined && this.ds.settings.capacity_direction === "earlier" && this.ds.settings.capacity_max_early_days === null) {
         from = Math.min(from, before ? cal.addWorkdays(cal.nextWorkday(this.start), before) : cal.nextWorkday(this.start));
       }
       let best: ReturnType<typeof run> = null;
       if (w.resource !== null) {
-        for (const rid of [w.resource, ...ps.operations.find((op) => op.seq === w.seq)!.alternatives]) {
+        // a firm run (forward from its own day) stays on the machine it was given
+        for (const rid of [w.resource, ...(forward && by !== undefined ? [] : ps.operations.find((op) => op.seq === w.seq)!.alternatives)]) {
           const got = ds.resourceById.has(rid) ? run(w, rid, from, width[i]) : null;
           if (got && (!best || (forward ? got.hi < best.hi : got.lo > best.lo))) best = got;
         }
@@ -1509,7 +1744,7 @@ class Planner {
     const due = by === undefined && end === was[n - 1].end ? sch.due_date : after ? cal.addWorkdays(cal.nextWorkday(end), after) : end;
     // The first free hour may be long before the rest of the work: starting there would call for the parts too early. The
     // finish is what counts; from it the order is loaded back, to start as late as it can.
-    if (forward) return this.fill(opt, sch, false, overtime, end) ?? [this.schedOf(ps, start, due, out), choice];
+    if (forward && !stay) return this.fill(opt, sch, false, overtime, end) ?? [this.schedOf(ps, start, due, out), choice];
     return [this.schedOf(ps, start, due, out), choice];
   }
 
@@ -1621,7 +1856,7 @@ class Planner {
     const ato = st.lp.strategy === "ATO";
     const waits = (r: Req) => (ato && r.kind === "forecast" ? 1 : 0); // orders are served before the forecast of their day
     const reqs = [...(st.netted ?? st.reqs)]
-      .sort((a, b) => a.date - b.date || waits(a) - waits(b) || a.priority - b.priority || cmp(a.id, b.id));
+      .sort((a, b) => a.date - b.date || waits(a) - waits(b) || a.priority - b.priority || this.tie(a, b));
     const left = supplies.map((s) => s.qty);
     let i = 0;
     for (const r of reqs) {
@@ -1683,7 +1918,7 @@ class Planner {
 
   private pegChunks(p: Peg): Chunk[] {
     if (p.supply_kind === "order") return this.chunks.get(p) ?? [[this.orderById.get(p.supply_id)!.available_date, p.qty]];
-    if (p.supply_kind === "receipt") return [[this.receiptDates.get(p.supply_id) ?? this.start, p.qty]];
+    if (p.supply_kind === "receipt") return this.chunks.get(p) ?? [[this.receiptDates.get(p.supply_id) ?? this.start, p.qty]];
     if (p.supply_kind === "co_product") {
       const main = this.orderById.get(p.supply_id)!;
       return [[main.projected_available_date ?? main.available_date, p.qty]];
@@ -1710,8 +1945,21 @@ class Planner {
         let cum = 0;
         steps.push([r.date, profile(r).map(([d, q]) => [(cum += q) / r.qty, d])]);
       }
-      if (!steps.length) return [[o.available_date, o.qty]];
-      const cuts = [...new Set([...steps.flatMap(([, marks]) => marks.map(([x]) => Math.min(1, x))), 1])].sort((a, b) => a - b);
+      const late = steps.filter(([need, marks]) => marks.some(([, d]) => d > need));
+      if (o.kind === "make" && (late.length || this.ds.settings.capacity_constrained) && this.runs.has(o.id)) {
+        const { sch } = this.runs.get(o.id)!, last = sch.ops[sch.ops.length - 1], cal = locationCalendar(this.ds, o.location);
+        // a part that comes n days after it was wanted lets the last step start as long after it as was planned
+        const partsBy = late.map(([need, marks]) => {
+          const lead = last ? cal.workdaysBetween(need, last.start) : 0;
+          return marks.map(([x, d]): [number, Day] => [x, d <= need || d >= beyond ? (d >= beyond ? beyond : this.start) : lead ? cal.addWorkdays(cal.nextWorkday(d), lead) : d]);
+        });
+        const waited = this.waitForParts(o, (d) => Math.min(1, ...partsBy.map((marks) => marks.reduce((x, [c, on]) => (on <= d ? Math.max(x, Math.min(1, c)) : x), 0))));
+        if (waited) return waited;
+      }
+      let made = 0;
+      const base = (this.output.get(o.id) ?? [[o.available_date, o.qty] as Chunk]).map(([d, q]): [number, Day] => [(made += q) / o.qty, d]);
+      const cuts = [...new Set([...steps.flatMap(([, marks]) => marks.map(([x]) => Math.min(1, x))), ...base.map(([x]) => Math.min(1, x)), 1])]
+        .sort((a, b) => a - b);
       const out = new Map<Day, number>();
       let prev = 0;
       for (const x of cuts) {
@@ -1724,26 +1972,68 @@ class Planner {
           late ||= d >= beyond;
           delay = Math.max(delay, d - need);
         }
-        add(out, late ? beyond : o.available_date + delay, (x - prev) * o.qty);
+        const ready = base.find(([c]) => c >= mid - 1e-12)?.[1] ?? o.available_date;
+        add(out, late ? beyond : ready + delay, (x - prev) * o.qty);
         prev = x;
       }
       return [...out].map(([d, q]) => [d, Math.round(q * 1e9) / 1e9] as Chunk).sort((a, b) => a[0] - b[0]);
     };
 
-    for (const node of [...this.net.order].sort((a, b) => this.net.llc.get(b)! - this.net.llc.get(a)!)) {
+    this.lineUp();
+    const handing = new Map<Node, (id: string, prof: Chunk[]) => Chunk[]>();
+    const level = (node: Node) => {
       const [a, b] = this.pegAt.get(node)!;
       const mine = this.pegs.slice(a, b);
       const byOrder = new Map<string, number[]>();
       mine.forEach((p, j) => {
-        if (p.supply_kind !== "order") return;
+        if (p.supply_kind !== "order" && p.supply_kind !== "receipt") return;
         if (!byOrder.has(p.supply_id)) byOrder.set(p.supply_id, []);
         byOrder.get(p.supply_id)!.push(j);
       });
-      for (const s of this.state.get(node)!.supplies) {
-        if (s.kind !== "order") continue;
-        const o = this.orderById.get(s.id)!;
-        const prof = orderProfile(o);
-        const last = prof[prof.length - 1][0];
+      // what comes first goes to whoever needs it first
+      const handOut = (id: string, prof: Chunk[]): Chunk[] => {
+        const queue = prof.map((c): Chunk => [c[0], c[1]]);
+        const takers = (byOrder.get(id) ?? []).sort((i, j) => this.reqById.get(mine[i].requirement_id)!.date -
+          this.reqById.get(mine[j].requirement_id)!.date || i - j);
+        const all = new Map<Day, number>(), o = this.orderById.get(id), ps = o?.kind === "make" ? this.ds.productionSourceById.get(o.source_id) : undefined;
+        for (const j of takers) {
+          let need = mine[j].qty;
+          const got: Chunk[] = [], r = this.reqById.get(mine[j].requirement_id)!;
+          // too late for the morning a customer wants it, but finished that day: it goes out that day
+          const on = (d: Day) => (ps && d > r.date && d < beyond && (r.kind === "forecast" || r.kind === "sales_order") ? Math.max(r.date, finishedOn(this.ds, ps, o!.start_date, d)) : d);
+          while (need > 1e-9 && queue.length) {
+            const take = Math.min(need, queue[0][1]);
+            got.push([on(queue[0][0]), take]);
+            add(all, on(queue[0][0]), take);
+            need -= take;
+            queue[0][1] -= take;
+            if (queue[0][1] <= 1e-9) queue.shift();
+          }
+          if (need > 1e-9) got.push([beyond, need]);
+          this.chunks.set(mine[j], got);
+        }
+        for (const [d, q] of queue) add(all, d, q);
+        return [...all].sort((a, b) => a[0] - b[0]);
+      };
+      for (const rc of this.receiptsAt.get(node) ?? []) {
+        const parts = this.arrivals.get(rc.id) ?? [];
+        if (parts.length > 1) handOut(rc.id, parts.map(([d, q]): Chunk => [this.available(rc, d), q]).sort((x, y) => x[0] - y[0]));
+      }
+      handing.set(node, handOut);
+    };
+    for (const [, nodes] of [...group([...this.net.order], (n) => String(this.net.llc.get(n)!))].sort((a, b) => +b[0] - +a[0])) {
+      nodes.forEach(level);
+      // orders on one machine wait for their parts in the order they are needed
+      const orders = nodes.flatMap((n) => this.state.get(n)!.supplies.filter((s) => s.kind === "order").map((s) => this.orderById.get(s.id)!))
+        .sort((a, b) => a.need_date - b.need_date || a.start_date - b.start_date || this.rank.get(a.product)! - this.rank.get(b.product)! || cmp(a.id, b.id));
+      for (const o of orders) {
+        const wanted = orderProfile(o), sent = handing.get(nodeKey(o.location, o.product))!(o.id, wanted);
+        const late = wanted[wanted.length - 1][0];
+        // the last of it, on the day it can go out: that is the finishing day when it all goes to customers
+        const last = late < beyond && this.toCustomers(o) && late > o.need_date ? sent[sent.length - 1][0] : late;
+        o.limited_by = o.limited_at = o.limited_until = null;
+        const prof = sent;
+        this.readyBy.set(o.id, prof.filter(([d]) => d < beyond));
         o.projected_available_date = last < beyond ? last : null;
         o.delay_days = last < beyond ? Math.max(0, last - o.need_date) : -1;
         o.projected_on_time_qty = sum(prof.filter(([d]) => d <= o.need_date), (c) => c[1]);
@@ -1763,22 +2053,6 @@ class Planner {
             o.limited_until = worst[1] < beyond ? worst[1] : null;
           }
         }
-        const queue = prof.map((c) => [c[0], c[1]]);
-        const takers = (byOrder.get(o.id) ?? []).sort((i, j) => this.reqById.get(mine[i].requirement_id)!.date -
-          this.reqById.get(mine[j].requirement_id)!.date || i - j);
-        for (const j of takers) {
-          let need = mine[j].qty;
-          const got: Chunk[] = [];
-          while (need > 1e-9 && queue.length) {
-            const take = Math.min(need, queue[0][1]);
-            got.push([queue[0][0], take]);
-            need -= take;
-            queue[0][1] -= take;
-            if (queue[0][1] <= 1e-9) queue.shift();
-          }
-          if (need > 1e-9) got.push([beyond, need]);
-          this.chunks.set(mine[j], got);
-        }
       }
     }
   }
@@ -1792,12 +2066,13 @@ class Planner {
   private coverage(r: Req): Coverage {
     let onTime = 0;
     let covered = 0;
-    let last = r.date;
+    let last = r.date, came = this.start;
     let first: { order: string | null; date: Day } | null = null;
     for (const p of this.pegsOn(r)) {
       for (const [d, q] of this.pegChunks(p)) {
         covered += q;
         last = Math.max(last, d);
+        came = Math.max(came, d);
         if (d <= r.date) onTime += q;
         else if (!first || d > first.date) first = { order: p.supply_kind === "order" ? p.supply_id : null, date: d };
       }
@@ -1813,6 +2088,7 @@ class Planner {
       limitedAt: limited ? o?.limited_at ?? o?.origin ?? o?.location ?? null : null,
       limitedUntil: limited && whole ? toIso(o?.limited_until ?? last) : null,
       firstLateOrder: limited ? o?.id ?? null : null,
+      arrives: whole ? toIso(came) : null,
     };
   }
 
@@ -1833,8 +2109,8 @@ class Planner {
       const rest = ready.filter((n) => !makes(n));
       const now = rest.length ? rest : ready;
       ready = rest.length ? ready.filter(makes) : [];
-      type Turn = { no: number; at: Urgency; steps: Generator<Urgency, void> };
-      const before = (a: Turn, b: Turn) => a.at[0] - b.at[0] || a.at[1] - b.at[1] || a.at[2] - b.at[2] || a.no - b.no;
+      type Turn = { rank: number; no: number; at: Urgency; steps: Generator<Urgency, void> };
+      const before = (a: Turn, b: Turn) => a.at[0] - b.at[0] || a.at[1] - b.at[1] || a.at[2] - b.at[2] || a.at[3] - b.at[3] || a.rank - b.rank || a.no - b.no;
       const line: Turn[] = [];
       const queue = (t: Turn) => {
         const step = t.steps.next();
@@ -1849,7 +2125,7 @@ class Planner {
       };
       for (const n of now) {
         this.seed(n);
-        queue({ no: this.nodeNo.get(n)!, at: [0, 0, 0], steps: this.planNode(n) });
+        queue({ rank: this.rank.get(nodeProd(n)) ?? 0, no: this.nodeNo.get(n)!, at: [0, 0, 0, 0], steps: this.planNode(n) });
       }
       for (let t = line.pop(); t; t = line.pop()) queue(t);
       for (const n of now) for (const m of next.get(n) ?? []) {
@@ -1861,17 +2137,33 @@ class Planner {
     this.orders.sort((a, b) => no(a) - no(b)); // listed as ever: product by product
   }
 
-  run(): { plan: PlanResult; coverage: () => Map<string, Coverage> } {
+  /** What customers do not get on the day they asked for it. */
+  private late(): number {
+    return sum([...this.state.values()].flatMap((st) => st.reqs), (r) => (r.kind === "forecast" || r.kind === "sales_order" ? Math.max(0, r.qty - this.coverage(r).onTimeQty) : 0));
+  }
+
+  run(): Planned {
     this.prepare();
     if (this.ds.settings.capacity_constrained) this.takeTurns();
     else for (const node of this.net.order) {
       this.seed(node);
       for (const _ of this.planNode(node)); // nothing is limited, so the order of the products makes no difference
     }
+    this.outTheSameDay();
     this.propagate();
+    if (this.ds.settings.capacity_constrained && [...this.orderById.values()].some((o) => o.kind === "make" && o.projected_available_date !== o.available_date)) {
+      // runs that wait for parts can take the hours left over, or all runs line up again in the order they are needed
+      const late = this.late();
+      this.keepSlots = false;
+      this.propagate();
+      if (this.late() >= late - EPS) {
+        this.keepSlots = true;
+        this.propagate();
+      }
+    }
     const plan = this.result();
     const coverage = () => new Map([...this.state.values()].flatMap((st) => st.reqs.map((r) => [r.id, this.coverage(r)] as [string, Coverage])));
-    return { plan, coverage };
+    return { plan, coverage, ready: this.readyBy, arrivals: this.arrivals };
   }
 
   // ------------------------------------------------------------------ outputs
@@ -2198,6 +2490,17 @@ class Planner {
 }
 
 /** Plan a validated dataset. coverage: per requirement, how much is on time and what holds up the rest. */
-export function planData(ds: Data): { plan: PlanResult; coverage: () => Map<string, Coverage> } {
-  return new Planner(ds, buildGraph(ds)).run();
+export function planData(ds: Data): Planned {
+  const net = buildGraph(ds), first = new Planner(ds, net), plan = first.run();
+  const late = lateQty(plan);
+  if (!first.wentFirst || late <= EPS) return plan;
+  // hours a late order takes first are hours another one may have needed: whichever way leaves less late is the plan
+  const other = new Planner(ds, buildGraph(ds), false).run();
+  return lateQty(other) < late - EPS ? other : plan;
+}
+
+/** What customers do not get on the day they asked for it. */
+function lateQty(p: Planned): number {
+  const cover = p.coverage();
+  return sum(p.plan.requirements, (r) => (r.kind === "forecast" || r.kind === "sales_order" ? Math.max(0, r.qty - (cover.get(r.id)?.onTimeQty ?? 0)) : 0));
 }
