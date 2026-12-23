@@ -60,15 +60,16 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
 
   // Bank / UPI settings persisted per company
   const [bankOpen, setBankOpen] = useState(false);
-  const [bank, setBank] = useState<CompanyBankDetails>(() => loadBankDetails(companyName));
+  const whose = useStore((s) => (s.company ? `${s.company.id}:${s.session?.user.id ?? ""}` : s.copyOf ?? ""));
+  const [bank, setBank] = useState<CompanyBankDetails>(() => loadBankDetails(companyName, whose));
   useEffect(() => {
-    setBank(loadBankDetails(companyName));
-  }, [companyName]);
+    setBank(loadBankDetails(companyName, whose));
+  }, [companyName, whose]);
 
   const updateBank = (patch: Partial<CompanyBankDetails>) => {
     const next = { ...bank, ...patch };
     setBank(next);
-    saveBankDetails(companyName, next);
+    saveBankDetails(companyName, next, whose);
   };
 
   // Quick GST Invoice form state

@@ -228,6 +228,22 @@ test("29: somebody else signing in over a sign-in that ended doesn't get the ope
   await expect(onHand(page)).toHaveValue("77");
 });
 
+test("29: the bank details one person typed for their company are not another's, whose company has the same name", async ({ browser }) => {
+  const [asha, ravi] = await Promise.all([person(browser, "Asha"), person(browser, "Ravi")]), page = asha.page;
+  await Promise.all([asha, ravi].map((p) => p.send("POST", "/api/companies", { dataset: plant() })));
+  const number = async () => { await page.goto("/#/msme/billing"); await page.getByRole("button", { name: /bank/i }).first().click(); return page.locator("label", { hasText: /account n/i }).locator("input"); };
+  await open(page);
+  await (await number()).fill("5010001234");
+  await page.reload();
+  await expect(await number()).toHaveValue("5010001234");
+  await page.goto("/#/account");
+  await page.getByRole("button", { name: "Sign out", exact: true }).first().click();
+  await signsIn(page, ravi, "Ravi");
+  await page.getByRole("button", { name: "Open Test Plant", exact: true }).click();
+  await expect(page).toHaveURL(/#\/home/);
+  await expect(await number()).toHaveValue("");
+});
+
 test("a change made in a new scenario stays in the scenario", async ({ browser }) => {
   const asha = await person(browser, "Asha"), page = asha.page;
   const { id } = await asha.send("POST", "/api/companies", { dataset: plant() });
