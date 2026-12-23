@@ -5376,7 +5376,7 @@ export interface components {
       "return_id"?: (string | null);
       "cancelled": boolean;
       "cancelled_on"?: (string | null);
-      "cancelled_after"?: (number | null);
+      "cancelled_entry"?: ({ movement: string; invoice: string; no: number } | null);
       "note": string;
     };
     "SupplierInvoiceAllocation": {

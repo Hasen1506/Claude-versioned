@@ -488,7 +488,8 @@ function cancelInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   if (inv.cancelled) no(`${inv.id} is cancelled already.`);
   if (standingPayments(inv).length) no(`${inv.id} has a payment on it. Reverse the payment first.`);
   if (day < inv.date) no(`${inv.id} is dated ${inv.date}: it can't be cancelled before that.`);
-  Object.assign(inv, { cancelled: true, cancelled_on: day });
+  const all = ds.supplier_invoices ?? [], when = whenBooked(ds, { ...inv, date: day }), on = when.booked_on ?? day;   // in the books on its own day, and taken back today
+  Object.assign(inv, { cancelled: true, cancelled_on: on, cancelled_entry: { movement: when.booked_after ?? "", invoice: all.at(-1)!.id, no: 1 + all.filter((i) => i.cancelled).length } });
   if (inv.kind === "invoice") {
     const { net } = invoicedOn(ds);
     for (const l of inv.lines) {
@@ -498,7 +499,7 @@ function cancelInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   }
   const ret = (ds.supplier_returns ?? []).find((r) => r.credit_memo === inv.id);
   if (ret) ret.credit_memo = null;
-  return { id: inv.id, doc: inv.id, message: `${inv.id} is cancelled${inv.kind === "invoice" ? ", and its lines can be invoiced again" : ""}.` };
+  return { id: inv.id, doc: inv.id, message: `${inv.id} is cancelled${inv.kind === "invoice" ? ", and its lines can be invoiced again" : ""}.${on === day ? "" : ` It is in the books on ${on}: goods of a later day were booked already.`}` };
 }
 
 // ------------------------------------------------------------------------------------------------ goods sent back

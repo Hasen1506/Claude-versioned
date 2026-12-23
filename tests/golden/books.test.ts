@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runFinance } from "../../server/engine/analytics.ts";
 import { purchasingAction } from "../../server/engine/buying.ts";
-import { buildAccountingView, exportAccountingTallyXml } from "../../server/engine/commercial.ts";
+import { buildAccountingView, exportAccountingTallyXml, exportGstr1Csv } from "../../server/engine/commercial.ts";
 import { runPlan } from "../../server/engine/core.ts";
 import { postActual } from "../../server/engine/execution.ts";
 import { outsideAction } from "../../server/engine/outside.ts";
@@ -150,20 +150,20 @@ test("BOOKS-RANDOM over random orders the books agree, no voucher changes afterw
     let ds = castings(stock, qty), day = START, wanted = qty, billed = 0, owed = 0, paidIn = 0, back = 0, worth = stock * 100, plain = true;
     if (foreign) { ds.settings.fx_rates = { USD: 80 }; ds.purchasing_sources[0] = buy({ price: 1.25, currency: "USD" }); Object.assign(ds.receipts[0], { price: 1.25 }); }
     if (seed % 5 === 0) ds.receipts[0].confirmed_qty = wanted = 1 + pick(qty);
-    const say: string[] = [], seen = new Map<string, string>(), money = foreign ? 80 : 1;
+    const say: string[] = [], seen = new Map<string, string>(), paper = new Map<string, [number, number, number]>(), money = foreign ? 80 : 1;
     const open = () => ds.receipts.find((r: any) => r.id === "PO1")?.qty ?? 0, here = () => ds.location_products.find((l: any) => l.location === "P" && l.product === "FG")?.on_hand ?? 0;
     let last = START;
     for (let k = 0; k < 9; k++) {
       day = new Date(Date.parse(last) + pick(3) * 864e5).toISOString().slice(0, 10);
       ds = at(ds, last = day);
       if (pick(3) === 0) day = new Date(Date.parse(day) - pick(3) * 864e5).toISOString().slice(0, 10);   // entered a day or two late
-      const what = pick(8);
+      const what = pick(9);
       if (what <= 1 && open() > 0 && wanted > paidIn) { const n = Math.min(open(), wanted - paidIn, 1 + pick(qty)); ds = must(ds, "receive", { order: "PO1", qty: n, date: day }); paidIn += n; say.push(`${day} receive ${n}`); }
       else if (what <= 3 && billed < wanted && back === 0) {   // before the goods or after them, dated today or earlier, dearer or not
         const n = 1 + pick(wanted - billed), dear = [100, 120, 95][pick(3)], extra = pick(2) * 40, rate = foreign ? 80 + pick(2) * 4 : 1, dated = new Date(Date.parse(day) - pick(4) * 864e5).toISOString().slice(0, 10);
         ds = bill(ds, dated, n, dear / 100 * (foreign ? 1.25 : 100), { delivery_costs: extra / money, ...(foreign ? { fx_rate: rate } : {}) });
         const total = Math.round(100 * (n * dear + extra) / money) / 100 * money;   // the bill is rounded in its own currency
-        billed += n; owed += total; worth += total / money * rate; say.push(`${day} bill of ${dated} for ${n} at ${dear} and ${extra}${foreign ? ` at a rate of ${rate}` : ""}`);
+        paper.set(ds.supplier_invoices.at(-1).id, [n, total, total / money * rate]); billed += n; owed += total; worth += total / money * rate; say.push(`${day} bill of ${dated} for ${n} at ${dear} and ${extra}${foreign ? ` at a rate of ${rate}` : ""}`);
       }
       else if (what === 4 && paidIn > 0 && back === 0 && here() > 0) { const n = Math.min(here(), paidIn, 1 + pick(9)); try { ds = goBack(ds, n, pick(2) === 0 && !(seed % 5 === 0), { date: day }); } catch { continue; } back = n; if (!ds.supplier_returns[0].replace) { wanted -= n; paidIn -= n; } else paidIn -= n; plain = false; say.push(`${day} send back ${n}${ds.supplier_returns[0].replace ? " to be replaced" : ""}`); }
       else if (what === 5 && here() > 1) { try { ds = must(ds, "move", { location: "P", product: "FG", qty: 1 + pick(here() - 1), to_type: "blocked" }); say.push(`${day} block some`); } catch { continue; } }
@@ -171,7 +171,11 @@ test("BOOKS-RANDOM over random orders the books agree, no voucher changes afterw
         const undone = new Set(ds.movements?.map((m: any) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1])), m = (ds.movements ?? []).find((x: any) => x.type === "receipt" && !undone.has(x.id) && !/^Reversal/.test(x.note ?? ""));
         if (m) { ds = must(ds, "reverse", { movement: m.id, date: day }); paidIn -= m.qty; plain = false; say.push(`${day} reverse ${m.id} of ${m.qty}`); }
       }
-      else if (what === 7) { const inv = (ds.supplier_invoices ?? []).find((i: any) => !(i.payments ?? []).length); if (inv) { const part = Math.round(25 * (inv.lines.reduce((t: number, l: any) => t + l.qty * l.price, 0) + inv.delivery_costs)) / 100; inv.blocks = []; inv.payments = [{ date: day, amount: part, reference: "UTR1" }, { date: day, amount: part, reference: "UTR1" }]; owed -= 2 * part * money; say.push(`${day} pay half`); } }
+      else if (what === 8 && back === 0) {   // a bill that was wrong is cancelled
+        const inv = ds.supplier_invoices?.filter((i: any) => !i.cancelled && !i.payments?.length).at(-1);
+        if (inv && day >= inv.date) { ds = supplier(ds, "cancel_invoice", { po: inv.id, date: day }); const [n, total, value] = paper.get(inv.id)!; billed -= n; owed -= total; worth -= value; say.push(`${day} cancel ${inv.id}`); }
+      }
+      else if (what === 7) { const inv = (ds.supplier_invoices ?? []).find((i: any) => !i.cancelled && !(i.payments ?? []).length); if (inv) { const part = Math.round(25 * (inv.lines.reduce((t: number, l: any) => t + l.qty * l.price, 0) + inv.delivery_costs)) / 100; inv.blocks = []; inv.payments = [{ date: day, amount: part, reference: "UTR1" }, { date: day, amount: part, reference: "UTR1" }]; owed -= 2 * part * money; say.push(`${day} pay half`); } }
       const about = `company ${seed}: ${say.join("; ")}`, v = buildAccountingView(ds);
       assert.deepEqual(v.checks.filter((c) => !c.ok).map((c) => `${c.what} ${c.why}`), [], about);
       const now = new Map(v.vouchers.filter((x) => x.type !== "opening").map((x) => [`${x.type} ${x.document}`, JSON.stringify([x.date, x.lines.map((l) => [l.account, l.debit, l.credit])])]));
@@ -237,7 +241,7 @@ test("BOOKS-79 a direct dispatch billed in full before all of it went is paid on
 });
 test("BOOKS-79-RANDOM what is billed is paid when the bill is due, what went when it would be, and the rest after it goes", () => {
   for (let seed = 1; seed <= 200; seed++) {
-    const d = dice(seed), qty = d.int(1, 30), gone = d.int(0, qty), billed = d.int(0, qty), terms = d.int(0, 14), goes = d.int(0, 27), weeks = [0, 0, 0, 0, 0, 0], pay = (n: number, on: number) => (weeks[Math.floor((on + terms) / 7)] += Math.max(0, n) * 100);
+    const d = dice(seed), qty = d.int(1, 30), gone = d.int(1, qty), billed = d.int(0, qty), terms = d.int(0, 14), goes = d.int(0, 27), weeks = [0, 0, 0, 0, 0, 0], pay = (n: number, on: number) => (weeks[Math.floor((on + terms) / 7)] += Math.max(0, n) * 100);
     pay(billed, 0); pay(gone - billed, 0); pay(qty - Math.max(gone, billed), goes);
     assert.deepEqual(paidByWeek(direct(gone, billed, new Date(Date.parse(START) + goes * 864e5).toISOString().slice(0, 10), terms, qty)), weeks, `company ${seed}: ${qty}, ${gone} gone, ${billed} billed`);
   }
@@ -261,4 +265,23 @@ test("BOOKS-80-RANDOM a new price from the supplier never changes what came befo
       near(-on(ds, "2110"), came.reduce((t, x) => t + x, 0), `company ${seed}, step ${k}`);
     }
   }
+});
+
+/** An account's balance at the end of a day. */
+const until = (ds: any, account: string, to: string) => buildAccountingView(ds, undefined, to).balances.find((b) => b.account === account)?.balance ?? 0;
+test("BOOKS-81 an invoice cancelled in December stays in November's books and tax return, and is taken back in December's", () => {
+  // Bought: 20 come on 10 November at 100 and are billed that day at 120, with 432 of tax: 2,832 owed, 2,400 in stock. Cancelled on 3 December: nothing owed, and the goods are at 2,000 again, not billed.
+  const day = "2026-11-10", nov = "2026-11-30", ds0 = castings(0); ds0.settings.planning_start = day; ds0.receipts[0].due_date = day;
+  const ds = supplier(at(bill(must(ds0, "receive", { order: "PO1", qty: 20, date: day }), day, 20, 120, { tax: 432 }), "2026-12-03"), "cancel_invoice", { po: "SI-00001", date: "2026-12-03" });
+  books(ds);
+  assert.deepEqual(["2100", "1250", "1400", "2110"].map((a) => until(ds, a, nov)), [-2832, 432, 2400, 0]);
+  assert.deepEqual(["2100", "1250", "1400", "2110"].map((a) => until(ds, a, "2026-12-31")), [0, 0, 2000, -2000]);
+  // Sold: 10 at 300 on 10 November, 3,000 with 540 of tax. Cancelled on 3 December.
+  const sold: any = { ...ds0, receipts: [], invoices: [{ id: "INV-1", kind: "invoice", customer: "C", date: day, due_date: day, lines: [{ order: "S1", product: "FG", qty: 10, price: 300, tax_rate: 0.18 }], tax_rate: 0.18, payments: [] }] };
+  const off = salesAction(at(sold, "2026-12-03"), { action: "cancel_invoice", id: "INV-1", date: "2026-12-03" } as never).dataset as any;
+  books(off);
+  assert.deepEqual(["1200", "4100", "2200"].map((a) => until(off, a, nov)), [3540, -3000, -540]);
+  assert.deepEqual(["1200", "4100", "2200"].map((a) => until(off, a, "2026-12-31")), [0, 0, 0]);
+  const taxable = (from: string, to: string) => exportGstr1Csv(off, from, to).text.trim().split("\n").slice(1).map((l) => Number(l.split(",")[7]));
+  assert.deepEqual([taxable("2026-11-01", nov), taxable("2026-12-01", "2026-12-31"), taxable("2026-11-01", "2026-12-31")], [[3000], [-3000], []]);
 });
