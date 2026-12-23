@@ -1,6 +1,5 @@
-import { addDays, applyForecastConsumption, runPlan, sellingPriceOf, validateDataset } from "./core.ts";
-import { runSop } from "./planning.ts";
-import { runFinance } from "./analytics.ts";
+import { buildBuckets, computePlanBundle, requirementPrice, validateDataset } from "./core.ts";
+import { runSop } from "./sop.ts";
 import type { CycleFigures, Dataset } from "../types.ts";
 
 const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -10,27 +9,12 @@ function daysInMonth(year: number, monthIndex0: number): number {
   return new Date(Date.UTC(year, monthIndex0 + 1, 0)).getUTCDate();
 }
 
+const cents = (v: number) => Math.round(v * 100) / 100 || 0;
+const percent = (v: number) => `${(v * 100).toFixed(1)}%`;
+
 function monthLabel(ym: string): string {
   const [y, m] = ym.split("-").map(Number);
   return `${MONTH_SHORT[(m || 1) - 1] ?? "Jan"} ${y}`;
-}
-
-function listHorizonMonths(startIso: string, horizonDays: number): { month: string; label: string; share: number; days: number }[] {
-  const totalDays = Math.max(1, Math.round(horizonDays || 90));
-  const counts = new Map<string, number>();
-  for (let i = 0; i < totalDays; i++) {
-    const d = addDays(startIso, i);
-    const ym = d.slice(0, 7);
-    counts.set(ym, (counts.get(ym) ?? 0) + 1);
-  }
-  const out: { month: string; label: string; share: number; days: number }[] = [];
-  for (const [ym, dCount] of counts.entries()) {
-    const [y, m] = ym.split("-").map(Number);
-    const dim = daysInMonth(y, (m || 1) - 1);
-    const share = Math.min(1, Number((dCount / dim).toFixed(4)));
-    out.push({ month: ym, label: monthLabel(ym), share, days: dCount });
-  }
-  return out;
 }
 
 /**
@@ -41,8 +25,7 @@ export function computeCycleFigures(ds: Dataset, stepRaw: string): CycleFigures 
   const step = ["data", "demand", "supply", "pre", "exec"].includes(stepRaw) ? stepRaw : "data";
   const currency = ds.settings?.currency ?? "USD";
   const planningStart = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
-  const horizonDays = ds.settings?.horizon_days ?? 90;
-  const horizonEnd = addDays(planningStart, horizonDays - 1);
+  const horizonDays = ds.settings?.horizon_days ?? 182;
 
   const val = validateDataset(ds);
   const blocking = val.issues.filter((i) => i.severity === "error").length;
@@ -52,7 +35,10 @@ export function computeCycleFigures(ds: Dataset, stepRaw: string): CycleFigures 
   const historyTo = historyDates.length ? historyDates[historyDates.length - 1] : null;
 
   const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
-  const monthsMeta = listHorizonMonths(planningStart, horizonDays);
+  const monthsMeta = buildBuckets(planningStart, horizonDays, "calendar").map((b) => {
+    const [y, m] = b.label.split("-").map(Number), days = Number(b.end.slice(8)) - Number(b.start.slice(8)) + 1;
+    return { month: b.label, label: monthLabel(b.label), share: Number((days / daysInMonth(y, m - 1)).toFixed(4)) };
+  });
   const monthIdx = new Map(monthsMeta.map((m, i) => [m.month, i]));
 
   const monthRows = monthsMeta.map((m) => ({
@@ -105,118 +91,76 @@ export function computeCycleFigures(ds: Dataset, stepRaw: string): CycleFigures 
     fam.budget_revenue += br;
   }
 
-  // Independent demand inside horizon (applying SAP forecast consumption per node so SOs never double-count PIRs)
+  // The demand the supply plan works to: forecast after the orders that use it up, and orders still owed from before
+  // today, which count in the first month. Every price is the order's own, or the customer's.
+  const bundle = blocking ? null : computePlanBundle(ds);
   const unpricedSet = new Set<string>();
-  const lpByKey = new Map((ds.location_products ?? []).map((lp) => [`${lp.location}|${lp.product}`, lp]));
-  const rawByNode = new Map<string, NonNullable<Dataset["demand"]>>();
-  for (const d of ds.demand ?? []) {
-    const dt = d.date ?? "";
-    if (dt < planningStart || dt > horizonEnd || (d.qty ?? 0) <= 0) continue;
-    const nk = `${d.location}|${d.product}`;
-    if (!rawByNode.has(nk)) rawByNode.set(nk, []);
-    rawByNode.get(nk)!.push(d);
-  }
-  const priceByRecId = new Map<string, number>();
-  for (const d of ds.demand ?? []) {
-    if (d.id && typeof d.price === "number" && d.price > 0) priceByRecId.set(d.id, d.price);
-  }
-
-  let totalDemandQty = 0;
-  for (const [nk, list] of rawByNode) {
-    const lp = lpByKey.get(nk);
-    const hasSo = list.some((x) => x.kind === "sales_order");
-    const hasFc = list.some((x) => x.kind === "forecast");
-    const strat = lp?.strategy ?? (hasSo && hasFc ? "MTS_CONSUME" : "MTS");
-    const backDays = lp?.consumption_backward_days ?? 14;
-    const fwdDays = lp?.consumption_forward_days ?? 14;
-    const eff = applyForecastConsumption(list, strat, backDays, fwdDays);
-    for (const d of eff) {
-      const ym = d.date.slice(0, 7);
-      const idx = monthIdx.get(ym);
-      if (idx === undefined) continue;
-      const q = Number(d.qty ?? 0);
-      totalDemandQty += q;
-      const orderPrice = priceByRecId.get(d.id);
-      const price = orderPrice !== undefined ? orderPrice : sellingPriceOf(ds, d.location, d.product);
-      const rev = price !== null ? q * price : 0;
-      if (price === null) {
-        unpricedSet.add(prodById.get(d.product)?.name || d.product);
-      }
-      monthRows[idx].demand_qty += q;
-      monthRows[idx].demand_revenue += rev;
-      const fam = ensureFamily(prodById.get(d.product)?.family || "");
-      fam.demand_qty += q;
-      fam.demand_revenue += rev;
-    }
+  const priceOf = requirementPrice(ds);
+  const T = monthRows.length;
+  const demanded = new Map<string, { location: string; product: string; qty: number[]; revenue: number[] }>();
+  for (const r of bundle?.requirements ?? []) {
+    if ((r.kind !== "sales_order" && r.kind !== "forecast") || r.qty <= 0) continue;
+    const idx = r.date <= planningStart ? 0 : monthIdx.get(r.date.slice(0, 7));
+    if (idx === undefined) continue;
+    const price = priceOf(r);
+    if (price === null) unpricedSet.add(prodById.get(r.product)?.name || r.product);
+    const key = `${r.location}\u0001${r.product}`;
+    let node = demanded.get(key);
+    if (!node) demanded.set(key, (node = { location: r.location, product: r.product, qty: new Array(T).fill(0), revenue: new Array(T).fill(0) }));
+    const revenue = r.qty * (price ?? 0);
+    node.qty[idx] += r.qty;
+    node.revenue[idx] += revenue;
+    monthRows[idx].demand_qty += r.qty;
+    monthRows[idx].demand_revenue += revenue;
+    const fam = ensureFamily(prodById.get(r.product)?.family || "");
+    fam.demand_qty += r.qty;
+    fam.demand_revenue += revenue;
   }
 
   let fillRate: number | null = null;
   const limits: string[] = [];
   const notes: string[] = [];
 
-  if (SUPPLY_STEPS.has(step)) {
-    const sop = runSop(ds);
-    const plan = runPlan(ds);
-    const fin = runFinance(ds);
-
-    const sopFill = sop.kpis?.fill_rate ?? plan.kpis.on_time_fill_rate;
-    fillRate = Number.isFinite(sopFill) ? sopFill : plan.kpis.on_time_fill_rate;
-
-    // Binding capacity / supply constraints
+  const sop = SUPPLY_STEPS.has(step) && bundle ? runSop(ds, true) : null;
+  if (sop?.ok && sop.kpis) {
+    fillRate = sop.kpis.fill_rate;
     for (const b of (sop.binding ?? []).slice(0, 4)) {
       const label = b.label || b.id || b.kind;
       if (label && !limits.includes(label)) limits.push(label);
     }
-    if (limits.length === 0 && plan.kpis.max_utilization >= 0.95) {
-      const peakOf = (r: (typeof plan.resources)[number]) =>
-        r.buckets.reduce((mx, bk) => Math.max(mx, bk.utilization), 0);
-      const hottest = [...plan.resources].sort((a, b) => peakOf(b) - peakOf(a))[0];
-      if (hottest) limits.push(`${hottest.resource} (${Math.round(peakOf(hottest) * 100)}% peak)`);
+    // what leaves for the customer each month, at the price of the demand it covers
+    const supplied = monthRows.map(() => ({ qty: 0, revenue: 0 }));
+    for (const line of sop.demand) {
+      const node = demanded.get(`${line.location}\u0001${line.product}`);
+      const all = node ? node.qty.reduce((a, b) => a + b, 0) : 0;
+      const usual = all > 0 ? node!.revenue.reduce((a, b) => a + b, 0) / all : line.price ?? 0;
+      const fam = ensureFamily(prodById.get(line.product)?.family || "");
+      line.sales.forEach((q, t) => {
+        const revenue = q * (node && node.qty[t] > 0 ? node.revenue[t] / node.qty[t] : usual);
+        supplied[t].qty += q;
+        supplied[t].revenue += revenue;
+        fam.supply_qty = (fam.supply_qty ?? 0) + q;
+        fam.supply_revenue = (fam.supply_revenue ?? 0) + revenue;
+      });
     }
-
-    // Monthly supply, revenue, cost, margin & ending stock
-    const totalCost = plan.kpis.total_cost;
-    const avgInvVal = plan.kpis.inventory_value_avg;
-    const totalDemandRev = monthRows.reduce((s, r) => s + r.demand_revenue, 0);
-
-    // Map monthly fill ratio from S&OP buckets aligned with sop.buckets[].start
-    const sopByMonth = new Map<string, { demand: number; supplied: number }>();
-    const sopBuckets = sop.buckets ?? [];
-    for (const dl of sop.demand ?? []) {
-      const len = Math.min(sopBuckets.length, dl.demand?.length ?? 0);
-      for (let bi = 0; bi < len; bi++) {
-        const ym = String(sopBuckets[bi]?.start ?? "").slice(0, 7);
-        if (!ym) continue;
-        const cur = sopByMonth.get(ym) ?? { demand: 0, supplied: 0 };
-        cur.demand += Number(dl.demand[bi] ?? 0);
-        cur.supplied += Number(dl.sales?.[bi] ?? 0);
-        sopByMonth.set(ym, cur);
-      }
-    }
-
-    const totalFinRev = fin.serve.reduce((s, r) => s + r.revenue, 0);
-    const totalDays = monthsMeta.reduce((s, m) => s + m.days, 0) || 1;
-
-    monthRows.forEach((m, i) => {
-      const sb = sopByMonth.get(m.month);
-      const ratio = sb && sb.demand > 0 ? Math.min(1, sb.supplied / sb.demand) : fillRate!;
-      const sq = m.demand_qty * ratio;
-      const sr = totalDemandRev > 0
-        ? m.demand_revenue * ratio
-        : totalFinRev * (monthsMeta[i].days / totalDays);
-      const weight = totalDemandQty > 0 ? m.demand_qty / totalDemandQty : monthsMeta[i].days / totalDays;
-      const sc = totalCost * weight;
-      m.supply_qty = Math.round(sq * 100) / 100;
-      m.supply_revenue = Math.round(sr * 100) / 100;
-      m.supply_cost = Math.round(sc * 100) / 100;
-      m.supply_margin = Math.round((sr - sc) * 100) / 100;
-      m.stock_value = Math.round(avgInvVal * (0.92 + 0.16 * (1 - i / Math.max(1, monthRows.length))) * 100) / 100;
+    monthRows.forEach((m, t) => {
+      m.supply_qty = cents(supplied[t].qty);
+      m.supply_revenue = cents(supplied[t].revenue);
+      m.supply_cost = cents(sop.money[t].cost);
+      m.supply_margin = cents(supplied[t].revenue - sop.money[t].cost);
+      m.stock_value = cents(sop.money[t].stock_value);
     });
-
     for (const fam of familyMap.values()) {
-      fam.supply_qty = Math.round(fam.demand_qty * fillRate * 100) / 100;
-      fam.supply_revenue = Math.round(fam.demand_revenue * fillRate * 100) / 100;
+      fam.supply_qty = cents(fam.supply_qty ?? 0);
+      fam.supply_revenue = cents(fam.supply_revenue ?? 0);
     }
+    if (sop.kpis.on_time_rate < fillRate - 1e-4) notes.push(`${percent(sop.kpis.on_time_rate)} of demand leaves in the month it was asked for; the rest follows later.`);
+    const factor = ds.sop?.demand_factor ?? 1;
+    if (Math.abs(factor - 1) > 1e-9) notes.push(`The capacity plan is set to ${percent(factor)} of the demand, so supply is worked out for that.`);
+    // a month can have room while one of its weeks has none
+    const peak = (r: NonNullable<typeof bundle>["plan"]["resources"][number]) => r.buckets.reduce((a, b) => Math.max(a, b.utilization), 0);
+    const over = bundle!.plan.resources.filter((r) => peak(r) > 1.0001).sort((a, b) => peak(b) - peak(a))[0];
+    if (over) notes.push(`${(ds.resources ?? []).find((r) => r.id === over.resource)?.name || over.resource} is asked for ${Math.round(peak(over) * 100)}% of its hours in its busiest ${ds.settings?.bucket === "day" ? "day" : ds.settings?.bucket === "month" ? "period" : "week"} of the supply plan. Counted by month that is not a limit; Load levelling shows what to move.`);
   }
 
   if (budgets.length === 0) {

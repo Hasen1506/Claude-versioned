@@ -3,7 +3,7 @@ import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentT
 import { api } from "./api/client";
 import { shelved, unshelve, type Shelved } from "./state/shelf";
 import { SapinaxisLogo } from "./components/SapinaxisLogo";
-import { Badge, FontSwitch, ThemeSwitch, readTheme } from "./components/ui";
+import { Badge, FontSwitch, ThemeSwitch, readTheme, useKeepInView } from "./components/ui";
 import { setPlanYear } from "./lib/format";
 import { href, go, useRoute } from "./lib/router";
 import { NAV, PAGES, navItemFor, type NavItem } from "./lib/nav";
@@ -915,8 +915,10 @@ function Rail({
 function SectionTabs({ item, page }: { item: NavItem; page: string }) {
   const s = useStore((x) => x);
   const errors = (s.validation?.issues ?? NO_ISSUES).filter((i) => i.severity === "error").length + s.schemaErrors.length;
+  const bar = useRef<HTMLElement>(null);
+  useKeepInView(bar, "a.on", page);
   return (
-    <nav className="section-tabs" aria-label={`${item.label} pages`}>
+    <nav ref={bar} className="section-tabs" aria-label={`${item.label} pages`}>
       {item.tabs!.map((t) => {
         const f = t.run ? freshness(s, t.run) : undefined;
         return (

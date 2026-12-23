@@ -121,13 +121,13 @@ export function Versions() {
   const promote = (v: VersionMeta) => act(async (before) => {
     if (before.version?.id === v.id && modified
       && !(await confirmAction({
-        title: `Promote ${v.id}?`,
-        message: `Promote the saved scenario ${v.id}? Opening the new base will replace the unsaved changes in your working copy.`,
-        confirmLabel: "Promote scenario",
+        title: `Make ${v.id} the new base?`,
+        message: `The saved scenario ${v.id} becomes the next base version, and opening it replaces the unsaved changes in your working copy.`,
+        confirmLabel: "Make it the base",
         tone: "danger",
       }))) return;
     const sha256 = before.version?.id === v.id ? before.version.sha256 : v.sha256;
-    if (!sha256) throw new Error("Reopen the saved scenario before promoting it.");
+    if (!sha256) throw new Error("Open the saved scenario again first.");
     const m = await api.promote(v.id, sha256);
     store.assertWorking(before);
     if (before.version?.id === v.id) {
@@ -179,10 +179,10 @@ export function Versions() {
     <div>
       <StageHeader title="Versions" kicker={<>Save today's data as a <b>base version</b>. To try a change, save it as a
         {" "}<b>scenario</b> of that base, then compare the two side by side, data and plan. Keep the scenario as the next base, or drop it.</>}
-        howLabel="How versions work" how={<>Base versions retain their contents. Scenario saves, discards and promotions apply to the fingerprint shown.
-          A promotion creates the next base in that lineage. Reopen a scenario to review changes saved by someone else.</>} />
+        howLabel="How versions work" how={<>A base version never changes. Saving, dropping or making a scenario the base applies to it as you last saw it.
+          If somebody else saved it in the meantime, you are told, and open it again to see their changes.</>} />
       <div className="content">
-        {err && <div className="banner error" role="alert"><Badge sev="error">Version store</Badge>{err}</div>}
+        {err && <div className="banner error" role="alert"><Badge sev="error">Not done</Badge>{err}</div>}
         {published !== null && <div className="banner info"><Badge sev="ok">Published</Badge>Live company revision {published}</div>}
         {review && current?.id === review.scenario.id && current.sha256 === review.scenario.sha256
           && company?.id === review.company && !modified && <Panel title={`Publish ${review.scenario.id} to the live plan`}>
@@ -224,7 +224,7 @@ export function Versions() {
           {!list ? <Empty title="Loading…" /> : rows.length === 0 ? <Empty title="No versions yet">Save the working copy as the first base version.</Empty> : (
             <div className="table-wrap">
               <table className="t">
-                <thead><tr><th>Version</th><th>Kind</th><th>Status</th><th>Planning start</th><th>Saved</th><th>SHA-256</th><th>Compare</th><th /></tr></thead>
+                <thead><tr><th>Version</th><th>Kind</th><th>Status</th><th>Planning start</th><th>Saved</th><th>Compare</th><th /></tr></thead>
                 <tbody>
                   {rows.map(({ v, depth }) => (
                     <tr key={v.id} className={current?.id === v.id ? "selected" : ""}>
@@ -234,21 +234,20 @@ export function Versions() {
                       <td><Badge sev={STATUS_SEV[v.status]}>{v.status}</Badge></td>
                       <td>{day(v.planning_start)}</td>
                       <td className="small">{v.updated_at.replace("T", " ").slice(0, 16)}</td>
-                      <td className="faint small" title={v.sha256} style={{ fontFamily: "var(--mono)" }}>{v.sha256.slice(0, 10)}</td>
                       <td>{choice(v.id)}</td>
                       <td><div className="row" style={{ gap: 4, justifyContent: "flex-end" }}>
                         <button className="btn sm" disabled={busy} onClick={() => open(v)} aria-label={`Open ${v.id}`}>Open</button>
                         {v.status !== "discarded" && <button className="btn sm" disabled={busy} onClick={() => branch(v)} aria-label={`Branch ${v.id}`}>Branch</button>}
                         {v.kind === "scenario" && v.status === "active" && <>
                           {company?.role === "owner" && current?.id === v.id && <button className="btn sm accent"
-                            disabled={busy || modified} onClick={() => previewPublication(v)}>Review live publication</button>}
-                          <button className="btn sm" disabled={busy} onClick={() => promote(v)} aria-label={`Promote ${v.id}`}>Promote</button>
+                            disabled={busy || modified} onClick={() => previewPublication(v)}>Publish to the live plan</button>}
+                          <button className="btn sm" disabled={busy} onClick={() => promote(v)} aria-label={`Make base: ${v.id}`}>Make base</button>
                           <button className="btn sm danger" disabled={busy} onClick={() => discard(v)} aria-label={`Discard ${v.id}`}>Discard</button></>}
                       </div></td>
                     </tr>
                   ))}
                   <tr>
-                    <td><i>Working copy</i></td><td colSpan={5} className="faint small">the dataset open in this browser</td>
+                    <td><i>Working copy</i></td><td colSpan={4} className="faint small">what is open now</td>
                     <td>{choice(WORKING)}</td><td />
                   </tr>
                 </tbody>
@@ -262,8 +261,8 @@ export function Versions() {
           <button className="btn accent" disabled={busy || !pick[0] || !pick[1] || pick[0] === pick[1]} onClick={runCompare}>{busy ? "Comparing…" : "Compare"}</button>
         </div>
         {cmp && <CompareView c={cmp} currency={ds.settings.currency} />}
-        <Reading formula="A base version is stored once as canonical JSON with its SHA-256; the database refuses any later change to it. Scenarios are branches: edit, save, discard, or promote — promotion writes a new base and marks the old one superseded."
-          soWhat="Plan against a named base, try what-ifs as scenarios, and keep an audit trail of what was decided and when." />
+        <Reading formula="A base version is kept exactly as it was saved: any later change to it is refused. A scenario can be edited, saved, dropped, or made the next base, which takes the place of the old one."
+          soWhat="Plan on a named base, try changes as scenarios, and see later what was decided and when." />
       </div>
     </div>
   );

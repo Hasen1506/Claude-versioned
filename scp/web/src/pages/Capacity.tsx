@@ -223,13 +223,13 @@ function MachineView({ ds, m, plan, stale }: { ds: Dataset; m: MachineLoad; plan
           ]} />
         <div className="legend" style={{ marginTop: 6 }}>
           {limited && <span><span className="key box" style={{ background: "var(--critical)" }} />Over capacity</span>}
-          <span className="faint small">Non-working weekends have no capacity line; click any bar or day tile below to inspect or reschedule its runs.</span>
+          <span className="faint small">Days off have no line. Choose a bar or a day below to see its runs.</span>
         </div>
         {scale === "days" && (
           <div className="cap-strip-wrap" data-testid="cap-day-strip">
             <div className="row wrap" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
               <span className="small">
-                <b>Interactive levelling strip</b>{" "}
+                <b>Day by day</b>{" "}
                 <span className="muted">
                   {draggingId
                     ? <>Dragging <b>{draggingId}</b> — drop onto any highlighted day below to reschedule it.</>

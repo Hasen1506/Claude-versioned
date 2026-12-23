@@ -1,7 +1,7 @@
 // Small SVG charts following the data-viz rules: one y-axis, recessive hairline grid, 2px lines,
 // ≤24px columns with a 4px rounded data end, crosshair + tooltip, legend for ≥2 series, and text in
 // text tokens (never the series colour). Tables beside every chart carry the exact values.
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { qty } from "../lib/format";
 
 export interface Series {
@@ -42,6 +42,21 @@ function niceMax(v: number): number {
 
 const finite = (v: number | null | undefined): v is number => v !== null && v !== undefined && Number.isFinite(v);
 
+/** The drawing is as wide as the room it has, so its words keep their size on a phone and in a narrow panel. */
+export function useWidth<E extends Element>(start: number, least = 280): [(el: E | null) => void, number] {
+  const [width, setWidth] = useState(start);
+  const seen = useRef<ResizeObserver | null>(null);
+  const box = useCallback((el: E | null) => {
+    seen.current?.disconnect();
+    if (!el) return;
+    const measure = () => { const w = el.getBoundingClientRect().width; if (w > 0) setWidth(Math.max(least, Math.round(w))); };
+    measure();
+    seen.current = new ResizeObserver(measure);
+    seen.current.observe(el);
+  }, [least]);
+  return [box, width];
+}
+
 export function BucketChart({ labels, series, height = 240, unit = "", highlight, format = qty, band, divider, dividerLabel,
   spans = [], marks = [], onPick, picked }: {
   labels: string[]; series: Series[]; height?: number; unit?: string;
@@ -49,9 +64,8 @@ export function BucketChart({ labels, series, height = 240, unit = "", highlight
   band?: Band; divider?: number; dividerLabel?: string; spans?: Span[]; marks?: Mark[];
   onPick?: (i: number) => void; picked?: number | null;
 }) {
-  const wrap = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<number | null>(null);
-  const width = 900;
+  const [wrap, width] = useWidth<HTMLDivElement>(900);
   const pad = { l: 56, r: 16, t: 14, b: 28 };
   const n = labels.length;
   const all = [
@@ -161,13 +175,11 @@ export function BucketChart({ labels, series, height = 240, unit = "", highlight
         {cols.map((s, si) => s.values.map((v, i) => {
           if (!finite(v)) return null;
           const x = cx(i) - (colW * cols.length) / 2 + si * colW + 1;
-          const top = y(Math.max(v, 0));
-          const base = y(0);
-          const h = Math.max(0, base - top);
-          const r = Math.min(4, h, (colW - 2) / 2);
+          // a value below zero hangs from the line at zero
+          const base = y(0), end = y(v), h = Math.abs(base - end), r = Math.min(4, h, (colW - 2) / 2), k = v < 0 ? -r : r;
           return h > 0 ? (
-            <path key={`${si}-${i}`} fill={s.colorAt?.(i) ?? s.color}
-              d={`M${x},${base} V${top + r} Q${x},${top} ${x + r},${top} H${x + colW - 2 - r} Q${x + colW - 2},${top} ${x + colW - 2},${top + r} V${base} Z`} />
+            <path key={`${si}-${i}`} fill={s.colorAt?.(i) ?? s.color} data-column={v < 0 ? "below" : "above"}
+              d={`M${x},${base} V${end + k} Q${x},${end} ${x + r},${end} H${x + colW - 2 - r} Q${x + colW - 2},${end} ${x + colW - 2},${end + k} V${base} Z`} />
           ) : null;
         }))}
         {series.filter((s) => s.kind !== "column" && s.kind !== "dots").map((s) => (

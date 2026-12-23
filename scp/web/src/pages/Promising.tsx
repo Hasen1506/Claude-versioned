@@ -3,13 +3,14 @@ import { api } from "../api/client";
 import type { AtpNode, CtpStep, Dataset, DemandRecord, OrderPromise, PromiseResult, ScheduleLine, SubstituteOffer, WhyStep } from "../api/types";
 import { BucketChart } from "../components/charts";
 import {
-  Badge, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, type Severity, useTooltip, PickRow } from "../components/ui";
+  Badge, CardTable, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, type Severity, useTooltip, PickRow } from "../components/ui";
 import { addDays, day, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { Loc, Prod, namesOf, useNames } from "../lib/names";
 import { checkBlocked, orderProblems, orderWarnings } from "../lib/orderchecks";
 import { highEnd, safeWords } from "../lib/safe";
 import { go, href } from "../lib/router";
-import { SchemaForm, type Obj } from "../schema/SchemaForm";
+import { CUSTOMER_GROUPS } from "../../../../server/engine/promise/groups";
+import { enumOptionLabel, SchemaForm, type Obj } from "../schema/SchemaForm";
 import { isStale, store, useFreshResult, useStore } from "../state/store";
 
 type View = "orders" | "atp" | "simulate" | "bop" | "allocations" | "settings";
@@ -72,10 +73,10 @@ export function Promising({ route }: { route: string[] }) {
   );
   const body = (children: React.ReactNode) => <div>{head}<div className="content">{children}</div></div>;
   const banners = <>
-    {note && <div className="banner info"><Badge sev="ok">Committed</Badge><span>{note}</span><span className="spacer" />
-      <a className="btn sm" href={href("data", "confirmations")}>View confirmations</a>
+    {note && <div className="banner info"><Badge sev="ok">Saved</Badge><span>{note}</span><span className="spacer" />
+      <a className="btn sm" href={href("data", "confirmations")}>View the promises</a>
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setNote(null)}>✕</button></div>}
-    {err && <div className="banner error"><Badge sev="error">Commit failed</Badge>{err}</div>}
+    {err && <div className="banner error"><Badge sev="error">Not saved</Badge>{err}</div>}
     {done && <div className="banner info" role="status"><Badge sev="ok">Saved</Badge><span>{done}</span><span className="spacer" />
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setDone(null)}>✕</button></div>}
   </>;
@@ -86,12 +87,12 @@ export function Promising({ route }: { route: string[] }) {
   if (!res) {
     return body(<>
       {banners}
-      <SolverIO answers="For every open sales order: how much can be confirmed on the requested date, the dates of the rest, from which location, and by which method (ATP, beyond RLT, CTP)."
-        from="Stock, firm and planned receipts, MRP dependent demand, earlier confirmations, allocations, lanes, routings and free capacity."
-        feeds="Confirmed schedule lines (on commit), backorder processing, customer service KPIs." />
+      <SolverIO answers="For every open sales order: how much can be confirmed on the requested date, the dates of the rest, from which place, and what the date rests on."
+        from="Stock, orders on the way, planned orders, what production needs, earlier promises, shares per customer, routes and free machine hours."
+        feeds="The promised dates once saved, sharing out scarce stock, and the service figures." />
       <div style={{ height: 14 }} />
-      <Panel><Empty title={blocking ? "Fix blocking readiness issues first" : "Not checked yet"}>
-        {blocking ? <a className="btn" href={href("readiness")}>Open readiness</a>
+      <Panel><Empty title={blocking ? "Fix the errors in your data first" : "Not checked yet"}>
+        {blocking ? <a className="btn" href={href("readiness")}>See the errors</a>
           : <p>Check the {ds.demand?.filter((d) => d.kind === "sales_order").length ?? 0} open sales orders against the supply picture.</p>}
       </Empty></Panel></>);
   }
@@ -104,8 +105,8 @@ export function Promising({ route }: { route: string[] }) {
     {stale && <StaleMark what="availability check" onRerun={() => store.run("promise")} busy={run.running} />}
     {res.kpis.at_risk_orders > 0 && (
       <div className="banner error"><Badge sev="error">{res.kpis.at_risk_orders} promises at risk</Badge>
-        <span>Committed confirmations exceed the current supply. Run backorder processing to decide who keeps what.</span>
-        <span className="spacer" /><a className="btn sm" href={href("promise", "bop")}>Re-decide scarce stock</a></div>
+        <span>More was promised than there will be. Decide who keeps what.</span>
+        <span className="spacer" /><a className="btn sm" href={href("promise", "bop")}>Share out scarce stock</a></div>
     )}
     <Nav view={view} res={res} />
     {view === "orders" && <Orders res={res} sel={route[2]} ds={ds} onDone={setDone} />}
@@ -118,11 +119,11 @@ function Nav({ view, res }: { view: View; res: PromiseResult | null }) {
   return (
     <Tabs<View> value={view} onChange={(v) => go("promise", v)} tabs={[
       { id: "orders", label: "Sales orders", count: res?.orders.length },
-      { id: "atp", label: "ATP picture", count: res?.nodes.length },
+      { id: "atp", label: "Free to promise", count: res?.nodes.length },
       { id: "simulate", label: "New order" },
-      { id: "bop", label: "Backorder processing" },
+      { id: "bop", label: "Share out scarce stock" },
       { id: "allocations", label: "Allocations", count: res?.allocations.length },
-      { id: "settings", label: "Rules & segments" },
+      { id: "settings", label: "Rules" },
     ]} />
   );
 }
@@ -134,7 +135,7 @@ function LineChip({ l }: { l: ScheduleLine }) {
     <span className="chip" title={l.goods_issue ? `there to pick ${day(l.ship_date)} at ${from} · leaves ${day(l.goods_issue)} · delivers ${day(l.date)}`
       : `ships ${day(l.ship_date)} from ${from} · delivers ${day(l.date)}`}>
       <b>{qty(l.qty)}</b>&nbsp;{day(l.date)}&nbsp;<span className="faint">{from}</span>
-      {l.method !== "atp" && <>&nbsp;<Badge sev={l.method === "ctp" ? "info" : "warning"}>{l.method.toUpperCase()}</Badge></>}
+      {l.method !== "atp" && <>&nbsp;<Badge sev={l.method === "ctp" ? "info" : "warning"}>{l.method === "ctp" ? "needs new supply" : "usual lead time"}</Badge></>}
       {!l.on_time && <>&nbsp;<span style={{ color: "var(--warning-text)" }}>late</span></>}
     </span>
   );
@@ -145,12 +146,12 @@ function Kpis({ res }: { res: PromiseResult }) {
   return (
     <div className="grid-auto">
       <StatTile label="Orders on time" value={`${k.on_time_orders} / ${k.orders}`} sub={`${pct(k.qty ? k.on_time_qty / k.qty : 1)} of the quantity on the requested date`} tone={k.on_time_orders < k.orders ? "hl" : undefined} />
-      <StatTile label="Confirmed" value={pct(k.qty ? k.confirmed_qty / k.qty : 1)} sub={`${qty(k.confirmed_qty)} of ${qty(k.qty)} units`} />
-      <StatTile label="Unconfirmed" value={qty(k.unconfirmed_qty)} sub={k.unpriced_unconfirmed && !k.value_unconfirmed ? "units on backorder (no prices set)"
-        : `${money(k.value_unconfirmed, res.currency)} of sales on backorder${k.unpriced_unconfirmed ? `, plus ${plural(k.unpriced_unconfirmed, "order")} without a price` : ""}`} />
-      <StatTile label="Beyond lead time" value={qty(k.rlt_lines)} sub="lines confirmed without supply behind them" />
-      <StatTile label="Capable-to-promise" value={qty(k.ctp_lines)} sub="lines quoted on new supply" />
-      <StatTile label="Alternative location" value={qty(k.alternative_lines)} sub="lines shipped from a second choice" />
+      <StatTile label="Promised" value={pct(k.qty ? k.confirmed_qty / k.qty : 1)} sub={`${qty(k.confirmed_qty)} of ${qty(k.qty)} units`} />
+      <StatTile label="Not promised" value={qty(k.unconfirmed_qty)} sub={k.unpriced_unconfirmed && !k.value_unconfirmed ? "units waiting (no prices entered)"
+        : `${money(k.value_unconfirmed, res.currency)} of sales waiting${k.unpriced_unconfirmed ? `, plus ${plural(k.unpriced_unconfirmed, "order")} without a price` : ""}`} />
+      <StatTile label="On the usual lead time" value={qty(k.rlt_lines)} sub="lines promised with nothing ordered for them yet" />
+      <StatTile label="From new supply" value={qty(k.ctp_lines)} sub="lines that need something made or bought first" />
+      <StatTile label="From another place" value={qty(k.alternative_lines)} sub="lines shipped from a second choice" />
     </div>
   );
 }
@@ -171,23 +172,25 @@ function Orders({ res, sel, ds, onDone }: { res: PromiseResult; sel?: string; ds
   return (
     <div className="stack">
       <Kpis res={res} />
-      <Panel flush title="Open sales orders in entry sequence" actions={
+      <Panel flush title="Open sales orders, oldest first" actions={
         <div className="row">
+          <div className="seg" role="group" aria-label="Orders shown">
+            <button className={filter === "all" ? "on" : ""} aria-pressed={filter === "all"} onClick={() => setFilter("all")}>All</button>
+            <button className={filter === "issues" ? "on" : ""} aria-pressed={filter === "issues"} onClick={() => setFilter("issues")}>Not on time</button>
+          </div>
           <a className="btn sm accent" href={href("promise", "simulate")}>New order</a>
-          <button className={`btn sm ${filter === "all" ? "primary" : ""}`} onClick={() => setFilter("all")}>All</button>
-          <button className={`btn sm ${filter === "issues" ? "primary" : ""}`} onClick={() => setFilter("issues")}>Not on time</button>
         </div>}>
         <div className="table-wrap" style={{ maxHeight: 560 }}>
-          <table className="t">
-            <thead><tr><th>Order</th><th>Customer</th><th>Product</th><th className="num">Prio</th><th className="num">Qty</th><th>Requested</th>
-              <th>Status</th><th>Schedule lines</th><th className="num">Value</th></tr></thead>
+          <CardTable label="Open sales orders">
+            <thead><tr><th>Order</th><th>Customer</th><th>Product</th><th className="num">Priority</th><th className="num">Qty</th><th>Requested</th>
+              <th>Status</th><th>Promised</th><th className="num">Value</th></tr></thead>
             <tbody>
               {rows.map((o) => {
                 const [sev, label] = STATUS[o.status];
                 return (
                   <PickRow key={o.order} selected={o.order === sel} onPick={() => go("promise", "orders", o.order === sel ? undefined : o.order)}>
                     <td><b>{o.order}</b>{refOf(ds, o.order) && <div className="faint small">{refOf(ds, o.order)}</div>}
-                      {o.complete_delivery && <div className="faint small">complete delivery</div>}</td>
+                      {o.complete_delivery && <div className="faint small">all in one delivery</div>}</td>
                     <td title={o.location}>{n.loc(o.location)}</td><td title={o.product}>{n.prod(o.product)}</td><td className="num">{o.priority}</td><td className="num">{qty(o.qty)}</td>
                     <td>{day(o.requested)}</td>
                     <td><Badge sev={sev}>{label}</Badge> {o.at_risk && <Badge sev="error">at risk</Badge>}
@@ -204,7 +207,7 @@ function Orders({ res, sel, ds, onDone }: { res: PromiseResult; sel?: string; ds
                 );
               })}
             </tbody>
-          </table>
+          </CardTable>
         </div>
       </Panel>
       {sel && !cur && <Panel><Empty title={`${sel} is not open`}>It was delivered or cancelled: see <a href={href("execution", "orders")}>Stock & actuals → Goods in & out</a>.</Empty></Panel>}
@@ -240,8 +243,8 @@ function Orders({ res, sel, ds, onDone }: { res: PromiseResult; sel?: string; ds
           </aside>
         </div>
       )}
-      <Reading formula="ATP(d) = min over later days e of [Σ receipts(≤ e) − Σ outflows(≤ e)] — the look-ahead keeps a new promise from taking stock an earlier promise needs later. Beyond the replenishment lead time everything is confirmable."
-        soWhat="Save the promised dates and every later check is measured against them. In a shortage, backorder processing decides who gives way." />
+      <Reading formula="Free to promise on a day = the least of what is left, on that day and every later one, after all supply in and all promises out. So a new promise never takes stock that an earlier promise needs later. After the usual lead time everything can be promised, unless the rules say otherwise."
+        soWhat="Save the promised dates and every later check is measured against them. When there is not enough, Share out scarce stock decides who waits." />
     </div>
   );
 }
@@ -253,29 +256,29 @@ function OrderCard({ o, currency, actions, embedded = false }: { o: OrderPromise
       {actions}
       <div className="grid-auto">
         <StatTile label="On time" value={qty(o.on_time)} sub={pct(o.qty ? o.on_time / o.qty : 0)} />
-        <StatTile label="Confirmed" value={qty(o.confirmed)} sub={o.unconfirmed > 1e-6 ? `${qty(o.unconfirmed)} open` : "complete"} />
+        <StatTile label="Promised" value={qty(o.confirmed)} sub={o.unconfirmed > 1e-6 ? `${qty(o.unconfirmed)} still open` : "In full"} />
         <StatTile label="Order value" value={o.value === null || o.value === undefined ? "—" : money(o.value, currency)}
           sub={o.price === null || o.price === undefined ? `no selling price · priority ${o.priority}` : `${unitMoney(o.price, currency)} a unit · priority ${o.priority}`} />
         {o.allocation_capped > 0 && <StatTile label="Held back by allocation" value={qty(o.allocation_capped)} sub="on the requested date" />}
       </div>
       {o.reason && <div className="banner warning"><Badge sev="warning">Why not</Badge>{o.reason}</div>}
-      {o.at_risk && <div className="banner error"><Badge sev="error">At risk</Badge>Supply no longer covers this confirmation: run backorder processing to re-promise it.</div>}
+      {o.at_risk && <div className="banner error"><Badge sev="error">At risk</Badge>There is no longer enough for what was promised: share out the scarce stock to promise it again.</div>}
       {!actions && o.substitutes.map((x) => <div key={x.product} className="banner info" role="note" aria-label="Substitute">
         <Badge sev="info">Substitute</Badge><Offer o={o} x={x} currency={currency} /> Take the order, then ship it as the substitute from the order.</div>)}
       <div className="table-wrap">
         <table className="t nowrap">
-          <thead><tr><th>Ships from</th>{o.lines.some((l) => l.goods_issue) ? <><th>There to pick</th><th>Leaves</th></> : <th>Ship date</th>}<th>Delivery</th><th className="num">Qty</th><th>Method</th><th>On time</th></tr></thead>
+          <thead><tr><th>Ships from</th>{o.lines.some((l) => l.goods_issue) ? <><th>There to pick</th><th>Leaves</th></> : <th>Ship date</th>}<th>Delivery</th><th className="num">Qty</th><th>Rests on</th><th>On time</th></tr></thead>
           <tbody>
             {o.lines.map((l, i) => (
               <tr key={i}><td><Loc id={l.ship_from} /></td><td>{day(l.ship_date)}</td>{o.lines.some((x) => x.goods_issue) && <td>{day(l.goods_issue ?? l.ship_date)}</td>}<td>{day(l.date)}</td><td className="num">{qty(l.qty)}</td>
-                <td>{l.method === "atp" ? "available-to-promise" : l.method === "rlt" ? <Badge sev="warning">beyond RLT</Badge> : <Badge sev="info">capable-to-promise</Badge>}</td>
+                <td>{l.method === "atp" ? "Stock or supply on the way" : l.method === "rlt" ? <Badge sev="warning">After the usual lead time</Badge> : <Badge sev="info">To be made, moved or bought</Badge>}</td>
                 <td>{l.on_time ? <Badge sev="ok">yes</Badge> : <Badge sev="warning">late</Badge>}</td></tr>
             ))}
           </tbody>
         </table>
       </div>
       {o.why.length > 0 && <WhyDate steps={o.why} />}
-      {o.previous.length > 0 && <p className="faint small">Committed before: {o.previous.map((l) => `${qty(l.qty)} on ${day(l.date)} from ${l.ship_from}`).join(" · ")}</p>}
+      {o.previous.length > 0 && <p className="faint small">Promised before: {o.previous.map((l) => `${qty(l.qty)} on ${day(l.date)} from ${n.loc(l.ship_from)}`).join(" · ")}</p>}
       {o.ctp.length > 0 && <><SectionBand step="CTP" title="How the new supply gets there" /><CtpTimeline steps={o.ctp} /></>}
     </div>
   );
@@ -341,7 +344,7 @@ function CtpTimeline({ steps }: { steps: CtpStep[] }) {
   const ticks = Array.from({ length: Math.min(8, Math.round(hi - lo) + 1) }, (_, k) => lo + ((hi - lo) * k) / Math.max(1, Math.min(7, Math.round(hi - lo))));
   return (
     <div>
-      <svg className="chart" viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="Capable-to-promise chain">
+      <svg className="chart" viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="What has to happen first">
         {ticks.map((v) => <g key={v}><line x1={x(v)} x2={x(v)} y1={TOP - 4} y2={H} className="gridline" />
           <text x={x(v) + 3} y={TOP - 8}>{new Date(v * 86400_000).toLocaleDateString("en-GB", { day: "2-digit", month: "short" })}</text></g>)}
         {steps.map((s, i) => {
@@ -376,7 +379,7 @@ function Atp({ res, sel }: { res: PromiseResult; sel?: string }) {
   const moves = cur.dates.map((d, i) => ({ d, i })).filter(({ i }) => i < n && (cur.receipts[i] > 1e-6 || cur.other_demand[i] > 1e-6 || cur.promised[i] > 1e-6));
   return (
     <div className="split" style={cols("minmax(220px, 280px) minmax(0, 1fr)")}>
-      <Panel flush title="Shipping locations">
+      <Panel flush title="Products at places">
         <div className="table-wrap">
           <table className="t">
             <tbody>
@@ -394,19 +397,19 @@ function Atp({ res, sel }: { res: PromiseResult; sel?: string }) {
         <Panel title={`${nm.prod(cur.product)} at ${nm.loc(cur.location)}`} actions={<div className="row">
           {WINDOWS.map(([l, w]) => <button key={l} className={`btn sm ${win === w ? "primary" : ""}`} onClick={() => setWin(w)}>{l}</button>)}</div>}>
           <BucketChart labels={labels} height={260} series={[
-            { name: "Receipts", color: "var(--series-2)", values: cur.receipts.slice(0, n), kind: "column" },
+            { name: "Coming in", color: "var(--series-2)", values: cur.receipts.slice(0, n), kind: "column" },
             { name: "Promised to orders", color: "var(--series-4)", values: cur.promised.slice(0, n), kind: "column" },
-            { name: "Cumulative position", color: "var(--series-1)", values: cur.cumulative.slice(0, n), kind: "step" },
-            { name: "Available to promise", color: "var(--series-3)", values: cur.available.slice(0, n), kind: "step", dash: true },
-          ]} divider={cur.rlt_days !== null && cur.rlt_days < n ? cur.rlt_days : undefined} dividerLabel="RLT → unconditional" />
-          <p className="faint small" style={{ marginBottom: 0 }}>On hand {qty(cur.on_hand)} · replenishment lead time {cur.rlt_days === null ? "not used (backorders instead)" : `${cur.rlt_days} days`}
+            { name: "Stock if nothing more is promised", color: "var(--series-1)", values: cur.cumulative.slice(0, n), kind: "step" },
+            { name: "Free to promise", color: "var(--series-3)", values: cur.available.slice(0, n), kind: "step", dash: true },
+          ]} divider={cur.rlt_days !== null && cur.rlt_days < n ? cur.rlt_days : undefined} dividerLabel="Usual lead time" />
+          <p className="faint small" style={{ marginBottom: 0 }}>On hand {qty(cur.on_hand)} · usual lead time {cur.rlt_days === null ? "not used" : `${cur.rlt_days} days`}
             {cur.shortage_date && <> · <b style={{ color: "var(--critical)" }}>promises exceed supply by {qty(cur.shortage_qty)} from {day(cur.shortage_date)}</b></>}</p>
         </Panel>
-        <Panel flush title="Supply and demand elements">
+        <Panel flush title="What comes in and what is promised">
           <div className="table-wrap" style={{ maxHeight: 360 }}>
-            <table className="t nowrap">
-              <thead><tr><th>Date</th><th className="num">Receipts</th><th className="num">MRP demand</th><th className="num">Promised</th>
-                <th className="num">Cumulative</th><th className="num">ATP</th></tr></thead>
+            <CardTable label="What comes in and what is promised">
+              <thead><tr><th>Date</th><th className="num">Coming in</th><th className="num">Needed inside</th><th className="num">Promised</th>
+                <th className="num">Running total</th><th className="num">Free to promise</th></tr></thead>
               <tbody>
                 {moves.map(({ d, i }) => (
                   <tr key={d}><td>{day(d)}</td><td className="num">{cur.receipts[i] ? qty(cur.receipts[i]) : ""}</td>
@@ -414,7 +417,7 @@ function Atp({ res, sel }: { res: PromiseResult; sel?: string }) {
                     <td className="num">{qty(cur.cumulative[i])}</td><td className="num">{cur.available[i] === null ? "∞" : qty(cur.available[i])}</td></tr>
                 ))}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         </Panel>
       </div>
@@ -640,7 +643,7 @@ function Simulate({ ds, onDone }: { ds: Dataset; onDone: (m: string) => void }) 
           {!fresh && <div className="banner warning"><Badge sev="warning">Changed</Badge>The order changed since it was checked: check it again before taking it.</div>}
           <div className="grid-auto">
             <StatTile label="Answer" value={STATUS[c.status][1]} sub={`${qty(c.on_time)} on ${day(c.requested)}`} tone={c.status === "on_time" ? undefined : "hl"} />
-            <StatTile label="Confirmed" value={qty(c.confirmed)} sub={c.unconfirmed > 1e-6 ? `${qty(c.unconfirmed)} cannot be promised` : "full quantity"} />
+            <StatTile label="Promised" value={qty(c.confirmed)} sub={c.unconfirmed > 1e-6 ? `${qty(c.unconfirmed)} cannot be promised` : "full quantity"} />
             <StatTile label="Last delivery" value={c.lines.length ? day(c.lines[c.lines.length - 1].date) : "—"} sub={c.lines.length > 1 ? `${c.lines.length} schedule lines` : "one line"} />
             {c.allocation_capped > 0 && <StatTile label="Allocation withheld" value={qty(c.allocation_capped)} sub="on the requested date" />}
             {c.safe && <StatTile label={`High demand (${highEnd(ds)})`} value={c.safe.status === "on_time" ? "On time" : c.safe.date ? day(c.safe.date) : "—"}
@@ -659,12 +662,14 @@ function Simulate({ ds, onDone }: { ds: Dataset; onDone: (m: string) => void }) 
 
 // ------------------------------------------------------------------------------------------------
 function Bop({ ds, busy, onCommit }: { ds: Dataset; busy: boolean; onCommit: () => void }) {
+  const nm = useNames();
   const rev = useStore((s) => s.revision);
   const [, force] = useState(0);
   const [running, setRunning] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const cur = bopRun && bopRun.rev === rev ? bopRun.res : null;
-  const segs = ds.promising?.bop_segments ?? [];
+  const own = ds.promising?.bop_segments ?? [];
+  const segs = own.length ? own : CUSTOMER_GROUPS;
   const simulate = async () => {
     setRunning(true);
     setErr(null);
@@ -680,20 +685,18 @@ function Bop({ ds, busy, onCommit }: { ds: Dataset; busy: boolean; onCommit: () 
   const out: Record<string, Severity | undefined> = { gained: "ok", lost: "error", changed: "info", unchanged: undefined };
   return (
     <div className="stack">
-      <SolverIO answers="Who keeps, gains or loses confirmation when supply no longer covers every promise."
-        from="Committed confirmations, the current supply picture, and the segment sequence with a strategy each."
-        feeds="New confirmations (on commit) and the list of customers to call." />
-      <Panel title="Segment cascade — strategies set supply priority; segment order breaks ties" actions={
-        <div className="row"><a className="btn sm ghost" href={href("promise", "settings")}>Edit segments</a>
+      <SolverIO answers="Who keeps, gains or loses a promised date when there is no longer enough for everyone."
+        from="The dates promised so far, today's stock and open orders, and the customer groups below."
+        feeds="New promised dates once you save them, and the list of customers to call." />
+      <Panel title="Customer groups: who is served first when stock is scarce" actions={
+        <div className="row"><a className="btn sm ghost" href={href("promise", "settings")}>{own.length ? "Change the groups" : "Make your own groups"}</a>
           <button className="btn sm accent" onClick={simulate} disabled={running}>{running ? "Working…" : "Re-decide who gets scarce stock"}</button></div>}>
-        <div className="row wrap">
-          <span className="chip">orders no segment selects · keep their confirmations</span>
+        <ol className="group-list">
           {segs.map((s, i) => (
-            <span key={i} className="chip"><b>{i + 1}. {s.name}</b>&nbsp;
-              <span className="faint">{s.priorities?.length ? `prio ${s.priorities.join(",")}` : "any prio"}{s.customers?.length ? ` · ${s.customers.join(",")}` : ""}</span>
-              &nbsp;<Badge sev={s.strategy === "win" || s.strategy === "gain" ? "ok" : s.strategy === "lose" ? "error" : "info"}>{s.strategy}</Badge></span>
+            <li key={i}><b>{s.name}</b> <span className="muted">{s.priorities?.length ? `priority ${s.priorities.join(", ")}` : "any priority"}{s.customers?.length ? ` · ${s.customers.map((c) => nm.loc(c)).join(", ")}` : ""}{s.products?.length ? ` · ${s.products.map((p) => nm.prod(p)).join(", ")}` : ""}</span> <Badge sev={s.strategy === "win" || s.strategy === "gain" ? "ok" : s.strategy === "lose" ? "error" : "info"}>{enumOptionLabel("strategy", s.strategy)}</Badge></li>
           ))}
-        </div>
+        </ol>
+        <p className="faint small">{own.length ? "Orders in none of these groups keep the dates they were promised." : "You have made no groups yet, so these three are used."}</p>
       </Panel>
       {err && <div className="banner error"><Badge sev="error">Not re-decided</Badge>{err}</div>}
       {!cur ? <Panel><Empty title="Nothing re-decided yet"><i>Re-decide who gets scarce stock</i> shows each order's promise before and after; nothing is saved until you press <i>Save these new promised dates</i>.</Empty></Panel> : <>
@@ -704,10 +707,10 @@ function Bop({ ds, busy, onCommit }: { ds: Dataset; busy: boolean; onCommit: () 
           <StatTile label="Lost" value={qty(cur.bop.filter((b) => b.outcome === "lost").length)} sub="orders to call" />
           <StatTile label="On time after" value={`${cur.kpis.on_time_orders} / ${cur.kpis.orders}`} sub={pct(cur.kpis.qty ? cur.kpis.on_time_qty / cur.kpis.qty : 1)} />
         </div>
-        <Panel flush title="Gain / loss log" actions={<Edits><button className="btn sm accent" onClick={onCommit} disabled={busy} title="Saves the new promised dates on the orders in your data. Undo reverts it.">Save these new promised dates</button></Edits>}>
+        <Panel flush title="Who gains and who loses" actions={<Edits><button className="btn sm accent" onClick={onCommit} disabled={busy} title="Saves the new promised dates on the orders in your data. Undo reverts it.">Save these new promised dates</button></Edits>}>
           <div className="table-wrap" style={{ maxHeight: 520 }}>
             <table className="t nowrap">
-              <thead><tr><th>Order</th><th>Customer</th><th>Product</th><th className="num">Prio</th><th>Segment</th><th>Strategy</th>
+              <thead><tr><th>Order</th><th>Customer</th><th>Product</th><th className="num">Priority</th><th>Group</th><th>Its rule</th>
                 <th className="num">On time before → after</th><th className="num">Confirmed before → after</th><th>Outcome</th></tr></thead>
               <tbody>
                 {cur.bop.map((b) => (
@@ -724,8 +727,8 @@ function Bop({ ds, busy, onCommit }: { ds: Dataset; busy: boolean; onCommit: () 
           </div>
         </Panel>
       </>}
-      <Reading formula="Win requires full on-time delivery. Gain must preserve confirmed amounts and dates. A failed group keeps its previous confirmations. Redistribute replans; Fill can preserve or worsen an existing promise; Lose releases it."
-        soWhat="Design the cascade as commercial policy: which orders require full on-time delivery, keep their promises, can move, or release supply. Re-decide, read the log, then save the new promised dates." />
+      <Reading formula="Groups are served in this order. “Keep everything” orders get their full amount on time first. “May gain, never lose” orders keep at least what they were promised. “Shared out again” orders are promised afresh from what is left. “Gives way to the others” orders lose their promise and get what remains. When a group can't be served as it asks, its orders keep the promises they had."
+        soWhat="Groups are a business choice: whose dates never move, who shares, and who gives way. Re-decide, read who gains and who loses, then save the new dates." />
     </div>
   );
 }
@@ -755,8 +758,8 @@ function Allocations({ res }: { res: PromiseResult }) {
           </tbody>
         </table>
       </Panel>
-      <Reading formula="Confirmable = min(ATP, the allocation left at every level in the period of the ship date): a product family's cap first, then the product's. At each level the customer's own allocations apply, else the one for everyone else; a period that carries forward adds what earlier periods left unused. Once a product-customer has allocations, a date outside every period has none."
-        soWhat="Use allocations for launches and scarce supply to share fairly across channels; the S&OP constrained plan is a natural source for the quantities." />
+      <Reading formula="What can be promised = the smaller of what is free to promise and what is left of the share for the period of the ship date: a product family's share first, then the product's. At each level the customer's own shares apply, else the one for everyone else; a period that carries forward adds what earlier periods left unused. Once a customer has a share of a product, dates outside every period have none."
+        soWhat="Use shares for launches and scarce supply, so that the first customers to order don't take everything. The Capacity plan shows how much there will be to share." />
     </div>
   );
 }
@@ -774,8 +777,8 @@ function SettingsView({ ds }: { ds: Dataset }) {
         <SchemaForm defName="PromiseSettings" value={(ds.promising ?? {}) as unknown as Obj} errors={errors}
           onChange={(next) => store.update((d) => { d.promising = next as unknown as Dataset["promising"]; })} />
       </Panel>
-      <Reading formula="Scope of check: stock + firm receipts (+ MRP planned receipts and their dependent demand). RLT = total replenishment lead time along the primary sources; beyond it confirmation is unconditional unless turned off."
-        soWhat="Turn planned receipts off for a strict ‘physical supply only’ promise; turn RLT off to see true backorders instead of paper confirmations." />
+      <Reading formula="A promise counts stock and orders on the way, and planned orders with what they use if that is on. The usual lead time is the time to buy the parts, make the product and move it, one after the other."
+        soWhat="Turn planned orders off to promise only what is in stock or already ordered. Turn off promising after the usual lead time to see every order that supply does not cover yet." />
     </div>
   );
 }

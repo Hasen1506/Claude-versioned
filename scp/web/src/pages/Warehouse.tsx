@@ -249,7 +249,7 @@ function Bins({ v }: { v: WarehouseView }) {
     </div>
 
     <Panel
-      title={<h3>2D Rack &amp; Bin Occupancy Map · <Loc id={v.location} /></h3>}
+      title={<h3>Bins at <Loc id={v.location} /></h3>}
       actions={
         <div className="row" style={{ gap: 10, fontSize: 12 }}>
           <span><span className="wms-swatch sw-empty" /> Empty</span>
@@ -264,7 +264,7 @@ function Bins({ v }: { v: WarehouseView }) {
           {physicalBins.groups.map(([area, slots]) => (
             <div key={area}>
               <div className="small muted" style={{ fontWeight: 600, marginBottom: 6 }}>
-                Zone: <code>{area}</code> ({slots.filter((s) => s.items.length > 0).length}/{slots.length} occupied)
+                {area} · {slots.filter((s) => s.items.length > 0).length} of {slots.length} in use
               </div>
               <div className="wms-rack-grid">
                 {slots.map((slot) => {
@@ -291,7 +291,7 @@ function Bins({ v }: { v: WarehouseView }) {
                         <span className="num" style={{ fontSize: 12 }}>{slot.items.length ? `${pctNum}%` : "0%"}</span>
                       </div>
                       <div className="wms-bin-sku">
-                        {slot.items.length > 0 ? slot.items[0].product : slot.fixedFor ? `fixed: ${slot.fixedFor}` : "empty"}
+                        {slot.items.length > 0 ? <Prod id={slot.items[0].product!} /> : slot.fixedFor ? <>for <Prod id={slot.fixedFor} /></> : "empty"}
                       </div>
                       <div className="wms-bin-bar">
                         <div style={{ width: `${Math.min(100, pctNum)}%` }} />
@@ -306,20 +306,20 @@ function Bins({ v }: { v: WarehouseView }) {
 
         {activeSlot && (
           <div className="wms-bin-inspector">
-            <div className="faint small">Selected Bin</div>
+            <div className="faint small">Bin</div>
             <div style={{ fontSize: 20, fontWeight: 700, fontFamily: "var(--mono)", marginTop: 2 }}>{activeSlot.bin}</div>
             <div className="small muted" style={{ marginBottom: 10 }}>
-              Zone <code>{activeSlot.area}</code> · Walk #{activeSlot.walk}
-              {activeSlot.fixedFor && <> · Fixed for <b>{activeSlot.fixedFor}</b></>}
+              {activeSlot.area} · stop {activeSlot.walk} on the picking walk
+              {activeSlot.fixedFor && <> · kept for <b><Prod id={activeSlot.fixedFor} /></b></>}
             </div>
             {activeSlot.items.length === 0 ? (
-              <div className="faint small">Bin is currently empty and ready for put-away.</div>
+              <div className="faint small">Empty.</div>
             ) : (
               <div className="stack" style={{ gap: 6 }}>
                 {activeSlot.items.map((it, idx) => (
                   <div key={idx} className="wms-insp-row">
                     <div><b><Prod id={it.product!} /></b>{it.batch && <div className="faint small">Batch {it.batch}</div>}</div>
-                    <div className="num"><b>{qty(it.qty)}</b>{it.expires_on && <div className="faint small">Exp {day(it.expires_on)}</div>}</div>
+                    <div className="num"><b>{qty(it.qty)}</b>{it.expires_on && <div className="faint small">until {day(it.expires_on)}</div>}</div>
                   </div>
                 ))}
               </div>
@@ -329,14 +329,14 @@ function Bins({ v }: { v: WarehouseView }) {
       </div>
     </Panel>
 
-    <Panel flush title={<h3>Bin inventory ledger · <Loc id={v.location} /> on {day(v.on)}</h3>}>
+    <Panel flush title={<h3>Stock by bin at <Loc id={v.location} /> on {day(v.on)}</h3>}>
       <div className="table-wrap" style={{ maxHeight: 560 }}>
         <table className="t" aria-label="Stock by bin">
           <thead><tr><th>Bin</th><th>Area</th><th className="num">Walk</th><th>Product</th><th>Batch</th><th>Stock</th>
             <th className="num">Quantity</th><th>In since</th><th>Expires</th><th>Fill</th></tr></thead>
           <tbody>{v.bins.map((b, i) => (
             <tr key={`${b.bin}|${b.product}|${b.batch}|${b.stock_type}|${i}`} className={b.product ? "" : "faint"}>
-              <td><code>{b.bin}</code>{b.blocked && <> <Badge sev="warning">blocked</Badge></>}{b.fixed_for && <span className="faint"> fixed: {b.fixed_for}</span>}</td>
+              <td><code>{b.bin}</code>{b.blocked && <> <Badge sev="warning">blocked</Badge></>}{b.fixed_for && <span className="faint"> for <Prod id={b.fixed_for} /></span>}</td>
               <td>{b.storage_type}</td><td className="num">{b.walk}</td>
               <td>{b.product ? <Prod id={b.product} /> : "empty"}</td><td>{b.batch ?? ""}</td>
               <td>{b.product && b.stock_type !== "unrestricted" ? b.stock_type : ""}</td>

@@ -47,7 +47,7 @@ function Guide({ planned, onHide }: { planned: boolean; onHide: () => void }) {
     { done: planned, title: "Plan everything", body: <>Calculates every result from your data without modifying inputs.</> },
     { done: seen.has("plan"), title: "See what will be late, and why", body: <>Supply plan: what to make, buy, and transfer.</>, to: href("plan") },
     { done: did.has("check"), title: "Check a new customer order", body: <>When can you deliver it, and from which site?</>, to: href("promise", "simulate") },
-    { done: did.has("whatif"), title: "Try a what-if scenario", body: <>Save a version, adjust a lever, and compare side by side.</>, to: href("versions") },
+    { done: did.has("whatif"), title: "Try a what-if", body: <>Change something on a copy and compare it with today.</>, to: href("whatif") },
   ];
   const next = steps.find((s) => !s.done);
   if (!next) return null;

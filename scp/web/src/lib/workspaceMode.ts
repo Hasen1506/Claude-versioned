@@ -379,9 +379,9 @@ export function buildCommandItems(ds: Dataset | null, mode: WorkspaceMode): Comm
     {
       id: "nav-demand-intel",
       group: "Workbenches",
-      title: "Demand Intelligence (Sensing, Causal & WLS-MinT)",
-      subtitle: "Short-term demand sensing, price/promo elasticity, N-level reconciliation",
-      keywords: "demand sensing elasticity cannibalization hierarchy mint forecast",
+      title: "What drives demand",
+      subtitle: "Orders already taken, price and promotion, and totals that add up",
+      keywords: "demand sensing open orders price promotion elasticity cannibalization hierarchy mint totals forecast",
       route: "demand/intelligence",
     },
     {

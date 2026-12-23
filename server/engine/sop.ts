@@ -16,6 +16,7 @@ import {
 } from "./core.ts";
 import { LinearProgram } from "./lp.ts";
 import { memoizeEngine } from "./cache.ts";
+import { nameOf } from "./say.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
 import { nodeKey, nodeLoc, nodeProd } from "./plan/model.ts";
 import { buildGraph } from "./plan/network.ts";
@@ -50,11 +51,12 @@ function cleanZero(v: number): number {
   return Math.abs(v) < 1e-6 ? 0 : Math.round(v * 1000) / 1000;
 }
 
-export function runSop(ds: Dataset): SopResult {
-  return memoizeEngine("sop", ds, "", () => runSopUncached(ds));
+/** `calendar` cuts the horizon at the first of each month instead of every 30 days, for figures kept beside a monthly budget. */
+export function runSop(ds: Dataset, calendar = false): SopResult {
+  return memoizeEngine("sop", ds, calendar ? "calendar" : "", () => runSopUncached(ds, calendar));
 }
 
-function runSopUncached(ds: Dataset): SopResult {
+function runSopUncached(ds: Dataset, calendar: boolean): SopResult {
   const val = validateDataset(ds);
   const cfg = ds.sop ?? {
     mode: "cost" as const,
@@ -79,9 +81,9 @@ function runSopUncached(ds: Dataset): SopResult {
 
   const mode = cfg.mode ?? "cost";
   const profit = mode === "profit";
-  const bucketKind = cfg.bucket ?? "month";
+  const bucketKind = calendar ? "calendar" : cfg.bucket ?? "month";
   const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
-  const horizonDays = ds.settings?.horizon_days ?? 84;
+  const horizonDays = ds.settings?.horizon_days ?? 182;
   const currency = ds.settings?.currency ?? "USD";
   const baseCarryRate = carryingRate(ds);
 
@@ -330,14 +332,6 @@ function runSopUncached(ds: Dataset): SopResult {
   for (const r of bundle.requirements) needOf.set(r.product, (needOf.get(r.product) ?? 0) + r.qty);
   const mostNeeded = Math.max(1, ...needOf.values());
   const limitFor = (product: string, lot: number) => 2 * Math.max(1, demFactor) * (needOf.get(product) || mostNeeded) + lot;
-  const modeCo2Default = (modeName?: string): number => {
-    const m = String(modeName ?? "road").toLowerCase();
-    if (m.includes("air") || m.includes("express")) return 0.85;
-    if (m.includes("rail")) return 0.06;
-    if (m.includes("sea") || m.includes("ocean") || m.includes("ship")) return 0.03;
-    return 0.18; // road freight kg CO2/unit
-  };
-
   // 1. Production sources (make)
   for (const ps of ds.production_sources ?? []) {
     const nk = nodeKey(ps.location, ps.product);
@@ -356,7 +350,6 @@ function runSopUncached(ds: Dataset): SopResult {
       if (op.labor_resource) out.push([op.labor_resource, f * op.labor_hours_per_unit]);
       return out;
     });
-    const makeCo2PerUnit = Math.max(0.05, loads.reduce((t, [, h]) => t + h, 0) * 0.45);
     const cols: (number | null)[] = [];
     for (let t = 0; t < T; t++) {
       const t0 = t - off;
@@ -366,7 +359,6 @@ function runSopUncached(ds: Dataset): SopResult {
       }
       const j = lp.var(`make|${ps.id}|${t}`, uc, 0, Infinity);
       costMeta.set(j, { bucket: t, kind: "production", unitCost: uc });
-      co2Coefs.set(j, makeCo2PerUnit);
       cols.push(j);
       addFlowCoef(arrivals, nk, t, j, 1.0);
       for (const co of src.co_products) addFlowCoef(arrivals, nodeKey(ps.location, co.product), t, j, co.qty / src.output_qty);
@@ -418,7 +410,6 @@ function runSopUncached(ds: Dataset): SopResult {
       }
       const j = lp.var(`buy|${pu.id}|${t}`, uc, 0, Infinity);
       costMeta.set(j, { bucket: t, kind: "purchase", unitCost: uc });
-      co2Coefs.set(j, 0.12); // upstream procurement freight footprint
       cols.push(j);
       addFlowCoef(arrivals, nk, t, j, 1.0);
       if (pu.capacity_per_week && pu.capacity_per_week > 0) {
@@ -454,8 +445,7 @@ function runSopUncached(ds: Dataset): SopResult {
     const modeObj = src?.modes.length ? planningMode(src) : null;
     if (!modeObj) continue;
     const prods = ln.products && ln.products.length > 0 ? ln.products : allProdIds;
-    const modeAny = modeObj as unknown as Record<string, unknown>;
-    const laneCo2 = Number(modeAny.co2_per_unit ?? 0) > 0 ? Number(modeAny.co2_per_unit) : modeCo2Default(modeObj.mode);
+    const laneCo2 = modeObj.co2_kg_per_unit ?? 0; // only what the company entered: no footprint is guessed
 
     for (const prodId of prods) {
       const destNk = nodeKey(ln.destination, prodId);
@@ -478,7 +468,7 @@ function runSopUncached(ds: Dataset): SopResult {
         }
         const j = lp.var(`ship|${ln.id}|${prodId}|${t}`, uc, 0, Infinity);
         costMeta.set(j, { bucket: t, kind: "transport", unitCost: uc });
-        co2Coefs.set(j, laneCo2);
+        if (laneCo2 > 0) co2Coefs.set(j, laneCo2);
         cols.push(j);
         addFlowCoef(arrivals, destNk, t, j, 1.0);
         addFlowCoef(departs, origNk, t0, j, 1.0);
@@ -653,7 +643,7 @@ function runSopUncached(ds: Dataset): SopResult {
         kind: "resource",
         id: r.id,
         bucket: t,
-        label: `${r.id} hours · ${buckets[t].label}`,
+        label: `${r.name || r.id}, hours, ${buckets[t].label}`,
         unit: "hour",
       });
     }
@@ -678,7 +668,7 @@ function runSopUncached(ds: Dataset): SopResult {
         kind: "supplier",
         id: pid,
         bucket: t,
-        label: `${pu.supplier} → ${pu.product} · ${buckets[t].label}`,
+        label: `${nameOf(ds, pu.supplier)}, ${nameOf(ds, pu.product)}, ${buckets[t].label}`,
         unit: "unit",
       });
     }
@@ -699,7 +689,7 @@ function runSopUncached(ds: Dataset): SopResult {
         kind: "lane",
         id: lid,
         bucket: t,
-        label: `lane ${lid} · ${buckets[t].label}`,
+        label: `${nameOf(ds, ln.origin)} to ${nameOf(ds, ln.destination)}, ${buckets[t].label}`,
         unit: "unit",
       });
     }
@@ -722,13 +712,13 @@ function runSopUncached(ds: Dataset): SopResult {
         kind: "storage",
         id: loc.id,
         bucket: t,
-        label: `${loc.id} storage · ${buckets[t].label}`,
+        label: `${loc.name || loc.id}, storage, ${buckets[t].label}`,
         unit: "m³",
       });
     }
   }
 
-  // 7. Optional Scope-3 Carbon / CO2 cap across production, purchasing, and freight flows
+  // 7. A limit on the CO2 of transport, where routes carry a factor
   let co2RowIdx: number | null = null;
   if (co2CapKg !== null && co2Coefs.size > 0) {
     co2RowIdx = lp.row("carbon|scope3_cap", co2Coefs, -Infinity, co2CapKg);
@@ -737,7 +727,7 @@ function runSopUncached(ds: Dataset): SopResult {
       kind: "storage" as const,
       id: "CARBON-CAP",
       bucket: 0,
-      label: `Scope-3 CO₂ cap (${Math.round(co2CapKg).toLocaleString()} kg)`,
+      label: `Transport CO₂ limit (${Math.round(co2CapKg).toLocaleString()} kg)`,
       unit: "kg CO₂",
     });
   }
@@ -907,7 +897,7 @@ function runSopUncached(ds: Dataset): SopResult {
             kind: "overtime",
             id: r.id,
             bucket: t,
-            label: `${r.id} overtime · ${buckets[t].label}`,
+            label: `${r.name || r.id}, overtime, ${buckets[t].label}`,
             limit: Math.round(otLim[t] * 10) / 10,
             used: Math.round(otUsed[t] * 10) / 10,
             shadow_price: Math.round(netOtVal * 100) / 100,
@@ -1036,7 +1026,6 @@ function runSopUncached(ds: Dataset): SopResult {
 
   const unpricedList = [...unpricedProds].sort();
 
-  // Compute total Scope-3 CO2 footprint & MILP discrete summary
   let totalCo2Kg = 0;
   for (const [j, coef] of co2Coefs.entries()) {
     totalCo2Kg += coef * xv(j);
@@ -1052,7 +1041,7 @@ function runSopUncached(ds: Dataset): SopResult {
     setup_activations: setupActivations,
     moq_orders: moqOrders,
     integer_trucks: integerTrucks,
-    total_co2_kg: Math.round(totalCo2Kg * 10) / 10,
+    total_co2_kg: co2Coefs.size ? Math.round(totalCo2Kg * 10) / 10 : null,
     co2_cap_kg: co2CapKg,
     co2_utilization: co2CapKg && co2CapKg > 0 ? Math.round((totalCo2Kg / co2CapKg) * 1000) / 1000 : null,
     co2_shadow_price: co2ShadowPrice,
@@ -1108,10 +1097,12 @@ function runSopUncached(ds: Dataset): SopResult {
       lp.isMip
         ? `Solved via HiGHS WASM MILP (${lp.numRows} constraints, ${lp.numCols} vars incl. ${lp.numBinary} binaries & ${lp.numInteger} integers, ${sol.seconds.toFixed(3)} s).`
         : `Solved to optimality via HiGHS WASM LP (${lp.numRows} constraints, ${lp.numCols} variables, ${sol.seconds.toFixed(3)} s).`,
-      `${T} ${bucketKind} buckets (mean ${meanBd.toFixed(1)} days); total Scope-3 footprint ${Math.round(totalCo2Kg).toLocaleString()} kg CO₂${co2CapKg ? ` (capped at ${Math.round(co2CapKg).toLocaleString()} kg)` : ""}.`,
+      `${T} periods of ${calendar ? "a calendar month" : bucketKind === "month" ? "30 days" : `a ${bucketKind}`}, the last one shorter where the horizon ends.`,
+      co2Coefs.size ? `Transport emits ${Math.round(totalCo2Kg).toLocaleString()} kg CO₂ by the factors on the routes${co2CapKg ? `, against a limit of ${Math.round(co2CapKg).toLocaleString()} kg` : ""}.`
+        : `CO₂ is not worked out: no route has a "CO2 kg/unit".${co2CapKg ? " The CO₂ limit had no effect." : ""}`,
       lp.isMip
         ? `MILP enforced ${setupActivations} production setups, ${moqOrders} MOQ purchase activations, and ${integerTrucks} integer FTL truck dispatches.`
-        : "Shadow prices and marginal costs are exact Simplex LP duals (∂objective / ∂RHS).",
+        : "What one more unit of a limit is worth comes from the solved model itself, not from a second estimate.",
     ],
     issues: val.issues,
   } as SopResult & { milp: typeof milpSummary };

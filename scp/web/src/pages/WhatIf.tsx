@@ -1,41 +1,47 @@
-// What-if Side-by-Side Scenario Lab: compare up to four scenarios against today's baseline with dynamic company-aware
-// shock presets, visual bar comparison strip, winner callout, grouped lever builder, sweeps and the risk test.
+// What-if: up to three changes next to today's plan. Every scenario is planned again on a copy; the company's data stay.
 import { useEffect, useMemo, useState } from "react";
+import { chipLabel } from "../../../../server/engine/changeLabel";
 import { api } from "../api/client";
-import type { CaseInfo, VersionMeta, WhatIfChip, WhatIfResult, WhatIfScenarioOut } from "../api/types";
-import { Badge, Empty, Panel, Reading, StageHeader, Tabs } from "../components/ui";
+import type { CaseInfo, Dataset, VersionMeta, WhatIfChip, WhatIfResult, WhatIfScenarioOut } from "../api/types";
+import { Badge, CardTable, Empty, Panel, Reading, StageHeader, Tabs } from "../components/ui";
 import { money, pct, qty } from "../lib/format";
+import { namesOf, useNames } from "../lib/names";
 import { go, href, useRoute } from "../lib/router";
-import { cleanCompanyDisplayName } from "../lib/safeMath";
 import { store, useReadOnly, useStore } from "../state/store";
 import { RiskOverTime, Sweep } from "./WhatIfSweep";
 import { RiskTwin } from "./RiskTwin";
 
 interface Scenario { label: string; chips: WhatIfChip[]; version?: string | null }
+interface Start { id: string; title: string; summary: string; scenarios: Scenario[] }
 
-interface PresetPack {
-  id: string;
-  title: string;
-  summary: string;
-  scenarios: Scenario[];
-}
+const MAX = 4, TODAY = "Today's plan";
 
-const MAX = 4;
-
-/** What a chip says on its button and in the table (the engine labels the levers the same way). */
-export function chipLabel(c: WhatIfChip): string {
-  switch (c.kind) {
-    case "demand": return `Demand ${c.pct > 0 ? "+" : ""}${c.pct}%${c.products?.length ? ` (${c.products.join(", ")})` : ""}`;
-    case "supplier_out": return `${c.supplier} out`;
-    case "lead_time": return `Lead time ${c.days > 0 ? "+" : ""}${c.days} d${c.supplier ? ` at ${c.supplier}` : ""}`;
-    case "add_shift": return `Add shift on ${c.resource}`;
-    case "lane_delay": return `Routes ${c.location ? `via ${c.location} ` : ""}+${c.days} d`;
-    case "machine_down": return `${c.resource} down ${c.days} d${c.start ? ` from ${c.start}` : ""}`;
-    case "customer_price": return `Prices ${c.pct > 0 ? "+" : ""}${c.pct}% for ${c.customer}`;
-    case "safety_days": return `Safety stock ${c.days} d${c.products?.length ? ` (${c.products.join(", ")})` : ""}`;
-    case "fx": return `${c.currency.toUpperCase()} ${c.pct > 0 ? "+" : ""}${c.pct}%`;
-    case "supplier_price": return `Purchase prices ${c.pct > 0 ? "+" : ""}${c.pct}%${c.supplier ? ` at ${c.supplier}` : ""}${c.products?.length ? ` (${c.products.join(", ")})` : ""}`;
+/** Questions worth asking of this company first: its busiest machine, the supplier most of its money goes to. */
+function starts(ds: Dataset, load: (resource: string) => number): Start[] {
+  const names = namesOf(ds), today = { label: TODAY, chips: [] };
+  const machine = [...(ds.resources ?? [])].sort((a, b) => load(b.id) - load(a.id))[0]?.id;
+  const spend = new Map<string, number>();
+  for (const s of ds.purchasing_sources ?? []) {
+    const each = (s.price ?? 0) * (ds.settings.fx_rates?.[s.currency ?? ""] ?? 1);
+    spend.set(s.supplier, (spend.get(s.supplier) ?? 0) + each * Math.max(1, (ds.demand ?? []).filter((d) => d.product === s.product).reduce((a, d) => a + d.qty, 0)));
   }
+  const supplier = [...spend].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const more = (n: number): Scenario => ({ label: `${n}% more demand`, chips: [{ kind: "demand", pct: n, products: [] }] });
+  const out: Start[] = [{
+    id: "demand-surge", title: "What if we sell 20% more?",
+    summary: machine ? `And would another shift on ${names.res(machine)}, the busiest machine, help?` : "And 40% more?",
+    scenarios: machine ? [today, more(20), { label: "20% more and a shift", chips: [...more(20).chips, { kind: "add_shift", resource: machine }] }] : [today, more(20), more(40)],
+  }];
+  if (supplier) out.push({
+    id: "supply-shock", title: `What if ${names.loc(supplier)} lets us down?`, summary: "Two weeks slower, or nothing at all.",
+    scenarios: [today, { label: "Two weeks slower", chips: [{ kind: "lead_time", days: 14, supplier }] }, { label: "No deliveries", chips: [{ kind: "supplier_out", supplier }] }],
+  });
+  out.push({
+    id: "cost-transit", title: "What if moving or buying gets harder?", summary: "Transport a week slower, or purchase prices 10% higher.",
+    scenarios: [today, ...(ds.lanes?.length ? [{ label: "Transport a week slower", chips: [{ kind: "lane_delay", days: 7, location: null }] as WhatIfChip[] }] : []),
+      { label: "Buying 10% dearer", chips: [{ kind: "supplier_price", pct: 10, supplier: null, products: [] }] }],
+  });
+  return out;
 }
 
 const sign = (v: number, f: (x: number) => string) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${f(Math.abs(v))}`;
@@ -43,10 +49,10 @@ const sign = (v: number, f: (x: number) => string) => `${v > 0 ? "+" : v < 0 ? "
 export function WhatIf() {
   const ds = useStore((s) => s.dataset)!;
   const cur = ds.settings.currency;
-  const suppliers = useMemo(() => [...new Set((ds.purchasing_sources ?? []).map((s) => s.supplier))].sort(), [ds]);
-  const resources = useMemo(() => (ds.resources ?? []).map((r) => r.id), [ds]);
-  const places = useMemo(() => [...new Set((ds.lanes ?? []).flatMap((l) => [l.origin, l.destination]))].sort(), [ds]);
-  const [scen, setScen] = useState<Scenario[]>([{ label: "Baseline", chips: [] }, { label: "Scenario 1", chips: [] }]);
+  const names = useNames();
+  const plan = useStore((s) => s.runs.plan.data);
+  const presets = useMemo(() => starts(ds, (id) => Math.max(0, ...(plan?.resources.find((r) => r.resource === id)?.buckets.map((b) => b.utilization) ?? []))), [ds, plan]);
+  const [scen, setScen] = useState<Scenario[]>([{ label: TODAY, chips: [] }, { label: "Scenario 1", chips: [] }]);
   const [active, setActive] = useState(1);
   const [res, setRes] = useState<WhatIfResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -55,101 +61,7 @@ export function WhatIf() {
   const view = sub === "sweep" || sub === "risk" ? sub : "side";
   // stored versions of this company, each can be a column (read on the server, chips go on top)
   const [versions, setVersions] = useState<VersionMeta[]>([]);
-  const [verId, setVerId] = useState("");
   useEffect(() => { api.versions().then((v) => setVersions(v.filter((x) => x.status !== "discarded"))).catch(() => setVersions([])); }, []);
-  // the chip being configured: which supplier / machine / place, how many days
-  const [sup, setSup] = useState("");
-  const [lt, setLt] = useState("7");
-  const [buyPct, setBuyPct] = useState("10");
-  const [resId, setResId] = useState("");
-  const [place, setPlace] = useState("");
-  const [delay, setDelay] = useState("7");
-  const [down, setDown] = useState("7");
-  const [cust, setCust] = useState("");
-  const [custPct, setCustPct] = useState("5");
-  const [ssDays, setSsDays] = useState("10");
-  const [fxCur, setFxCur] = useState("");
-  const [fxPct, setFxPct] = useState("10");
-  const customers = useMemo(() => (ds.locations ?? []).filter((l) => l.type === "customer").map((l) => l.id).sort(), [ds]);
-  const currencies = useMemo(() => Object.keys(ds.settings.fx_rates ?? {}).sort(), [ds]);
-  const num = (s: string) => Number.isFinite(Number(s)) && s.trim() !== "";
-
-  // Dynamic 1-click Executive Shock Preset Packs derived strictly from the open company's real master data.
-  const presets = useMemo<PresetPack[]>(() => {
-    const topRes = resources[0];
-    const topSup = suppliers[0];
-    const topPlace = places[0];
-    const packs: PresetPack[] = [
-      {
-        id: "demand-surge",
-        title: "Demand Surge +20% vs Extra Shift",
-        summary: topRes
-          ? `Test a 20% volume spike and check whether adding a shift on ${topRes} protects OTIF.`
-          : "Test +15% and +30% demand surges against today's baseline.",
-        scenarios: topRes
-          ? [
-              { label: "Baseline", chips: [] },
-              { label: "Demand +20%", chips: [{ kind: "demand", pct: 20, products: [] }] },
-              {
-                label: `+20% + Shift (${topRes})`,
-                chips: [
-                  { kind: "demand", pct: 20, products: [] },
-                  { kind: "add_shift", resource: topRes },
-                ],
-              },
-            ]
-          : [
-              { label: "Baseline", chips: [] },
-              { label: "Demand +15%", chips: [{ kind: "demand", pct: 15, products: [] }] },
-              { label: "Demand +30%", chips: [{ kind: "demand", pct: 30, products: [] }] },
-            ],
-      },
-      {
-        id: "supply-shock",
-        title: topSup ? `Supplier Outage (${topSup}) vs Buffer` : "Lead-Time & Safety Buffer Stress",
-        summary: topSup
-          ? `Measure impact if ${topSup} goes offline or lead times slip +7d, versus holding 14d safety stock.`
-          : "Compare +7d supplier lead-time slippage against holding 14 days of safety stock.",
-        scenarios: topSup
-          ? [
-              { label: "Baseline", chips: [] },
-              { label: `${topSup} out`, chips: [{ kind: "supplier_out", supplier: topSup }] },
-              {
-                label: "LT +7d + 14d Buffer",
-                chips: [
-                  { kind: "lead_time", days: 7, supplier: topSup },
-                  { kind: "safety_days", days: 14, products: [] },
-                ],
-              },
-            ]
-          : [
-              { label: "Baseline", chips: [] },
-              { label: "Lead Time +7d", chips: [{ kind: "lead_time", days: 7, supplier: null }] },
-              {
-                label: "LT +7d + 14d Buffer",
-                chips: [
-                  { kind: "lead_time", days: 7, supplier: null },
-                  { kind: "safety_days", days: 14, products: [] },
-                ],
-              },
-            ],
-      },
-      {
-        id: "cost-transit",
-        title: "Logistics Delay & Input Inflation",
-        summary: topPlace
-          ? `Compare +7d transit disruption via ${topPlace} against +10% vendor price inflation.`
-          : "Compare +7d transit delay against +10% vendor price inflation.",
-        scenarios: [
-          { label: "Baseline", chips: [] },
-          { label: topPlace ? `Routes via ${topPlace} +7d` : "All routes +7d", chips: [{ kind: "lane_delay", days: 7, location: topPlace || null }] },
-          { label: "Vendor Prices +10%", chips: [{ kind: "supplier_price", pct: 10, supplier: null, products: [] }] },
-        ],
-      },
-    ];
-    return packs;
-  }, [resources, suppliers, places]);
-
   // a scenario kept as a stored version (its chips written into a branch of the working copy's version)
   const ro = useReadOnly();
   const [kept, setKept] = useState<Record<string, VersionMeta>>({});
@@ -178,14 +90,13 @@ export function WhatIf() {
     setRes(null);
   };
 
-  const applyPreset = (pack: PresetPack) => {
+  const applyPreset = (pack: Start) => {
     setScen(pack.scenarios.map((s) => ({ label: s.label, chips: [...s.chips] })));
     setActive(1);
     setRes(null);
   };
 
   const edit = (i: number, f: (s: Scenario) => Scenario) => { setScen(scen.map((s, j) => (j === i ? f(s) : s))); setRes(null); setKept({}); };
-  const addChip = (c: WhatIfChip) => edit(active, (s) => ({ ...s, chips: [...s.chips, c] }));
   const addScenario = () => {
     if (scen.length >= MAX) return;
     const n = scen.length;
@@ -193,15 +104,14 @@ export function WhatIf() {
     setActive(n);
     setRes(null);
   };
-  const addVersion = () => {
-    const v = versions.find((x) => x.id === verId);
+  const addVersion = (id: string) => {
+    const v = versions.find((x) => x.id === id);
     if (!v || scen.length >= MAX) return;
     const taken = new Set(scen.map((s) => s.label.trim()));
     let label = v.name.slice(0, 60) || v.id;
     if (taken.has(label)) label = `${v.name.slice(0, 50)} (${v.id})`;
     setScen([...scen, { label, chips: [], version: v.id }]);
     setActive(scen.length);
-    setVerId("");
     setRes(null);
   };
   const remove = (i: number) => {
@@ -209,8 +119,8 @@ export function WhatIf() {
     setActive(Math.max(1, Math.min(active, scen.length - 2)));
     setRes(null);
   };
-  const names = scen.map((s) => s.label.trim());
-  const dup = new Set(names).size !== names.length || names.some((n) => !n);
+  const labels = scen.map((s) => s.label.trim());
+  const dup = new Set(labels).size !== labels.length || labels.some((n) => !n);
 
   const run = async (overrideScen?: Scenario[]) => {
     const target = overrideScen ?? scen;
@@ -226,11 +136,10 @@ export function WhatIf() {
     }
   };
 
-  const a = scen[active];
   return (
     <div>
-      <StageHeader title="What-if scenarios" kicker={<>Compare up to three changes with today's plan: cost, service, late sales, stock and machine load. Your data stays as it is.</>}
-        how={<>Every scenario copies your data, applies your changes and makes a full plan. Column 1 is always today's plan. When a scenario wins, click <b>Keep as a version</b> to branch it into <a href={href("versions")}>Versions &amp; branches</a>.</>} />
+      <StageHeader title="What-if scenarios" kicker={<>Compare up to three changes with today's plan. Your data stays as it is.</>}
+        how={<>Every scenario is a copy of your data with the changes made, planned again in full. To go on with one, keep it as a version and open it under <a href={href("versions")}>Versions</a>.</>} />
       <div className="content">
         <Tabs
           tabs={[
@@ -246,285 +155,170 @@ export function WhatIf() {
           <p className="small muted" style={{ marginTop: 0 }}>{kase.label}</p>
           <p style={{ marginTop: 0 }}>{kase.brief}</p>
           {kase.questions.length > 0 && <ol className="small">{kase.questions.map((q) => <li key={q}>{q}</li>)}</ol>}
-          <button className="btn" onClick={() => loadCase(kase)}>Load the case's scenarios</button>
+          <button className="btn" onClick={() => loadCase(kase)}>Fill in these scenarios</button>
         </Panel>}
 
-        <Panel title="1-Click Executive Shock Presets" actions={<span className="faint small">Auto-built from live machines, suppliers &amp; routes for {cleanCompanyDisplayName(ds.settings.company_name)}</span>}>
+        <Panel title="Start with a question">
           <div className="whatif-presets" data-testid="whatif-presets">
             {presets.map((p) => (
               <div key={p.id} className="whatif-preset-card">
-                <div className="whatif-preset-title">{p.title}</div>
-                <p className="small muted" style={{ margin: "4px 0 10px" }}>{p.summary}</p>
-                <div className="row wrap" style={{ gap: 6 }}>
-                  <button
-                    type="button"
-                    className="btn sm primary"
-                    disabled={busy}
-                    data-testid={`preset-run-${p.id}`}
-                    onClick={() => {
-                      applyPreset(p);
-                      void run(p.scenarios);
-                    }}
-                  >
-                    Load &amp; Compare
-                  </button>
-                  <button
-                    type="button"
-                    className="btn sm ghost"
-                    disabled={busy}
-                    onClick={() => applyPreset(p)}
-                  >
-                    Load levers
-                  </button>
-                </div>
-              </div>
-            ))}
+                <div><div className="whatif-preset-title">{p.title}</div><p className="small muted" style={{ margin: "4px 0 10px" }}>{p.summary}</p></div>
+                <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} disabled={busy} data-testid={`preset-run-${p.id}`} aria-label={`Compare: ${p.title}`}
+                  onClick={() => { applyPreset(p); void run(p.scenarios); }}>Compare</button>
+              </div>))}
           </div>
         </Panel>
 
-        <Panel title="Scenario Builder" actions={scen.length < MAX && <div className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
-          <button className="btn sm nowrap" onClick={addScenario}>+ Add scenario</button>
-          {versions.length > 0 && <>
-            <select className="input select-inline" aria-label="Stored version" value={verId} onChange={(e) => setVerId(e.target.value)}>
-              <option value="">Stored version…</option>
-              {versions.map((v) => <option key={v.id} value={v.id}>{v.id} · {v.name}</option>)}</select>
-            <button className="btn sm nowrap" disabled={!verId} onClick={addVersion}>+ Add version</button></>}
+        <Panel title="Or make your own" actions={scen.length < MAX && <div className="row wrap" style={{ gap: 6 }}>
+          <button className="btn sm nowrap" onClick={addScenario}>Add a scenario</button>
+          {versions.length > 0 && <select className="input select-inline" aria-label="Add a kept version" value="" onChange={(e) => addVersion(e.target.value)}>
+            <option value="">Add a kept version…</option>{versions.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select>}
         </div>}>
-          <div className="whatif-cards" aria-label="Scenarios">
+          <div className="whatif-cards" role="group" aria-label="Scenarios">
             {scen.map((s, i) => (
-              <div key={i} className={`panel tile whatif-card ${i === active ? "hl" : ""}`}
-                role="group" aria-label={`Scenario ${s.label}`} aria-current={i === active ? "true" : undefined} onClick={() => i > 0 && setActive(i)}>
-                <div className="row" style={{ gap: 6, justifyContent: "space-between" }}>
-                  <input className="input" value={s.label} aria-label={`Name of scenario ${i + 1}`} style={{ flex: 1, minWidth: 120 }}
+              <div key={i} className={`panel tile whatif-card ${i === active ? "hl" : ""}`} role="group" aria-label={s.label} aria-current={i === active ? "true" : undefined}
+                onClick={() => i > 0 && setActive(i)}>
+                <div className="row" style={{ gap: 6 }}>
+                  <input className="input" value={s.label} aria-label={`Name of scenario ${i + 1}`} style={{ flex: 1, minWidth: 0 }} onFocus={() => i > 0 && setActive(i)}
                     onChange={(e) => edit(i, (x) => ({ ...x, label: e.target.value }))} />
-                  {i === 0 ? <Badge sev="info">baseline</Badge>
-                    : scen.length > 2 && <button className="btn sm ghost" aria-label={`Remove ${s.label}`} onClick={(e) => { e.stopPropagation(); remove(i); }}>×</button>}
+                  {i > 0 && scen.length > 2 && <button className="btn sm ghost" aria-label={`Remove ${s.label}`} onClick={(e) => { e.stopPropagation(); remove(i); }}>×</button>}
                 </div>
-                <div className="row" style={{ gap: 4, flexWrap: "wrap", marginTop: 8 }} aria-label={`Chips of ${s.label}`}>
-                  {s.version && <span className="chip" title="read from the stored version on the server">stored version {s.version}</span>}
-                  {i === 0 && !s.version && <span className="faint small">Live working data (reference)</span>}
-                  {i > 0 && !s.version && s.chips.length === 0 && <span className="faint small">Click a lever below to add shocks</span>}
-                  {s.chips.map((c, k) => (
-                    <span key={k} className="chip on">{chipLabel(c)}
-                      <button aria-label={`Remove ${chipLabel(c)} from ${s.label}`}
-                        onClick={(e) => { e.stopPropagation(); edit(i, (x) => ({ ...x, chips: x.chips.filter((_, j) => j !== k) })); }}>×</button></span>
-                  ))}
+                <div className="row wrap" style={{ gap: 4, marginTop: 8 }}>
+                  {s.version && <span className="chip">A kept version</span>}
+                  {i === 0 && !s.version && <span className="faint small">The company as it is now</span>}
+                  {i > 0 && !s.version && !s.chips.length && <span className="faint small">No change yet</span>}
+                  {s.chips.map((c, k) => { const what = chipLabel(c, names.any); return <span key={k} className="chip on">{what}
+                    <button aria-label={`Remove ${what} from ${s.label}`} onClick={(e) => { e.stopPropagation(); edit(i, (x) => ({ ...x, chips: x.chips.filter((_, j) => j !== k) })); }}>×</button></span>; })}
                 </div>
-              </div>
-            ))}
+              </div>))}
           </div>
-          {a && active > 0 && <div className="whatif-levers">
-            <div className="whatif-lever-head">
-              <span>Editing levers for <b>{a.label || "this scenario"}</b></span>
-              {a.chips.length > 0 && (
-                <button type="button" className="btn sm ghost" onClick={() => edit(active, (x) => ({ ...x, chips: [] }))}>Clear levers</button>
-              )}
-            </div>
-            <div className="whatif-lever-groups">
-              <div className="whatif-lever-box">
-                <div className="whatif-lever-title">Demand &amp; Commercial</div>
-                <div className="row wrap" style={{ gap: 6 }} aria-label="Quick changes">
-                  {[10, 20, -10, -20].map((p) => <button key={p} className="btn sm" onClick={() => addChip({ kind: "demand", pct: p, products: [] })}>
-                    {chipLabel({ kind: "demand", pct: p, products: [] })}</button>)}
-                </div>
-                <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
-                  <select className="input select-inline" aria-label="Customer" value={cust} onChange={(e) => setCust(e.target.value)}>
-                    <option value="">Customer…</option>{customers.map((c) => <option key={c} value={c}>{c}</option>)}</select>
-                  <input className="input" type="number" aria-label="Price change in per cent" value={custPct} style={{ width: 68 }} onChange={(e) => setCustPct(e.target.value)} />
-                  <button className="btn sm" disabled={!cust || !num(custPct) || Number(custPct) === 0} onClick={() => addChip({ kind: "customer_price", customer: cust, pct: Number(custPct) })}>Price %</button>
-                </div>
-                {currencies.length > 0 && <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
-                  <select className="input select-inline" aria-label="Currency" value={fxCur} onChange={(e) => setFxCur(e.target.value)}>
-                    <option value="">FX Currency…</option>{currencies.map((c) => <option key={c} value={c}>{c}</option>)}</select>
-                  <input className="input" type="number" aria-label="Exchange rate change in per cent" value={fxPct} style={{ width: 68 }} onChange={(e) => setFxPct(e.target.value)} />
-                  <button className="btn sm" disabled={!fxCur || !num(fxPct) || Number(fxPct) === 0} onClick={() => addChip({ kind: "fx", currency: fxCur, pct: Number(fxPct) })}>FX move %</button>
-                </div>}
-              </div>
-
-              <div className="whatif-lever-box">
-                <div className="whatif-lever-title">Suppliers &amp; Buffers</div>
-                <div className="row wrap" style={{ gap: 6 }}>
-                  <select className="input select-inline" aria-label="Supplier" value={sup} onChange={(e) => setSup(e.target.value)}>
-                    <option value="">All / pick supplier…</option>{suppliers.map((s) => <option key={s} value={s}>{s}</option>)}</select>
-                  <button className="btn sm" disabled={!sup} onClick={() => addChip({ kind: "supplier_out", supplier: sup })}>Supplier out</button>
-                </div>
-                <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
-                  <input className="input" type="number" aria-label="Lead time change in days" value={lt} style={{ width: 64 }} onChange={(e) => setLt(e.target.value)} />
-                  <button className="btn sm" disabled={!(Number(lt) !== 0 && Number.isFinite(Number(lt)))}
-                    onClick={() => addChip({ kind: "lead_time", days: Number(lt), supplier: sup || null })}>Lead time d</button>
-                  <input className="input" type="number" aria-label="Change of purchase prices in per cent" value={buyPct} style={{ width: 64 }} onChange={(e) => setBuyPct(e.target.value)} />
-                  <button className="btn sm" disabled={!num(buyPct) || Number(buyPct) === 0}
-                    onClick={() => addChip({ kind: "supplier_price", pct: Number(buyPct), supplier: sup || null, products: [] })}>Buy price %</button>
-                </div>
-                <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
-                  <input className="input" type="number" min={0} aria-label="Safety stock in days" value={ssDays} style={{ width: 64 }} onChange={(e) => setSsDays(e.target.value)} />
-                  <button className="btn sm" disabled={!(Number(ssDays) >= 0) || !num(ssDays)} onClick={() => addChip({ kind: "safety_days", days: Number(ssDays), products: [] })}>Set safety stock (days)</button>
-                </div>
-              </div>
-
-              <div className="whatif-lever-box">
-                <div className="whatif-lever-title">Capacity &amp; Logistics</div>
-                <div className="row wrap" style={{ gap: 6 }}>
-                  <select className="input select-inline" aria-label="Machine or line" value={resId} onChange={(e) => setResId(e.target.value)}>
-                    <option value="">Machine / line…</option>{resources.map((r) => <option key={r} value={r}>{r}</option>)}</select>
-                  <button className="btn sm" disabled={!resId} onClick={() => addChip({ kind: "add_shift", resource: resId })}>+ Add shift</button>
-                </div>
-                <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
-                  <input className="input" type="number" min={1} aria-label="Days the machine is down" value={down} style={{ width: 64 }} onChange={(e) => setDown(e.target.value)} />
-                  <button className="btn sm" disabled={!resId || !(Number(down) >= 1)}
-                    onClick={() => addChip({ kind: "machine_down", resource: resId, days: Math.round(Number(down)), start: null })}>{resId ? `${resId} down d` : "Machine down"}</button>
-                </div>
-                <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
-                  <select className="input select-inline" aria-label="Place on the routes" value={place} onChange={(e) => setPlace(e.target.value)}>
-                    <option value="">Every route</option>{places.map((p) => <option key={p} value={p}>Via {p}</option>)}</select>
-                  <input className="input" type="number" min={0} aria-label="Route delay in days" value={delay} style={{ width: 64 }} onChange={(e) => setDelay(e.target.value)} />
-                  <button className="btn sm" disabled={!(Number(delay) > 0)} onClick={() => addChip({ kind: "lane_delay", days: Number(delay), location: place || null })}>Delay d</button>
-                </div>
-              </div>
-            </div>
-          </div>}
-          <div className="row" style={{ gap: 10, marginTop: 14 }}>
-            <button className="btn accent" data-testid="whatif-compare-btn" disabled={busy || dup} onClick={() => void run()}>
-              {busy ? "Planning every scenario…" : "Compare side by side"}
-            </button>
-            {dup && <span className="small"><Badge sev="warning">Names</Badge> give every scenario its own name</span>}
+          {scen[active] && active > 0 && <AddChange ds={ds} to={scen[active].label} onAdd={(c) => edit(active, (s) => ({ ...s, chips: [...s.chips, c] }))} />}
+          <div className="row wrap" style={{ gap: 10, marginTop: 14 }}>
+            <button className="btn accent" data-testid="whatif-compare-btn" disabled={busy || dup} onClick={() => void run()}>{busy ? "Planning every scenario…" : "Compare"}</button>
+            {dup && <span className="small"><Badge sev="warning">Names</Badge> Give every scenario its own name.</span>}
           </div>
         </Panel>
-        {err && <div className="banner warning" role="alert">{err}</div>}
+        {err && <div className="banner warning" role="alert">{names.text(err)}</div>}
         {keepErr && <div className="banner warning" role="alert">{keepErr}</div>}
         {res ? <SideBySide r={res} currency={cur} kept={kept} onKeep={ro ? undefined : keep}
-          stored={new Set(scen.filter((s) => s.version).map((s) => s.label.trim()))} /> : !err && <Empty title="Nothing compared yet">Click a 1-Click Executive Shock Preset above, or configure custom levers and click <b>Compare side by side</b>.</Empty>}
-        {res && <RiskOverTime title="Money at risk over time" periods={res.periods} cur={cur}
+          stored={new Set(scen.filter((s) => s.version).map((s) => s.label.trim()))} /> : !err && <Empty title="Nothing compared yet">Pick a question above, or add a change and press Compare.</Empty>}
+        {res && <RiskOverTime title="Sales at risk, week by week" periods={res.periods} cur={cur}
           rows={res.scenarios.filter((s) => s.ok).map((s) => ({ label: s.label, at_risk: s.at_risk }))} />}
-        <Reading formula="Cost per service point = (scenario cost − baseline cost) ÷ (scenario on-time fill rate − baseline) × 100, shown only when both move the same way (a trade-off)."
-          soWhat="Decide with the exact price of service in front of you: compare adding a shift versus holding safety stock or expediting freight." />
+        {res && <Reading formula="Cost of one more point of service = extra plan cost ÷ points of on-time service gained. Shown only when a scenario costs more and delivers more, or saves money and delivers less."
+          soWhat="Compare that price with what a late order costs you." />}
         </>}
       </div>
     </div>
   );
 }
 
-const VERDICT: Record<string, "ok" | "warning" | "info"> = { "better on both": "ok", "worse on both": "warning", "trade-off": "info", "same service": "info" };
+type Kind = WhatIfChip["kind"];
+const CHANGES: { kind: Kind; label: string; unit?: "%" | "days"; start?: string; who?: "supplier" | "resource" | "customer" | "place" | "currency"; any?: string; product?: boolean }[] = [
+  { kind: "demand", label: "Demand goes up or down", unit: "%", start: "10", product: true },
+  { kind: "customer_price", label: "Another price for a customer", unit: "%", start: "5", who: "customer" },
+  { kind: "supplier_out", label: "A supplier can't deliver", who: "supplier" },
+  { kind: "lead_time", label: "Suppliers slower or faster", unit: "days", start: "7", who: "supplier", any: "Every supplier" },
+  { kind: "supplier_price", label: "Purchase prices change", unit: "%", start: "10", who: "supplier", any: "Every supplier", product: true },
+  { kind: "safety_days", label: "Safety stock for a number of days", unit: "days", start: "10", product: true },
+  { kind: "add_shift", label: "One more shift", who: "resource" },
+  { kind: "machine_down", label: "A machine stops from today", unit: "days", start: "7", who: "resource" },
+  { kind: "lane_delay", label: "Transport slower", unit: "days", start: "7", who: "place", any: "Every route" },
+  { kind: "fx", label: "A currency gets dearer or cheaper", unit: "%", start: "10", who: "currency" },
+];
+const WHO = { supplier: "Supplier", resource: "Machine", customer: "Customer", place: "Routes through", currency: "Currency" };
+
+/** One change at a time: what, for whom, how much. */
+function AddChange({ ds, to, onAdd }: { ds: Dataset; to: string; onAdd: (c: WhatIfChip) => void }) {
+  const names = useNames();
+  const [kind, setKind] = useState<Kind>("demand"), [who, setWho] = useState(""), [n, setN] = useState("10"), [product, setProduct] = useState("");
+  const targets = useMemo(() => {
+    const own = new Set((ds.locations ?? []).map((l) => l.id)), by = (ids: string[], name: (id: string) => string) => [...new Set(ids)].map((id) => ({ id, name: name(id) })).sort((a, b) => a.name.localeCompare(b.name));
+    return {
+      supplier: by((ds.purchasing_sources ?? []).map((s) => s.supplier), names.loc), resource: by((ds.resources ?? []).map((r) => r.id), names.res),
+      customer: by((ds.locations ?? []).filter((l) => l.type === "customer").map((l) => l.id), names.loc),
+      place: by((ds.lanes ?? []).flatMap((l) => [l.origin, l.destination]).filter((id) => own.has(id)), names.loc), currency: by(Object.keys(ds.settings.fx_rates ?? {}), (x) => x),
+    };
+  }, [ds, names]);
+  const products = useMemo(() => (ds.products ?? []).map((p) => ({ id: p.id, name: p.name || p.id })).sort((a, b) => a.name.localeCompare(b.name)), [ds]);
+  const shown = CHANGES.filter((c) => !c.who || targets[c.who].length > 0), c = shown.find((x) => x.kind === kind) ?? shown[0]!;
+  const v = Number(n), number = !c.unit || (n.trim() !== "" && Number.isFinite(v) && (c.kind === "safety_days" ? v >= 0 : c.kind === "machine_down" || c.kind === "lane_delay" ? v > 0 : v !== 0));
+  const ready = number && (!c.who || !!c.any || !!who);
+  const add = () => {
+    const ids = product ? [product] : [], days = c.kind === "machine_down" ? Math.round(v) : v;
+    const chip: Record<Kind, WhatIfChip> = {
+      demand: { kind: "demand", pct: v, products: ids }, customer_price: { kind: "customer_price", customer: who, pct: v }, supplier_out: { kind: "supplier_out", supplier: who },
+      lead_time: { kind: "lead_time", days, supplier: who || null }, supplier_price: { kind: "supplier_price", pct: v, supplier: who || null, products: ids },
+      safety_days: { kind: "safety_days", days, products: ids }, add_shift: { kind: "add_shift", resource: who }, machine_down: { kind: "machine_down", resource: who, days, start: null },
+      lane_delay: { kind: "lane_delay", days, location: who || null }, fx: { kind: "fx", currency: who, pct: v },
+    };
+    onAdd(chip[c.kind]);
+  };
+  return (
+    <form className="whatif-levers row wrap" style={{ gap: 10, alignItems: "flex-end" }} aria-label={`Add a change to ${to}`} onSubmit={(e) => { e.preventDefault(); if (ready) add(); }}>
+      <label className="field"><span className="label">Change “{to}”</span>
+        <select className="input" aria-label="What changes" value={c.kind} onChange={(e) => { const k = CHANGES.find((x) => x.kind === e.target.value)!; setKind(k.kind); setWho(""); setProduct(""); setN(k.start ?? ""); }}>
+          {shown.map((x) => <option key={x.kind} value={x.kind}>{x.label}</option>)}</select></label>
+      {c.who && <label className="field"><span className="label">{WHO[c.who]}</span>
+        <select className="input" aria-label={WHO[c.who]} value={who} onChange={(e) => setWho(e.target.value)}>
+          <option value="">{c.any ?? "Choose…"}</option>{targets[c.who].map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label>}
+      {c.product && <label className="field"><span className="label">Product</span>
+        <select className="input" aria-label="Product" style={{ maxWidth: 240 }} value={product} onChange={(e) => setProduct(e.target.value)}>
+          <option value="">Every product</option>{products.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label>}
+      {c.unit && <label className="field"><span className="label">{c.unit === "%" ? "Per cent" : "Days"}</span>
+        <input className="input num" type="number" step="any" aria-label={c.unit === "%" ? "Per cent" : "Days"} value={n} style={{ width: 90 }} onChange={(e) => setN(e.target.value)} /></label>}
+      <button className="btn" type="submit" disabled={!ready}>Add change</button>
+    </form>
+  );
+}
+
+const VERDICT: Record<string, ["ok" | "warning" | "info", string]> = {
+  "better on both": ["ok", "Cheaper and more on time"], "worse on both": ["warning", "Dearer and more late"], "trade-off": ["info", "One for the other"], "same service": ["info", "Costs more, just as on time"],
+  "cheaper, same service": ["ok", "Cheaper, just as on time"], same: ["info", "No difference"],
+};
 
 function SideBySide({ r, currency, kept, onKeep, stored }: { r: WhatIfResult; currency: string; kept: Record<string, VersionMeta>; onKeep?: (label: string) => Promise<void> | void; stored: Set<string> }) {
   const [keeping, setKeeping] = useState<string | null>(null);
-  const m = (v: number) => money(v, currency);
-  const valid = r.scenarios.filter((s) => s.ok);
-  const b = r.scenarios[0];
-
-  type Row = [string, (s: WhatIfScenarioOut) => number, (v: number) => string, boolean];
-  const rows: Row[] = [
-    ["Total plan cost", (s) => s.total_cost, m, false],
-    ["On-time service (OTIF)", (s) => s.service, (v) => pct(v, 1), true],
-    ["Late units", (s) => s.late_units, qty, false],
-    ["Sales at risk (late units × price)", (s) => s.late_revenue, m, false],
-    ["Sales value (demand × price)", (s) => s.sales_value, m, true],
-    ["Average inventory value", (s) => s.inventory_value_avg, m, false],
-    ["Busiest machine load", (s) => s.capacity_peak, (v) => pct(v, 0), false],
-    ["Planned orders", (s) => s.orders, qty, false],
-    ["Exceptions (errors)", (s) => s.errors, qty, false],
+  const m = (v: number) => money(v, currency), points = (v: number) => `${v.toFixed(1)} points`;
+  const today = r.scenarios[0]!, others = r.scenarios.slice(1), valid = r.scenarios.filter((s) => s.ok);
+  const measures: { label: string; get: (s: WhatIfScenarioOut) => number; show: (v: number) => string; more?: boolean; change?: (d: number) => string }[] = [
+    { label: "On-time service", get: (s) => s.service, show: (v) => pct(v, 1), more: true, change: (d) => points(d * 100) },
+    { label: "Plan cost", get: (s) => s.total_cost, show: m },
+    { label: "Sales at risk", get: (s) => s.late_revenue, show: m },
+    { label: "Average stock", get: (s) => s.inventory_value_avg, show: m },
+    { label: "Late units", get: (s) => s.late_units, show: qty },
+    { label: "Sales delivered on time", get: (s) => s.sales_value, show: m, more: true },
+    { label: "Busiest machine, busiest week", get: (s) => s.capacity_peak, show: (v) => pct(v, 0), change: (d) => points(d * 100) },
   ];
-
-  // Visual bar strip metrics
-  const barMetrics: { id: string; title: string; get: (s: WhatIfScenarioOut) => number; fmt: (v: number) => string; higherBetter: boolean }[] = [
-    { id: "service", title: "On-time Service", get: (s) => s.service * 100, fmt: (v) => `${v.toFixed(1)}%`, higherBetter: true },
-    { id: "cost", title: "Total Plan Cost", get: (s) => s.total_cost, fmt: m, higherBetter: false },
-    { id: "risk", title: "Sales at Risk", get: (s) => s.late_revenue, fmt: m, higherBetter: false },
-    { id: "inv", title: "Avg Inventory", get: (s) => s.inventory_value_avg, fmt: m, higherBetter: false },
-  ];
-
-  const betterBoth = valid.slice(1).find((s) => s.verdict === "better on both");
-
   return (
     <div className="stack" style={{ gap: 16 }} data-testid="whatif-results">
-      {valid.length > 1 && (
-        <div className={`whatif-winner ${betterBoth ? "win" : ""}`}>
-          <div className="whatif-winner-kicker">Comparison Summary</div>
-          <div className="whatif-winner-body">
-            {betterBoth ? (
-              <><b>{betterBoth.label}</b> beats Baseline on both service ({pct(betterBoth.service, 1)}) and cost ({m(betterBoth.total_cost)}).</>
-            ) : (
-              <>
-                Highest service: <b>{r.best_service || valid[0].label}</b> · Lowest cost: <b>{r.lowest_cost || valid[0].label}</b>. Inspect the visual bars and service-point trade-off below.
-              </>
-            )}
-          </div>
-        </div>
-      )}
-
-      {valid.length > 0 && (
-        <div className="whatif-bars" data-testid="whatif-visual-bars">
-          {barMetrics.map((metric) => {
-            const vals = valid.map((s) => Math.max(0, metric.get(s)));
-            const maxVal = Math.max(1e-6, ...vals, metric.id === "service" ? 100 : 0);
-            const bestVal = metric.higherBetter ? Math.max(...vals) : Math.min(...vals);
-            return (
-              <div key={metric.id} className="whatif-bar-card">
-                <div className="whatif-bar-title">{metric.title}</div>
-                <div className="stack" style={{ gap: 8 }}>
-                  {valid.map((s, idx) => {
-                    const v = Math.max(0, metric.get(s));
-                    const w = Math.max(4, Math.min(100, (v / maxVal) * 100));
-                    const isBest = Math.abs(v - bestVal) < 1e-6 && valid.length > 1;
-                    return (
-                      <div key={s.label} className="whatif-bar-row">
-                        <div className="whatif-bar-meta">
-                          <span className="whatif-bar-name" title={s.label}>{s.label}{idx === 0 ? " (Base)" : ""}</span>
-                          <span className={`whatif-bar-val ${isBest ? "best" : ""}`}>{metric.fmt(v)}</span>
-                        </div>
-                        <div className="whatif-bar-track">
-                          <div
-                            className={`whatif-bar-fill ${idx === 0 ? "base" : isBest ? "best" : ""}`}
-                            style={{ width: `${w}%` }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      <Panel flush title="Detailed Metric Matrix">
-        <div className="table-wrap">
-          <table className="t" aria-label="What-if comparison">
-            <thead><tr><th />{r.scenarios.map((s, i) => <th key={s.label} className="num">{s.label}
-              {i === 0 && <div className="faint small">baseline</div>}
-              {s.label === r.best_service && <div><Badge sev="ok">best service</Badge></div>}
-              {s.label === r.lowest_cost && <div><Badge sev="info">lowest cost</Badge></div>}</th>)}</tr></thead>
-            <tbody>
-              <tr><td>Changes</td>{r.scenarios.map((s, i) => <td key={s.label} className="num small">
-                {i === 0 ? <span className="faint">as today</span> : s.levers.map((l) => l.what).join(" · ") || <span className="faint">none</span>}</td>)}</tr>
-              {rows.map(([label, get, fmt, higherBetter]) => (
-                <tr key={label}><td>{label}</td>{r.scenarios.map((s, i) => {
-                  if (!s.ok) return <td key={s.label} className="num faint">—</td>;
-                  const v = get(s), d = v - get(b);
-                  const tone = i === 0 || !b.ok || Math.abs(d) < 1e-9 ? undefined : (d > 0) === higherBetter ? "ok" : "warning";
-                  return <td key={s.label} className="num">{fmt(v)}
-                    {tone && <div><Badge sev={tone}>{label.startsWith("On-time") ? `${sign(d * 100, (x) => x.toFixed(1))} pts` : sign(d, fmt)}</Badge></div>}</td>;
-                })}</tr>
-              ))}
-              <tr><td>Cost per point of service</td>{r.scenarios.map((s, i) => <td key={s.label} className="num">
-                {i === 0 ? <span className="faint">—</span> : s.cost_per_service_point != null
-                  ? (s.cost_delta ?? 0) < 0 ? `saves ${m(Math.abs(s.cost_per_service_point))} per pt given up` : `${m(s.cost_per_service_point)} per pt gained`
-                  : <span className="faint">{s.ok ? "no trade-off" : "—"}</span>}</td>)}</tr>
-              <tr><td>Verdict</td>{r.scenarios.map((s, i) => <td key={s.label} className="num">
-                {i === 0 ? <span className="faint">—</span> : s.verdict ? <Badge sev={VERDICT[s.verdict]}>{s.verdict}</Badge> : <Badge sev="error">not planned</Badge>}
-                {s.note && <div className="small faint" style={{ whiteSpace: "normal", maxWidth: 260, marginLeft: "auto" }}>{s.note}</div>}</td>)}</tr>
-              {onKeep && <tr><td>Keep as version</td>{r.scenarios.map((s, i) => <td key={s.label} className="num">
-                {i === 0 || !s.ok ? <span className="faint">—</span>
-                  : stored.has(s.label) ? <span className="small faint">stored version: open in <a href={href("versions")}>Versions</a></span>
-                  : kept[s.label] ? <span className="small">Kept as <b>{kept[s.label].id}</b> · <a href={href("versions")}>open in Versions</a></span>
-                  : <button className="btn sm" disabled={keeping !== null} aria-label={`Keep ${s.label} as a version`}
-                      onClick={async () => { setKeeping(s.label); try { await onKeep(s.label); } finally { setKeeping(null); } }}>
-                      {keeping === s.label ? "Keeping…" : "Keep as version"}</button>}</td>)}</tr>}
-            </tbody>
-          </table>
-        </div>
-      </Panel>
+      <div className="whatif-bars" data-testid="whatif-visual-bars">
+        {measures.slice(0, 4).map((x) => {
+          const max = Math.max(1e-9, ...valid.map(x.get));
+          return <div key={x.label} className="whatif-bar-card"><div className="whatif-bar-title">{x.label}</div>
+            <div className="stack" style={{ gap: 8 }}>{valid.map((s, i) => <div key={s.label} className="whatif-bar-row">
+              <div className="whatif-bar-meta"><span className="whatif-bar-name" title={s.label}>{s.label}</span><span className="whatif-bar-val">{x.show(x.get(s))}</span></div>
+              <div className="whatif-bar-track"><div className={`whatif-bar-fill ${i === 0 ? "base" : ""}`} style={{ width: `${(Math.max(0, x.get(s)) / max) * 100}%` }} /></div></div>)}</div></div>;
+        })}
+      </div>
+      <div className="whatif-outcomes">{others.map((s) => {
+        const [sev, says] = VERDICT[s.verdict ?? ""] ?? ["error", "Could not be planned"], each = s.cost_per_service_point;
+        return (
+          <Panel key={s.label} title={s.label} actions={<Badge sev={s.ok ? sev : "error"}>{s.ok ? says : "Could not be planned"}</Badge>}>
+            <p className="small muted" style={{ marginTop: 0 }}>{s.levers.map((l) => l.what).join(" · ") || "No change"}</p>
+            {s.ok && <CardTable label={`${s.label} against today`}>
+              <thead><tr><th /><th className="num">Today</th><th className="num">Then</th><th className="num">Change</th></tr></thead>
+              <tbody>{measures.map((x) => { const d = x.get(s) - x.get(today), same = !today.ok || Math.abs(d) < 1e-9; return <tr key={x.label}><td>{x.label}</td>
+                <td className="num">{today.ok ? x.show(x.get(today)) : "—"}</td><td className="num">{x.show(x.get(s))}</td>
+                <td className={`num ${same ? "faint" : (d > 0) === !!x.more ? "pos" : "neg"}`}>{same ? "—" : sign(d, x.change ?? x.show)}</td></tr>; })}</tbody>
+            </CardTable>}
+            {each != null && <p className="small">{(s.cost_delta ?? 0) < 0 ? <>Saves {m(Math.abs(each))} for each point of service given up.</> : <>Each point of service gained costs {m(each)}.</>}</p>}
+            {s.note && <p className="small muted">{s.note}</p>}
+            {onKeep && s.ok && (stored.has(s.label) ? <p className="small faint" style={{ margin: 0 }}>Already kept: <a href={href("versions")}>open Versions</a></p>
+              : kept[s.label] ? <p className="small" style={{ margin: 0 }}>Kept. <a href={href("versions")}>Open Versions</a></p>
+              : <button className="btn sm" disabled={keeping !== null} aria-label={`Keep as a version: ${s.label}`}
+                  onClick={async () => { setKeeping(s.label); try { await onKeep(s.label); } finally { setKeeping(null); } }}>{keeping === s.label ? "Keeping…" : "Keep as a version"}</button>)}
+          </Panel>);
+      })}</div>
     </div>
   );
 }

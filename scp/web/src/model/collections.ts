@@ -40,7 +40,7 @@ export const COLLECTIONS: CollectionDef[] = [
   {
     key: "locations", label: "Locations", singular: "location", defName: "Location", issueType: "location", sapCode: "OX09 / Plant",
     group: "Network", keyOf: (o) => s(o.id),
-    blurb: "Plants, distribution centres, warehouses, stores, suppliers and customers — the nodes of your network.",
+    blurb: "Plants, warehouses, stores, suppliers and customers: every place in your network.",
     columns: [
       { label: "Id", get: (o) => s(o.id) }, { label: "Name", get: (o) => s(o.name) },
       { label: "Type", get: (o) => s(o.type) }, { label: "Region", get: (o) => s(o.region) },
@@ -71,7 +71,7 @@ export const COLLECTIONS: CollectionDef[] = [
   {
     key: "products", label: "Products", singular: "product", defName: "Product", issueType: "product", sapCode: "MM01",
     group: "Make & buy", keyOf: (o) => s(o.id),
-    blurb: "Material Master catalog (FG / SFG / RM / PKG) — hierarchy, UoM, valuation class, setup group, shelf life, and costing.",
+    blurb: "Everything you sell, make or buy: unit, family, shelf life and cost.",
     columns: [
       { label: "Id", get: (o) => s(o.id) }, { label: "Name", get: (o) => s(o.name) },
       { label: "Type", get: (o) => s(o.type) }, { label: "Family", get: (o) => s(o.family || o.material_group) },
@@ -80,15 +80,15 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "resources", label: "Resources (Work Centers)", singular: "resource", defName: "Resource", issueType: "resource", sapCode: "CR01",
+    key: "resources", label: "Machines and people", singular: "machine", defName: "Resource", issueType: "resource", sapCode: "CR01",
     group: "Make & buy", keyOf: (o) => s(o.id),
-    blurb: "Factory work centers, machines, assembly lines, labour pools and tools — defines daily available hours and finite capacity.",
+    blurb: "Machines, lines, teams and tools, with the hours each has in a day.",
     columns: [
       { label: "Id", get: (o) => s(o.id) }, { label: "Plant", get: (o) => s(o.location) },
       { label: "Kind", get: (o) => s(o.kind) }, { label: "Units", get: (o) => o.units as number, num: true },
       { label: "Capacity (h/day)", num: true, get: (o) => {
         const u = (o.units as number) ?? 1, sh = (o.shifts_per_day as number) ?? 1, h = (o.hours_per_shift as number) ?? 8,
-          e = (o.efficiency as number) ?? 0.85;
+          e = (o.efficiency as number) ?? 1;
         return +(u * sh * h * e).toFixed(1);
       } },
     ],
@@ -96,7 +96,7 @@ export const COLLECTIONS: CollectionDef[] = [
   {
     key: "changeovers", label: "Changeovers", singular: "changeover", defName: "Changeover", issueType: "changeover", sapCode: "PP/DS",
     group: "Make & buy", keyOf: (_o, i) => `#${i}`,
-    blurb: "Sequence-dependent setup transition matrix — hours required to switch a machine from one product setup group to another.",
+    blurb: "Hours to switch a machine from one kind of product to another.",
     columns: [
       { label: "Resource", get: (o) => s(o.resource) || "all" }, { label: "From group", get: (o) => s(o.from_group) },
       { label: "To group", get: (o) => s(o.to_group) }, { label: "Setup hours", get: (o) => o.hours as number, num: true },
@@ -114,7 +114,7 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "purchasing_sources", label: "Info Records & Source List", singular: "purchasing info record",
+    key: "purchasing_sources", label: "Purchase prices", singular: "purchase price",
     defName: "PurchasingSource", issueType: "purchasing_source", sapCode: "ME11 / ME01", group: "Make & buy", keyOf: (o) => s(o.id),
     blurb: "Who sells each product to each place: price, minimum order, lead time, validity, and how to split between suppliers.",
     columns: [
@@ -132,12 +132,11 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "vendors", label: "Supplier BPs (Vendor Master)", singular: "supplier partner", defName: "Vendor", issueType: "vendor", sapCode: "BP / FLVN01",
+    key: "vendors", label: "Supplier terms", singular: "supplier's terms", defName: "Vendor", issueType: "vendor", sapCode: "BP / FLVN01",
     group: "Make & buy", keyOf: (o) => s(o.supplier),
-    blurb: "Commercial details of each supplier: number, purchasing org, Tax ID/GSTIN, Incoterms, payment days, confirmations, and purchasing blocks.",
+    blurb: "For each supplier: number, GSTIN, delivery terms, payment days, and whether buying is blocked.",
     columns: [
       { label: "Supplier", get: (o) => s(o.supplier) },
-      { label: "Account group", get: (o) => s(o.account_group || "LIEF-DOM") },
       { label: "Contact", get: (o) => s(o.contact) },
       { label: "Payment (days)", get: (o) => o.payment_terms_days as number, num: true },
       { label: "Confirms orders", get: (o) => (o.confirmation_required ? "yes" : "") },
@@ -157,9 +156,9 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "mrp_groups", label: "MRP groups", singular: "MRP group", defName: "MrpGroup", issueType: "mrp_group", sapCode: "OPPR",
+    key: "mrp_groups", label: "Planning groups", singular: "planning group", defName: "MrpGroup", issueType: "mrp_group", sapCode: "OPPR",
     group: "Planning data", keyOf: (o) => s(o.id),
-    blurb: "Shared planning templates — assign products to a group to inherit strategy, lot size, safety time, and firm fences.",
+    blurb: "Settings shared by many products: how they are planned, order size, safety days and protected days.",
     columns: [
       { label: "Id", get: (o) => s(o.id) }, { label: "Name", get: (o) => s(o.name) },
       { label: "Strategy", get: (o) => s(o.strategy ?? "each product's own") },
@@ -180,7 +179,7 @@ export const COLLECTIONS: CollectionDef[] = [
   {
     key: "receipts", label: "Scheduled receipts", singular: "scheduled receipt", defName: "ScheduledReceipt",
     issueType: "receipt", group: "Planning data", keyOf: (o) => s(o.id),
-    blurb: "Firm supply already in the pipeline: open POs, released production orders, stock in transit.",
+    blurb: "Firm supply already in the pipeline: open purchase orders, released production orders, stock in transit.",
     columns: [
       { label: "Id", get: (o) => s(o.id) }, { label: "Kind", get: (o) => s(o.kind) },
       { label: "Location", get: (o) => s(o.location) }, { label: "Product", get: (o) => s(o.product) },
@@ -278,12 +277,11 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "customers", label: "Customer BPs (Sales Master)", singular: "customer partner", defName: "Customer", issueType: "customer", sapCode: "BP / FLCU01",
+    key: "customers", label: "Customer terms", singular: "customer's terms", defName: "Customer", issueType: "customer", sapCode: "BP / FLCU01",
     group: "Demand inputs", keyOf: (o) => s(o.customer),
-    blurb: "Commercial details of each customer: number, sales org, channel, Tax ID/GSTIN, payment terms, credit limit, discount, and sales blocks.",
+    blurb: "For each customer: number, GSTIN, payment terms, credit limit, discount, and whether selling is blocked.",
     columns: [
       { label: "Customer", get: (o) => s(o.customer) },
-      { label: "Sales org", get: (o) => s(o.sales_org || "SORG-01") },
       { label: "Terms", get: (o) => s(o.payment_terms) },
       { label: "Credit limit", get: (o) => (o.credit_limit as number | null) ?? "", num: true },
       { label: "Discount", get: (o) => (o.discount ? `${Math.round((o.discount as number) * 1000) / 10} %` : "") },
@@ -354,7 +352,7 @@ export const COLLECTIONS: CollectionDef[] = [
   {
     key: "confirmations", label: "Confirmations", singular: "confirmation", defName: "Confirmation", issueType: "confirmation",
     group: "Planning data", keyOf: (_o, i) => `#${i}`,
-    blurb: "Committed promises (schedule lines) per sales order. Written by Promising → Commit; they claim supply in every later check.",
+    blurb: "The dates promised to customers, as kept on the Promise dates page. Every later promise leaves this supply alone.",
     columns: [
       { label: "Order", get: (o) => s(o.order) }, { label: "From", get: (o) => s(o.ship_from) },
       { label: "There to pick", get: (o) => s(o.ship_date) }, { label: "Leaves", get: (o) => s(o.goods_issue ?? o.ship_date) },
@@ -365,7 +363,7 @@ export const COLLECTIONS: CollectionDef[] = [
   {
     key: "history", label: "Sales history", singular: "history row", defName: "SalesHistory", issueType: "history",
     group: "Demand inputs", keyOf: (_o, i) => `#${i}`,
-    blurb: "What actually sold, per location, product and date (long format). The forecast learns from it; promo rows are cleansed, and a row out of stock or with demand turned away is read as the demand it was.",
+    blurb: "What actually sold, by place, product and date. The forecast learns from it; promotions are taken out first, and a row out of stock or with demand turned away is read as the demand it was.",
     columns: [
       { label: "Location", get: (o) => s(o.location) }, { label: "Product", get: (o) => s(o.product) },
       { label: "Date", get: (o) => s(o.date) }, { label: "Qty", get: (o) => o.qty as number, num: true },
@@ -385,9 +383,9 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "npi", label: "New products (NPI)", singular: "NPI rule", defName: "NpiRule", issueType: "npi",
+    key: "npi", label: "New products", singular: "new product rule", defName: "NpiRule", issueType: "npi",
     group: "Demand inputs", keyOf: (o) => `${s(o.location)}|${s(o.product)}`,
-    blurb: "Forecast a product without history from a like product: scale, launch date, ramp-up and cannibalisation.",
+    blurb: "Forecast a product without history from a like product: scale, launch date, how fast sales build up, and what it takes from other products.",
     columns: [
       { label: "Location", get: (o) => s(o.location) }, { label: "Product", get: (o) => s(o.product) },
       { label: "Like", get: (o) => s(o.like_product) }, { label: "Scale", get: (o) => `${Math.round(((o.scale as number) ?? 1) * 100)}%` },
@@ -395,7 +393,7 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "overrides", label: "Consensus overrides", singular: "override", defName: "ForecastOverride", issueType: "override",
+    key: "overrides", label: "Forecast changes", singular: "override", defName: "ForecastOverride", issueType: "override",
     group: "Demand inputs", keyOf: (_o, i) => `#${i}`,
     blurb: "Planner or sales adjustments to one forecast period: a final quantity or a percentage change, with a reason.",
     columns: [
@@ -443,17 +441,16 @@ export const COLLECTIONS: CollectionDef[] = [
     columns: [
       { label: "Place", get: (o) => s(o.location) }, { label: "Code", get: (o) => s(o.id) }, { label: "Name", get: (o) => s(o.name) },
       { label: "Put away", get: (o) => s(o.putaway) }, { label: "Picked from", get: (o) => (o.picking === false ? "no (reserve)" : "yes") },
-      { label: "Bins a product", get: (o) => s(o.bins_per_product) },
     ],
   },
   {
     key: "bins", label: "Storage bins", singular: "bin", defName: "Bin", issueType: "bin",
     group: "Execution", keyOf: (o) => `${s(o.location)}/${s(o.id)}`,
-    blurb: "Every bin with the label its barcode carries, its place on the picking walk and what it holds at most (units or kilograms). A picking bin kept for one product can have a refill point: at or below it, the warehouse page proposes moves from the reserve that fill it to its most.",
+    blurb: "Every bin with the label its barcode carries, its place on the picking walk and what it holds at most . A picking bin kept for one product can have a refill point: at or below it, the warehouse page proposes moves from the reserve that fill it to its most.",
     columns: [
       { label: "Place", get: (o) => s(o.location) }, { label: "Bin", get: (o) => s(o.id) }, { label: "Storage type", get: (o) => s(o.storage_type) },
       { label: "Walk", get: (o) => o.walk as number, num: true }, { label: "Most units", get: (o) => o.max_qty as number, num: true },
-      { label: "Most kg", get: (o) => o.max_kg as number, num: true }, { label: "Kept for", get: (o) => s(o.product) },
+      { label: "Kept for", get: (o) => s(o.product) },
       { label: "Refill at", get: (o) => (o.min_qty ?? null) as number | null, num: true },
       { label: "Blocked", get: (o) => (o.blocked ? "yes" : "") },
     ],
@@ -501,7 +498,7 @@ export const COLLECTIONS: CollectionDef[] = [
   {
     key: "closed_orders", label: "Closed orders", singular: "closed order", defName: "ClosedOrder", issueType: "closed_order",
     group: "Execution", keyOf: (o) => `${s(o.kind)}|${s(o.id)}`,
-    blurb: "Orders the roll-forward completed, with due and delivery dates: the record OTIF and supplier reliability are measured on.",
+    blurb: "Orders the roll-forward completed, with due and delivery dates: what on-time figures and supplier reliability are measured on.",
     columns: [
       { label: "Kind", get: (o) => s(o.kind) }, { label: "Id", get: (o) => s(o.id) }, { label: "Product", get: (o) => s(o.product) },
       { label: "Due", get: (o) => s(o.due_date) }, { label: "Delivered", get: (o) => s(o.last_delivery) },
@@ -530,9 +527,9 @@ export const COLLECTIONS: CollectionDef[] = [
     ],
   },
   {
-    key: "rolled_weeks", label: "Rolled weeks", singular: "rolled week", defName: "RolledWeek", issueType: "rolled_week",
+    key: "rolled_weeks", label: "Closed weeks", singular: "closed week", defName: "RolledWeek", issueType: "rolled_week",
     group: "Execution", keyOf: (_o, i) => `#${i}`,
-    blurb: "The weeks the roll-forward has closed. Each later roll re-reads their actuals from the journal, so a late posting still counts.",
+    blurb: "The weeks already closed. Closing the next one reads their movements again, so a late posting still counts.",
     columns: [{ label: "From", get: (o) => s(o.start) }, { label: "To (exclusive)", get: (o) => s(o.end) }],
   },
 ];

@@ -3,8 +3,8 @@ import { api } from "../api/client";
 import type { Dataset, SopResult } from "../api/types";
 import { BucketChart } from "../components/charts";
 import {
-  Badge, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, PickRow } from "../components/ui";
-import { bucketWords, money, pct, qty } from "../lib/format";
+  Badge, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, PickRow } from "../components/ui";
+import { money, pct, plural, qty } from "../lib/format";
 import { Loc, Prod, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
 import { SchemaForm, type Obj } from "../schema/SchemaForm";
@@ -40,8 +40,8 @@ export function Sop({ route }: { route: string[] }) {
       store.replace(out.dataset, ds);
       const r = out.release;
       setPreviewOpen(false);
-      setReleased(`${r.records} constrained demand records for ${r.nodes} demand points replaced ${r.replaced} forecast records ` +
-        `(${qty(r.constrained_qty)} of ${qty(r.unconstrained_qty)} units can be supplied).${autoRecalc ? " Recalculating Supply Plan & Buying now." : " The supply plan is now stale; undo reverts the release."}`);
+      setReleased(`${r.records} monthly quantities for ${r.nodes} places and products replaced ${r.replaced} forecast rows ` +
+        `(${qty(r.constrained_qty)} of ${qty(r.unconstrained_qty)} units can be supplied).${autoRecalc ? " Working out the supply plan and buying now." : " The supply plan is now out of date. Undo brings the forecast back."}`);
       if (autoRecalc) void store.planAll();
     } catch (e) {
       setErr(String(e));
@@ -51,14 +51,14 @@ export function Sop({ route }: { route: string[] }) {
   };
 
   const head = (
-    <StageHeader title="Capacity plan" kicker={<>The lowest-cost way to meet demand within what machines and suppliers can do, {ds.sop?.bucket ?? "month"} by {ds.sop?.bucket ?? "month"}: what to build early, what to leave out.</>}
-      how={<>A linear program over the whole network (solved with the open-source HiGHS solver) weighs making, buying, moving, storing and overtime against the penalty for unmet demand, and keeps every machine and supplier within its limit. <Term t="Shadow price">Shadow prices</Term> show the marginal value of adding one more hour of bottleneck capacity or supplier allocation.</>}
-      answer={res?.ok && res.kpis && <>{(ds.sop?.bucket ?? "month") === "month" ? "Month by month, the" : "Week by week, the"} network can supply {res.kpis.fill_rate >= 0.9995 ? "all" : pct(res.kpis.fill_rate)} of demand
+    <StageHeader title="Capacity plan" kicker={<>The lowest-cost way to meet demand within what machines and suppliers can do, {(ds.sop?.bucket ?? "month") === "month" ? "in periods of 30 days" : "week by week"}: what to build early, what to leave out.</>}
+      how={<>Making, buying, moving, storing and overtime are weighed together against the penalty for unmet demand, with every machine and supplier within its limit. <a href={href("sop", "prices")}>What limits it</a> shows what one more hour or unit of each full limit would be worth.</>}
+      answer={res?.ok && res.kpis && <>{(ds.sop?.bucket ?? "month") === "month" ? "Period by period, the" : "Week by week, the"} network can supply {res.kpis.fill_rate >= 0.9995 ? "all" : pct(res.kpis.fill_rate)} of demand
         {res.kpis.lost > 0.5 ? <>, losing {qty(Math.round(res.kpis.lost))} units</> : null}.{" "}
         {res.binding[0] ? <>The tightest limit is {res.binding[0].label}{res.binding.length > 1 ? <>, one of {res.binding.length}</> : null}.</>
           : <>No limit holds it back.</>}
         {planOnTime !== null && planOnTime < res.kpis.fill_rate - 0.01 && <> Day by day, with lead times, the supply plan has only {pct(planOnTime)} on time:
-          the difference is timing inside the month, not capacity.</>}</>}
+          the difference is timing inside a period, not capacity.</>}</>}
       right={<>
       {res && <Provenance kind="solved" at={run.at} stale={stale} />}
       {res?.ok && <Edits><button className="btn" onClick={() => { setReleaseCancelled(false); setPreviewOpen(true); }} disabled={releasing || stale}
@@ -79,7 +79,6 @@ export function Sop({ route }: { route: string[] }) {
       <div className="pir-modal" onClick={(e) => e.stopPropagation()}>
         <div className="pir-modal-head">
           <div>
-            <div className="small faint">Stage 4 → Stage 6 Handoff</div>
             <h3 id="sop-modal-title" style={{ margin: "2px 0 0" }}>Release these quantities to the supply plan?</h3>
           </div>
           <button
@@ -97,15 +96,15 @@ export function Sop({ route }: { route: string[] }) {
         </p>
         <div className="pir-delta-grid">
           <div className="pir-delta-cell">
-            <span className="faint small">Unconstrained demand</span>
+            <span className="faint small">Demand</span>
             <strong className="num">{qty(Math.round(res.kpis.demand))} units</strong>
           </div>
           <div className="pir-delta-cell">
-            <span className="faint small">Feasible supply</span>
+            <span className="faint small">Can be supplied</span>
             <strong className="num">{qty(Math.round(res.kpis.demand - res.kpis.lost))} units</strong>
           </div>
           <div className={`pir-delta-cell ${res.kpis.lost > 0.5 ? "is-warn" : ""}`}>
-            <span className="faint small">Capacity-capped</span>
+            <span className="faint small">Left out</span>
             <strong className="num">{qty(Math.round(res.kpis.lost))} units</strong>
           </div>
         </div>
@@ -115,7 +114,7 @@ export function Sop({ route }: { route: string[] }) {
             checked={autoRecalc}
             onChange={(e) => setAutoRecalc(e.target.checked)}
           />
-          <span>Automatically recalculate <b>Supply Plan (MRP)</b> &amp; <b>Buying</b> right after release</span>
+          <span>Work out the supply plan and buying right after release</span>
         </label>
         <div className="pir-modal-actions">
           <button
@@ -149,27 +148,27 @@ export function Sop({ route }: { route: string[] }) {
     )}
     {released && (
       <div className="banner ok"><Badge sev="ok">Released</Badge><span>{released}</span>
-        <span className="spacer" /><a className="btn sm primary" href={href("plan")}>Open Supply Plan →</a>
+        <span className="spacer" /><a className="btn sm primary" href={href("plan")}>Open the supply plan</a>
         <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setReleased(null)}>✕</button></div>
     )}
     {err && <div className="banner error"><Badge sev="error">Release failed</Badge>{err}</div>}
   </>;
   if (view === "settings") return body(<><Nav view={view} res={res} /><Levers ds={ds} /></>);
-  if (run.error) return body(<div className="banner error"><Badge sev="error">Solve failed</Badge>{run.error}</div>);
+  if (run.error) return body(<div className="banner error"><Badge sev="error">No answer</Badge>{run.error}</div>);
   if (!res) {
     return body(<>
       {banners}
-      <SolverIO answers="The feasible volume plan: what can be sold, where it is made and bought, what it costs, and which limits bind."
-        from="Released forecast and orders, stock, receipts, BOMs, routings, resource hours, supplier and lane limits, costs and prices."
-        feeds="Constrained demand for MRP (on release), capacity decisions, finance (value of capacity)." />
+      <SolverIO answers="What can be sold, where it is made and bought, what that costs, and what limits it."
+        from="Forecast and orders, stock, open orders, parts lists, machine hours, supplier and route limits, costs and prices."
+        feeds="The supply plan, once released, and decisions about shifts and machines." />
       <div style={{ height: 14 }} />
-      <Panel><Empty title={blocking ? "Fix blocking readiness issues first" : "Not solved yet"}>
-        {blocking ? <a className="btn" href={href("readiness")}>Open readiness</a> : <p>Solve to see the constrained plan and its shadow prices.</p>}
+      <Panel><Empty title={blocking ? "Fix the data first" : "Not worked out yet"}>
+        {blocking ? <a className="btn" href={href("readiness")}>Open data checks</a> : <p>Calculate to see what can be supplied and what stands in the way.</p>}
       </Empty></Panel></>);
   }
   if (!res.ok || !res.kpis || !res.economics) {
-    return body(<div className="banner error"><Badge sev="error">Not solved</Badge>
-      {res.issues.some((i) => i.severity === "error") ? <>The dataset has blocking readiness issues. <a href={href("readiness")}>Review them</a>.</>
+    return body(<div className="banner error"><Badge sev="error">No plan</Badge>
+      {res.issues.some((i) => i.severity === "error") ? <>Some data has to be fixed first. <a href={href("readiness")}>Review them</a>.</>
         : res.notes.join(" ")}</div>);
   }
   return body(<>
@@ -190,9 +189,9 @@ function Nav({ view, res }: { view: View; res: SopResult | null }) {
       { id: "overview", label: "Overview" },
       { id: "demand", label: "Demand vs supply", count: res?.demand.length },
       { id: "capacity", label: "Capacity", count: res?.resources.filter((r) => r.finite).length },
-      { id: "prices", label: "Shadow prices", count: res?.binding.length },
-      { id: "supply", label: "Sourcing", count: res?.flows.filter((f) => f.qty.some((q) => q > 0)).length },
-      { id: "settings", label: "Scenario levers" },
+      { id: "prices", label: "What limits it", count: res?.binding.length },
+      { id: "supply", label: "Where from", count: res?.flows.filter((f) => f.qty.some((q) => q > 0)).length },
+      { id: "settings", label: "What to assume" },
     ]} />
   );
 }
@@ -205,7 +204,7 @@ interface SopMilpMeta {
   setup_activations: number;
   moq_orders: number;
   integer_trucks: number;
-  total_co2_kg: number;
+  total_co2_kg: number | null;
   co2_cap_kg: number | null;
   co2_utilization: number | null;
   co2_shadow_price: number;
@@ -279,140 +278,24 @@ function Overview({ res, ds }: { res: SopResult; ds: Dataset }) {
     .filter((x) => Number.isFinite(x.u)).sort((a, b) => b.u - a.u)[0];
   return (
     <div className="stack">
-      <div className="milp-bar" data-testid="sop-milp-bar">
-        <div className="row wrap" style={{ gap: 12, alignItems: "center" }}>
-          <Badge sev={milp?.enabled ? "ok" : "info"}>
-            {milp?.enabled ? "Whole lots and trucks" : "Any quantity"}
-          </Badge>
-          <Edits>
-            <label className="row small" style={{ gap: 5, cursor: "pointer" }}>
-              <input
-                type="checkbox"
-                checked={milpOn}
-                onChange={(ev) => setMilpOn(ev.target.checked)}
-                data-testid="sop-milp-toggle"
-              />
-              <b>Whole lots only</b>
-            </label>
-            {milpOn && (
-              <>
-                <label className="row small muted" style={{ gap: 4 }}>
-                  <input type="checkbox" checked={enSetup} onChange={(ev) => setEnSetup(ev.target.checked)} />
-                  Setups & min-lot
-                </label>
-                <label className="row small muted" style={{ gap: 4 }}>
-                  <input type="checkbox" checked={enMoq} onChange={(ev) => setEnMoq(ev.target.checked)} />
-                  Supplier MOQ
-                </label>
-                <label className="row small muted" style={{ gap: 4 }}>
-                  <input type="checkbox" checked={enFtl} onChange={(ev) => setEnFtl(ev.target.checked)} />
-                  Integer FTL trucks
-                </label>
-              </>
-            )}
-            <label className="row small" style={{ gap: 6 }}>
-              <span className="muted">Scope-3 CO₂ cap (kg):</span>
-              <input
-                type="number"
-                className="input sm"
-                style={{ width: 108 }}
-                min={0}
-                step={500}
-                placeholder="No cap"
-                value={co2Input}
-                onChange={(ev) => setCo2Input(ev.target.value)}
-                data-testid="sop-co2-cap-input"
-              />
-            </label>
-            <button
-              type="button"
-              className="btn sm primary"
-              onClick={() => applyMilpSettings()}
-              disabled={applyingMilp}
-              data-testid="sop-milp-apply-btn"
-            >
-              {applyingMilp ? "Solving…" : "Solve with constraints"}
-            </button>
-          </Edits>
-        </div>
-        {milp && (
-          <div className="row wrap small mono" style={{ gap: 14 }} data-testid="sop-milp-summary">
-            <span>
-              Scope-3 CO₂: <b>{qty(Math.round(milp.total_co2_kg))} kg</b>
-              {milp.co2_cap_kg ? ` / ${qty(Math.round(milp.co2_cap_kg))} kg` : ""}
-              {milp.co2_shadow_price > 0 ? ` (${money(milp.co2_shadow_price, c)}/kg dual)` : ""}
-            </span>
-            {milp.enabled && (
-              <>
-                <span>Binary vars: <b>{milp.binary_vars}</b></span>
-                <span>Integer vars: <b>{milp.integer_vars}</b></span>
-                <span>Setups: <b>{milp.setup_activations}</b></span>
-                <span>MOQ POs: <b>{milp.moq_orders}</b></span>
-                <span>FTL trucks: <b>{milp.integer_trucks}</b></span>
-                <span>Integrality cost: <b>{money(Math.max(0, milp.mip_integrality_premium), c)}</b></span>
-              </>
-            )}
-          </div>
-        )}
-      </div>
-      <details className="panel fold" data-testid="sop-milp-inspector">
-        <summary className="panel-head">
-          <div className="row wrap" style={{ gap: 10 }}>
-            <h3>The mathematical model</h3>
-            <Badge sev="info">{milp?.enabled ? "Whole lots" : "Any quantity"}</Badge>
-            <span className="faint small">Open to inspect decision variables, constraints &amp; penalty weights</span>
-          </div>
-        </summary>
-        <div className="panel-body stack" style={{ gap: 12 }}>
-          <p className="small muted" style={{ margin: 0 }}>
-            The plan is a linear program over the network, or a mixed-integer one when whole lots are switched on, solved with the open-source solver <b>HiGHS</b>. The penalties it weighs are in <a href={href("sop", "settings")}>Scenario levers</a>.
-          </p>
-          <div className="milp-inspector-grid">
-            <div className="milp-var-card">
-              <code>Continuous Flow Variables</code>
-              <div className="muted" style={{ marginTop: 4 }}>
-                Production <b>P(i,l,t)</b>, Purchases <b>B(s,i,l,t)</b>, Lane Transfers <b>T(o→d,i,t)</b>, Ending Stock <b>I(i,l,t)</b>, Backlog <b>BL</b>, Lost Sales <b>LS</b>, Overtime <b>OT(r,t)</b> across <b>{T}</b> buckets and <b>{res.flows.length}</b> network arcs.
-              </div>
-            </div>
-            <div className="milp-var-card">
-              <code>Whole-number variables {milp?.enabled ? `(${milp.binary_vars} bin · ${milp.integer_vars} int)` : "(off)"}</code>
-              <div className="muted" style={{ marginTop: 4 }}>
-                Binary setup &amp; min-lot <b>y ∈ &#123;0,1&#125;</b>, supplier MOQ activation <b>z ∈ &#123;0,1&#125;</b>, integer Full-Truckload trips <b>k ∈ ℤ≥0</b>, plus optional Scope-3 CO₂ global cap.
-              </div>
-            </div>
-            <div className="milp-var-card">
-              <code>Limits</code>
-              <div className="muted" style={{ marginTop: 4 }}>
-                BOM conservation (multi-level), <b>{res.resources.filter((r) => r.finite).length}</b> finite work-center hour caps + overtime bounds, supplier capacity caps, lane throughput caps, and safety-stock target soft floors.
-              </div>
-            </div>
-            <div className="milp-var-card">
-              <code>Objective Weights ({res.mode === "profit" ? "Max Profit" : "Min Total Cost"})</code>
-              <div className="muted" style={{ marginTop: 4 }}>
-                Backlog penalty: <b>{pct(ds.sop?.backlog_rate_per_day ?? 0.005, 2)}/day</b> · Lost-sale penalty: <b>{(ds.sop?.lost_sale_rate ?? 2).toFixed(1)}×</b> · Safety-stock shortfall: <b>{pct(ds.sop?.ss_shortfall_rate_per_day ?? 0.002, 2)}/day</b>.
-              </div>
-            </div>
-          </div>
-        </div>
-      </details>
       <div className="grid-auto">
         <StatTile label="Demand served" value={pct(k.fill_rate)} sub={delta(k.fill_rate * 100, base ? base.res.kpis!.fill_rate * 100 : undefined, (v) => `${v.toFixed(1)} pts`) ?? `${qty(k.sales)} of ${qty(k.demand)} units`} />
         <StatTile label="On time" value={pct(k.on_time_rate)} sub={`${qty(k.backlog_end)} still open at the end`} />
         <StatTile label={res.mode === "profit" ? "Profit" : "Total cost"} value={money(res.mode === "profit" ? e.profit : e.total_cost, c)}
           sub={delta(res.mode === "profit" ? e.profit : e.total_cost, base ? (res.mode === "profit" ? base.res.economics!.profit : base.res.economics!.total_cost) : undefined, (v) => money(v, c))
             ?? (e.unpriced?.length ? (e.revenue > 0 ? `revenue ${money(e.revenue, c)} on priced products` : "no revenue: no selling prices") : `revenue ${money(e.revenue, c)}`)} />
-        <StatTile label="Peak utilisation" value={pct(k.max_utilization, 0)} sub={peak ? `${nm.res(peak.r.resource)}, ${res.buckets[peak.t] ? bucketWords(res.buckets[peak.t]) : ""}: load ÷ regular hours` : "of regular hours"} />
-        <StatTile label="Binding limits" value={res.binding.length} sub={res.binding[0] ? `top: ${res.binding[0].label}` : "none: the plan is unconstrained"} />
+        <StatTile label="Busiest machine" value={pct(k.max_utilization, 0)} sub={peak ? `${nm.res(peak.r.resource)}, ${res.buckets[peak.t]?.label ?? ""}: of its regular hours` : "of regular hours"} />
+        <StatTile label="Limits reached" value={res.binding.length} sub={res.binding[0] ? `first: ${res.binding[0].label}` : "nothing stands in the way"} />
       </div>
       {(e.unpriced?.length ?? 0) > 0 && <div className="banner info"><Badge sev="info">No price</Badge>
         <span>{e.unpriced!.length === 1 ? "One product has" : `${e.unpriced!.length} products have`} no selling price ({e.unpriced!.slice(0, 4).map((id, i) => <span key={id}>{i ? ", " : ""}<Prod id={id} /></span>)}{e.unpriced!.length > 4 ? ", …" : ""}):
           {" "}their sales are valued at cost, so they earn no margin and are left out of revenue.</span>
         <span className="spacer" /><a className="btn sm" href={href("setup", "products")}>Set prices</a></div>}
       <div className="grid-2">
-        <Panel title="Demand and the constrained plan">
+        <Panel title="Demand and what can be delivered">
           <BucketChart labels={labels} series={[
-            { name: "Demand (unconstrained)", color: "var(--series-1)", values: demand, kind: "column" },
-            { name: "Delivered (constrained)", color: "var(--series-3)", values: sales, kind: "column" },
+            { name: "Demand", color: "var(--series-1)", values: demand, kind: "column" },
+            { name: "Delivered", color: "var(--series-3)", values: sales, kind: "column" },
             { name: "Open late", color: "var(--series-2)", values: late, kind: "line" },
           ]} />
         </Panel>
@@ -426,36 +309,66 @@ function Overview({ res, ds }: { res: SopResult; ds: Dataset }) {
               </div>
             ))}
           </div>
-          <p className="faint small" style={{ marginBottom: 0 }}>Penalties are the model's prices on late, lost and below-safety-stock
-            outcomes (Scenario levers); they steer the plan and are not cash.</p>
+          <p className="faint small" style={{ marginBottom: 0 }}>Penalties steer the plan away from late, lost and below-safety-stock demand. They are not money you pay.</p>
         </Panel>
       </div>
-      <Panel title="Scenario compare" actions={<button className="btn sm" onClick={() => {
-        pinned = { label: `${res.mode} plan pinned ${new Date().toLocaleTimeString("en-GB")}`, res };
+      <Panel title="Compare two plans" actions={<button className="btn sm" onClick={() => {
+        pinned = { label: `plan kept at ${new Date().toLocaleTimeString("en-GB")}`, res };
         force((x) => x + 1);
-      }}>Pin this plan as baseline</button>}>
-        {!pinned ? <p className="muted small" style={{ margin: 0 }}>Pin this plan, change the scenario levers (mode, demand or capacity
-          factor, overtime), re-solve, and the tiles above show the difference.</p>
+      }}>Keep this plan to compare</button>}>
+        {!pinned ? <p className="muted small" style={{ margin: 0 }}>Keep this plan, change something under <a href={href("sop", "settings")}>What to assume</a> (more demand, less capacity, no overtime), calculate again, and the figures above show the difference.</p>
           : <table className="t"><thead><tr><th>Measure</th><th className="num">{pinned.label}</th><th className="num">This plan</th></tr></thead>
             <tbody>
-              <tr><td>Mode</td><td className="num">{pinned.res.mode}</td><td className="num">{res.mode}</td></tr>
+              <tr><td>Aim</td><td className="num">{aim(pinned.res)}</td><td className="num">{aim(res)}</td></tr>
               <tr><td>Demand served</td><td className="num">{pct(pinned.res.kpis!.fill_rate)}</td><td className="num">{pct(k.fill_rate)}</td></tr>
               <tr><td>On time</td><td className="num">{pct(pinned.res.kpis!.on_time_rate)}</td><td className="num">{pct(k.on_time_rate)}</td></tr>
               <tr><td>Revenue</td><td className="num">{money(pinned.res.economics!.revenue, c)}</td><td className="num">{money(e.revenue, c)}</td></tr>
-              <tr><td>Operating cost (excl. penalties)</td>
+              <tr><td>Cost without penalties</td>
                 <td className="num">{money(opCost(pinned.res), c)}</td><td className="num">{money(opCost(res), c)}</td></tr>
               <tr><td>Overtime hours</td><td className="num">{qty(otHours(pinned.res))}</td><td className="num">{qty(otHours(res))}</td></tr>
             </tbody></table>}
       </Panel>
-      <Reading formula="min Σ cost·flow + holding + overtime + penalties  s.t.  stock balance per node and bucket, demand balance (served, late, lost), hours ≤ regular + overtime, supplier / lane / storage / shelf-life limits."
-        soWhat={<>A shadow price is the change in the objective from one more unit of a limit, valid within the range shown. Release the plan to make MRP
-          plan against what the network can supply; the unconstrained demand stays here for gap analysis.</>} />
+      <details className="panel fold" data-testid="sop-milp-bar">
+        <summary className="panel-head">
+          <h3>Whole lots, whole trucks and CO₂</h3>
+          <span className="faint small">{milp?.enabled ? "Whole lots are on" : "Off: any quantity is allowed"}</span>
+        </summary>
+        <div className="panel-body stack" style={{ gap: 12 }}>
+          <p className="small muted" style={{ margin: 0 }}>Normally the plan may make or buy any quantity, which is quick and close enough by the month.
+            Switch whole lots on to respect set-ups, minimum orders and full trucks. It takes longer to work out.</p>
+          <Edits>
+            <div className="row wrap" style={{ gap: 14, alignItems: "center" }}>
+              <label className="row small" style={{ gap: 6 }}><input type="checkbox" checked={milpOn} onChange={(ev) => setMilpOn(ev.target.checked)} data-testid="sop-milp-toggle" /><b>Whole lots only</b></label>
+              {milpOn && <>
+                <label className="row small" style={{ gap: 6 }}><input type="checkbox" checked={enSetup} onChange={(ev) => setEnSetup(ev.target.checked)} />Set-ups and smallest lots</label>
+                <label className="row small" style={{ gap: 6 }}><input type="checkbox" checked={enMoq} onChange={(ev) => setEnMoq(ev.target.checked)} />Suppliers' minimum orders</label>
+                <label className="row small" style={{ gap: 6 }}><input type="checkbox" checked={enFtl} onChange={(ev) => setEnFtl(ev.target.checked)} />Whole trucks</label>
+              </>}
+              {(milp?.total_co2_kg != null || co2Input !== "") && <label className="row small" style={{ gap: 6 }}>Most transport CO₂ (kg)
+                <input type="number" className="input sm" style={{ width: 108 }} min={0} step={500} placeholder="No limit" value={co2Input}
+                  onChange={(ev) => setCo2Input(ev.target.value)} data-testid="sop-co2-cap-input" /></label>}
+              <button type="button" className="btn sm" onClick={() => applyMilpSettings()} disabled={applyingMilp} data-testid="sop-milp-apply-btn">
+                {applyingMilp ? "Working it out…" : "Work out the plan with these"}</button>
+            </div>
+          </Edits>
+          <p className="small" style={{ margin: 0 }} data-testid="sop-co2">{milp?.total_co2_kg != null
+            ? <>Transport emits <b>{qty(Math.round(milp.total_co2_kg))} kg CO₂</b> by the factors on your routes{milp.co2_cap_kg ? `, against a limit of ${qty(Math.round(milp.co2_cap_kg))} kg` : ""}.
+              {milp.co2_shadow_price > 0 && <> One kilogram less would cost {money(milp.co2_shadow_price, c)}.</>}</>
+            : <>CO₂ is not worked out, because no route has a CO₂ figure. <a href={href("data", "lanes")}>Enter kg per unit on the routes</a> to see and limit it.</>}</p>
+          {milp?.enabled && <p className="small" style={{ margin: 0 }} data-testid="sop-milp-summary">
+            {plural(milp.setup_activations, "set-up")}, {plural(milp.moq_orders, "minimum order")} and {plural(milp.integer_trucks, "truck")}.
+            {" "}Whole numbers cost {money(Math.max(0, milp.mip_integrality_premium), c)} more than the plan with any quantity.</p>}
+        </div>
+      </details>
+      <Reading formula="Lowest total of buying, making, moving, holding and overtime, plus the penalties for late, lost and below-safety-stock demand. In every period and place, stock in = stock out, and hours, supplier, route, storage and shelf-life limits hold."
+        soWhat={<>{T} periods and {plural(res.flows.length, "way")} to make, buy or move are weighed together by the open-source solver HiGHS. Late demand costs {pct(ds.sop?.backlog_rate_per_day ?? 0.005, 2)} of its value a day, lost demand {(ds.sop?.lost_sale_rate ?? 2).toFixed(1)} times its value, missing safety stock {pct(ds.sop?.ss_shortfall_rate_per_day ?? 0.002, 2)} a day; change them in <a href={href("sop", "settings")}>What to assume</a>. Release the plan and the supply plan works to what the network can supply.</>} />
       {res.notes.length > 0 && <details className="how"><summary>Assumptions ({res.notes.length})</summary><div>
         <ul style={{ margin: 0, paddingLeft: 18 }}>{res.notes.map((n) => <li key={n}>{n}</li>)}</ul></div></details>}
     </div>
   );
 }
 
+const aim = (r: SopResult) => (r.mode === "profit" ? "highest profit" : "lowest cost");
 const opCost = (r: SopResult) => {
   const e = r.economics!;
   return e.purchase + e.production + e.transport + e.holding + e.overtime;
@@ -472,17 +385,17 @@ function DemandView({ res, sel }: { res: SopResult; sel?: string }) {
   if (!cur) return <Panel><Empty title="No demand in the horizon" /></Panel>;
   return (
     <div className="split" style={cols("minmax(240px, 320px) minmax(0, 1fr)")}>
-      <Panel flush title="Demand points">
+      <Panel flush title="Places and products">
         <div className="table-wrap" style={{ maxHeight: "calc(100vh - 260px)" }}>
           <table className="t">
-            <thead><tr><th>Point</th><th className="num">Served</th></tr></thead>
+            <thead><tr><th>Product</th><th className="num">Served</th></tr></thead>
             <tbody>
               {res.demand.map((d) => {
                 const dem = d.demand.reduce((a, v) => a + v, 0);
                 const got = d.sales.reduce((a, v) => a + v, 0);
                 return (
                   <PickRow key={key(d)} selected={key(d) === key(cur)} onPick={() => go("sop", "demand", key(d))}>
-                    <td><b><Prod id={d.product} /></b><div className="faint small">{d.location}</div></td>
+                    <td><b><Prod id={d.product} /></b><div className="faint small">{nm.loc(d.location)}</div></td>
                     <td className="num">{got < dem - 0.5 ? <Badge sev="warning">{pct(got / dem, 0)}</Badge> : pct(dem ? got / dem : 1, 0)}</td>
                   </PickRow>
                 );
@@ -499,11 +412,11 @@ function DemandView({ res, sel }: { res: SopResult; sel?: string }) {
             { name: "Open late", color: "var(--series-2)", values: cur.backlog, kind: "line" },
           ]} />
         </Panel>
-        <Panel flush title="By bucket">
+        <Panel flush title="Period by period">
           <div className="table-wrap">
             <table className="t nowrap">
-              <thead><tr><th>Bucket</th><th className="num">Demand</th><th className="num">Delivered</th><th className="num">Open late</th>
-                <th className="num">Lost</th><th className="num">Marginal cost</th><th className="num">Price</th></tr></thead>
+              <thead><tr><th>Period</th><th className="num">Demand</th><th className="num">Delivered</th><th className="num">Open late</th>
+                <th className="num">Lost</th><th className="num">Cost of one more</th><th className="num">Price</th></tr></thead>
               <tbody>
                 {res.buckets.map((b, t) => (
                   <tr key={b.index}>
@@ -516,8 +429,8 @@ function DemandView({ res, sel }: { res: SopResult; sel?: string }) {
             </table>
           </div>
         </Panel>
-        <Reading formula="Marginal cost = the change in the objective from one more unit of demand in that bucket (the demand-balance dual)."
-          soWhat="Where it exceeds the price, serving that extra unit loses money; where the plan leaves demand open, the marginal cost shows how far supply is from economic." />
+        <Reading formula="Cost of one more = how much the plan's total cost rises for one more unit of demand in that period."
+          soWhat="Where it exceeds the price, serving that extra unit loses money." />
       </div>
     </div>
   );
@@ -530,13 +443,13 @@ function CapacityView({ res, sel }: { res: SopResult; sel?: string }) {
   const finite = res.resources.filter((r) => r.finite);
   const cur = finite.find((r) => r.resource === sel) ?? [...finite].sort((a, b) => Math.max(...b.utilization) - Math.max(...a.utilization))[0];
   const labels = res.buckets.map((b) => b.label);
-  if (!cur) return <Panel><Empty title="No finite resources">Mark resources as finite to constrain the plan by their hours.</Empty></Panel>;
+  if (!cur) return <Panel><Empty title="No machine limits the plan">Mark a machine as limited by its hours to plan within them.</Empty></Panel>;
   return (
     <div className="stack">
       <div className="row wrap">
         {finite.map((r) => (
           <button key={r.resource} className={`btn sm ${r.resource === cur.resource ? "primary" : ""}`} onClick={() => go("sop", "capacity", r.resource)}>
-            {r.resource} · {pct(Math.max(0, ...r.utilization.filter(Number.isFinite)), 0)}
+            {nm.res(r.resource)} {pct(Math.max(0, ...r.utilization.filter(Number.isFinite)), 0)}
           </button>
         ))}
       </div>
@@ -547,11 +460,11 @@ function CapacityView({ res, sel }: { res: SopResult; sel?: string }) {
           { name: "With overtime", color: "var(--series-2)", values: cur.capacity.map((v, t) => v + cur.overtime_limit[t]), kind: "step", dash: true },
         ]} />
       </Panel>
-      <Panel flush title="Value of capacity">
+      <Panel flush title="What more hours are worth">
         <div className="table-wrap">
           <table className="t nowrap">
-            <thead><tr><th>Bucket</th><th className="num">Load</th><th className="num">Capacity</th><th className="num">Overtime used</th>
-              <th className="num">Utilisation</th><th className="num">Shadow price / hour</th><th className="num">Valid for capacity</th></tr></thead>
+            <thead><tr><th>Period</th><th className="num">Load</th><th className="num">Capacity</th><th className="num">Overtime used</th>
+              <th className="num">Utilisation</th><th className="num">Worth of one more hour</th><th className="num">Holds between</th></tr></thead>
             <tbody>
               {res.buckets.map((b, t) => (
                 <tr key={b.index}>
@@ -566,8 +479,8 @@ function CapacityView({ res, sel }: { res: SopResult; sel?: string }) {
           </table>
         </div>
       </Panel>
-      <Reading formula="Shadow price = objective change per extra regular hour, holding while capacity stays inside the range shown."
-        soWhat="A positive price marks a bottleneck: one more hour is worth that much. Compare it with the cost of a shift, overtime or a new machine (Finance turns it into an NPV)." />
+      <Reading formula="Worth of one more hour = how much the plan's total cost falls with one more regular hour, as long as the hours stay in the range shown."
+        soWhat="Anything above zero marks a bottleneck. Compare it with the cost of a shift, overtime or a new machine." />
     </div>
   );
 }
@@ -578,15 +491,15 @@ const fmtRange = (v: number | null | undefined) => (v === null || v === undefine
 function PricesView({ res }: { res: SopResult }) {
   const c = res.currency;
   if (!res.binding.length) {
-    return <Panel><Empty title="No binding limits">Nothing in the network constrains this plan: every limit has slack.</Empty></Panel>;
+    return <Panel><Empty title="Nothing limits this plan">Every machine, supplier and route has room left.</Empty></Panel>;
   }
   return (
     <div className="stack">
-      <Panel flush title="Limits that bind, most valuable first">
+      <Panel flush title="Limits the plan runs into, the most valuable first">
         <div className="table-wrap" style={{ maxHeight: 560 }}>
           <table className="t nowrap">
-            <thead><tr><th>Kind</th><th>Constraint</th><th className="num">Limit</th><th className="num">Used</th>
-              <th className="num">Value of one more</th><th className="num">Valid range</th></tr></thead>
+            <thead><tr><th>Kind</th><th>What</th><th className="num">Limit</th><th className="num">Used</th>
+              <th className="num">Worth of one more</th><th className="num">Holds between</th></tr></thead>
             <tbody>
               {res.binding.map((b, i) => (
                 <tr key={i}>
@@ -600,26 +513,27 @@ function PricesView({ res }: { res: SopResult }) {
           </table>
         </div>
       </Panel>
-      <Reading formula="Every limit's dual value from the LP: resource hours, overtime ceilings, supplier and lane capacity, storage and shelf life."
-        soWhat="Relax the most valuable limits first. A price only holds inside its range; beyond it another limit takes over." />
+      <Reading formula="Worth of one more = how much the plan's total cost falls when that limit is raised by one."
+        soWhat="Raise the most valuable limits first. Beyond the range shown, another limit takes over." />
     </div>
   );
 }
 
 // ------------------------------------------------------------------------------------------------
 function SupplyView({ res }: { res: SopResult }) {
+  const nm = useNames();
   const c = res.currency;
   const flows = useMemo(() => res.flows.filter((f) => f.qty.some((q) => q > 1e-6)), [res]);
   return (
-    <Panel flush title="Planned volumes by source (by receipt bucket)">
+    <Panel flush title="Planned quantities, by where they come from and when they arrive">
       <div className="table-wrap" style={{ maxHeight: 600 }}>
         <table className="t nowrap">
-          <thead><tr><th>Kind</th><th>Source</th><th>To</th><th>Product</th><th className="num">Lead</th>
+          <thead><tr><th>How</th><th>Source</th><th>To</th><th>Product</th><th className="num">Periods ahead</th>
             {res.buckets.map((b) => <th key={b.index} className="num">{b.label}</th>)}<th className="num">Unit cost</th></tr></thead>
           <tbody>
             {flows.map((f) => (
               <tr key={`${f.kind}-${f.source_id}-${f.product}`}>
-                <td>{f.kind}</td><td>{f.source_id}{f.origin && <div className="faint small">from {f.origin}</div>}</td>
+                <td>{f.kind === "make" ? "Make" : f.kind === "buy" ? "Buy" : "Move"}</td><td>{f.origin ? <>from {nm.loc(f.origin)}</> : f.source_id}</td>
                 <td><Loc id={f.location} /></td><td><b><Prod id={f.product} /></b></td><td className="num">{f.lead_buckets}</td>
                 {f.qty.map((q, t) => <td key={t} className="num">{q > 1e-6 ? qty(q) : <span className="faint">·</span>}</td>)}
                 <td className="num">{money(f.unit_cost, c)}</td>
@@ -642,12 +556,12 @@ function Levers({ ds }: { ds: Dataset }) {
   }
   return (
     <div className="grid-2" style={{ alignItems: "start" }}>
-      <Panel title="Scenario levers and penalties">
+      <Panel title="What to assume">
         <SchemaForm defName="SopSettings" value={(ds.sop ?? {}) as unknown as Obj} errors={errors}
           onChange={(next) => store.update((d) => { d.sop = next as unknown as Dataset["sop"]; })} />
       </Panel>
-      <Reading formula="Cost mode serves all demand it can at least cost and prices unmet demand with the late and lost penalties. Profit mode maximises revenue − cost and only serves demand that earns more than it costs."
-        soWhat="To compare scenarios: solve, pin the plan on the Overview, change a lever here, and solve again. Undo restores the levers." />
+      <Reading formula="Lowest cost serves all the demand it can as cheaply as it can. Highest profit serves only demand that earns more than it costs."
+        soWhat="To compare: calculate, keep the plan on the Overview, change something here, and calculate again. Undo brings the old settings back." />
     </div>
   );
 }

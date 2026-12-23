@@ -1,19 +1,17 @@
-// Pure, unit-tested automated discrepancy alert engine for the monthly S&OP cycle.
-// Compares demand forecasts against supply capacity, bottlenecks, budgets, margins and data readiness.
-import type { CycleFigures, Dataset, PlanResult, SopResult } from "../api/types";
-import { money, pct, qty } from "./format";
+// What needs settling before the month's plan is signed: demand the plan doesn't supply or supplies late, full
+// machines, distance from the budget, months that lose money. Everything comes from the cycle's own figures and the
+// supply plan; nothing is estimated here.
+import type { CycleFigures, Dataset, PlanResult } from "../api/types";
+import { money, pct, plural, qty } from "./format";
 import { href } from "./router";
 
 export type AlertSeverity = "critical" | "warning" | "info";
-export type AlertCategory = "capacity" | "demand" | "budget" | "margin" | "data";
 
 export interface SopDiscrepancyAlert {
   id: string;
   severity: AlertSeverity;
-  category: AlertCategory;
   title: string;
   detail: string;
-  metric: string;
   actionLabel: string;
   actionHref: string;
 }
@@ -22,272 +20,97 @@ export interface SopAlertReport {
   alerts: SopDiscrepancyAlert[];
   criticalCount: number;
   warningCount: number;
-  infoCount: number;
   totalDemandUnits: number;
   totalSupplyUnits: number;
+  /** Never supplied inside the horizon. */
   totalShortfallUnits: number;
-  totalShortfallRevenue: number;
+  /** Supplied, but at the worst month's end this many were still owed. */
+  lateUnits: number;
   fillRate: number | null;
-  peakUtilization: number;
-  overloadedResources: number;
 }
 
-const SEV_RANK: Record<AlertSeverity, number> = { critical: 0, warning: 1, info: 2 };
+const RANK: Record<AlertSeverity, number> = { critical: 0, warning: 1, info: 2 };
+const some = (names: string[], n = 4) => `${names.slice(0, n).join(", ")}${names.length > n ? ` and ${names.length - n} more` : ""}`;
 
-export function buildSopCycleAlerts(input: {
-  figures?: CycleFigures | null;
-  sop?: SopResult | null;
-  plan?: PlanResult | null;
-  ds: Dataset;
-}): SopAlertReport {
-  const { figures, sop, plan, ds } = input;
-  const cur = figures?.currency ?? ds.settings?.currency ?? "INR";
-  const alerts: SopDiscrepancyAlert[] = [];
+export function buildSopCycleAlerts({ figures: f, plan, ds }: { figures?: CycleFigures | null; plan?: PlanResult | null; ds: Dataset }): SopAlertReport {
+  const alerts: SopDiscrepancyAlert[] = [], months = f?.months ?? [], cur = f?.currency ?? ds.settings.currency;
+  const total = (get: (m: CycleFigures["months"][number]) => number | null | undefined) => months.reduce((s, m) => s + (get(m) ?? 0), 0);
+  const supplied = months.some((m) => m.supply_qty != null);
+  const demand = total((m) => m.demand_qty), supply = supplied ? total((m) => m.supply_qty) : 0, short = supplied ? Math.max(0, demand - supply) : 0;
 
-  // 1. Readiness / data blockers
-  const blocking = figures?.blocking ?? 0;
-  if (blocking > 0) {
+  if (f?.blocking) alerts.push({
+    id: "data-blocking", severity: "critical", title: `${plural(f.blocking, "mistake")} in the data`,
+    detail: "The first step can't be signed, and nothing can be planned, until this is put right.", actionLabel: "Put it right", actionHref: href("readiness"),
+  });
+  if (!ds.history?.length && !ds.demand?.length) alerts.push({
+    id: "data-no-demand", severity: "critical", title: "There is no demand to plan",
+    detail: "Bring in past sales or open orders first.", actionLabel: "Add demand", actionHref: href("data", "demand"),
+  });
+
+  // what was asked for by each month's end and hasn't left yet; what never leaves is short, the rest is late
+  let owed = 0, worst = { units: 0, label: "" };
+  for (const m of months) {
+    owed += (m.demand_qty ?? 0) - (m.supply_qty ?? 0);
+    if (owed > worst.units) worst = { units: owed, label: m.label };
+  }
+  const late = supplied ? Math.max(0, worst.units - short) : 0;
+  if (short > 0.5) {
+    const revenue = Math.max(0, total((m) => m.demand_revenue) - total((m) => m.supply_revenue));
     alerts.push({
-      id: "data-blocking",
-      severity: "critical",
-      category: "data",
-      title: `${blocking} blocking data readiness issue${blocking === 1 ? "" : "s"}`,
-      detail: "The S&OP cycle cannot sign off the Data step until blocking master-data errors are resolved.",
-      metric: `${blocking} blockers`,
-      actionLabel: "Fix in Readiness",
-      actionHref: href("readiness"),
+      id: "demand-supply-shortfall", severity: short / demand >= 0.05 ? "critical" : "warning",
+      title: `${qty(Math.round(short))} of ${qty(Math.round(demand))} units can't be supplied`,
+      detail: `${revenue > 0 ? `That is ${money(revenue, cur)} of sales. ` : ""}Most are owed at the end of ${worst.label}.`, actionLabel: "See what limits it", actionHref: href("sop", "prices"),
     });
   }
+  if (late > 0.5) alerts.push({
+    id: "supplied-late", severity: "warning", title: `Up to ${qty(Math.round(late))} units leave after the month they were asked for`,
+    detail: `The most are owed at the end of ${worst.label}.`, actionLabel: "See by product", actionHref: href("sop", "demand"),
+  });
 
-  if ((ds.history?.length ?? 0) === 0 && (ds.demand?.length ?? 0) === 0) {
+  if (f?.limits.length) alerts.push({
+    id: "capacity-bottlenecks", severity: short > 0.5 ? "critical" : "warning", title: `${plural(f.limits.length, "limit")} reached`,
+    detail: `${some(f.limits, 3)}. More hours, a second source or building earlier would help.`, actionLabel: "See what limits it", actionHref: href("sop", "prices"),
+  });
+  const over = (plan?.ok ? plan.resources : []).map((r) => ({ id: r.resource, load: Math.max(0, ...r.buckets.map((b) => b.utilization ?? 0)) })).filter((r) => r.load > 1.0001).sort((a, b) => b.load - a.load);
+  if (over.length) alerts.push({
+    id: "busy-weeks", severity: "warning", title: `${plural(over.length, "machine has", "machines have")} a week with more work than hours`,
+    detail: `${some(over.map((r) => `${ds.resources?.find((x) => x.id === r.id)?.name || r.id} ${pct(r.load, 0)}`), 3)}. The month as a whole may still have room.`,
+    actionLabel: "Move the work", actionHref: href("capacity"),
+  });
+
+  const budget = total((m) => m.budget_revenue), planned = total((m) => (supplied ? m.supply_revenue : m.demand_revenue));
+  if (budget > 0) {
+    const gap = (planned - budget) / budget;
+    if (Math.abs(gap) >= (gap < 0 ? 0.05 : 0.15)) alerts.push({
+      id: gap < 0 ? "budget-shortfall" : "budget-upside", severity: gap <= -0.1 ? "critical" : "warning",
+      title: `Planned sales are ${pct(Math.abs(gap), 1)} ${gap < 0 ? "below" : "above"} the budget`,
+      detail: `${money(planned, cur)} planned against ${money(budget, cur)}.`,
+      actionLabel: gap < 0 ? "Try a change" : "Check the demand", actionHref: gap < 0 ? href("whatif") : href("demand", "consensus"),
+    });
+  } else if (f && !ds.budgets?.length) alerts.push({
+    id: "budget-missing", severity: "info", title: "There is no budget to compare with",
+    detail: "With monthly budgets entered, each step shows how far the plan is from them.", actionLabel: "Add budgets", actionHref: href("data", "budgets"),
+  });
+
+  const losing = months.filter((m) => (m.supply_margin ?? 0) < 0);
+  if (losing.length) {
+    const all = total((m) => m.supply_margin);
     alerts.push({
-      id: "data-no-demand",
-      severity: "critical",
-      category: "data",
-      title: "No demand forecast or sales history loaded",
-      detail: "Upload historical sales or enter demand records so the S&OP supply-demand balance can be evaluated.",
-      metric: "0 rows",
-      actionLabel: "Open Demand",
-      actionHref: href("demand", "overview"),
+      id: "negative-margin", severity: all < 0 ? "critical" : "info", title: all < 0 ? "The plan costs more than it brings in" : `${some(losing.map((m) => m.label))}: more spent than sold`,
+      detail: all < 0 ? `${money(all, cur)} over the whole plan.` : "Usually stock bought or made ahead for a later month; the plan as a whole earns money.",
+      actionLabel: "See the money", actionHref: href("finance"),
     });
   }
+  if (f?.unpriced.length) alerts.push({
+    id: "unpriced-skus", severity: "warning", title: `${plural(f.unpriced.length, "product has", "products have")} no selling price`,
+    detail: `${some(f.unpriced)}: the units count, the sales value doesn't.`, actionLabel: "Set prices", actionHref: href("data", "products"),
+  });
 
-  // 2. Demand vs Supply capacity gap analysis (prefer CycleFigures with supply, else live SopResult, else PlanResult)
-  let totalDemandUnits = 0;
-  let totalSupplyUnits = 0;
-  let totalShortfallUnits = 0;
-  let totalShortfallRevenue = 0;
-  let fillRate: number | null = null;
-
-  const gapMonths: { label: string; demand: number; supply: number; gap: number; revGap: number }[] = [];
-
-  if (figures && figures.months.some((m) => m.supply_qty !== null && m.supply_qty !== undefined)) {
-    for (const m of figures.months) {
-      const dem = m.demand_qty ?? 0;
-      const sup = m.supply_qty ?? dem;
-      const gap = Math.max(0, dem - sup);
-      const revGap = Math.max(0, (m.demand_revenue ?? 0) - (m.supply_revenue ?? m.demand_revenue ?? 0));
-      totalDemandUnits += dem;
-      totalSupplyUnits += sup;
-      totalShortfallUnits += gap;
-      totalShortfallRevenue += revGap;
-      if (gap > 0.5) {
-        gapMonths.push({ label: m.label, demand: dem, supply: sup, gap, revGap });
-      }
-    }
-    fillRate = figures.fill_rate ?? (totalDemandUnits > 0 ? totalSupplyUnits / totalDemandUnits : 1);
-  } else if (sop?.ok && sop.kpis) {
-    totalDemandUnits = sop.kpis.demand ?? 0;
-    const unmet = Math.max(0, (sop.kpis.lost ?? 0) + (sop.kpis.backlog_end ?? 0));
-    totalSupplyUnits = Math.max(0, sop.kpis.sales ?? totalDemandUnits - unmet);
-    totalShortfallUnits = unmet;
-    fillRate = sop.kpis.fill_rate ?? (totalDemandUnits > 0 ? totalSupplyUnits / totalDemandUnits : 1);
-    const totalRev = sop.economics?.revenue ?? 0;
-    const avgRevPerUnit = totalSupplyUnits > 0 && totalRev > 0 ? totalRev / totalSupplyUnits : 0;
-    totalShortfallRevenue = Math.round(unmet * avgRevPerUnit);
-    for (let bi = 0; bi < (sop.buckets ?? []).length; bi++) {
-      const b = sop.buckets[bi];
-      const bDem = (sop.demand ?? []).reduce((s, d) => s + (d.demand[bi] ?? 0), 0);
-      const bLost = (sop.demand ?? []).reduce((s, d) => s + (d.lost[bi] ?? 0), 0);
-      if (bLost > 0.5) {
-        gapMonths.push({
-          label: b.label,
-          demand: bDem,
-          supply: Math.max(0, bDem - bLost),
-          gap: bLost,
-          revGap: Math.round(bLost * avgRevPerUnit),
-        });
-      }
-    }
-  } else if (plan?.ok && plan.kpis) {
-    totalDemandUnits = plan.kpis.independent_demand ?? 0;
-    totalSupplyUnits = plan.kpis.on_time_qty ?? totalDemandUnits;
-    totalShortfallUnits = Math.max(0, totalDemandUnits - totalSupplyUnits);
-    fillRate = plan.kpis.on_time_fill_rate ?? (totalDemandUnits > 0 ? totalSupplyUnits / totalDemandUnits : 1);
-  }
-
-  if (totalShortfallUnits > 0.5 && totalDemandUnits > 0) {
-    const gapPct = totalShortfallUnits / totalDemandUnits;
-    const worst = [...gapMonths].sort((a, b) => b.gap - a.gap)[0];
-    const sev: AlertSeverity = gapPct >= 0.05 || (fillRate !== null && fillRate < 0.92) ? "critical" : "warning";
-    alerts.push({
-      id: "demand-supply-shortfall",
-      severity: sev,
-      category: "capacity",
-      title: `Demand exceeds supply capacity by ${qty(Math.round(totalShortfallUnits))} units (${pct(gapPct, 1)})`,
-      detail: worst
-        ? `Peak deficit in ${worst.label} (${qty(Math.round(worst.gap))} short of ${qty(Math.round(worst.demand))} units)${totalShortfallRevenue > 0 ? `, putting ${money(totalShortfallRevenue, cur)} revenue at risk` : ""}.`
-        : `Supply fill rate is ${pct(fillRate ?? 0, 1)} against the 95% service target.`,
-      metric: `${pct(fillRate ?? 0, 1)} supplied`,
-      actionLabel: "Level capacity",
-      actionHref: href("sop"),
-    });
-  } else if (fillRate !== null && fillRate < 0.95 && totalDemandUnits > 0) {
-    alerts.push({
-      id: "fill-rate-below-target",
-      severity: fillRate < 0.9 ? "critical" : "warning",
-      category: "demand",
-      title: `Plan fill rate (${pct(fillRate, 1)}) is below 95% target`,
-      detail: "Late or constrained supply leaves customer demand unfulfilled in the planning horizon.",
-      metric: pct(fillRate, 1),
-      actionLabel: "Inspect supply plan",
-      actionHref: href("plan"),
-    });
-  }
-
-  // 3. Capacity bottleneck & resource overload detection
-  let peakUtilization = 0;
-  let overloadedResources = 0;
-  const bottleneckNames: string[] = [];
-
-  if (sop?.ok && sop.resources?.length) {
-    for (const r of sop.resources) {
-      const peak = r.utilization.length ? Math.max(...r.utilization) : 0;
-      const otTotal = r.overtime.reduce((s, v) => s + v, 0);
-      if (peak > peakUtilization) peakUtilization = peak;
-      const overloaded = peak >= 0.98 || otTotal > 0.1;
-      if (overloaded) {
-        overloadedResources += 1;
-        bottleneckNames.push(`${r.resource} (${pct(peak, 0)})`);
-      }
-    }
-  } else if (plan?.ok && plan.resources?.length) {
-    for (const r of plan.resources) {
-      const peak = r.buckets.length ? Math.max(...r.buckets.map((b) => b.utilization ?? 0)) : 0;
-      const overloadedCount = r.buckets.filter((b) => (b.utilization ?? 0) > 1.001 || (b.overtime_hours ?? 0) > 0.1).length;
-      if (peak > peakUtilization) peakUtilization = peak;
-      if (peak >= 0.98 || overloadedCount > 0) {
-        overloadedResources += 1;
-        bottleneckNames.push(`${r.resource} (${pct(peak, 0)})`);
-      }
-    }
-  }
-
-  const limitLabels = figures?.limits ?? [];
-  if (overloadedResources > 0 || limitLabels.length > 0) {
-    const names = bottleneckNames.length > 0 ? bottleneckNames.slice(0, 3).join(", ") : limitLabels.slice(0, 3).join("; ");
-    const sev: AlertSeverity = peakUtilization >= 1.0 || totalShortfallUnits > 0.5 ? "critical" : "warning";
-    alerts.push({
-      id: "capacity-bottlenecks",
-      severity: sev,
-      category: "capacity",
-      title: `${overloadedResources || limitLabels.length} binding capacity constraint${(overloadedResources || limitLabels.length) === 1 ? "" : "s"} active`,
-      detail: `Constrained resources: ${names}. Add overtime, a shift, or pre-build inventory in earlier buckets.`,
-      metric: peakUtilization > 0 ? `Peak ${pct(peakUtilization, 0)}` : `${limitLabels.length} limits`,
-      actionLabel: "Open Capacity Plan",
-      actionHref: href("capacity"),
-    });
-  }
-
-  // 4. Budget vs Plan variance (demand or supply vs annual operating budget)
-  if (figures && figures.months.length > 0) {
-    const budgetRev = figures.months.reduce((s, m) => s + (m.budget_revenue ?? 0), 0);
-    const hasSupply = figures.months.some((m) => m.supply_revenue !== null && m.supply_revenue !== undefined);
-    const planRev = figures.months.reduce(
-      (s, m) => s + (hasSupply ? (m.supply_revenue ?? 0) : (m.demand_revenue ?? 0)),
-      0,
-    );
-    if (budgetRev > 0) {
-      const variance = (planRev - budgetRev) / budgetRev;
-      if (variance <= -0.05) {
-        alerts.push({
-          id: "budget-shortfall",
-          severity: variance <= -0.1 ? "critical" : "warning",
-          category: "budget",
-          title: `Plan revenue trails budget by ${pct(Math.abs(variance), 1)}`,
-          detail: `${hasSupply ? "Supply" : "Demand"} plan projects ${money(planRev, cur)} vs ${money(budgetRev, cur)} budget (${money(planRev - budgetRev, cur)} gap).`,
-          metric: `−${pct(Math.abs(variance), 1)}`,
-          actionLabel: "Test what-if",
-          actionHref: href("whatif"),
-        });
-      } else if (variance >= 0.15) {
-        alerts.push({
-          id: "budget-upside",
-          severity: "warning",
-          category: "budget",
-          title: `Demand plan exceeds budget by +${pct(variance, 1)}`,
-          detail: `Projected ${money(planRev, cur)} vs ${money(budgetRev, cur)} budget — verify supply and working-capital headroom.`,
-          metric: `+${pct(variance, 1)}`,
-          actionLabel: "Review Demand",
-          actionHref: href("demand", "consensus"),
-        });
-      }
-    } else if ((ds.budgets?.length ?? 0) === 0) {
-      alerts.push({
-        id: "budget-missing",
-        severity: "info",
-        category: "budget",
-        title: "No operating budget configured for variance tracking",
-        detail: "Add monthly revenue or volume budgets to automatically benchmark demand and supply reviews against financial targets.",
-        metric: "No budget",
-        actionLabel: "Add Budgets",
-        actionHref: href("data", "budgets"),
-      });
-    }
-
-    // 5. Negative margin months or unpriced demand SKUs
-    const negMarginMonths = figures.months.filter((m) => m.supply_margin !== null && m.supply_margin !== undefined && m.supply_margin < 0);
-    if (negMarginMonths.length > 0) {
-      const worstM = [...negMarginMonths].sort((a, b) => (a.supply_margin ?? 0) - (b.supply_margin ?? 0))[0];
-      alerts.push({
-        id: "negative-margin",
-        severity: "critical",
-        category: "margin",
-        title: `Negative operating margin in ${negMarginMonths.length} month${negMarginMonths.length === 1 ? "" : "s"}`,
-        detail: `${worstM.label} projects ${money(worstM.supply_margin ?? 0, cur)} margin after production, purchasing, transport and overtime costs.`,
-        metric: money(worstM.supply_margin ?? 0, cur),
-        actionLabel: "Inspect Finance",
-        actionHref: href("finance"),
-      });
-    }
-
-    if ((figures.unpriced?.length ?? 0) > 0) {
-      alerts.push({
-        id: "unpriced-skus",
-        severity: "warning",
-        category: "margin",
-        title: `${figures.unpriced.length} product${figures.unpriced.length === 1 ? "" : "s"} missing selling prices`,
-        detail: `Revenue totals exclude ${figures.unpriced.slice(0, 4).join(", ")}${figures.unpriced.length > 4 ? ` and ${figures.unpriced.length - 4} more` : ""}.`,
-        metric: `${figures.unpriced.length} unpriced`,
-        actionLabel: "Set Prices",
-        actionHref: href("data", "products"),
-      });
-    }
-  }
-
-  alerts.sort((a, b) => SEV_RANK[a.severity] - SEV_RANK[b.severity]);
-
+  alerts.sort((a, b) => RANK[a.severity] - RANK[b.severity]);
+  const count = (s: AlertSeverity) => alerts.filter((a) => a.severity === s).length;
   return {
-    alerts,
-    criticalCount: alerts.filter((a) => a.severity === "critical").length,
-    warningCount: alerts.filter((a) => a.severity === "warning").length,
-    infoCount: alerts.filter((a) => a.severity === "info").length,
-    totalDemandUnits: Math.round(totalDemandUnits),
-    totalSupplyUnits: Math.round(totalSupplyUnits),
-    totalShortfallUnits: Math.round(totalShortfallUnits),
-    totalShortfallRevenue: Math.round(totalShortfallRevenue),
-    fillRate,
-    peakUtilization,
-    overloadedResources,
+    alerts, criticalCount: count("critical"), warningCount: count("warning"),
+    totalDemandUnits: Math.round(demand), totalSupplyUnits: Math.round(supply), totalShortfallUnits: Math.round(short), lateUnits: Math.round(late),
+    fillRate: f?.fill_rate ?? (supplied && demand > 0 ? supply / demand : null),
   };
 }

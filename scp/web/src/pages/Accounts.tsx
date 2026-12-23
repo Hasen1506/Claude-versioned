@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { AccountingView, Dataset, Voucher } from "../api/types";
-import { Badge, Edits, Empty, Panel, StageHeader, StatTile, Tabs } from "../components/ui";
+import { Badge, CardTable, Edits, Empty, Panel, StageHeader, StatTile, Tabs } from "../components/ui";
 import { day, exactMoney, hasMoney, money, moneyDigits, plural } from "../lib/format";
 import { Msg, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
@@ -206,7 +206,7 @@ function Balances({ v, co, cur }: { v: AccountingView; co: string; cur: string }
       <StatTile label="Stock in the books" value={money(stockInBooks, cur)} sub={`${money(transitStock, cur)} on the way`} />
     </div>
     <Panel flush title={`Trial balance of ${c.name} on ${day(v.period_end)}`}>
-      <div className="table-wrap"><table className="t" aria-label="Trial balance">
+      <div className="table-wrap"><CardTable label="Trial balance">
         <thead><tr><th>Account</th><th>Tally group</th><th className="num">Debit in the period</th><th className="num">Credit in the period</th>
           <th className="num">Balance</th></tr></thead>
         <tbody>{natures.flatMap((n) => {
@@ -222,7 +222,7 @@ function Balances({ v, co, cur }: { v: AccountingView; co: string; cur: string }
             <th className="num">{exactMoney(rows.reduce((a, b) => a + b.credit, 0), cur)}</th>
             <th className="num">{balance(rows.reduce((a, b) => a + b.balance, 0), cur)}</th></tr>
         </tbody>
-      </table></div>
+      </CardTable></div>
     </Panel>
   </>;
 }

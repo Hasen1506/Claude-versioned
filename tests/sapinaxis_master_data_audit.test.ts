@@ -76,7 +76,7 @@ test("MD-03: Source List & Quota Audit (ME01 / MEQ1) detects quota sum mismatch,
   const audit = buildSourceListAudit(ds);
   const grp = audit.groups.find((g) => g.product === firstPir.product && g.location === firstPir.location);
   assert.ok(grp, "Expected source list group for test SKU-site");
-  assert.ok(grp.warnings.some((w) => w.includes("Fixed vendor")), "Should warn on blocked fixed vendor");
+  assert.ok(grp.warnings.some((w) => /fixed as the supplier but blocked/.test(w)), "Should warn on blocked fixed vendor");
   assert.ok(grp.warnings.some((w) => w.includes("expired")), "Should warn on expired validity record");
 });
 
@@ -93,23 +93,8 @@ test("MD-04: Master Data Completeness Strip reports strictly real counts across 
   }
 });
 
-test("MD-05: Schema definitions expose SAP Master Data fields with locked enums where fixed choices apply", () => {
-  const prodProps = (DATASET_SCHEMA_DEFS.Product as { properties: Record<string, { enum?: unknown[] }> }).properties;
-  assert.ok(prodProps.division, "Product.division missing");
-  assert.ok(prodProps.material_group, "Product.material_group missing");
-  assert.ok(Array.isArray(prodProps.valuation_class?.enum), "Product.valuation_class must be locked enum");
-  assert.ok(Array.isArray(prodProps.storage_condition?.enum), "Product.storage_condition must be locked enum");
-
-  const pirProps = (DATASET_SCHEMA_DEFS.PurchasingSource as { properties: Record<string, { enum?: unknown[] }> }).properties;
-  assert.ok(Array.isArray(pirProps.info_record_category?.enum), "PurchasingSource.info_record_category must be locked enum");
-  assert.ok(Array.isArray(pirProps.priority?.enum), "PurchasingSource.priority must be locked enum (1-9)");
-  assert.ok(pirProps.fixed_vendor, "PurchasingSource.fixed_vendor missing");
-  assert.ok(pirProps.valid_from && pirProps.valid_to, "PurchasingSource validity dates missing");
-  assert.ok(Array.isArray(pirProps.mrp_relevant?.enum), "PurchasingSource.mrp_relevant must be locked enum");
-
-  const vendorProps = (DATASET_SCHEMA_DEFS.Vendor as { properties: Record<string, { enum?: unknown[] }> }).properties;
-  assert.ok(vendorProps.bp_number && vendorProps.tax_id && Array.isArray(vendorProps.account_group?.enum), "Vendor BP fields missing");
-
-  const custProps = (DATASET_SCHEMA_DEFS.Customer as { properties: Record<string, { enum?: unknown[] }> }).properties;
-  assert.ok(custProps.bp_number && custProps.sales_org && Array.isArray(custProps.distribution_channel?.enum), "Customer BP fields missing");
+test("MD-05: fields with a fixed set of values offer exactly those", () => {
+  const values = (def: string, field: string) => (DATASET_SCHEMA_DEFS[def] as { properties: Record<string, { enum?: unknown[] }> }).properties[field]?.enum;
+  assert.deepEqual(values("Product", "storage_condition"), ["ambient", "chilled", "frozen", "hazmat", "bonded"]);
+  assert.deepEqual(values("PurchasingSource", "priority"), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
 });

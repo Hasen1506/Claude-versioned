@@ -240,8 +240,8 @@ export function buildLocationHierarchy(ds: Dataset): LocationHierarchyEntity[] {
 
   for (const loc of locs) {
     const entId = (loc.entity && loc.entity.trim()) || "PRIMARY";
-    const region = (loc.region && loc.region.trim()) || "Unassigned region";
-    const tier = typeof loc.tier === "number" ? loc.tier : defaultTierForType(loc.type);
+    const region = (loc.region && loc.region.trim()) || "No region entered";
+    const tier = defaultTierForType(loc.type);
     const site: LocationHierarchySite = {
       id: loc.id,
       name: loc.name || loc.id,
@@ -278,7 +278,7 @@ export function buildLocationHierarchy(ds: Dataset): LocationHierarchyEntity[] {
         });
       return {
         entityId: entId,
-        entityName: ent?.name || (entId === "PRIMARY" ? "Primary Company Code (0001)" : entId),
+        entityName: ent?.name || (entId === "PRIMARY" ? "This company" : entId),
         taxId: ent?.tax_id || "",
         siteCount: regions.reduce((sum, r) => sum + r.sites.length, 0),
         regions,
@@ -338,18 +338,18 @@ export function buildBusinessPartnerDirectory(ds: Dataset): BusinessPartnerRow[]
       const v = vendors.get(loc.id);
       out.push({
         locationId: loc.id,
-        bpNumber: v?.bp_number || `BP-V-${loc.id}`,
+        bpNumber: v?.bp_number || "",
         name: loc.name || loc.id,
         role: "supplier",
         sapRoleCode: "FLVN01",
-        accountGroup: v?.account_group || (locType === "subcontractor" ? "LIEF-SUB" : "LIEF-DOM"),
+        accountGroup: v?.account_group || "",
         region: loc.region || "",
         country: loc.country || "",
         taxId: v?.tax_id || loc.tax_id || "",
-        incoterms: v?.incoterms || "DAP",
-        orgCode: v?.purchasing_org || loc.purchasing_org || "PORG-01",
+        incoterms: v?.incoterms || "",
+        orgCode: v?.purchasing_org || loc.purchasing_org || "",
         contact: v?.contact || "",
-        paymentTerms: v?.payment_terms_days != null ? `Net ${v.payment_terms_days}d` : "Default (30d)",
+        paymentTerms: v?.payment_terms_days != null ? `Net ${v.payment_terms_days}d` : "",
         creditLimit: null,
         currency: v?.currency || loc.currency || defaultCur,
         blocked: Boolean(v?.blocked),
@@ -364,18 +364,18 @@ export function buildBusinessPartnerDirectory(ds: Dataset): BusinessPartnerRow[]
       const c = customers.get(loc.id);
       out.push({
         locationId: loc.id,
-        bpNumber: c?.bp_number || `BP-C-${loc.id}`,
+        bpNumber: c?.bp_number || "",
         name: loc.name || loc.id,
         role: "customer",
         sapRoleCode: "FLCU01",
-        accountGroup: c?.account_group || c?.customer_group || "DEBI-DOM",
+        accountGroup: c?.account_group || c?.customer_group || "",
         region: loc.region || "",
         country: loc.country || "",
         taxId: c?.tax_id || loc.tax_id || "",
-        incoterms: c?.incoterms || "EXW",
-        orgCode: c?.sales_org || loc.sales_org || "SORG-01",
+        incoterms: c?.incoterms || "",
+        orgCode: c?.sales_org || loc.sales_org || "",
         contact: c?.contact || "",
-        paymentTerms: c?.payment_terms || "Standard",
+        paymentTerms: c?.payment_terms || "",
         creditLimit: c?.credit_limit != null ? Number(c.credit_limit) : null,
         currency: loc.currency || defaultCur,
         blocked: Boolean(c?.blocked),
@@ -487,17 +487,17 @@ export function buildSourceListAudit(ds: Dataset): {
       const warnings: string[] = [];
 
       if (active.length === 0) {
-        warnings.push("No active unblocked source on planning start");
+        warnings.push("No supplier can be used on the first day of the plan");
       }
       if (active.length > 1 && totalQuotaPct != null && Math.abs(totalQuotaPct - 100) > 0.5) {
-        warnings.push(`Active quota arrangement sums to ${totalQuotaPct}% (should equal 100%)`);
+        warnings.push(`The suppliers' shares add up to ${totalQuotaPct} %, not 100 %`);
       }
       const fixedBlocked = entries.filter((e) => e.fixedVendor && (e.blocked || e.expired));
       if (fixedBlocked.length > 0) {
-        warnings.push(`Fixed vendor ${fixedBlocked[0].supplier} is blocked or expired`);
+        warnings.push(`${locById.get(fixedBlocked[0].supplier)?.name || fixedBlocked[0].supplier} is fixed as the supplier but blocked or expired`);
       }
       if (entries.some((e) => e.expired)) {
-        warnings.push("Contains expired validity record");
+        warnings.push("A price has expired");
       }
       warningCount += warnings.length;
 
@@ -579,58 +579,58 @@ export function buildMasterDataCompleteness(ds: Dataset): MasterDataCompleteness
   return [
     {
       id: "mm01",
-      label: "Material Master",
+      label: "Products",
       sapRef: "MM01",
       count: prods.length - missingFamilyOrCost,
       total: prods.length,
       missing: missingFamilyOrCost,
       severity: missingFamilyOrCost > 0 ? "warning" : "ok",
       targetCollection: "products",
-      detail: missingFamilyOrCost > 0 ? `${missingFamilyOrCost} SKU missing family or std cost` : "All SKUs have family & std cost",
+      detail: missingFamilyOrCost > 0 ? `${missingFamilyOrCost} without a family or a cost` : "All have a family and a cost",
     },
     {
       id: "bp-vendor",
-      label: "Supplier BPs",
+      label: "Supplier terms",
       sapRef: "BP · FLVN01",
       count: suppliers.length - missingVendorRec,
       total: suppliers.length,
       missing: missingVendorRec,
       severity: missingVendorRec > 0 ? "warning" : "ok",
       targetCollection: "vendors",
-      detail: missingVendorRec > 0 ? `${missingVendorRec} supplier using default terms` : "All suppliers have commercial master",
+      detail: missingVendorRec > 0 ? `${missingVendorRec} without payment and delivery terms` : "All have terms",
     },
     {
       id: "bp-customer",
-      label: "Customer BPs",
+      label: "Customer terms",
       sapRef: "BP · FLCU01",
       count: customers.length - missingCustRec,
       total: customers.length,
       missing: missingCustRec,
       severity: missingCustRec > 0 ? "warning" : "ok",
       targetCollection: "customers",
-      detail: missingCustRec > 0 ? `${missingCustRec} customer using default terms` : "All customers have sales master",
+      detail: missingCustRec > 0 ? `${missingCustRec} without payment and delivery terms` : "All have terms",
     },
     {
       id: "me01",
-      label: "Source List & PIR",
+      label: "Who supplies what",
       sapRef: "ME11 · ME01",
       count: srcAudit.groups.length,
       total: srcAudit.groups.length + srcAudit.unassignedExternalSkus.length,
       missing: srcAudit.warningCount,
       severity: srcAudit.unassignedExternalSkus.length > 0 ? "error" : srcAudit.warningCount > 0 ? "warning" : "ok",
       targetCollection: "purchasing_sources",
-      detail: srcAudit.warningCount > 0 ? `${srcAudit.warningCount} sourcing/quota warning${srcAudit.warningCount === 1 ? "" : "s"}` : "All source lists & quotas valid",
+      detail: srcAudit.warningCount > 0 ? `${srcAudit.warningCount} to check` : "Nothing to check",
     },
     {
       id: "scal",
-      label: "Sites & Calendars",
+      label: "Places and calendars",
       sapRef: "OX09 · SCAL",
       count: internalSites.length - missingCal,
       total: internalSites.length,
       missing: missingCal,
       severity: missingCal > 0 ? "warning" : "ok",
       targetCollection: "locations",
-      detail: missingCal > 0 ? `${missingCal} site missing calendar` : "All sites linked to calendars",
+      detail: missingCal > 0 ? `${missingCal} without a calendar` : "All have a calendar",
     },
   ];
 }

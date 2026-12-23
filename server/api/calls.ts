@@ -20,7 +20,9 @@ import { runRisk } from "../engine/risk.ts";
 import type { RiskConfig } from "../engine/riskTypes.ts";
 import { buildQmView, createQmLot, recordQmDecision, toggleProductInspection } from "../engine/quality.ts";
 import { buildVariantsView, commitVariantOrder, configureVariant, type VariantRequest } from "../engine/variants.ts";
-import { runDemandSensing, runHierarchicalForecast, type DemandSensingConfig, type HierarchyConfig } from "../engine/demandIntel.ts";
+import { runOrdersAhead } from "../engine/ordersAhead.ts";
+import type { OrdersAheadConfig } from "../engine/ordersAheadTypes.ts";
+import { runHierarchicalForecast, type HierarchyConfig } from "../engine/demandIntel.ts";
 import { applyPortalAction, buildPortalView, generateUblOrderXml, type PortalActionBody } from "../engine/portal.ts";
 import type { Dataset } from "../types.ts";
 import { commitPromise, firmOrders, salesOrder, samePlan, type OrderRequest } from "../engine/orders.ts";
@@ -68,7 +70,7 @@ export const CALLS: Record<string, Call> = {
   "/forecast": ({ b }) => runForecast(datasetIn(b)),
   "/forecast/release": ({ b }) => releaseForecast(datasetIn(b)),
   "/forecast/value-add": ({ b }) => runValueAdd(datasetIn(b)),
-  "/demand/sensing": ({ b }) => runDemandSensing(datasetIn(b), b.config as DemandSensingConfig | undefined),
+  "/demand/orders-ahead": ({ b }) => runOrdersAhead(datasetIn(b), b.config as OrdersAheadConfig | undefined),
   "/demand/price-test": ({ b }) => runPriceTest(datasetIn(b), b.config as PriceTestAsk | undefined),
   "/demand/hierarchy": ({ b }) => runHierarchicalForecast(datasetIn(b), b.config as HierarchyConfig | undefined),
 

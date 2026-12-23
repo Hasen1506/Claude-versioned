@@ -50,7 +50,7 @@ function changeOn(r: Resource, t: number): Change | undefined {
 export function dayCap(r: Resource, isWork: (t: number) => boolean, t: number, dayStart: number) {
   const ch = changeOn(r, t);
   const units = ch?.units ?? r.units ?? 1;
-  const eff = ch?.efficiency ?? r.efficiency ?? 0.85;
+  const eff = ch?.efficiency ?? r.efficiency ?? 1;
   if (!isWork(t) || units <= 0) return { wins: [] as [number, number][], units, eff, ch };
   let shifts = ch?.shifts ?? r.shifts ?? [];
   let span = (r.shifts_per_day ?? 1) * (r.hours_per_shift ?? 8);
@@ -176,7 +176,7 @@ function ResourceDetail({ ds, r }: { ds: Dataset; r: Resource }) {
         <div className="row wrap">
           <label className="qf">Machines or people<input className="input" type="number" min={1} value={r.units ?? 1} style={{ width: 80 }}
             onChange={(e) => Number(e.target.value) >= 1 && set({ units: Math.round(Number(e.target.value)) })} /></label>
-          <label className="qf">Efficiency %<input className="input" type="number" min={1} max={100} value={Math.round((r.efficiency ?? 0.85) * 100)} style={{ width: 80 }}
+          <label className="qf">Efficiency %<input className="input" type="number" min={1} max={100} value={Math.round((r.efficiency ?? 1) * 100)} style={{ width: 80 }}
             onChange={(e) => { const v = Number(e.target.value); if (v > 0 && v <= 100) set({ efficiency: v / 100 }); }} /></label>
           <div className="small muted">Works on the days of <b>{cal.name}</b>.</div>
         </div>
@@ -256,7 +256,7 @@ function ResourceDetail({ ds, r }: { ds: Dataset; r: Resource }) {
                       {mode === "units" && <input className="input" type="number" min={0} value={c.units ?? 1} style={{ width: 70 }} aria-label="Units in this period" onChange={(e) => Number(e.target.value) >= 0 && setChange(i, { units: Math.round(Number(e.target.value)) })} />}
                       {mode === "shifts" && <input className="input" type="number" min={0.5} max={4} step={0.5} value={c.shifts_per_day ?? 1} style={{ width: 70 }} aria-label="Shifts per day in this period" onChange={(e) => { const v = Number(e.target.value); if (v > 0 && v <= 4) setChange(i, { shifts_per_day: v }); }} />}
                       {mode === "shifts" && shifts.length > 0 && <span className="faint small">of {qty(r.hours_per_shift ?? 8)} h, instead of the named shifts</span>}
-                      {mode === "eff" && <><input className="input" type="number" min={1} max={100} value={Math.round((c.efficiency ?? 0.85) * 100)} style={{ width: 70 }} aria-label="Efficiency in this period" onChange={(e) => { const v = Number(e.target.value); if (v > 0 && v <= 100) setChange(i, { efficiency: v / 100 }); }} /><span className="small">%</span></>}
+                      {mode === "eff" && <><input className="input" type="number" min={1} max={100} value={Math.round((c.efficiency ?? 1) * 100)} style={{ width: 70 }} aria-label="Efficiency in this period" onChange={(e) => { const v = Number(e.target.value); if (v > 0 && v <= 100) setChange(i, { efficiency: v / 100 }); }} /><span className="small">%</span></>}
                       {mode === "own" && <a className="small" href={href("data", "resources", r.id)}>edit in Master data</a>}
                     </div></td>
                     <td><input className="input" value={c.note ?? ""} aria-label="Note" onChange={(e) => setChange(i, { note: e.target.value })} /></td>

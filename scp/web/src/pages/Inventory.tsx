@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type FrontierPoint } from "../api/client";
 import type { Dataset, DdmrpRow, InventoryResult, NodeInventory, PoolingRow } from "../api/types";
 import {
-  Badge, Edits, Empty, Panel, Provenance, Reading, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term,
+  Badge, CardTable, Edits, Empty, Panel, Provenance, Reading, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term,
 } from "../components/ui";
 import { money, pct, qty } from "../lib/format";
 import { Loc, namesOf, Prod } from "../lib/names";
@@ -25,10 +25,10 @@ export function Inventory({ route }: { route: string[] }) {
   const view = ((route[1] as View) || "overview") as View;
 
   const head = (
-    <StageHeader title="Buffer stock" kicker="Where to hold safety stock across the network, and how much, for the service you promise customers. Each product's own policy is on Inventory policy."
-      how={<>The guaranteed-service model (<Term t="MEIO" />) tries every placement of buffers along each product's path and keeps the one
-        that is cheapest to hold for the <Term t="Service level">service level</Term> promised to customers. <Term t="DDMRP" /> sizes
-        decoupling buffers with red, yellow and green zones. Pooling shows what holding stock in fewer places would save.</>}
+    <StageHeader title="Buffer stock" kicker="Where to hold safety stock across the network, and how much, for the service you promise customers. Each product's own rule is on Stock policy."
+      how={<>Every way to place safety stock along each product's path is tried, and the one that is cheapest to hold for
+        the <Term t="Service level">service level</Term> promised to customers is kept. Demand-driven buffers (<Term t="DDMRP" />) have
+        red, yellow and green zones and are ordered for when they run low. Pooling shows what holding stock in fewer places would save.</>}
       answer={res?.totals && bufferAnswer(res)}
       right={<>
       {res && <Provenance kind="solved" at={run.at} stale={stale} />}
@@ -40,9 +40,9 @@ export function Inventory({ route }: { route: string[] }) {
   if (run.error) return body(<div className="banner error"><Badge sev="error">Optimisation failed</Badge>{run.error}</div>);
   if (!res) {
     return body(<>
-      <SolverIO answers="Which locations hold safety stock, how much, and what it costs to carry, against the single-echelon baseline."
-        from="Demand (released forecast and orders), forecast-error CV, lead times, BOMs and lanes, unit values, service levels."
-        feeds="Safety-stock policies used by the supply plan (after your approval), DDMRP buffer positions." />
+      <SolverIO answers="Which places hold safety stock, how much, and what it costs, compared with every place holding its own."
+        from="Demand (released forecast and orders), how much it varies, lead times, parts lists and routes, unit values, service levels."
+        feeds="The safety stock used by the supply plan, once you accept it." />
       <div style={{ height: 14 }} />
       <Panel><Empty title={blocking ? "Fix blocking readiness issues first" : "Not optimised yet"}>
         {blocking ? <a className="btn" href={href("readiness")}>Open readiness</a>
@@ -329,8 +329,8 @@ function ZoneBar({ r, scale }: { r: DdmrpRow; scale: number }) {
   const w = (v: number) => `${(v / scale) * 100}%`;
   const marker = Math.min(1, Math.max(0, r.nfp / scale));
   return (
-    <div style={{ position: "relative", height: 16, minWidth: 180, background: "var(--surface-2)" }}
-      title={`TOR ${qty(r.tor)} · TOY ${qty(r.toy)} · TOG ${qty(r.tog)} · NFP ${qty(r.nfp)}`}>
+    <div style={{ position: "relative", height: 16, minWidth: 110, background: "var(--surface-2)" }}
+      title={`Red up to ${qty(r.tor)}, yellow up to ${qty(r.toy)}, green up to ${qty(r.tog)}. Stock and open orders less demand: ${qty(r.nfp)}`}>
       <div style={{ display: "flex", height: "100%", gap: 2 }}>
         <div style={{ width: w(r.red), background: "var(--critical)" }} />
         <div style={{ width: w(r.yellow), background: "var(--warning)" }} />
@@ -372,46 +372,44 @@ function Ddmrp({ res, ds }: { res: InventoryResult; ds: Dataset }) {
   return (
     <div className="stack">
       {!res.totals?.ddmrp_positions && !all && (
-        <div className="banner info"><Badge>No positions</Badge><span>No location-product is a DDMRP decoupling point yet. Show every stocking
-          stage to see the buffer it would need, then position the ones you want.</span></div>
+        <div className="banner info"><Badge>None yet</Badge><span>No product has a demand-driven buffer. Tick “Show every product and place”
+          to see the buffer each would need, then tick the ones you want.</span></div>
       )}
       {advice > 0 && (
-        <div className="banner warning"><Badge sev="warning">Advice only</Badge><span>{advice === 1 ? "1 buffer is" : `${advice} buffers are`} positioned but the plan still orders by requirements, so the buffer's order and the plan's can disagree.
-          Tick <b>Plans the orders</b> to let the buffer place them.</span></div>
+        <div className="banner warning"><Badge sev="warning">Advice only</Badge><span>{advice === 1 ? "1 buffer is" : `${advice} buffers are`} shown here, but the plan still orders from demand, so the two can differ.
+          Tick <b>Orders by it</b> to let the plan order by the buffer.</span></div>
       )}
-      <Panel flush title="Buffers and net flow" actions={<label className="row small"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> Show every stocking stage</label>}>
+      <Panel flush title="Buffers" actions={<label className="row small"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> Show every product and place</label>}>
         <div className="legend" style={{ padding: "8px 12px 0" }}>
-          <span><span className="key box" style={{ background: "var(--critical)" }} />red (safety)</span>
-          <span><span className="key box" style={{ background: "var(--warning)" }} />yellow (demand over DLT)</span>
-          <span><span className="key box" style={{ background: "var(--good)" }} />green (order cycle)</span>
-          <span><span className="key" style={{ background: "var(--ink)", width: 3 }} />net flow position</span>
+          <span><span className="key box" style={{ background: "var(--critical)" }} />Red: safety</span>
+          <span><span className="key box" style={{ background: "var(--warning)" }} />Yellow: use during the lead time</span>
+          <span><span className="key box" style={{ background: "var(--good)" }} />Green: until the next order</span>
+          <span><span className="key" style={{ background: "var(--ink)", width: 3 }} />Stock and open orders, less demand</span>
         </div>
         <div className="table-wrap" style={{ maxHeight: 560 }}>
-          <table className="t nowrap">
-            <thead><tr><th>Positioned</th><th>Plans the orders</th><th>Location</th><th>Product</th><th className="num">ADU</th><th className="num">DLT</th>
-              <th>LTF · VF</th><th>Buffer</th><th className="num">NFP</th><th>Zone</th><th className="num">Order</th><th className="num">Avg value</th></tr></thead>
+          <CardTable>
+            <thead><tr><th>Product</th><th>Place</th><th>Buffer</th><th>Orders by it</th><th className="num">Use a day</th><th className="num">Lead time</th>
+              <th>Zones</th><th className="num">Stock and orders, less demand</th><th className="num">Order now</th><th className="num">Average value</th></tr></thead>
             <tbody>
               {rows.map((r) => (
                 <tr key={key(r)}>
-                  <td><Edits><input type="checkbox" aria-label={`Position a buffer of ${nm.prod(r.product)} at ${nm.loc(r.location)}`} checked={isPos(r)} onChange={(e) => setPos(r, e.target.checked)} /></Edits></td>
-                  <td><Edits><input type="checkbox" aria-label={`Let the buffer of ${nm.prod(r.product)} at ${nm.loc(r.location)} place the orders`} checked={plans(r)} onChange={(e) => setPlans(r, e.target.checked)} /></Edits></td>
-                  <td><Loc id={r.location} /></td><td><b><Prod id={r.product} /></b></td>
+                  <th scope="row"><Prod id={r.product} /></th><td><Loc id={r.location} /></td>
+                  <td><Edits><input type="checkbox" aria-label={`Keep a buffer of ${nm.prod(r.product)} at ${nm.loc(r.location)}`} checked={isPos(r)} onChange={(e) => setPos(r, e.target.checked)} /></Edits></td>
+                  <td><Edits><input type="checkbox" aria-label={`Order ${nm.prod(r.product)} at ${nm.loc(r.location)} by its buffer`} checked={plans(r)} onChange={(e) => setPlans(r, e.target.checked)} /></Edits></td>
                   <td className="num">{qty(r.adu)}</td>
                   <td className="num">{days(r.dlt)}</td>
-                  <td className="small">{r.ltf} ({r.lt_band}) · {r.vf} ({r.var_band})</td>
-                  <td style={{ width: "30%" }}><ZoneBar r={r} scale={scale} /></td>
-                  <td className="num">{qty(r.nfp)}</td>
-                  <td><Badge sev={r.zone === "red" ? "error" : r.zone === "yellow" ? "warning" : r.zone === "green" ? "ok" : "info"}>{r.zone}</Badge> <span className="faint small">{pct(r.priority, 0)}</span></td>
+                  <td style={{ width: "26%" }} title={`${r.lt_band} lead time, factor ${r.ltf}; ${r.var_band} variability, factor ${r.vf}`}><ZoneBar r={r} scale={scale} /></td>
+                  <td className="num">{qty(r.nfp)} <Badge sev={r.zone === "red" ? "error" : r.zone === "yellow" ? "warning" : r.zone === "green" ? "ok" : "info"}>{r.zone}</Badge></td>
                   <td className="num">{r.order_qty > 0 ? <b>{qty(r.order_qty)}</b> : "—"}</td>
                   <td className="num">{money(r.average_value, c)}</td>
                 </tr>
               ))}
             </tbody>
-          </table>
+          </CardTable>
         </div>
       </Panel>
-      <Reading formula="Yellow = ADU × DLT; red = ADU × DLT × LTF × (1 + VF); green = max(ADU × order cycle, ADU × DLT × LTF, MOQ). NFP = on hand + open supply − qualified demand (orders due today and spikes inside the DLT)."
-        soWhat="Positioning a buffer cuts the decoupled lead time of every stage it feeds. Order TOG − NFP whenever NFP falls to the top of yellow or below. With Plans the orders ticked (MRP type ddmrp) the plan does exactly that, every day the net flow moves; otherwise this is advice beside an MRP that orders by requirements." />
+      <Reading formula="yellow = use a day × lead time; red = yellow × lead time factor × (1 + safety factor); green = the largest of use a day × days between orders, yellow × lead time factor, and the minimum order. Stock and orders less demand = on hand + open orders − orders due today and big orders inside the lead time."
+        soWhat="When stock and orders fall into the yellow, order up to the top of the green. With “Orders by it” ticked the plan does exactly that. Otherwise this is advice, and the plan orders from demand. A buffer also shortens the lead time of everything made from the product." />
     </div>
   );
 }
@@ -468,8 +466,8 @@ function SettingsView({ ds }: { ds: Dataset }) {
           onChange={(next) => store.update((d) => { d.inventory = next as unknown as Dataset["inventory"]; })} />
       </Panel>
       <div className="stack">
-        <Reading formula="Customer service days = 0 means customers are served from stock at the stages that face demand. Raising it lets those stages quote a lead time and moves stock upstream."
-          soWhat="Per location-product, 'max service days' caps the service a stage may quote and 'DDMRP buffer' positions a decoupling point. Both are in Master data → Location-products." />
+        <Reading formula="With 0 days that customers can wait, they are served from stock near them. With more days, stock can be held earlier in the network, where it is cheaper."
+          soWhat="For one product at one place, set “Longest promise to the next place” or a demand-driven buffer in its settings under Products at places." />
       </div>
     </div>
   );

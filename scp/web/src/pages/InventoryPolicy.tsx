@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, PolicyApplyInput, PolicyRow, PolicyView } from "../api/types";
-import { Badge, Edits, MoreRows, Panel, ROW_LIMIT, StageHeader, StatTile, PickRow } from "../components/ui";
+import { Badge, CardTable, Edits, MoreRows, Panel, ROW_LIMIT, StageHeader, StatTile, PickRow } from "../components/ui";
 import { day, money, pct, plural, qty } from "../lib/format";
 import { namesOf, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
@@ -16,6 +16,7 @@ const SPREAD: Record<string, string> = { gamma: "gamma spread", poisson: "Poisso
 const ACHIEVED_IN: Record<string, string> = { cycles: "cycles without a miss", units: "units by the date asked", orders: "orders" };
 const METHOD: Record<string, string> = { none: "none", fixed: "a fixed quantity", days_of_supply: "days of cover",
   service_level: "for a cycle service level", fill_rate: "for a fill rate" };
+const LOT: Record<string, string> = { L4L: "exactly the need", FIXED: "fixed batches", EOQ: "economic batch", POQ: "so many weeks at once", MIN_MAX: "up to a maximum" };
 const key = (r: { location: string; product: string }) => `${r.location}|${r.product}`;
 
 function usePolicy(ds: Dataset) {
@@ -80,8 +81,8 @@ export function InventoryPolicy({ route }: { route: string[] }) {
     <div>{head}<div className="content stack">
       <div className="grid-auto">
         <StatTile label="Safety stock held" value={money(v.safety_stock_value, cur)} sub="at unit value, every product at its place" />
-        <StatTile label="Below their class" value={v.below_suggestion} sub="cycle service targets under the class's suggestion" />
-        <StatTile label="Reorder points off" value={v.reorder_off} sub="more than 10 % from d̄·(L + R) + SS" />
+        <StatTile label="Below their class" value={v.below_suggestion} sub="service targets under what the class suggests" />
+        <StatTile label="Reorder points off" value={v.reorder_off} sub="more than 10 % away from what the demand calls for" />
         <StatTile label="Short of their target" value={v.short_of_target} sub={`measured as each target is set, last ${v.window_days} days${v.not_measured ? `; ${v.not_measured} not measured (no receipt in the window)` : ""}`} />
       </div>
       {done && <div className="banner ok" role="status"><Badge sev="ok">Done</Badge>{done}</div>}
@@ -94,7 +95,7 @@ export function InventoryPolicy({ route }: { route: string[] }) {
           </button>
         ) : undefined}
       >
-        <div className="table-wrap"><table className="t" aria-label="Classes">
+        <div className="table-wrap"><CardTable label="Classes">
           <thead><tr><th>Class</th><th className="num">Products</th><th className="num">Safety stock</th>
             <th className="num">Suggested target</th><th>Targets set</th><th className="num">Orders on time</th></tr></thead>
           <tbody>{visibleCells.map((c) => (
@@ -104,21 +105,21 @@ export function InventoryPolicy({ route }: { route: string[] }) {
               <td className="small">{c.targets.length ? c.targets.map((t) => pct(t, 0)).join(", ") : <span className="faint">none</span>}</td>
               <td className="num">{c.achieved != null ? <>{pct(c.achieved, 0)} <span className="faint small">of {c.orders}</span></> : <span className="faint">no orders</span>}</td>
             </PickRow>))}</tbody>
-        </table></div>
+        </CardTable></div>
       </Panel>
       <Apply v={v} ds={ds} keys={[...sel]} cell={cell} shown={shown} onDone={(m) => { setDone(m); setSel(new Set()); }} />
       <Panel title={cell ? `Class ${cell}` : "Every product kept at a place"} flush
         actions={<div className="row" style={{ gap: 8 }}>
           <input className="input sm" placeholder="Find a product or place" aria-label="Find a product or place" value={find} onChange={(e) => setFind(e.target.value)} />
           {cell && <button className="btn sm ghost" onClick={() => go("policy")}>Show every class</button>}</div>}>
-        <div className="table-wrap"><table className="t" aria-label="Inventory policy">
+        <div className="table-wrap"><CardTable label="Inventory policy" className="wide">
           <thead><tr>
             <th><Edits><input type="checkbox" aria-label="Choose every product shown" checked={allShown}
               onChange={() => setSel((s) => { const n = new Set(s); for (const r of page) { if (allShown) n.delete(key(r)); else n.add(key(r)); } return n; })} /></Edits></th>
             <th>Product at a place</th><th>Class</th><th>Rule</th><th className="num">Safety stock</th><th>Service target</th>
             <th className="num">Reorder point</th><th className="num">On hand</th><th className="num">Achieved</th></tr></thead>
           <tbody>{page.map((r) => <Row key={key(r)} r={r} cur={cur} chosen={sel.has(key(r))} onToggle={() => toggle(key(r))} />)}</tbody>
-        </table></div>
+        </CardTable></div>
         <MoreRows shown={page.length} total={listed.length} what="products" how="Find a product or choose a class to narrow the list." />
       </Panel>
     </div></div>
@@ -134,10 +135,10 @@ function Row({ r, cur, chosen, onToggle }: { r: PolicyRow; cur: string; chosen: 
       <td><Edits><input type="checkbox" aria-label={`Choose ${nm.prod(r.product)} at ${nm.loc(r.location)}`} checked={chosen} onChange={onToggle} /></Edits></td>
       <td><a href={href("material", r.product, r.location)}>{nm.prod(r.product)}</a><div className="faint small">{nm.loc(r.location)}</div>
         {r.notes.map((n) => <div key={n} className="small warn-text">{n}</div>)}</td>
-      <td><b>{r.abc}{r.xyz ?? "–"}</b><div className="faint small">{r.cv != null ? `CV ${r.cv.toFixed(2)}, ${r.cv_from}` : "no demand"}</div>
+      <td><b>{r.abc}{r.xyz ?? "–"}</b><div className="faint small">{r.cv != null ? `varies ${pct(r.cv, 0)}, ${r.cv_from}` : "no demand"}</div>
         <div className="faint small">{money(r.usage_value, cur)} a year</div></td>
-      <td>{r.rule_label}<div className="faint small">{r.review_days > 0 ? `reviewed every ${qty(r.review_days)} days${r.next_review ? `, next on ${day(r.next_review)}` : ""}` : r.rule === "mrp" ? "each plan" : "continuous review"}
-        {r.order_qty != null && r.rule !== "none" ? `; orders about ${qty(r.order_qty)} (${r.lot})` : ""}{r.order_up_to != null ? `; up to ${qty(r.order_up_to)}` : ""}</div></td>
+      <td>{r.rule_label}<div className="faint small">{r.review_days > 0 ? `reviewed every ${qty(r.review_days)} days${r.next_review ? `, next on ${day(r.next_review)}` : ""}` : r.rule === "mrp" ? "each plan" : "checked all the time"}
+        {r.order_qty != null && r.rule !== "none" ? `; orders about ${qty(r.order_qty)} ${LOT[r.lot] ? ` (${LOT[r.lot]})` : ""}` : ""}{r.order_up_to != null ? `; up to ${qty(r.order_up_to)}` : ""}</div></td>
       <td className="num">{qty(r.safety_stock)}<div className="faint small">{METHOD[r.method] ?? r.method}{r.distribution !== "normal" ? `, ${SPREAD[r.distribution] ?? r.distribution}` : ""}</div>
         {r.safety_stock_value > 0 && <div className="faint small">{money(r.safety_stock_value, cur)}</div>}</td>
       <td>{r.target != null ? <>{pct(r.target, 1)} <span className="faint small">{r.target_kind === "fill" ? "fill rate" : "cycle"}{r.target_from === "company" ? ", company default" : ""}</span></> : <span className="faint">none</span>}
@@ -147,7 +148,7 @@ function Row({ r, cur, chosen, onToggle }: { r: PolicyRow; cur: string; chosen: 
       <td className="num">{qty(r.on_hand)}{r.cover_days != null && <div className="faint small">{qty(r.cover_days)} days</div>}</td>
       <td className="num">{r.achieved != null ? <span className={short ? "neg-text" : ""}>{pct(r.achieved, 0)}</span> : <span className="faint">—</span>}
         <div className="faint small">{r.achieved_of > 0 ? `${qty(r.achieved_ok)} of ${qty(r.achieved_of)} ${ACHIEVED_IN[r.achieved_in] ?? r.achieved_in}`
-          : r.orders ? "cycles not measured" : "no orders"}</div>
+          : r.orders ? "not measured" : "no orders"}</div>
         {r.achieved_in !== "orders" && r.orders > 0 && <div className="faint small">{r.served} of {r.orders} orders on time</div>}</td>
     </tr>
   );

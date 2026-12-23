@@ -105,7 +105,7 @@ export interface PurchasingSource {
 export interface LaneMode {
   mode: string; transit_days: number; transit_std_days: number; cost_per_unit: number; cost_per_kg: number;
   cost_per_m3: number; cost_per_shipment: number; vehicle_capacity_kg: number | null;
-  vehicle_capacity_m3: number | null; capacity_units_per_week: number | null; default: boolean;
+  vehicle_capacity_m3: number | null; capacity_units_per_week: number | null; co2_kg_per_unit?: number; default: boolean;
 }
 export interface TransportLane {
   id: string; origin: string; destination: string; products: string[] | null; modes: LaneMode[];

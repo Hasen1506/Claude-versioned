@@ -84,12 +84,12 @@ export function Tower({ route }: { route: string[] }) {
   // one list of problems seen two ways: ranked by the money leaving it costs, or followed up by owner and age
   const nav = (
     <Tabs<View> value={view === "worklist" ? "inbox" : view} onChange={(v) => go("tower", v)} tabs={[
-      { id: "kpis", label: "KPIs", count: res?.kpis.length },
+      { id: "kpis", label: "Measures", count: res?.kpis.length },
       { id: "inbox", label: "Problems", count: res ? live.length : undefined },
       { id: "fixes", label: "Compare fixes" },
       { id: "ask", label: "Ask the plan" },
       { id: "quality", label: "Data quality", count: res?.data_quality.reduce((a, r) => a + r.count, 0) },
-      { id: "settings", label: "Owners, SLA & targets" },
+      { id: "settings", label: "Owners and targets" },
     ]} />
   );
   const lens = (
@@ -477,7 +477,7 @@ function Worklist({ res, ds, rev }: { res: TowerResult; ds: Dataset; rev: number
       <div className="grid-auto">
         <StatTile label="Open" value={live.filter((w) => w.status === "open").length} sub="not yet picked up" tone="ink" />
         <StatTile label="Acknowledged" value={live.filter((w) => w.status === "acknowledged").length} sub="being worked" />
-        <StatTile label="Past SLA" value={live.filter((w) => w.breached).length} tone={live.some((w) => w.breached) ? "hl" : undefined} />
+        <StatTile label="Open too long" value={live.filter((w) => w.breached).length} tone={live.some((w) => w.breached) ? "hl" : undefined} />
         <StatTile label="Cleared this run" value={res.cleared.length} sub="no longer detected" />
         <StatTile label="Reopened" value={live.filter((w) => w.reopened > 0).length} sub="came back after clearing" />
       </div>
@@ -500,7 +500,7 @@ function Worklist({ res, ds, rev }: { res: TowerResult; ds: Dataset; rev: number
         <Panel flush title="By owner">
           <div className="table-wrap" style={{ maxHeight: 220 }}>
             <table className="t">
-              <thead><tr><th>Owner</th><th className="num">Open</th><th className="num">Past SLA</th></tr></thead>
+              <thead><tr><th>Owner</th><th className="num">Open</th><th className="num">Open too long</th></tr></thead>
               <tbody>
                 {byOwner.map(([o, x]) => (
                   <PickRow key={o} onPick={() => setOwner(o)}>
@@ -521,7 +521,7 @@ function Worklist({ res, ds, rev }: { res: TowerResult; ds: Dataset; rev: number
         <label className="small">Status <select className="select" aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)} style={{ width: 200 }}>
           <option value="live">Open + acknowledged</option><option value="open">Open</option><option value="acknowledged">Acknowledged</option>
           <option value="resolved">Resolved</option><option value="all">All</option></select></label>
-        <label className="small row" style={{ gap: 6 }}><input type="checkbox" checked={lateOnly} onChange={(e) => setLateOnly(e.target.checked)} />Past SLA only</label>
+        <label className="small row" style={{ gap: 6 }}><input type="checkbox" checked={lateOnly} onChange={(e) => setLateOnly(e.target.checked)} />Open too long only</label>
         <span className="spacer" /><span className="faint small" title="Resolved exceptions stay on the worklist; the Status filter hides them unless it is All">
           {/* QA: "18 of 19" beside counters that total 18 read as a missing exception; the rest are hidden by the filters */}
           {shown.length} shown{items.length - shown.length > 0
@@ -532,7 +532,7 @@ function Worklist({ res, ds, rev }: { res: TowerResult; ds: Dataset; rev: number
       <Panel flush>
         <div className="table-wrap" style={{ maxHeight: 620 }}>
           <table className="t">
-            <thead><tr><th>Sev</th><th>Category</th><th>Problem</th><th>Where</th><th>Owner</th><th style={{ width: 150 }}>Age / SLA</th>
+            <thead><tr><th>Sev</th><th>Category</th><th>Problem</th><th>Where</th><th>Owner</th><th style={{ width: 150 }}>Open for</th>
               <th>Status</th><th>First seen</th><th /></tr></thead>
             <tbody>
               {shown.map((w) => (
@@ -552,7 +552,7 @@ function Worklist({ res, ds, rev }: { res: TowerResult; ds: Dataset; rev: number
                     <div className="age-bar" title={w.sla_days !== null ? `${w.age_days} of ${w.sla_days} days` : `${w.age_days} days`}>
                       <span style={{ width: `${Math.min(100, (w.age_days / Math.max(1, w.sla_days ?? w.age_days)) * 100)}%` }} className={w.breached ? "late" : ""} />
                     </div>
-                    <span className={`small ${w.breached ? "neg-text" : "faint"}`}>{w.age_days} d{w.sla_days !== null ? ` / ${w.sla_days} d` : ""}{w.breached ? " · past SLA" : ""}</span>
+                    <span className={`small ${w.breached ? "neg-text" : "faint"}`}>{w.age_days} d{w.sla_days !== null ? ` of ${w.sla_days} d` : ""}{w.breached ? " · too long" : ""}</span>
                   </td>
                   <td className="nowrap">
                     <span className="small">{w.status}</span>
@@ -585,7 +585,7 @@ function Worklist({ res, ds, rev }: { res: TowerResult; ds: Dataset; rev: number
           </div>
         </Panel>
       )}
-      <Reading formula="age = planning start − first seen (planning days, so it follows the roll-forward); past SLA when age > the category's SLA. An exception not detected by a refresh is cleared; if it comes back it reopens with a fresh age."
+      <Reading formula="age = planning start − first seen (planning days, so it follows the roll-forward); open too long when that is more than the days its kind may take. An exception not detected by a refresh is cleared; if it comes back it reopens with a fresh age."
         soWhat="Owners come from the first matching rule unless someone assigns the item by hand; a hand assignment sticks across refreshes. Resolving an item still detected keeps it resolved for today — it reopens at the next planning date if the cause is still there." />
     </div>
   );
@@ -656,12 +656,12 @@ function Quality({ res }: { res: TowerResult }) {
 function Settings({ ds }: { ds: Dataset }) {
   return (
     <div className="grid-2" style={{ alignItems: "start" }}>
-      <Panel title="Owners, SLA and KPI targets">
+      <Panel title="Owners and targets">
         <SchemaForm defName="TowerSettings" value={(ds.tower ?? {}) as unknown as Obj}
           onChange={(next) => store.update((d) => { d.tower = next as unknown as Dataset["tower"]; })} />
       </Panel>
       <Reading formula="Owner rules are tried in order; the first whose categories, locations, products and families all match (empty = any) owns the exception. Categories: coverage, capacity, inventory, orders, delivery, demand, payables, receivables."
-        soWhat="Targets are graded with a band: within 5 points of a ratio target (or 25 % of another) is ‘near target’. KPIs with no data are not graded." />
+        soWhat="Targets are graded with a band: within 5 points of a ratio target (or 25 % of another) is ‘near target’. Measures without data are not graded." />
     </div>
   );
 }

@@ -8,7 +8,8 @@
 import { useMemo, useState } from "react";
 import type { Dataset, PurchasingSource } from "../api/types";
 import { Badge, Edits, Empty, Panel, StageHeader } from "./ui";
-import { day, qty } from "../lib/format";
+import { day, plural, qty } from "../lib/format";
+import { Loc } from "../lib/names";
 import {
   buildBusinessPartnerDirectory,
   buildLocationHierarchy,
@@ -100,16 +101,16 @@ export function HierarchyExplorerView({
         kicker="Products by division and family, and places by region and type. Open one to edit it or see its plan."
         right={
           <div className="row" style={{ gap: 6 }}>
-            <button type="button" className="btn sm ghost nowrap" onClick={onToggleNav}>
-              {navCollapsed ? "☰ Show tables" : "« Hide tables"}
-            </button>
+            {navCollapsed && <button type="button" className="btn sm ghost nowrap" onClick={onToggleNav}>
+              Show tables
+            </button>}
             <button
               type="button"
               className={`btn sm ${treeKind === "product" ? "primary" : ""}`}
               onClick={() => setTreeKind("product")}
               data-testid="hierarchy-tab-product"
             >
-              Product Hierarchy ({ds.products?.length ?? 0})
+              Products ({ds.products?.length ?? 0})
             </button>
             <button
               type="button"
@@ -117,7 +118,7 @@ export function HierarchyExplorerView({
               onClick={() => setTreeKind("location")}
               data-testid="hierarchy-tab-location"
             >
-              Location &amp; Org Hierarchy ({ds.locations?.length ?? 0})
+              Places ({ds.locations?.length ?? 0})
             </button>
           </div>
         }
@@ -131,12 +132,12 @@ export function HierarchyExplorerView({
             className="input md-search"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder={treeKind === "product" ? "Search division, family, SKU, setup group…" : "Search company code, region, site, org…"}
+            placeholder={treeKind === "product" ? "Search division, family or product…" : "Search company, region or place…"}
             aria-label="Filter hierarchy"
           />
           <span className="spacer" />
           <a className="btn sm" href={href("data", treeKind === "product" ? "products" : "locations")}>
-            Open all {treeKind === "product" ? "products" : "places"} table →
+            Open the {treeKind === "product" ? "products" : "places"} table →
           </a>
         </div>
 
@@ -176,7 +177,7 @@ export function HierarchyExplorerView({
                       <b>{div.name}</b>{" "}
                       <span className="faint small">
                         · {filteredFams.length} famil{filteredFams.length === 1 ? "y" : "ies"} ·{" "}
-                        {filteredFams.reduce((sum, f) => sum + f.skus.length, 0)} SKUs
+                        {plural(filteredFams.reduce((sum, f) => sum + f.skus.length, 0), "product")}
                       </span>
                     </button>
                   }
@@ -188,23 +189,23 @@ export function HierarchyExplorerView({
                           <div className="md-tree-branch-head">
                             <b>{fam.name}</b>
                             <span className="faint small">
-                              {fam.skus.length} SKU{fam.skus.length === 1 ? "" : "s"}
-                              {fam.fgCount ? ` · ${fam.fgCount} FG` : ""}
-                              {fam.sfgCount ? ` · ${fam.sfgCount} SFG` : ""}
-                              {fam.rmPkgCount ? ` · ${fam.rmPkgCount} RM/PKG` : ""}
+                              {plural(fam.skus.length, "product")}
+                              {fam.fgCount ? ` · ${fam.fgCount} sold` : ""}
+                              {fam.sfgCount ? ` · ${fam.sfgCount} made in between` : ""}
+                              {fam.rmPkgCount ? ` · ${fam.rmPkgCount} bought` : ""}
                             </span>
                           </div>
                           <div className="table-wrap">
                             <table className="t">
                               <thead>
                                 <tr>
-                                  <th>SKU (MATNR)</th>
+                                  <th>Product</th>
                                   <th>Type</th>
-                                  <th>UoM · Setup Group</th>
-                                  <th>Valuation Class</th>
-                                  <th className="num">Std Cost</th>
-                                  <th className="num">List Price</th>
-                                  <th>Coverage</th>
+                                  <th>Unit · changeover group</th>
+                                  <th>Stock account</th>
+                                  <th className="num">Cost</th>
+                                  <th className="num">Price</th>
+                                  <th>Set up for</th>
                                   <th />
                                 </tr>
                               </thead>
@@ -225,15 +226,15 @@ export function HierarchyExplorerView({
                                       <td className="num mono">{qty(s.standardCost)} {cur}</td>
                                       <td className="num mono">{s.sellingPrice != null ? `${qty(s.sellingPrice)} ${cur}` : "—"}</td>
                                       <td className="small muted">
-                                        {s.siteCount} site{s.siteCount === 1 ? "" : "s"}
-                                        {s.bomCount > 0 ? ` · ${s.bomCount} PDS` : ""}
-                                        {s.pirCount > 0 ? ` · ${s.pirCount} source${s.pirCount === 1 ? "" : "s"}` : ""}
+                                        {plural(s.siteCount, "place")}
+                                        {s.bomCount > 0 ? ` · ${plural(s.bomCount, "recipe")}` : ""}
+                                        {s.pirCount > 0 ? ` · ${plural(s.pirCount, "supplier")}` : ""}
                                         {s.ppdsCount > 0 ? " · scheduled" : ""}
                                       </td>
                                       <td className="nowrap">
                                         {site && (
                                           <a className="btn sm ghost" href={href("material", s.id, site, "basic")}>
-                                            Material Views →
+                                            Open →
                                           </a>
                                         )}
                                       </td>
@@ -278,8 +279,8 @@ export function HierarchyExplorerView({
                     <span>
                       <b>{ent.entityName}</b>
                       <span className="faint small">
-                        {" "}· Code <span className="mono">{ent.entityId}</span>
-                        {ent.taxId ? ` · GSTIN ${ent.taxId}` : ""} · {ent.siteCount} site{ent.siteCount === 1 ? "" : "s"}
+                        {" "}· <span className="mono">{ent.entityId}</span>
+                        {ent.taxId ? ` · GSTIN ${ent.taxId}` : ""} · {plural(ent.siteCount, "place")}
                       </span>
                     </span>
                   }
@@ -288,21 +289,21 @@ export function HierarchyExplorerView({
                     {filteredRegions.map((reg) => (
                       <div key={reg.region} className="md-tree-branch">
                         <div className="md-tree-branch-head">
-                          <b>Region: {reg.region}</b>
-                          <span className="faint small">{reg.sites.length} site{reg.sites.length === 1 ? "" : "s"}</span>
+                          <b>{reg.region}</b>
+                          <span className="faint small">{plural(reg.sites.length, "place")}</span>
                         </div>
                         <div className="table-wrap">
                           <table className="t">
                             <thead>
                               <tr>
-                                <th>Site / Partner</th>
+                                <th>Place</th>
                                 <th>Role</th>
-                                <th>Tier</th>
-                                <th>Purchasing / Sales Org</th>
+                                <th>Level</th>
+                                <th>Buying / selling team</th>
                                 <th>Calendar</th>
-                                <th className="num">SKUs</th>
-                                <th className="num">Work Centers</th>
-                                <th className="num">Lanes In/Out</th>
+                                <th className="num">Products</th>
+                                <th className="num">Machines</th>
+                                <th className="num">Lanes in / out</th>
                               </tr>
                             </thead>
                             <tbody>
@@ -383,12 +384,6 @@ export function BusinessPartnerDirectoryView({
         if (!list.some((v) => v.supplier === row.locationId)) {
           list.push({
             supplier: row.locationId,
-            bp_number: row.bpNumber,
-            account_group: row.accountGroup,
-            purchasing_org: "PORG-01",
-            incoterms: "DAP",
-            contact: "",
-            payment_terms_days: 30,
             currency: row.currency,
             confirmation_required: false,
             blocked: false,
@@ -400,11 +395,6 @@ export function BusinessPartnerDirectoryView({
         if (!list.some((c) => c.customer === row.locationId)) {
           list.push({
             customer: row.locationId,
-            bp_number: row.bpNumber,
-            account_group: row.accountGroup,
-            sales_org: "SORG-01",
-            distribution_channel: "10 · Direct / B2B",
-            incoterms: "EXW",
             payment_terms: null,
             credit_limit: null,
             discount: 0,
@@ -421,15 +411,15 @@ export function BusinessPartnerDirectoryView({
     <div className="md-studio-body" data-testid="md-bp-view">
       <StageHeader
         n="BP"
-        title="Business Partners (Unified Suppliers & Customers)"
+        title="Suppliers and customers"
         kicker="Suppliers and customers in one place: tax numbers, delivery and payment terms, credit limits and blocks."
         right={
           <div className="row" style={{ gap: 6 }}>
-            <button type="button" className="btn sm ghost nowrap" onClick={onToggleNav}>
-              {navCollapsed ? "☰ Show tables" : "« Hide tables"}
-            </button>
-            <a className="btn sm" href={href("data", "vendors")}>Suppliers table (FLVN01)</a>
-            <a className="btn sm" href={href("data", "customers")}>Customers table (FLCU01)</a>
+            {navCollapsed && <button type="button" className="btn sm ghost nowrap" onClick={onToggleNav}>
+              Show tables
+            </button>}
+            <a className="btn sm" href={href("data", "vendors")}>Supplier terms</a>
+            <a className="btn sm" href={href("data", "customers")}>Customer terms</a>
           </div>
         }
       />
@@ -442,16 +432,16 @@ export function BusinessPartnerDirectoryView({
             className="input md-search"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search number, name, site ID, GSTIN/Tax ID, region…"
-            aria-label="Search business partners"
+            placeholder="Search number, name, GSTIN or region…"
+            aria-label="Search suppliers and customers"
           />
-          <div className="row wrap" style={{ gap: 4 }} role="group" aria-label="Filter Business Partners">
+          <div className="row wrap" style={{ gap: 4 }} role="group" aria-label="Filter suppliers and customers">
             {(
               [
                 ["all", `All (${partners.length})`],
-                ["supplier", `Suppliers FLVN01 (${suppliersCount})`],
-                ["customer", `Customers FLCU01 (${customersCount})`],
-                ["missing", `Default terms (${missingCount})`],
+                ["supplier", `Suppliers (${suppliersCount})`],
+                ["customer", `Customers (${customersCount})`],
+                ["missing", `No terms yet (${missingCount})`],
                 ["blocked", `Blocked (${blockedCount})`],
               ] as const
             ).map(([k, lbl]) => (
@@ -467,22 +457,22 @@ export function BusinessPartnerDirectoryView({
           </div>
         </div>
 
-        <Panel flush title={`Business Partner Directory (${visible.length} of ${partners.length})`}>
+        <Panel flush title={`${visible.length} of ${partners.length}`}>
           {visible.length === 0 ? (
-            <Empty title="No Business Partners match this filter">
-              <p>Add suppliers or customers under Locations to register new Business Partners.</p>
+            <Empty title="Nobody matches this filter">
+              <p>Suppliers and customers are added under Locations.</p>
             </Empty>
           ) : (
             <div className="table-wrap">
               <table className="t">
                 <thead>
                   <tr>
-                    <th>Business Partner</th>
-                    <th>Role and group</th>
-                    <th>Region · Org</th>
-                    <th>Tax ID · Incoterms</th>
-                    <th>Payment · Credit</th>
-                    <th>Linked Records</th>
+                    <th>Name</th>
+                    <th>Role</th>
+                    <th>Region</th>
+                    <th>GSTIN · delivery terms</th>
+                    <th>Payment · credit</th>
+                    <th>Prices and orders</th>
                     <th>Status</th>
                     <th />
                   </tr>
@@ -492,38 +482,38 @@ export function BusinessPartnerDirectoryView({
                     <tr key={`${p.role}-${p.locationId}`}>
                       <td>
                         <b>{p.name}</b>
-                        <div className="faint small mono">{p.bpNumber} · {p.locationId}</div>
+                        <div className="faint small mono">{[p.bpNumber, p.locationId].filter(Boolean).join(" · ")}</div>
                       </td>
                       <td className="small">
-                        <span className="mono"><b>{p.sapRoleCode}</b></span> · {p.role === "supplier" ? "Supplier" : "Customer"}
+                        {p.role === "supplier" ? "Supplier" : "Customer"}
                         <div className="faint small mono">{p.accountGroup}</div>
                       </td>
                       <td className="small">
-                        {p.region || "—"} {p.country ? `(${p.country})` : ""}
+                        {p.region} {p.country ? `(${p.country})` : ""}
                         <div className="faint small mono">{p.orgCode}</div>
                       </td>
                       <td className="small mono">
-                        {p.taxId || <span className="faint">No Tax ID</span>}
+                        {p.taxId || <span className="faint">not entered</span>}
                         <div className="faint small">{p.incoterms}</div>
                       </td>
                       <td className="small">
-                        {p.paymentTerms}
+                        {p.paymentTerms || <span className="faint">not entered</span>}
                         {p.creditLimit != null && (
                           <div className="faint small mono">Limit {qty(p.creditLimit)} {p.currency}</div>
                         )}
                       </td>
                       <td className="small muted">
                         {p.role === "supplier"
-                          ? `${p.infoRecordOrPriceCount} prices · ${p.contractCount} contract · ${p.openOrderCount} PO`
-                          : `${p.infoRecordOrPriceCount} price · ${p.openOrderCount} SO`}
+                          ? `${plural(p.infoRecordOrPriceCount, "price")} · ${plural(p.contractCount, "contract")} · ${plural(p.openOrderCount, "order")}`
+                          : `${plural(p.infoRecordOrPriceCount, "price")} · ${plural(p.openOrderCount, "order")}`}
                       </td>
                       <td className="small">
                         {p.blocked ? (
                           <Badge sev="error">Blocked{p.blockReason ? `: ${p.blockReason}` : ""}</Badge>
                         ) : p.hasCommercialRecord ? (
-                          <Badge sev="ok">Maintained</Badge>
+                          <Badge sev="ok">Terms entered</Badge>
                         ) : (
-                          <Badge sev="warning">Using defaults</Badge>
+                          <Badge sev="warning">No terms yet</Badge>
                         )}
                       </td>
                       <td className="nowrap">
@@ -578,7 +568,8 @@ export function SourceListMatrixView({
   });
 
   const createPirForSku = (product: string, location: string) => {
-    const firstSupplier = (ds.locations ?? []).find((l) => l.type === "supplier")?.id ?? "";
+    // the supplier, the price and the lead time are the planner's to enter: only a choice that isn't one is made here
+    const suppliers = (ds.locations ?? []).filter((l) => l.type === "supplier");
     const existing = ds.purchasing_sources ?? [];
     let n = existing.length + 1;
     while (existing.some((x) => x.id === `PIR-${n}`)) n++;
@@ -587,21 +578,14 @@ export function SourceListMatrixView({
       const list = (d.purchasing_sources ??= []);
       list.push({
         id: newId,
-        supplier: firstSupplier,
+        supplier: suppliers.length === 1 ? suppliers[0].id : "",
         location,
         product,
-        lead_time_days: 7,
-        price: (ds.products ?? []).find((x) => x.id === product)?.standard_cost ?? 0,
         currency: defaultCur,
         min_order_qty: 0,
         order_multiple: 1,
         priority: 1,
         share: 1,
-        fixed_vendor: false,
-        mrp_relevant: "1 · MRP active",
-        blocked: false,
-        info_record_category: "standard",
-        incoterms: "DAP",
       } as unknown as PurchasingSource);
     });
     go("data", "purchasing_sources", newId);
@@ -611,13 +595,13 @@ export function SourceListMatrixView({
     <div className="md-studio-body" data-testid="md-sourcelist-view">
       <StageHeader
         
-        title="Source List, Purchasing Info Records & Quota Arrangements"
+        title="Who supplies what"
         kicker="Which suppliers may supply each product to each place, for how long, and in what share."
         right={
           <div className="row" style={{ gap: 6 }}>
-            <button type="button" className="btn sm ghost nowrap" onClick={onToggleNav}>
-              {navCollapsed ? "☰ Show tables" : "« Hide tables"}
-            </button>
+            {navCollapsed && <button type="button" className="btn sm ghost nowrap" onClick={onToggleNav}>
+              Show tables
+            </button>}
             <a className="btn sm primary" href={href("data", "purchasing_sources")}>
               Open all purchase prices →
             </a>
@@ -631,17 +615,17 @@ export function SourceListMatrixView({
         {audit.unassignedExternalSkus.length > 0 && (
           <Panel
             flush
-            title={`External / Purchased SKUs Missing a Source List Entry (${audit.unassignedExternalSkus.length})`}
+            title={`Bought products nobody supplies yet (${audit.unassignedExternalSkus.length})`}
           >
             <div className="table-wrap">
               <table className="t">
-                <thead><tr><th>Material (SKU)</th><th>Site / Plant</th><th>Impact</th><th /></tr></thead>
+                <thead><tr><th>Product</th><th>Place</th><th>Problem</th><th /></tr></thead>
                 <tbody>
                   {audit.unassignedExternalSkus.map((u) => (
                     <tr key={`${u.product}-${u.location}`}>
                       <td><b>{u.productName}</b> <span className="faint small mono">{u.product}</span></td>
                       <td>{u.locationName} <span className="faint small mono">{u.location}</span></td>
-                      <td className="small"><Badge sev="error">No valid supplier or inbound lane</Badge></td>
+                      <td className="small"><Badge sev="error">No supplier and no lane into this place</Badge></td>
                       <td className="nowrap">
                         <Edits>
                           <button
@@ -649,7 +633,7 @@ export function SourceListMatrixView({
                             className="btn sm primary"
                             onClick={() => createPirForSku(u.product, u.location)}
                           >
-                            + Create Info Record
+                            + Add a supplier
                           </button>
                         </Edits>
                       </td>
@@ -666,22 +650,22 @@ export function SourceListMatrixView({
             className="input md-search"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Filter by SKU, site, supplier, or Info Record ID…"
-            aria-label="Filter source lists"
+            placeholder="Filter by product, place or supplier…"
+            aria-label="Filter"
           />
           <button
             type="button"
             className={`btn sm ${onlyWarn ? "primary" : "ghost"}`}
             onClick={() => setOnlyWarn((v) => !v)}
           >
-            Warnings only ({audit.groups.filter((g) => g.warnings.length > 0).length})
+            To check only ({audit.groups.filter((g) => g.warnings.length > 0).length})
           </button>
         </div>
 
         {visibleGroups.length === 0 ? (
           <Panel>
-            <Empty title="No Source List groups match this filter">
-              <p>Add approved suppliers under purchase prices.</p>
+            <Empty title="Nothing matches this filter">
+              <p>Suppliers are added under Purchase prices.</p>
             </Empty>
           </Panel>
         ) : (
@@ -695,20 +679,20 @@ export function SourceListMatrixView({
                     <b>{g.productName}</b> <span className="faint small mono">{g.product}</span>{" "}
                     <span className="faint small">at</span> <b>{g.locationName}</b>{" "}
                     <span className="faint small">
-                      · {g.entries.length} source{g.entries.length === 1 ? "" : "s"}
-                      {g.totalQuotaPct != null ? ` · Quota sum ${g.totalQuotaPct}%` : ""}
-                      {g.hasFixedVendor ? " · Fixed vendor active" : ""}
+                      · {plural(g.entries.length, "supplier")}
+                      {g.totalQuotaPct != null ? ` · shares ${g.totalQuotaPct} %` : ""}
+                      {g.hasFixedVendor ? " · one supplier fixed" : ""}
                     </span>
                   </span>
                 }
                 actions={
                   <div className="row" style={{ gap: 6 }}>
                     <a className="btn sm ghost" href={href("material", g.product, g.location, "purchasing")}>
-                      Material Purchasing View →
+                      Open the product →
                     </a>
                     <Edits>
                       <button type="button" className="btn sm" onClick={() => createPirForSku(g.product, g.location)}>
-                        + Add vendor
+                        + Add a supplier
                       </button>
                     </Edits>
                   </div>
@@ -725,30 +709,30 @@ export function SourceListMatrixView({
                       <tr>
                         <th>Price record</th>
                         <th>Supplier</th>
-                        <th>Category</th>
-                        <th className="num">Net Price</th>
-                        <th className="num">Lead Time</th>
-                        <th className="num">MOQ / Pack</th>
-                        <th>Priority · Quota</th>
+                        <th>Kind</th>
+                        <th className="num">Price</th>
+                        <th className="num">Lead time</th>
+                        <th className="num">Smallest order / pack</th>
+                        <th>Order of choice · share</th>
                         <th>Rules</th>
-                        <th>Validity</th>
+                        <th>Valid</th>
                       </tr>
                     </thead>
                     <tbody>
                       {g.entries.map((e) => (
                         <tr key={e.id}>
                           <td className="mono small"><a href={href("data", "purchasing_sources", e.id)}><b>{e.id}</b></a></td>
-                          <td className="small"><b>{e.supplier}</b>{e.incoterms ? <span className="faint"> · {e.incoterms}</span> : ""}</td>
+                          <td className="small"><b><Loc id={e.supplier} /></b>{e.incoterms ? <span className="faint"> · {e.incoterms}</span> : ""}</td>
                           <td className="small">{e.infoCategory}</td>
                           <td className="num mono">{qty(e.price)} {e.currency}</td>
                           <td className="num mono">{qty(e.leadTimeDays)} d</td>
                           <td className="num mono small">{qty(e.moq)} / {qty(e.orderMultiple)}</td>
-                          <td className="small mono">P{e.priority}{e.quotaPct != null ? ` · ${e.quotaPct}%` : ""}</td>
+                          <td className="small mono">{e.priority}{e.quotaPct != null ? ` · ${e.quotaPct}%` : ""}</td>
                           <td className="small">
-                            {e.fixedVendor && <Badge sev="ok">Fixed</Badge>}{" "}
+                            {e.fixedVendor && <Badge sev="ok">Always this one</Badge>}{" "}
                             {e.blocked && <Badge sev="error">Blocked</Badge>}{" "}
                             {e.expired && <Badge sev="warning">Expired</Badge>}{" "}
-                            <span className="muted">{e.mrpRelevant}</span>
+                            {e.mrpRelevant.startsWith("0") && <span className="muted">not used by the plan</span>}
                           </td>
                           <td className="small muted">
                             {!e.validFrom && !e.validTo

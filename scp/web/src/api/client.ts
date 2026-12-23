@@ -18,6 +18,7 @@ import type {
 } from "./types";
 import type { components } from "./schema";
 import type { BatchView } from "../../../../server/engine/batchTypes";
+import type { OrdersAheadConfig, OrdersAheadResult } from "../../../../server/engine/ordersAheadTypes";
 import type { PriceTestAsk, PriceTestResult } from "../../../../server/engine/priceTestTypes";
 import type { RiskConfig, RiskResult } from "../../../../server/engine/riskTypes";
 import { applyPatch, type Patch } from "../lib/patch";
@@ -670,8 +671,7 @@ export const api = {
   forecast: (ds: Dataset) => planPost<ForecastResult>("/api/forecast", ds),
   /** Forecast value add: each layer of the kept forecasts against the sales of the periods that have sold. */
   valueAdd: (ds: Dataset) => planPost<ValueAdd>("/api/forecast/value-add", ds),
-  demandSensing: (ds: Dataset, config?: Record<string, unknown>) =>
-    withDataset<unknown>("/api/demand/sensing", ds, { config }),
+  ordersAhead: (ds: Dataset, config: OrdersAheadConfig) => withDataset<OrdersAheadResult>("/api/demand/orders-ahead", ds, { config }),
   /** What a price change, a promotion or an outside change would do to the open forecast. */
   priceTest: (ds: Dataset, config: PriceTestAsk) => withDataset<PriceTestResult>("/api/demand/price-test", ds, { config }),
   demandHierarchy: (ds: Dataset, config?: Record<string, unknown>) =>
@@ -706,6 +706,10 @@ export interface JsonSchemaNode {
   "x-unit"?: string;
   "x-ref"?: string;
   "x-multiline"?: boolean;
+  /** Other names the engine reads for the same field (an import may have used them). */
+  "x-also"?: string[];
+  /** Other names that hold the opposite share: 0.05 lost is 0.95 good. */
+  "x-loss"?: string[];
 }
 
 export interface JsonSchema extends JsonSchemaNode {

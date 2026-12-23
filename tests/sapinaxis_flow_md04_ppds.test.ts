@@ -8,7 +8,6 @@ import {
   buildOrderTimelineStats,
   buildResourceDailyLoad,
 } from "../scp/web/src/lib/planningViews";
-import { computeSafetyStockBreakdown } from "../scp/web/src/lib/safetyMath";
 import type { Dataset, PlanResult, Requirement, ScheduleResult } from "../scp/web/src/api/types";
 
 test("ENGINE-01: Strategy 10 (MTS) honors pure PIRs without Sales Order consumption, while Strategy 40 (MTS_CONSUME) consumes PIRs & responds to excess SO", () => {
@@ -61,7 +60,7 @@ test("ENGINE-01: Strategy 10 (MTS) honors pure PIRs without Sales Order consumpt
   assert.equal(total40, 180, "SAP Strategy 40 (MTS_CONSUME) must consume PIR and plan to max(PIR=100, SO=180) = 180u");
 });
 
-test("ENGINE-02: Safety stock engine defaults review_period_days to 7, matching UI safetyMath breakdown exactly", () => {
+test("ENGINE-02: Safety stock counts 7 days between two looks when none is entered, and says how it was worked out", () => {
   const ds = {
     name: "ss-parity-test",
     settings: {
@@ -108,22 +107,11 @@ test("ENGINE-02: Safety stock engine defaults review_period_days to 7, matching 
   assert.ok(node, "Node must exist in plan");
   const engineSs = Math.round(node.buckets[0]?.safety_stock ?? 0);
 
-  const uiBreakdown = computeSafetyStockBreakdown({
-    method: "service_level",
-    serviceLevel: 0.95,
-    demandCv: 0.25,
-    leadTimeDays: node.lead_time_days ?? 7,
-    leadTimeStdDays: 1,
-    reviewDays: 7,
-    avgDailyDemand: 10,
-  });
-
-  assert.equal(
-    engineSs,
-    uiBreakdown.units,
-    `Engine SS (${engineSs}u) must match UI safetyMath breakdown (${uiBreakdown.units}u) with default review_period_days=7`,
-  );
-  assert.ok(engineSs > 0, "Safety stock must be positive");
+  // 10 a day, 7 days of supply and 7 between two looks; a week varies by 25 %, supply time by 1 day
+  // sd a day 0.25 x 10 x sqrt(7) = 6.614; swing sqrt(14 x 6.614^2 + (10 x 1)^2) = 26.693; 1.645 x 26.693 = 43.9, kept whole: 44
+  assert.equal(engineSs, 44);
+  assert.equal(node.safety_stock_note,
+    "95% of order cycles without running out: 1.64 × 27 units, the usual swing over 14 days (supply time plus the days between two looks), at 10 a day; supply time varies by 1 day");
 });
 
 test("MD04-01: buildMd04Timeline produces SAP element codes, running available balance, exception codes (96/05/10/52) & sawtooth chartPoints", () => {

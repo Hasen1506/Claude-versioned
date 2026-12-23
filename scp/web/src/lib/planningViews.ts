@@ -111,8 +111,8 @@ export function buildMd04Timeline(
     date: start,
     kind: "stock",
     elementCode: "Stock",
-    elementLabel: "Unrestricted stock",
-    dataText: "Plant warehouse stock on hand",
+    elementLabel: "Free stock",
+    dataText: "On hand",
     qty: onHand,
   });
 
@@ -122,8 +122,8 @@ export function buildMd04Timeline(
       date: start,
       kind: "stock",
       elementCode: "Stock",
-      elementLabel: "Sales-order stock",
-      dataText: `Held for ${h.order}`,
+      elementLabel: "Stock kept for an order",
+      dataText: `For ${h.order}`,
       qty: h.qty,
       held: h.order,
     });
@@ -138,7 +138,7 @@ export function buildMd04Timeline(
       date: r.date,
       kind: "in",
       elementCode: isMake ? "ProdOrd" : isTransfer ? "StTrf" : "PO",
-      elementLabel: isMake ? "Production order (firm)" : isTransfer ? "Firm stock transfer" : "Purchase order (firm)",
+      elementLabel: isMake ? "Production order" : isTransfer ? "Transfer in" : "Purchase order",
       dataText: r.id,
       qty: r.qty,
       held: forOrder.get(r.id),
@@ -154,12 +154,12 @@ export function buildMd04Timeline(
         o.kind === "buy" ? "PurReq" : o.kind === "transfer" ? "StTrf" : "PlndOrd";
       const label =
         o.kind === "buy"
-          ? "Purchase requisition"
+          ? "Purchase to place"
           : o.kind === "transfer"
-            ? "Planned stock transfer"
+            ? "Transfer to place"
             : o.convertible === false
-              ? "Planned order (VP · unconvertible)"
-              : "Planned order";
+              ? "Production, too late to start"
+              : "Production to place";
       raw.push({
         id: `ord-${o.id}`,
         date: o.available_date,
@@ -167,7 +167,7 @@ export function buildMd04Timeline(
         elementCode: code,
         elementLabel: label,
         dataText: `${o.id}${from}`,
-        detail: `Start ${o.start_date}${o.sales_order ? ` · pegged to ${o.sales_order}` : ""}`,
+        detail: `Start ${o.start_date}${o.sales_order ? ` · for ${o.sales_order}` : ""}`,
         qty: o.qty,
         startInPast: Boolean(o.start_in_past),
         link: ["plan", "orders", o.id],
@@ -183,7 +183,7 @@ export function buildMd04Timeline(
           date: o.available_date,
           kind: "in",
           elementCode: "CoProd",
-          elementLabel: co.cost_share ? "Co-product receipt" : "By-product receipt",
+          elementLabel: co.cost_share ? "Made alongside" : "By-product",
           dataText: `From ${o.id} (${names.prod(o.product)})`,
           qty: (o.qty * co.qty) / (ps.output_qty ?? 1),
           link: ["plan", "orders", o.id],
@@ -201,19 +201,19 @@ export function buildMd04Timeline(
     let dataText = r.id;
     if (r.kind === "sales_order") {
       code = "CustOrd";
-      label = "Customer order (SO)";
+      label = "Sales order";
       dataText = so || r.id;
     } else if (r.kind === "dependent") {
       code = "DepReq";
-      label = "Dependent requirement";
+      label = "Needed as a part";
       dataText = parent ? `For ${names.prod(parent.product)} (${parent.id})` : (r.parent_order ?? r.id);
     } else if (r.kind === "transfer") {
       code = "StTrf";
-      label = "Transfer release (out)";
+      label = "Transfer out";
       dataText = parent ? `To ${names.loc(parent.location)} (${parent.id})` : (r.parent_order ?? r.id);
     } else if (r.kind === "expiry") {
       code = "Exp";
-      label = "Shelf-life expiry";
+      label = "Expires";
       dataText = `Batch ${r.id.split(":").pop()} expires`;
     } else {
       code = "PIR";
@@ -227,7 +227,7 @@ export function buildMd04Timeline(
       elementCode: code,
       elementLabel: label,
       dataText,
-      detail: r.past_due ? "Past-due requirement before planning start" : undefined,
+      detail: r.past_due ? "Was due before the plan starts" : undefined,
       qty: -r.qty,
       pastDue: Boolean(r.past_due),
       link: parent ? ["plan", "orders", parent.id] : undefined,
@@ -267,20 +267,20 @@ export function buildMd04Timeline(
     if (bal < -EPS) {
       if (!firstStockoutDate) firstStockoutDate = e.date;
       exceptionCode = "96";
-      exceptionText = "Stockout / shortage";
+      exceptionText = "Not enough stock";
       exceptionSeverity = "error";
     } else if (e.pastDue) {
       exceptionCode = "07";
-      exceptionText = "Finish / requirement date in the past";
+      exceptionText = "Its date has passed";
       exceptionSeverity = "error";
     } else if (e.startInPast) {
       exceptionCode = "06";
-      exceptionText = "Start date in the past — expedite";
+      exceptionText = "Should have started already";
       exceptionSeverity = "warning";
     } else if (safetyStock > EPS && bal < safetyStock - EPS) {
       if (!firstSafetyBreachDate) firstSafetyBreachDate = e.date;
       exceptionCode = "96";
-      exceptionText = e.kind === "stock" ? "Opening stock below safety stock" : "Stock fallen below safety stock";
+      exceptionText = e.kind === "stock" ? "Starts below safety stock" : "Falls below safety stock";
       exceptionSeverity = "warning";
     }
 
@@ -323,7 +323,7 @@ export function buildMd04Timeline(
       availableAfter: nextBal,
       netVsSafety: nextBal,
       exceptionCode: nextBal < -EPS ? "96" : e.startInPast ? "10" : undefined,
-      exceptionText: nextBal < -EPS ? "Segment shortage" : e.startInPast ? "Start in past" : undefined,
+      exceptionText: nextBal < -EPS ? "Not enough for this order" : e.startInPast ? "Should have started already" : undefined,
       exceptionSeverity: nextBal < -EPS ? "error" : e.startInPast ? "warning" : undefined,
       link: e.link,
       held: e.held,

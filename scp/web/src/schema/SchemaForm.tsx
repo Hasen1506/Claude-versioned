@@ -1,6 +1,7 @@
 // One form generator for every master-data object, driven by the engine's JSON schema.
 // The schema's `x-unit` picks the unit suffix (fractions are shown as %, stored as 0–1),
 // `x-ref` turns a string into a picker of existing ids. No page hand-builds its own inputs.
+import { shownValue, withValue } from "./fieldValue";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type JsonSchema, type JsonSchemaNode } from "../api/client";
 import type { Dataset } from "../api/types";
@@ -39,7 +40,7 @@ export function unwrap(schema: JsonSchema, node: JsonSchemaNode): { node: JsonSc
 
 function pick(n: JsonSchemaNode): JsonSchemaNode {
   const out: JsonSchemaNode = {};
-  for (const k of ["title", "description", "x-unit", "x-ref", "x-multiline", "default"] as const) {
+  for (const k of ["title", "description", "x-unit", "x-ref", "x-multiline", "default", "x-also", "x-loss"] as const) {
     if (n[k] !== undefined) (out as Record<string, unknown>)[k] = n[k];
   }
   return out;
@@ -58,7 +59,7 @@ const TITLE: Record<string, string> = {
   fixed_qty: "Fixed quantity per run", change: "Engineering change", subcontract: "Done outside by a supplier",
   tax_id: "Tax number (GSTIN, VAT)", company_tax_id: "Company tax number (GSTIN, VAT)", company_address: "Company address (for invoices)",
   alternatives: "Alternative machines", tools: "Tools it holds (mould, die)", capacity_overtime: "Levelling may plan overtime", break_minutes: "Break (minutes)", cost_share: "Share of the run's cost",
-  capacity_constrained: "Plan within machine capacity", wait_for_parts: "Wait for parts", step_resources: "Steps on an alternative machine",
+  capacity_constrained: "Plan within machine capacity", step_resources: "Steps on an alternative machine",
   scheduled: "Dated by the shop floor schedule",
   rescheduling_horizon_days: "Rescheduling horizon (working days)",
   firming_type: "Firming type (0–4)",
@@ -69,9 +70,7 @@ const TITLE: Record<string, string> = {
   warn_days: "Name a challan this many days before its limit",
   reschedule_out_tolerance_days: "Early by up to this is left alone (days)",
   capacity_direction: "When a day is full, first try", capacity_max_early_days: "Build at most this many days ahead",
-  earliness_weight: "Weight: an hour early", makespan_weight: "Weight: an hour to clear the window", start_rule: "Start rule",
-  optimizer: "Use the optimiser (constraint solver)", backward_buffer_days: "Backward: buffer before the due date (days)",
-  frozen_days: "Frozen zone (days)", profile: "Scheduling profile", hold: "Not before",
+  profile: "Scheduling profile", hold: "Not before",
   price_scales: "Price scales (quantity breaks)", from_qty: "From quantity", fixed: "Fixed source (planning uses it first)",
   blocked: "Blocked", vendor_material: "Supplier's part number", payment_terms_days: "Payment terms (days)",
   confirmation_required: "Supplier confirms each order", confirmation_days: "Confirmation expected within (days)",
@@ -80,14 +79,7 @@ const TITLE: Record<string, string> = {
   release_window_days: "Show as due to order within (days)", sent_on: "Sent on", vendor_reference: "Supplier's confirmation number",
   po: "Purchase order", confirmed_date: "Confirmed delivery date", confirmed_qty: "Confirmed quantity",
   block_reason: "Why blocked", incoterms: "Delivery terms (Incoterms)",
-  // forecast settings (R29)
-  abc_a: "A items: the top share of revenue", abc_b: "A and B items together: share of revenue",
-  xyz_x: "X items (steady): forecast error up to", xyz_y: "X and Y items: forecast error up to",
-  models: "Forecast methods that compete", selection_metric: "Best method chosen by", season_length: "Periods in a season",
-  backtest_origins: "Test forecasts made on past weeks", backtest_horizon: "Periods ahead each test forecasts",
-  min_history_periods: "History needed before methods compete (periods)", outlier_method: "Unusual values",
-  outlier_threshold: "Unusual beyond (robust z-score)", interval: "Range shown around the forecast",
-  fva_lag: "Value add judges the forecast made this many periods ahead",
+  models: "Forecast methods that compete", 
   planning_material: "Planning material: forecast through this base product",
   planning_factor: "Units of the planning material one of these uses up",
   customer_wait_days: "Days customers accept to wait for it",
@@ -107,8 +99,7 @@ const TITLE: Record<string, string> = {
   lookback_days: "Classes made of the last (days)", cycle_count: "Cycle counting class (set by hand)",
   rates: "Rates", per_shipment: "A vehicle (per shipment)", per_kg: "Per kilogram", per_m3: "Per cubic metre",
   min_charge: "Never less than", capacity_kg: "Vehicle carries (kg)", capacity_m3: "Vehicle carries (m³)",
-  payment_days: "Pays its bill in (days)", window_days: "Loads within (days) share a vehicle",
-  low_fill: "Name a vehicle filled less than",
+  payment_days: "Pays its bill in (days)", 
   batch: "Batch", expires_on: "Expires on", made_on: "Made on", supplier_batch: "Supplier's batch number",
   stock_type: "Stock", serials: "Serial numbers", reversal_of: "Takes back movement", doc: "Material document",
 };
@@ -121,8 +112,8 @@ const ENUM_LABEL: Record<string, string> = {
   unrestricted: "Unrestricted", quality: "In quality inspection", status: "stock change",
   reefer: "Refrigerated truck",
   any: "Made here or got from outside", make: "Made here only (in-house)", external: "Bought or shipped in only (external)",
-  deterministic: "Plan to requirements (PD)", reorder_point: "Reorder point (VB)", ddmrp: "Demand-driven buffer (D1)", none: "None",
-  MTS: "Make to stock, orders don't consume the forecast (10)", MTS_CONSUME: "Make to stock, orders consume the forecast (40)",
+  deterministic: "Plan to requirements", reorder_point: "Reorder point", ddmrp: "Demand-driven buffer", none: "None",
+  MTS: "Make to stock, orders don't consume the forecast", MTS_CONSUME: "Make to stock, orders consume the forecast",
   MTO: "Make to order (20)", ATO: "Assemble to order (50)",
   ASSEMBLY: "Forecast on an assembly, its parents' needs using it up (70)",
   L4L: "Lot for lot: exactly what is needed", FIXED: "Fixed lot size", EOQ: "Economic order quantity",
@@ -183,11 +174,11 @@ const ENUM_LABEL: Record<string, string> = {
 /** Context-sensitive option labels for integer or overloaded enum fields so 0/1/2/3/4 never collide. */
 const FIELD_ENUM_LABEL: Record<string, Record<string, string>> = {
   firming_type: {
-    "0": "0 — No automatic firming (MRP freely adjusts all orders)",
-    "1": "1 — Firm inside fence; new shortages roll after fence",
-    "2": "2 — Firm inside fence; no new orders auto-created inside fence",
-    "3": "3 — Manual firming inside fence; shortages roll after fence",
-    "4": "4 — Strict manual firming; no new orders inside fence",
+    "0": "0 — Nothing is fixed: the plan may change every order",
+    "1": "1 — Orders inside the fixed period stay; new needs are met after it",
+    "2": "2 — Orders inside the fixed period stay; no new ones are made in it",
+    "3": "3 — Only orders you fix stay; new needs are met after the period",
+    "4": "4 — Only orders you fix stay; no new ones are made in the period",
   },
   priority: {
     "1": "1 — Critical / Highest priority",
@@ -200,13 +191,13 @@ const FIELD_ENUM_LABEL: Record<string, Record<string, string>> = {
     "8": "8 — Very low priority",
     "9": "9 — Lowest / Fill-in",
   },
-  tier: {
-    "0": "Tier 0 — Raw material supplier",
-    "1": "Tier 1 — Plant / Factory",
-    "2": "Tier 2 — Regional DC / Warehouse",
-    "3": "Tier 3 — Local Depot / Store",
-    "4": "Tier 4 — End Customer",
+  source_priority: { "1": "1, first choice", "2": "2, second choice", "3": "3, third choice" },
+  strategy: {
+    win: "Keep everything: their promises are never cut", gain: "May gain, never lose", redistribute: "Shared out again",
+    fill: "Fill what is missing", lose: "Gives way to the others",
   },
+  sort: { priority_date: "Priority, then earliest date", date: "Earliest date", qty_desc: "Largest quantity" },
+  fallback: { next_period: "Use the next allocation", reject: "Confirm nothing more" },
   shifts_per_day: {
     "1": "1 shift / day (single shift)",
     "2": "2 shifts / day (double shift)",
@@ -216,7 +207,7 @@ const FIELD_ENUM_LABEL: Record<string, Record<string, string>> = {
 
 export function enumOptionLabel(fieldName: string, value: unknown): string {
   const key = String(value);
-  return FIELD_ENUM_LABEL[fieldName]?.[key] ?? ENUM_LABEL[key] ?? key;
+  return FIELD_ENUM_LABEL[fieldName]?.[key] ?? ENUM_LABEL[key] ?? (/^[a-z][a-z_]+$/.test(key) ? key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, " ") : key);
 }
 
 /** Sentence-case label from a field name: `gr_processing_days` → "GR processing days". */
@@ -529,13 +520,8 @@ export function SchemaForm({ defName, value, onChange, errors = {}, path = "", h
     <fieldset className={compact ? "form compact edits-form" : "form edits-form"} disabled={ro} title={ro ? "View only: you are a viewer of this company" : undefined}>
       {entries.filter(([k]) => !hide.includes(k)).map(([key, raw]) => (
         <FieldFor key={key} schema={schema} name={key} raw={raw} required={!!def.required?.includes(key)}
-          value={value[key]} errors={errors} path={path ? `${path}.${key}` : key}
-          onChange={(v) => {
-            const next = { ...value };
-            if (v === undefined) delete next[key];
-            else next[key] = v;
-            onChange(next);
-          }} />
+          value={shownValue(raw, value, key)} errors={errors} path={path ? `${path}.${key}` : key}
+          onChange={(v) => onChange(withValue(raw, value, key, v))} />
       ))}
     </fieldset>
   );
@@ -652,7 +638,7 @@ function FieldFor({ schema, name, raw, required, value, onChange, errors, path }
   // list of enum values → a checkbox set
   const itemNode = node.type === "array" && node.items ? deref(schema, node.items) : null;
   if (itemNode?.enum) {
-    const list = (value as string[] | null | undefined) ?? [];
+    const list = (value as (string | number)[] | null | undefined) ?? [];
     return (
       <div className="field">
         <label className="field-label-wrap">
@@ -662,9 +648,9 @@ function FieldFor({ schema, name, raw, required, value, onChange, errors, path }
         <div className="chips" role="group" aria-label={title}>
           {itemNode.enum.map((opt) => (
             <label key={String(opt)} className="chip" style={{ cursor: "pointer" }}>
-              <input type="checkbox" checked={list.includes(String(opt))}
-                onChange={(e) => onChange(e.target.checked ? [...list, String(opt)] : list.filter((x) => x !== String(opt)))} />
-              {enumOptionLabel(name, opt)}
+              <input type="checkbox" checked={list.includes(opt)}
+                onChange={(e) => onChange(itemNode.enum!.filter((x) => (x === opt ? e.target.checked : list.includes(x))))} />
+              {typeof opt === "number" ? opt : enumOptionLabel(name, opt)}
             </label>
           ))}
         </div>
@@ -743,10 +729,10 @@ function Widget({ id, name, node, nullable, value, onChange, currency, invalid, 
           }
         }}
       >
-        {nullable && <option value="">— (Not set / inherit)</option>}
+        {(nullable || strVal === "") && <option value="">Not set</option>}
         {node.enum.map((v) => (
           <option key={String(v)} value={String(v)}>
-            {enumOptionLabel(name, v)}
+            {enumOptionLabel(name === "priority" && node.default === 1 ? "source_priority" : name, v)}
           </option>
         ))}
       </select>
@@ -786,6 +772,9 @@ function Widget({ id, name, node, nullable, value, onChange, currency, invalid, 
   }
   if (node.type === "array" && (node.items?.type === "integer" || node.items?.type === "number")) {
     return <NumberList id={id} cls={cls} value={(value as number[]) ?? []} onChange={onChange} />;
+  }
+  if (node.type === "array" && node.items?.type === "string") {
+    return <TextList id={id} cls={cls} value={(value as string[]) ?? []} onChange={onChange} />;
   }
   if (node.type === "object" && node.additionalProperties) {
     return <KeyValue value={(value as Record<string, number>) ?? {}} onChange={onChange} />;
@@ -835,6 +824,20 @@ function IdInput({ id, cls, value, onChange }: { id: string; cls: string; value:
       onKeyDown={(e) => { if (e.key === "Enter") commit(); }} />
     {why && <div className="err" role="alert">{why}</div>}
   </>;
+}
+
+/** A list of names typed as "a, b, c", kept as typed until the field is left. */
+function TextList({ id, cls, value, onChange }: { id: string; cls: string; value: string[]; onChange: (v: unknown) => void }) {
+  const [text, setText] = useState(value.join(", "));
+  const saved = value.join(", ");
+  useEffect(() => setText(saved), [saved]);
+  const commit = () => {
+    const next = [...new Set(text.split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean))];
+    if (next.join(", ") !== saved) onChange(next);
+    else setText(saved);
+  };
+  return <input id={id} className={cls} value={text} placeholder="none" onChange={(e) => setText(e.target.value)}
+    onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") commit(); }} />;
 }
 
 /** A list of numbers typed as "7, 21, 35", kept as typed until the field is left. */

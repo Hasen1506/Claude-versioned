@@ -5,14 +5,14 @@ import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Cycle, CycleFigures, CycleStep, Dataset } from "../api/types";
 import { Badge, Edits, Empty, Panel, StageHeader } from "../components/ui";
-import { money, pct, qty } from "../lib/format";
+import { day, money, pct, plural, qty } from "../lib/format";
 import { useLatest } from "../lib/latest";
 import { href } from "../lib/router";
-import { buildSopCycleAlerts, type AlertSeverity } from "../lib/sopAlerts";
+import { buildSopCycleAlerts } from "../lib/sopAlerts";
 import { useStore } from "../state/store";
 
 const HELP: Record<string, string> = {
-  data: "Is the data fit to plan on? Sales history in, stock and open orders current, no blocking problems.",
+  data: "Is the data fit to plan on? Sales history in, stock and open orders current, no mistakes in the data.",
   demand: "Agree the demand plan: the released forecast and the orders, month by month, against the budget.",
   supply: "Can the network supply it? The capacity plan, solved month by month, against the demand and the budget.",
   pre: "Settle the gaps: what to do where the plan falls short of demand or budget, and what the executive meeting decides.",
@@ -29,109 +29,28 @@ const monthName = (m: string) => new Date(`${m}-01T00:00:00`).toLocaleDateString
 const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
 
 function SopDiscrepancyAlerts({ ds, revision }: { ds: Dataset; revision: number }) {
-  const sop = useStore((s) => s.runs.sop.data);
   const plan = useStore((s) => s.runs.plan.data);
   const company = useStore((s) => s.company);
-  const [sevFilter, setSevFilter] = useState<"all" | AlertSeverity>("all");
-
-  // Always compute fresh demand-vs-supply figures for automated discrepancy detection
-  const liveSupply = useLatest(() => api.cycleFigures(ds, "supply"), [revision, company?.id]);
-  const report = useMemo(
-    () => buildSopCycleAlerts({ figures: liveSupply.value, sop, plan, ds }),
-    [liveSupply.value, sop, plan, ds],
-  );
-  const shown = sevFilter === "all" ? report.alerts : report.alerts.filter((a) => a.severity === sevFilter);
-
+  const supply = useLatest(() => api.cycleFigures(ds, "supply"), [revision, company?.id]);
+  const r = useMemo(() => buildSopCycleAlerts({ figures: supply.value, plan, ds }), [supply.value, plan, ds]);
   return (
-    <Panel
-      className="sop-alerts-panel"
-      title={
-        <div className="row wrap" style={{ gap: 8 }}>
-          <span>Automated demand vs. supply discrepancy alerts</span>
-          {report.criticalCount > 0 && <Badge sev="error">{report.criticalCount} critical</Badge>}
-          {report.warningCount > 0 && <Badge sev="warning">{report.warningCount} warning</Badge>}
-          {report.criticalCount === 0 && report.warningCount === 0 && <Badge sev="ok">Balanced</Badge>}
-        </div>
-      }
-      actions={
-        report.alerts.length > 1 ? (
-          <div className="seg" role="group" aria-label="Filter discrepancy alerts">
-            <button className={sevFilter === "all" ? "on" : ""} onClick={() => setSevFilter("all")}>
-              All ({report.alerts.length})
-            </button>
-            <button className={sevFilter === "critical" ? "on" : ""} onClick={() => setSevFilter("critical")}>
-              Critical ({report.criticalCount})
-            </button>
-            <button className={sevFilter === "warning" ? "on" : ""} onClick={() => setSevFilter("warning")}>
-              Warning ({report.warningCount})
-            </button>
-          </div>
-        ) : undefined
-      }
-    >
-      <div className="stack" style={{ gap: 10 }} data-testid="sop-discrepancy-alerts">
-        <div className="sop-alert-summary">
-          <div className="sop-alert-kpi">
-            <span className="faint small">Horizon demand</span>
-            <b>{qty(report.totalDemandUnits)} units</b>
-          </div>
-          <div className="sop-alert-kpi">
-            <span className="faint small">Feasible supply</span>
-            <b>{qty(report.totalSupplyUnits)} units</b>
-          </div>
-          <div className={`sop-alert-kpi ${report.totalShortfallUnits > 0 ? "is-err" : "is-ok"}`}>
-            <span className="faint small">Unmet gap</span>
-            <b>
-              {report.totalShortfallUnits > 0
-                ? `−${qty(report.totalShortfallUnits)} units`
-                : "0 units"}
-            </b>
-          </div>
-          <div className="sop-alert-kpi">
-            <span className="faint small">Fill rate</span>
-            <b>{report.fillRate !== null ? pct(report.fillRate, 1) : "—"}</b>
-          </div>
-          <div className={`sop-alert-kpi ${report.peakUtilization >= 0.98 ? "is-warn" : ""}`}>
-            <span className="faint small">Peak resource load</span>
-            <b>{report.peakUtilization > 0 ? pct(report.peakUtilization, 0) : "—"}</b>
-          </div>
-        </div>
-
-        {liveSupply.error && (
-          <div className="banner warning" style={{ margin: 0 }}>
-            <Badge sev="warning">Live balance unavailable</Badge>
-            <span>{liveSupply.error}</span>
-          </div>
-        )}
-
-        {shown.length === 0 ? (
-          <div className="banner info" style={{ margin: 0 }}>
-            <Badge sev="ok">No active discrepancies</Badge>
-            <span>
-              {sevFilter === "all"
-                ? "Demand forecasts, supply capacity, bottlenecks and financial targets are aligned across the planning horizon."
-                : `No ${sevFilter} alerts active right now.`}
-            </span>
-          </div>
-        ) : (
-          <div className="sop-alert-list">
-            {shown.map((a) => (
+    <Panel title="To settle this month" actions={supply.value && (r.criticalCount + r.warningCount > 0
+      ? <Badge sev={r.criticalCount ? "error" : "warning"}>{plural(r.criticalCount + r.warningCount, "point")}</Badge> : <Badge sev="ok">Nothing open</Badge>)}>
+      <div className="stack" style={{ gap: 12 }} data-testid="sop-discrepancy-alerts">
+        {supply.error ? <div className="banner warning" style={{ margin: 0 }}><Badge sev="warning">Not worked out</Badge><span>{supply.error}</span></div>
+          : !supply.value ? <p className="faint small" role="status" style={{ margin: 0 }}>Comparing demand with what can be supplied…</p>
+          : <>
+            <div className="sop-alert-summary">
+              {([["Demand", `${qty(r.totalDemandUnits)} units`], ["Can be supplied", `${qty(r.totalSupplyUnits)} units`],
+                ["Left out", `${qty(r.totalShortfallUnits)} units`, r.totalShortfallUnits > 0], ["Supplied", r.fillRate === null ? "—" : pct(r.fillRate, 1)]] as [string, string, boolean?][]).map(([label, value, bad]) => (
+                <div key={label} className={`sop-alert-kpi ${bad ? "is-err" : ""}`}><span className="faint small">{label}</span><b>{value}</b></div>))}
+            </div>
+            {r.alerts.length > 0 && <div className="sop-alert-list">{r.alerts.map((a) => (
               <div key={a.id} className={`sop-alert-item sev-${a.severity}`} data-testid={`sop-alert-${a.id}`}>
-                <div className="sop-alert-left">
-                  <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
-                    <Badge sev={a.severity === "critical" ? "error" : a.severity === "warning" ? "warning" : "info"}>
-                      {a.severity === "critical" ? "Critical" : a.severity === "warning" ? "Warning" : "Info"}
-                    </Badge>
-                    <b className="sop-alert-title">{a.title}</b>
-                    <span className="mono small sop-alert-metric">{a.metric}</span>
-                  </div>
-                  <p className="small faint" style={{ margin: "4px 0 0" }}>{a.detail}</p>
-                </div>
-                <a className="btn sm" href={a.actionHref}>{a.actionLabel} →</a>
-              </div>
-            ))}
-          </div>
-        )}
+                <div className="sop-alert-left"><b className="sop-alert-title">{a.title}</b><p className="small muted" style={{ margin: "2px 0 0" }}>{a.detail}</p></div>
+                <a className="btn sm" href={a.actionHref}>{a.actionLabel}</a>
+              </div>))}</div>}
+          </>}
       </div>
     </Panel>
   );
@@ -244,115 +163,32 @@ function CycleBody({ c, ds, revision, onChange, onDrop }: {
   </>;
 }
 
-const GATE_META: Record<string, { role: string; outcome: string }> = {
-  data: {
-    role: "Data Steward / Master Data Lead",
-    outcome: "Confirms master data, stock, sales history, and budgets are clean enough to open the monthly cycle.",
-  },
-  demand: {
-    role: "Demand Planning / Commercial Lead",
-    outcome: "Freezes the consensus demand plan (netted forecast + firm sales orders) as the target for Supply.",
-  },
-  supply: {
-    role: "Supply / Plant Operations Lead",
-    outcome: "Works out the plan that fits capacity, names the bottlenecks, and commits the supply.",
-  },
-  pre: {
-    role: "Finance & S&OP Process Lead",
-    outcome: "Reconciles demand-vs-supply and budget gaps; records concrete mitigation options for executive approval.",
-  },
-  exec: {
-    role: "Executive Sponsor (COO / CFO / CEO)",
-    outcome: "Approves final trade-offs (overtime, allocation, capex) and closes the month's official operating plan.",
-  },
-};
+const WHO: Record<string, string> = { data: "Whoever keeps the data", demand: "Sales or demand planning", supply: "Supply or the plant", pre: "Finance and planning", exec: "The management" };
 
+/** What the step's owner looks at before signing. */
 function GateChecklist({ s, f, ds, note }: { s: CycleStep; f: CycleFigures | null | undefined; ds: Dataset; note: string }) {
-  const checks: { label: string; ok: boolean; warn?: boolean; detail: string }[] = [];
-  const hasBudgets = (ds.budgets?.length ?? 0) > 0;
+  if (!f) return null;
+  const checks: { label: string; sev: "ok" | "warning" | "error"; detail: string }[] = [], budgets = ds.budgets?.length ?? 0;
+  const add = (label: string, sev: "ok" | "warning" | "error", detail: string) => checks.push({ label, sev, detail });
   if (s.step === "data") {
-    const blocking = f?.blocking ?? 0;
-    checks.push({
-      label: "Zero blocking data errors",
-      ok: !!f && blocking === 0,
-      detail: !f ? "Checking…" : blocking === 0 ? "Clean" : `${blocking} blocking issue(s) — open Readiness`,
-    });
-    checks.push({
-      label: "Sales history loaded",
-      ok: Boolean(f?.history_to),
-      warn: !f?.history_to,
-      detail: f?.history_to ? `Through ${f.history_to}` : "Optional — no history uploaded",
-    });
-    checks.push({
-      label: "Monthly financial budgets set",
-      ok: hasBudgets,
-      warn: !hasBudgets,
-      detail: hasBudgets ? `${ds.budgets!.length} monthly target row(s)` : "Optional — add under Master Data → Budgets",
-    });
+    add("Mistakes in the data", f.blocking ? "error" : "ok", f.blocking ? `${f.blocking} to put right first` : "None");
+    add("Past sales", f.history_to ? "ok" : "warning", f.history_to ? `Up to ${day(f.history_to)}` : "None: the forecast has nothing to learn from");
+    add("Budget", budgets ? "ok" : "warning", budgets ? `${plural(budgets, "line")} entered` : "None: nothing to compare the plan with");
   } else if (s.step === "demand") {
-    const totDem = (f?.months ?? []).reduce((a, m) => a + m.demand_qty, 0);
-    const unpriced = f?.unpriced.length ?? 0;
-    checks.push({
-      label: "Netted demand plan populated",
-      ok: totDem > 0,
-      detail: totDem > 0 ? `${qty(Math.round(totDem))} units (forecast consumed by firm SOs)` : "No demand inside horizon",
-    });
-    checks.push({
-      label: "Selling prices complete",
-      ok: unpriced === 0,
-      warn: unpriced > 0,
-      detail: unpriced === 0 ? "All demanded SKUs priced" : `${unpriced} SKU(s) missing price`,
-    });
+    const units = f.months.reduce((a, m) => a + m.demand_qty, 0);
+    add("Demand", units > 0 ? "ok" : "error", units > 0 ? `${qty(Math.round(units))} units, forecast and orders` : "None in the plan's days");
+    add("Selling prices", f.unpriced.length ? "warning" : "ok", f.unpriced.length ? `${plural(f.unpriced.length, "product")} without one` : "All there");
   } else if (s.step === "supply") {
-    const solved = f?.fill_rate !== null && f?.fill_rate !== undefined;
-    checks.push({
-      label: "Capacity plan worked out",
-      ok: solved,
-      detail: solved ? `${pct(f!.fill_rate!)} of demand supplied` : "Solving finite supply plan…",
-    });
-    checks.push({
-      label: "Binding constraints reviewed",
-      ok: solved,
-      warn: Boolean(f?.limits.length),
-      detail: f?.limits.length ? f.limits.join("; ") : "No binding resource/supplier limits",
-    });
-  } else if (s.step === "pre" || s.step === "exec") {
-    const decided = s.status === "signed" ? Boolean(s.note) : note.trim().length > 0;
-    checks.push({
-      label: s.step === "pre" ? "Gap mitigation options documented" : "Executive sign-off decision logged",
-      ok: decided,
-      detail: decided ? "Minutes recorded" : "Required below before signing off this gate",
-    });
-    checks.push({
-      label: "Financial & budget variance reviewed",
-      ok: Boolean(f),
-      detail: hasBudgets ? "Compared against monthly budget" : "No budget target loaded",
-    });
+    add("Supplied", (f.fill_rate ?? 0) >= 0.9995 ? "ok" : "warning", f.fill_rate == null ? "Not worked out" : `${pct(f.fill_rate)} of demand`);
+    add("Limits reached", f.limits.length ? "warning" : "ok", f.limits.length ? f.limits.join("; ") : "None");
+  } else {
+    const written = s.status === "signed" ? !!s.note : !!note.trim();
+    add("Decisions written down", written ? "ok" : "warning", written ? "Yes" : "Needed below before signing");
+    add("Budget", budgets ? "ok" : "warning", budgets ? "Compared below" : "None entered");
   }
-  return (
-    <div
-      style={{
-        display: "grid",
-        gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-        gap: 8,
-        padding: "10px 12px",
-        background: "var(--surface-2)",
-        border: "1px solid var(--border)",
-        borderRadius: 6,
-      }}
-      data-testid="sop-gate-checklist"
-    >
-      {checks.map((ch) => (
-        <div key={ch.label} className="row" style={{ gap: 8, alignItems: "flex-start" }}>
-          <Badge sev={ch.ok ? "ok" : ch.warn ? "warning" : "error"}>{ch.ok ? "Ready" : ch.warn ? "Check" : "Required"}</Badge>
-          <div style={{ minWidth: 0 }}>
-            <div className="small" style={{ fontWeight: 600 }}>{ch.label}</div>
-            <div className="faint small">{ch.detail}</div>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
+  return <div className="gate-checks" data-testid="sop-gate-checklist">{checks.map((c) => <div key={c.label}>
+    <Badge sev={c.sev}>{c.sev === "ok" ? "Ready" : c.sev === "warning" ? "Look" : "Stops"}</Badge>
+    <div><b className="small">{c.label}</b><div className="faint small">{c.detail}</div></div></div>)}</div>;
 }
 
 function StepPanel({ c, s, ds, revision, act, owners, mayOwn, unit, setUnit }: {
@@ -367,22 +203,18 @@ function StepPanel({ c, s, ds, revision, act, owners, mayOwn, unit, setUnit }: {
   const [busy, setBusy] = useState(false);
   const run = (fn: () => Promise<Cycle>) => { setBusy(true); void act(fn).finally(() => setBusy(false)); };
   const blocked = s.step === "data" && !!f && f.blocking > 0;
-  const meta = GATE_META[s.step] ?? { role: "Planner", outcome: HELP[s.step] };
 
-  return <Panel title={<>{s.label} <span className="faint small">· {monthName(c.month)} · {meta.role}</span></>}>
+  return <Panel title={<>{s.label} <span className="faint small">· {monthName(c.month)}</span></>}>
     <div className="stack">
       <div className="row wrap" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
-        <div style={{ maxWidth: "72ch" }}>
-          <p className="small" style={{ margin: 0 }}>{HELP[s.step]}</p>
-          <p className="faint small" style={{ margin: "4px 0 0" }}><b>Gate outcome:</b> {meta.outcome}</p>
-        </div>
+        <p className="small" style={{ margin: 0, maxWidth: "72ch" }}>{HELP[s.step]}</p>
         <Edits><div className="row wrap small">
           <span>Owner</span>
           {owners ? <select aria-label="Step owner" value={s.owner} disabled={!mayOwn}
             onChange={(e) => act(() => api.stepOwner(c.id, s.step, e.target.value))}>
             <option value="">{s.step === "exec" ? "Any company owner" : "Any planner"}</option>
             {[...new Set([...owners, ...(s.owner ? [s.owner] : [])])].map((m) => <option key={m} value={m}>{m}</option>)}
-          </select> : <input aria-label="Step owner" defaultValue={s.owner} placeholder={meta.role} maxLength={200}
+          </select> : <input aria-label="Step owner" defaultValue={s.owner} placeholder={WHO[s.step]} maxLength={200}
             onBlur={(e) => e.target.value !== s.owner && act(() => api.stepOwner(c.id, s.step, e.target.value))} />}
           {!mayOwn && <span className="faint">An owner of the company assigns step owners.</span>}
         </div></Edits>
@@ -391,46 +223,38 @@ function StepPanel({ c, s, ds, revision, act, owners, mayOwn, unit, setUnit }: {
       <GateChecklist s={s} f={f} ds={ds} note={note} />
 
       {s.status === "signed" && <div className="banner ok"><Badge sev="ok">Signed</Badge>
-        <span>Signed by <b>{s.signed_by}</b> on {when(s.signed_at)}.{s.note && <> “{s.note}”</>} Frozen snapshot saved as
+        <span>Signed by <b>{s.signed_by}</b> on {when(s.signed_at)}.{s.note && <> “{s.note}”</>} The company as it was is kept as
           {" "}<a href={href("versions")}>plan version {s.version_id}</a>.</span></div>}
       {!isNext && s.status !== "signed" && <div className="banner info"><Badge sev="info">Waiting</Badge>
-        <span>Sign off <b>{c.steps.find((x) => x.step === c.next)?.label}</b> first to unlock this gate in sequence.</span></div>}
+        <span>Sign off <b>{c.steps.find((x) => x.step === c.next)?.label}</b> first.</span></div>}
       {isNext && live.error && <div className="banner error"><Badge sev="error">Figures not worked out</Badge>{live.error}</div>}
       {isNext && !f && !live.error && <p className="faint small" style={{ margin: 0 }}>Working out the figures{s.step === "supply" || s.step === "pre" || s.step === "exec" ? " (working out the capacity plan)" : ""}…</p>}
 
       {isNext && <Edits><div
-        className="stack"
-        style={{
-          gap: 8,
-          padding: "12px 14px",
-          border: "1px solid var(--border-strong)",
-          borderLeft: "4px solid var(--accent)",
-          background: "var(--surface-2)",
-          borderRadius: 6,
-        }}
+        className="stack signoff"
         data-testid="sop-signoff-box"
       >
         <div className="row wrap" style={{ justifyContent: "space-between", gap: 8 }}>
           <b className="small">Sign off {s.label}</b>
-          <span className="faint small">Freezes an immutable Plan Version snapshot + figures and unlocks the next gate.</span>
+          <span className="faint small">Keeps the plan and these figures as they are now, and opens the next step.</span>
         </div>
-        <label className="small">{MINUTES.has(s.step) ? "Decisions & trade-offs agreed (required for audit log)" : "Sign-off note (optional)"}
+        <label className="small">{MINUTES.has(s.step) ? "What was decided (needed)" : "Note (optional)"}
           <textarea aria-label="Sign-off note" rows={2} value={note} onChange={(e) => setNote(e.target.value)} style={{ width: "100%", marginTop: 4 }}
-            placeholder={MINUTES.has(s.step) ? "e.g. Approve 12% overtime on ASM-LINE in Oct–Nov; air-freight 400 seals to protect Jebel Ali export." : "Optional review comments for the audit trail"} /></label>
+            placeholder={MINUTES.has(s.step) ? "Saturday shifts on the press in October and November; 400 seals by air for the export order." : ""} /></label>
         <div className="row wrap">
           <button className="btn primary" disabled={busy || !f || blocked || (MINUTES.has(s.step) && !note.trim())}
-            onClick={() => run(() => api.signStep(c.id, s.step, ds, note))}>{busy ? "Signing…" : `Sign off ${s.label} & freeze version`}</button>
-          {blocked && <span className="small">Fix the {f!.blocking} blocking problem{f!.blocking > 1 ? "s" : ""} first: <a href={href("readiness")}>open readiness</a>.</span>}
-          {MINUTES.has(s.step) && !note.trim() && <span className="faint small">Enter the decisions agreed above to enable sign-off.</span>}
+            onClick={() => run(() => api.signStep(c.id, s.step, ds, note))}>{busy ? "Signing…" : `Sign off ${s.label}`}</button>
+          {blocked && <span className="small">Fix the {f!.blocking} {f!.blocking > 1 ? "mistakes" : "mistake"} in the data first: <a href={href("readiness")}>show me</a>.</span>}
+          {MINUTES.has(s.step) && !note.trim() && <span className="faint small">Write down what was decided to sign.</span>}
         </div>
       </div></Edits>}
 
       {f && <Figures f={f} frozen={s.status === "signed"} unit={unit} setUnit={setUnit} />}
 
       {s.status === "signed" && <Edits><div className="row wrap">
-        <input aria-label="Why reopen" placeholder="Reason to reopen this gate (audit log)" value={reason} onChange={(e) => setReason(e.target.value)} style={{ flex: "1 1 220px" }} />
+        <input aria-label="Why reopen" placeholder="Why it is opened again" value={reason} onChange={(e) => setReason(e.target.value)} style={{ flex: "1 1 220px" }} />
         <button className="btn sm ghost" disabled={busy || !reason.trim()} onClick={() => run(() => api.reopenStep(c.id, s.step, reason))}>
-          Reopen{s.step !== "exec" ? " (cascades downstream gates)" : ""}</button>
+          Reopen{s.step !== "exec" ? " this and the later steps" : ""}</button>
       </div></Edits>}
     </div>
   </Panel>;

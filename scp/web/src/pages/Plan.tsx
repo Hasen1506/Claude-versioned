@@ -7,10 +7,11 @@ import {
   Badge, cols, Empty, Panel, Provenance, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, type Severity, PickRow } from "../components/ui";
 import { Situations } from "../components/Situations";
 import { situations, codeLabel } from "../lib/situations";
-import { bucketWords, day, money, ORDER_LABEL, pct, plural, qty } from "../lib/format";
+import { bucketWords, day, dayShort, money, ORDER_LABEL, pct, plural, qty, unitMoney } from "../lib/format";
 import { Loc, Msg, Prod, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
 import { isStale, store, usePlanTrace, useStore } from "../state/store";
+import { enumOptionLabel } from "../schema/SchemaForm";
 import { firmCandidates } from "../lib/firm";
 import { Firming } from "./Firming";
 
@@ -56,12 +57,12 @@ export function Plan({ route }: { route: string[] }) {
         from="Demand, stock, orders on their way, suppliers, bills of materials, routings, lanes, calendars and planning policies."
         feeds="Capacity, the shop-floor schedule, order promising, money and performance." />
       <div style={{ height: 14 }} />
-      <Panel><Empty title={blocking ? "Fix blocking readiness issues first" : "No plan yet"}>
-        {blocking ? <a className="btn" href={href("readiness")}>Open readiness</a> : <p>Press <b>Calculate plan</b> above to work out what to make, buy and move.</p>}
+      <Panel><Empty title={blocking ? "Some data must be put right first" : "No plan yet"}>
+        {blocking ? <a className="btn" href={href("readiness")}>See what is wrong</a> : <p>Press <b>Calculate plan</b> above to work out what to make, buy and move.</p>}
       </Empty></Panel></>);
   }
   if (!plan.ok) {
-    return body(<div className="banner error"><Badge sev="error">Not planned</Badge>The dataset has blocking readiness issues. <a href={href("readiness")}>Review them</a>.</div>);
+    return body(<div className="banner error"><Badge sev="error">Not planned</Badge>Some data must be put right before a plan can be made. <a href={href("readiness")}>See what is wrong</a>.</div>);
   }
   return body(<>
     {stale && <StaleMark what="plan" onRerun={() => store.run("plan")} busy={run.running} />}
@@ -248,7 +249,7 @@ function ExceptionTable({ rows }: { rows: PlanResult["exceptions"] }) {
               </td>
               <td style={{ verticalAlign: "top", textAlign: "right", whiteSpace: "nowrap" }}>
                 {settingsLink ? (
-                  <a className="btn sm" href={settingsLink}>Edit MRP</a>
+                  <a className="btn sm" href={settingsLink}>Planning settings</a>
                 ) : where ? (
                   <a className="btn sm" href={where}>Inspect</a>
                 ) : (
@@ -266,6 +267,7 @@ function ExceptionTable({ rows }: { rows: PlanResult["exceptions"] }) {
 // ------------------------------------------------------------------------------------------------
 function NodeView({ plan, loc, prod }: { plan: PlanResult; loc?: string; prod?: string }) {
   const [q, setQ] = useState("");
+  const nm = useNames();
   const exBy = useMemo(() => {
     const m = new Map<string, { n: number; error: boolean }>();
     plan.exceptions.forEach((e) => {
@@ -276,87 +278,85 @@ function NodeView({ plan, loc, prod }: { plan: PlanResult; loc?: string; prod?: 
     });
     return m;
   }, [plan]);
-  const nodes = plan.nodes.filter((n) => !q || `${n.location} ${n.product}`.toLowerCase().includes(q.toLowerCase()));
+  const nodes = plan.nodes.filter((n) => !q || `${n.location} ${n.product} ${nm.loc(n.location)} ${nm.prod(n.product)}`.toLowerCase().includes(q.toLowerCase()));
   const node = plan.nodes.find((n) => n.location === loc && n.product === prod) ?? null;
   return (
     <div className="split" style={cols("380px minmax(0,1fr)")}>
-      <Panel flush title={<input className="input" placeholder="Filter nodes…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Filter nodes" />}>
+      <Panel flush title={<input className="input" placeholder="Find a product or place…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find a product or place" />}>
         <div className="table-wrap" style={{ maxHeight: "calc(100vh - 260px)" }}>
-          <table className="t nowrap">
-            <thead><tr><th>Location</th><th>Product</th><th className="num">LLC</th><th /></tr></thead>
+          <table className="t">
+            <thead><tr><th>Product</th><th>Place</th><th><span className="sr">Messages</span></th></tr></thead>
             <tbody>
               {nodes.map((n) => {
                 const x = exBy.get(`${n.location}|${n.product}`);
                 return (
-                  <tr key={`${n.location}|${n.product}`} className={`clickable ${node === n ? "selected" : ""}`}
-                    onClick={() => go("plan", "node", n.location, n.product)}>
-                    <td><Loc id={n.location} /></td><td><Prod id={n.product} /></td><td className="num">{n.llc}</td>
+                  <PickRow key={`${n.location}|${n.product}`} selected={node === n} onPick={() => go("plan", "node", n.location, n.product)}>
+                    <td><Prod id={n.product} /></td><td><Loc id={n.location} /></td>
                     <td>{x ? <Badge sev={x.error ? "error" : "warning"}>{x.n}</Badge> : null}</td>
-                  </tr>
+                  </PickRow>
                 );
               })}
             </tbody>
           </table>
         </div>
       </Panel>
-      {node ? <NodeDetail plan={plan} node={node} /> : <Panel><div className="faint">Select a location–product to see its stock/requirements picture.</div></Panel>}
+      {node ? <div data-detail><NodeDetail plan={plan} node={node} /></div> : <Panel><div className="faint">Pick a product to see what it needs, what is coming and how much stock is left each week.</div></Panel>}
     </div>
   );
 }
 
 function NodeDetail({ plan, node }: { plan: PlanResult; node: PlanResult["nodes"][number] }) {
-  const labels = plan.buckets.map((b) => b.label.replace(/^W\d+ /, ""));
+  const labels = plan.buckets.map((b) => dayShort(b.start));
   const b = node.buckets;
   const orders = plan.orders.filter((o) => o.location === node.location && o.product === node.product);
   const [sel, setSel] = useState<string | null>(null);
   const rows: [string, (x: typeof b[number]) => number, string?][] = [
-    ["Independent demand", (x) => x.gross_independent ?? 0],
-    ["Dependent / transfer demand", (x) => x.gross_dependent ?? 0],
+    ["Customers and forecast need", (x) => x.gross_independent ?? 0],
+    ["Production and other places need", (x) => x.gross_dependent ?? 0],
     ...(b.some((x) => (x.expiring ?? 0) > 1e-9) ? [["Expires unused", (x: typeof b[number]) => x.expiring ?? 0, "risk"] as [string, (x: typeof b[number]) => number, string]] : []),
-    ["Scheduled receipts", (x) => x.scheduled_receipts ?? 0],
-    ["Planned receipts", (x) => x.planned_receipts ?? 0],
-    ["Projected on hand", (x) => x.projected_on_hand ?? 0, "emph"],
+    ["Already on order", (x) => x.scheduled_receipts ?? 0],
+    ["New orders arriving", (x) => x.planned_receipts ?? 0],
+    ["Stock at the end", (x) => x.projected_on_hand ?? 0, "emph"],
     ["Safety stock", (x) => x.safety_stock ?? 0],
   ];
   // shown only when they carry something: the S&OP build-ahead target, and demand that supply reaches late
   const hasTarget = b.some((x) => (x.target_stock ?? 0) > 1e-9);
   const hasRisk = b.some((x) => (x.at_risk ?? 0) > 1e-9);
-  if (hasTarget) rows.push(["Stock target (S&OP)", (x) => x.target_stock ?? 0]);
-  if (hasRisk) rows.push(["Demand reached late", (x) => x.at_risk ?? 0, "risk"]);
+  if (hasTarget) rows.push(["Stock target from the capacity plan", (x) => x.target_stock ?? 0]);
+  if (hasRisk) rows.push(["Supplied late", (x) => x.at_risk ?? 0, "risk"]);
   return (
     <div className="stack">
-      <Panel title={<div className="context-bar"><a href={href("network", node.location)}>{node.location}</a><span>›</span><b>{node.product}</b></div>}
+      <Panel title={<div className="context-bar"><b><Prod id={node.product} /></b><span>at</span><a href={href("network", node.location)}><Loc id={node.location} /></a></div>}
         actions={<a className="btn sm" href={href("material", node.product, node.location, "mrp1")}>Planning settings</a>}>
         <div className="grid-auto small" style={{ marginBottom: 12 }}>
-          <div><div className="faint">Strategy · MRP type</div>{node.strategy} · {node.mrp_type}</div>
-          <div><div className="faint">Lot sizing</div>{node.lot_policy}</div>
-          <div><div className="faint">Safety stock</div>{node.safety_stock_method}<div className="faint">{node.safety_stock_note}</div></div>
-          <div><div className="faint">Replenishment lead time</div>{node.lead_time_days != null ? `${qty(node.lead_time_days)} days` : "—"}</div>
-          <div><div className="faint">Unit value</div>{money(node.unit_value, plan.currency)}<div className="faint">{node.value_basis === "bom_rollup" ? "BOM Cost Rollup" : node.value_basis.replace(/_/g, " ")}</div></div>
-          <div><div className="faint">Sources</div>{node.sources?.length ? node.sources.join(", ") : "none"}</div>
+          <div><div className="faint">Planned for</div>{enumOptionLabel("strategy", node.strategy)}<div className="faint">{enumOptionLabel("mrp_type", node.mrp_type)}</div></div>
+          <div><div className="faint">Order size</div>{enumOptionLabel("policy", node.lot_policy)}</div>
+          <div><div className="faint">Time to get more</div>{node.lead_time_days != null ? `${qty(node.lead_time_days)} days` : "—"}</div>
+          <div><div className="faint">Cost of one</div>{node.unit_value > 0 ? unitMoney(node.unit_value, plan.currency) : "—"}<div className="faint">{node.value_basis}</div></div>
+          <div style={{ gridColumn: "1 / -1" }}><div className="faint">Safety stock</div>{qty(b[0]?.safety_stock ?? 0)}<span className="faint"> · {node.safety_stock_note}</span></div>
         </div>
         <BucketChart labels={labels} series={[
           { name: "Safety stock", color: "var(--series-2)", values: b.map((x) => x.safety_stock ?? 0), kind: "step" },
-          { name: "Projected on hand (end of bucket)", color: "var(--series-1)", values: b.map((x) => x.projected_on_hand ?? 0), kind: "line" },
-          ...(hasTarget ? [{ name: "Stock target (S&OP)", color: "var(--series-3)", values: b.map((x) => x.target_stock ?? 0), kind: "step" as const }] : []),
-          ...(hasRisk ? [{ name: "Demand reached late", color: "var(--critical)", values: b.map((x) => x.at_risk ?? 0), kind: "column" as const }] : []),
+          { name: "Stock at the end of the period", color: "var(--series-1)", values: b.map((x) => x.projected_on_hand ?? 0), kind: "line" },
+          ...(hasTarget ? [{ name: "Stock target from the capacity plan", color: "var(--series-3)", values: b.map((x) => x.target_stock ?? 0), kind: "step" as const }] : []),
+          ...(hasRisk ? [{ name: "Supplied late", color: "var(--critical)", values: b.map((x) => x.at_risk ?? 0), kind: "column" as const }] : []),
         ]} />
       </Panel>
-      <Panel flush title="Stock / requirements by bucket">
+      <Panel flush title="Needs, supply and stock">
         <div className="table-wrap">
           <table className="t">
-            <thead><tr><th className="stub">Row</th>{plan.buckets.map((bk) => <th key={bk.index} className="num" title={`${day(bk.start)} – ${day(bk.end)}`}>{bk.label.replace(/^W\d+ /, "")}</th>)}</tr></thead>
+            <thead><tr><th className="stub">Units, period from</th>{plan.buckets.map((bk) => <th key={bk.index} className="num" title={bucketWords(bk)}>{dayShort(bk.start)}</th>)}</tr></thead>
             <tbody>
               {rows.map(([label, get, cls]) => (
                 <tr key={label} className={cls}>
                   <td className="stub">{label}</td>
                   {b.map((x, i) => {
                     const v = get(x);
-                    const neg = label === "Projected on hand" && v < -1e-6;
-                    const low = label === "Projected on hand" && !neg && (x.below_safety ?? 0) > 1e-6;
+                    const neg = label === "Stock at the end" && v < -1e-6;
+                    const low = label === "Stock at the end" && !neg && (x.below_safety ?? 0) > 1e-6;
                     const late = cls === "risk" && v > 1e-6;
                     return <td key={i} className={`num ${neg || late ? "neg" : low ? "warnc" : ""}`}
-                      title={late ? "Demand in this bucket that the plan covers only after its date" : undefined}>{Math.abs(v) < 1e-9 ? "·" : qty(v)}</td>;
+                      title={late ? "Needed in this period, but supplied only after its date" : undefined}>{Math.abs(v) < 1e-9 ? "·" : qty(v)}</td>;
                   })}
                 </tr>
               ))}
@@ -378,14 +378,15 @@ function NodeDetail({ plan, node }: { plan: PlanResult; node: PlanResult["nodes"
 
 // ------------------------------------------------------------------------------------------------
 function CapacityView({ plan, res }: { plan: PlanResult; res?: string }) {
+  const nm = useNames();
   const r = plan.resources.find((x) => x.resource === res) ?? plan.resources[0];
-  if (!r) return <Panel><div className="faint">No resources in this network.</div></Panel>;
-  const labels = plan.buckets.map((b) => b.label.replace(/^W\d+ /, ""));
+  if (!r) return <Panel><div className="faint">No machines or lines are entered.</div></Panel>;
+  const labels = plan.buckets.map((b) => dayShort(b.start));
   return (
     <div className="split" style={cols("300px minmax(0,1fr)")}>
       <Panel flush>
-        <table className="t nowrap">
-          <thead><tr><th>Resource</th><th className="num">Peak</th></tr></thead>
+        <table className="t">
+          <thead><tr><th>Machine or team</th><th className="num">Peak</th></tr></thead>
           <tbody>
             {plan.resources.map((x) => {
               const peak = Math.max(0, ...x.buckets.map((b) => (Number.isFinite(b.utilization) ? b.utilization : 9.99)));
@@ -393,7 +394,7 @@ function CapacityView({ plan, res }: { plan: PlanResult; res?: string }) {
               const ot = x.buckets.some((b) => b.load_hours > b.capacity_hours + 1e-6);
               return (
                 <PickRow key={x.resource} selected={x === r} onPick={() => go("plan", "capacity", x.resource)}>
-                  <td>{x.resource}<div className="faint small">{x.location} · {x.kind}{x.finite ? "" : " · infinite"}</div></td>
+                  <td>{nm.res(x.resource)}<div className="faint small">{nm.loc(x.location)}{x.finite ? "" : ", no limit set"}</div></td>
                   <td className="num">{over ? <Badge sev="error">{pct(peak, 0)}</Badge> : ot ? <Badge sev="warning">{pct(peak, 0)}</Badge> : pct(peak, 0)}</td>
                 </PickRow>
               );
@@ -402,22 +403,22 @@ function CapacityView({ plan, res }: { plan: PlanResult; res?: string }) {
         </table>
       </Panel>
       <div className="stack">
-        <Panel title={<div className="context-bar"><span>Resource</span><span>›</span><b>{r.resource}</b></div>}
-          actions={<a className="btn sm" href={href("data", "resources", r.resource)}>Edit resource</a>}>
+        <Panel title={<div className="context-bar"><b>{nm.res(r.resource)}</b><span>at {nm.loc(r.location)}</span></div>}
+          actions={<a className="btn sm" href={href("data", "resources", r.resource)}>Edit hours and shifts</a>}>
           <BucketChart labels={labels} unit=" h" series={[
             { name: "Load", color: "var(--series-1)", values: r.buckets.map((b) => b.load_hours), kind: "column" },
-            { name: "Regular capacity", color: "var(--text-2)", values: r.buckets.map((b) => b.capacity_hours), kind: "step" },
-            { name: "Capacity incl. overtime", color: "var(--series-2)", values: r.buckets.map((b) => b.capacity_hours + b.overtime_hours), kind: "step" },
+            { name: "Normal hours", color: "var(--text-2)", values: r.buckets.map((b) => b.capacity_hours), kind: "step" },
+            { name: "With overtime", color: "var(--series-2)", values: r.buckets.map((b) => b.capacity_hours + b.overtime_hours), kind: "step" },
           ]} />
         </Panel>
-        <Panel flush title="Load by bucket">
+        <Panel flush title="Hours needed and available">
           <div className="table-wrap">
             <table className="t">
-              <thead><tr><th className="stub">Hours</th>{plan.buckets.map((b) => <th key={b.index} className="num">{b.label.replace(/^W\d+ /, "")}</th>)}</tr></thead>
+              <thead><tr><th className="stub">Hours, period from</th>{plan.buckets.map((b) => <th key={b.index} className="num" title={bucketWords(b)}>{dayShort(b.start)}</th>)}</tr></thead>
               <tbody>
-                <tr><td className="stub">Load</td>{r.buckets.map((b) => <td key={b.bucket} className="num">{qty(b.load_hours)}</td>)}</tr>
-                <tr><td className="stub">Capacity</td>{r.buckets.map((b) => <td key={b.bucket} className="num">{qty(b.capacity_hours)}</td>)}</tr>
-                <tr><td className="stub">Overtime available</td>{r.buckets.map((b) => <td key={b.bucket} className="num">{qty(b.overtime_hours)}</td>)}</tr>
+                <tr><td className="stub">Needed</td>{r.buckets.map((b) => <td key={b.bucket} className="num">{qty(b.load_hours)}</td>)}</tr>
+                <tr><td className="stub">Normal hours</td>{r.buckets.map((b) => <td key={b.bucket} className="num">{qty(b.capacity_hours)}</td>)}</tr>
+                <tr><td className="stub">Overtime possible</td>{r.buckets.map((b) => <td key={b.bucket} className="num">{qty(b.overtime_hours)}</td>)}</tr>
                 <tr className="emph"><td className="stub">Utilisation</td>{r.buckets.map((b) => (
                   <td key={b.bucket} className={`num ${b.load_hours > b.capacity_hours + b.overtime_hours + 1e-6 ? "neg" : b.load_hours > b.capacity_hours + 1e-6 ? "warnc" : ""}`}>{pct(b.utilization, 0)}</td>
                 ))}</tr>
@@ -445,7 +446,7 @@ function OrdersView({ plan, sel }: { plan: PlanResult; sel?: string }) {
   return (
     <div className="split" style={cols(sel ? "minmax(0,1fr) 440px" : "minmax(0,1fr)")}>
       <Panel flush title={<div className="row wrap" style={{ flex: 1 }}>
-        <input className="input" placeholder="Search id, product, location…" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 260 }} aria-label="Search orders" />
+        <input className="input" placeholder="Find a product, place or number…" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 260 }} aria-label="Search orders" />
         <select className="select" value={kind} onChange={(e) => setKind(e.target.value)} style={{ width: 150 }} aria-label="Order kind">
           <option value="">All kinds</option><option value="make">Production</option><option value="buy">Purchase</option><option value="transfer">Transfer</option>
         </select>
@@ -479,16 +480,16 @@ function OrderTable({ plan, orders, sel, onSelect, compact }: {
         {orders.map((o) => (
           <PickRow key={o.id} selected={sel === o.id} onPick={() => onSelect(o.id)}>
             <td><span className="mono">{o.id}</span> <span className="faint small">{ORDER_LABEL[o.kind]}</span>
-              {!o.convertible && <> <Badge>{bases.has(o.product) ? "Planning only" : "ATO"}</Badge></>}</td>
+              {!o.convertible && <> <Badge>{bases.has(o.product) ? "Planning only" : "Made to order"}</Badge></>}</td>
             {!compact && <td><Prod id={o.product} /></td>}
             {!compact && <td><Loc id={o.location} /></td>}
-            <td className="small">{o.origin ?? o.source_id}</td>
-            <td className="num">{qty(o.qty)}{o.start_qty > o.qty && <div className="faint small">start {qty(o.start_qty)}</div>}</td>
+            <td className="small">{o.origin ? <Loc id={o.origin} /> : "made here"}</td>
+            <td className="num">{qty(o.qty)}{o.start_qty > o.qty && <div className="faint small">{qty(o.start_qty)} started</div>}</td>
             <td className="small">{day(o.start_date)}{o.start_in_past && <> <Badge sev="warning">past</Badge></>}</td>
-            <td className="small">{day(o.available_date)}{o.fence_shifted && <> <Badge sev="info">fence</Badge></>}
-              {o.capacity_shift_days !== 0 && <> <Badge sev={o.capacity_shift_days > 0 ? "warning" : "info"}>{o.capacity_shift_days > 0 ? `+${o.capacity_shift_days}` : o.capacity_shift_days} d to fit</Badge></>}
-              {Object.keys(o.step_resources ?? {}).length > 0 && <> <Badge sev="info">alt. machine</Badge></>}</td>
-            <td className="num">{o.delay_days === -1 ? <Badge sev="error">uncovered</Badge> : (o.delay_days ?? 0) > 0 ? <><Badge sev="warning">{o.delay_days} d</Badge>{partOnTime(o) && <div className="faint small">{qty(o.projected_on_time_qty ?? 0)} on time</div>}</> : "·"}</td>
+            <td className="small">{day(o.available_date)}{o.fence_shifted && <> <Badge sev="info">after the fixed period</Badge></>}
+              {o.capacity_shift_days !== 0 && <> <Badge sev={o.capacity_shift_days > 0 ? "warning" : "info"}>{o.capacity_shift_days > 0 ? `+${o.capacity_shift_days}` : o.capacity_shift_days} days to fit</Badge></>}
+              {Object.keys(o.step_resources ?? {}).length > 0 && <> <Badge sev="info">other machine</Badge></>}</td>
+            <td className="num">{o.delay_days === -1 ? <Badge sev="error">no date</Badge> : (o.delay_days ?? 0) > 0 ? <><Badge sev="warning">{o.delay_days} d</Badge>{partOnTime(o) && <div className="faint small">{qty(o.projected_on_time_qty ?? 0)} on time</div>}</> : "·"}</td>
             <td className="num">{money(o.total_cost, plan.currency)}</td>
           </PickRow>
         ))}
@@ -522,12 +523,13 @@ function PegTree({ plan, orderId }: { plan: PlanResult; orderId: string }) {
   const serves = (id: string, depth: number): JSX.Element[] => (idx.bySupply.get(id) ?? []).map((p, i) => {
     const r = idx.reqs.get(p.requirement_id)!;
     const parent = r.parent_order ? idx.orders.get(r.parent_order) : null;
+    const what = <>{nm.prod(r.product)} at {nm.loc(r.location)}, {day(r.date)}</>;
     return (
       <li key={i}>
-        <b className="num">{qty(p.qty)}</b> → {r.kind === "forecast" || r.kind === "sales_order"
-          ? <><Badge sev="info">{r.kind === "sales_order" ? "sales order" : "forecast"}</Badge> {r.product} at {r.location} on {day(r.date)}</>
-          : parent ? <>{r.kind} requirement of <a href={href("plan", "orders", parent.id)}>{parent.id}</a> ({ORDER_LABEL[parent.kind]} {parent.product} at {parent.location}) on {day(r.date)}</>
-          : r.id}
+        <b className="num">{qty(p.qty)}</b> for {r.kind === "forecast" || r.kind === "sales_order"
+          ? <><Badge sev="info">{r.kind === "sales_order" ? "customer order" : "forecast"}</Badge> {what}</>
+          : parent ? <><a href={href("plan", "orders", parent.id)}>{parent.id}</a>, {ORDER_LABEL[parent.kind].toLowerCase()} of {nm.prod(parent.product)} at {nm.loc(parent.location)}, {day(r.date)}</>
+          : what}
         {parent && depth < 6 && <ul>{serves(parent.id, depth + 1)}</ul>}
       </li>
     );
@@ -538,8 +540,8 @@ function PegTree({ plan, orderId }: { plan: PlanResult; orderId: string }) {
     const covered = pegs.reduce((s, p) => s + p.qty, 0);
     return (
       <li key={r.id}>
-        needs <b className="num">{qty(r.qty)}</b> {r.product} at {r.location} on {day(r.date)}
-        {covered < r.qty - 1e-6 && <> <Badge sev="error">{qty(r.qty - covered)} uncovered</Badge></>}
+        needs <b className="num">{qty(r.qty)}</b> {nm.prod(r.product)} at {nm.loc(r.location)} on {day(r.date)}
+        {covered < r.qty - 1e-6 && <> <Badge sev="error">{qty(r.qty - covered)} with nothing to cover it</Badge></>}
         <ul>
           {pegs.map((p, i) => {
             const so = p.supply_kind === "order" ? idx.orders.get(p.supply_id) : null;
@@ -548,7 +550,7 @@ function PegTree({ plan, orderId }: { plan: PlanResult; orderId: string }) {
                 <b className="num">{qty(p.qty)}</b> from {so
                   ? <><a href={href("plan", "orders", so.id)}>{so.id}</a> ({ORDER_LABEL[so.kind]}{so.origin ? ` from ${nm.loc(so.origin)}` : ""}, available {day(so.available_date)})
                     {depth < 6 && <ul>{needs(so.id, depth + 1)}</ul>}</>
-                  : p.supply_kind === "on_hand" ? "stock on hand" : `scheduled receipt ${p.supply_id}`}
+                  : p.supply_kind === "on_hand" ? "stock on hand" : `${p.supply_id}, already on order`}
               </li>
             );
           })}
@@ -562,29 +564,31 @@ function PegTree({ plan, orderId }: { plan: PlanResult; orderId: string }) {
   return (
     <div className="peg-tree stack">
       <div>
-        <div style={{ fontWeight: 600 }}>{ORDER_LABEL[o.kind]} of {qty(o.qty)} {o.product} at {o.location}</div>
+        <div style={{ fontWeight: 600 }}>{ORDER_LABEL[o.kind]} of {qty(o.qty)} {nm.prod(o.product)} {o.kind === "make" ? "at" : "for"} {nm.loc(o.location)}</div>
         <div className="muted small">
-          {o.origin && <>from {o.origin} · </>}source {o.source_id} · start {day(o.start_date)} · due {day(o.due_date)} · available {day(o.available_date)}
-          {o.projected_available_date && o.projected_available_date !== o.available_date && <> · projected {partOnTime(o)
+          {o.origin && <>From {nm.loc(o.origin)}. </>}Start {day(o.start_date)}, ready to use {day(o.available_date)}, needed {day(o.need_date)}
+          {o.projected_available_date && o.projected_available_date !== o.available_date && <>. Expected {partOnTime(o)
             ? <>{qty(o.projected_on_time_qty ?? 0)} on time, the rest by {day(o.projected_available_date)}</> : day(o.projected_available_date)}</>}
         </div>
-        <div className="muted small">Need date {day(o.need_date)} · cost {money(o.total_cost, plan.currency)}{o.shipments ? ` · ${o.shipments} shipment(s)` : ""}</div>
+        <div className="muted small">Costs {money(o.total_cost, plan.currency)}{o.shipments ? ` in ${plural(o.shipments, "shipment")}` : ""}</div>
         {(buffer > 1e-6 || rounding > 1e-6) && (
-          <div className="muted small">Sized {qty(o.qty - buffer - rounding)} for requirements
-            {buffer > 1e-6 && <> · {qty(buffer)} to restore the safety stock or stock target</>}
-            {rounding > 1e-6 && <> · {qty(rounding)} lot-size rounding</>}</div>
+          <div className="muted small">Why this many: {[
+            [o.qty - buffer - rounding, "needed"],
+            [buffer, "to bring the safety stock back up"],
+            [rounding, "to fill the order size, used by later needs"],
+          ].filter(([n]) => (n as number) > 1e-6).map(([n, why]) => `${qty(n as number)} ${why}`).join(", ")}.</div>
         )}
       </div>
       {tr.error && <div className="banner error">What this order serves could not be read: {tr.error}</div>}
       {!tr.data && !tr.error && <div className="faint small" role="status">Reading what this order serves and depends on…</div>}
       {tr.data && <>
       <div>
-        <h3>Serves</h3>
-        {(idx.bySupply.get(o.id) ?? []).length ? <ul>{serves(o.id, 0)}</ul> : <div className="faint small">Not pegged to a requirement: it builds the buffer or is lot-size rounding.</div>}
+        <h3>What it is for</h3>
+        {(idx.bySupply.get(o.id) ?? []).length ? <ul>{serves(o.id, 0)}</ul> : <div className="faint small">No single need: it brings the safety stock back up or fills the order size.</div>}
       </div>
       <div>
-        <h3>Depends on</h3>
-        {(idx.byParent.get(o.id) ?? []).length ? <ul>{needs(o.id, 0)}</ul> : <div className="faint small">{o.kind === "buy" ? "Bought from the supplier: the end of the chain." : "No inputs."}</div>}
+        <h3>What it needs</h3>
+        {(idx.byParent.get(o.id) ?? []).length ? <ul>{needs(o.id, 0)}</ul> : <div className="faint small">{o.kind === "buy" ? "Bought from the supplier, so nothing else is needed." : "Nothing."}</div>}
       </div>
       </>}
     </div>

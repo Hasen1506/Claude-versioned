@@ -93,6 +93,8 @@ export const componentFactor = (ds: Data, srcId: string, component: string): num
 
 export interface Valuation { unitValue: Map<Node, number>; basis: Map<Node, string> }
 
+const UNKNOWN = "No cost is known";
+
 /** Unit value per node: the node's own, else the product's standard cost, else rolled up from its first source. */
 export function rollUp(ds: Data, g: NetworkGraph): Valuation {
   const value = new Map<Node, number>();
@@ -105,28 +107,28 @@ export function rollUp(ds: Data, g: NetworkGraph): Valuation {
     const lp = ds.locationProductByKey.get(node);
     const p = ds.productById.get(nodeProd(node));
     if (lp && lp.unit_cost !== null) {
-      set(node, lp.unit_cost, "location-product unit_cost");
+      set(node, lp.unit_cost, "Entered for this place");
       continue;
     }
     if (p && p.standard_cost !== null) {
-      set(node, p.standard_cost, "product standard_cost");
+      set(node, p.standard_cost, "The product's standard cost");
       continue;
     }
     const opt = g.options.get(node)?.[0];
     if (!opt) {
-      set(node, 0, "no source: unvalued");
+      set(node, 0, UNKNOWN);
       continue;
     }
-    set(node, optionUnitCost(ds, opt, value), `roll-up via ${opt.kind} ${opt.source_id}`);
+    set(node, optionUnitCost(ds, opt, value), `Worked out from what it costs to ${opt.kind === "transfer" ? "bring it here" : `${opt.kind} it`}`);
     if (opt.kind !== "make") continue;
     // co-products of the run are valued at their share of its cost, unless valued otherwise
     const ps = ds.productionSourceById.get(opt.source_id)!;
     const run = runCost(ds, ps, value);
     for (const co of ps.co_products) {
       const cn = nodeKey(nodeLoc(node), co.product);
-      if (g.llc.has(cn) && basis.get(cn)?.startsWith("no source")) {
+      if (g.llc.has(cn) && basis.get(cn) === UNKNOWN) {
         const per = co.qty / ps.output_qty;
-        set(cn, per > 0 ? (run * co.cost_share) / per : 0, `co-product of ${ps.id}`);
+        set(cn, per > 0 ? (run * co.cost_share) / per : 0, "Its share of the run it comes out of");
       }
     }
   }

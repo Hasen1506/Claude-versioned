@@ -150,8 +150,8 @@ function SendParts({ ds, v, step }: { ds: Dataset; v: OutsideView; step: Step })
         <td className="num"><Edits><input className="input num" type="number" min={0} step="any" style={{ width: 110 }} value={p.qty}
           aria-label={`Send ${p.product}`} onChange={(e) => setParts(parts.map((x, j) => j === i ? { ...x, qty: Number(e.target.value) } : x))} /></Edits>
           {" "}{(ds.products ?? []).find((x) => x.id === p.product)?.base_uom ?? ""}</td>
-        <td><Edits><label className="row small" style={{ gap: 4 }}><input type="checkbox" checked={!!p.capital} aria-label={`capital goods: ${nm.prod(p.product)}`}
-          onChange={(e) => setParts(parts.map((x, j) => j === i ? { ...x, capital: e.target.checked } : x))} />capital goods</label></Edits></td></tr>)}</tbody>
+        <td className={p.capital === undefined ? "none" : undefined}>{p.capital !== undefined && <Edits><label className="row small" style={{ gap: 4 }}><input type="checkbox" checked={p.capital} aria-label={`capital goods: ${nm.prod(p.product)}`}
+          onChange={(e) => setParts(parts.map((x, j) => j === i ? { ...x, capital: e.target.checked } : x))} />capital goods</label></Edits>}</td></tr>)}</tbody>
     </CardTable></div>}
     {rc && <Edits><label className="field" style={{ marginTop: 10, maxWidth: 320 }}><span className="label">Send something else along</span>
       <select value="" aria-label="Send something else along" onChange={(e) => e.target.value && setParts([...(parts ?? []), { product: e.target.value, qty: 1, location: rc.location, capital: true }])}>
