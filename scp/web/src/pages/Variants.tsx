@@ -59,7 +59,7 @@ export function Variants({ ds }: { ds: Dataset }) {
   const options = model?.groups.reduce((n, g) => n + g.options.length, 0) ?? 0;
   return <div data-testid="variants-studio">
     <StageHeader title="Product variants" kicker="Choose what a customer wants on a product you make to order. See its cost, its margin and the date, then take the order."
-      right={<>{waiting && <span className="status running " role="status">Calculating…</span>}<a className="btn sm" href={href("data", "variant_options")}>All options</a></>} />
+      right={<a className="btn sm" href={href("data", "variant_options")}>All options</a>} />
     <div className="content stack">
       {msg && <div className="banner ok" role="status" data-testid="variants-status"><span>{msg}</span></div>}
       {err && <div className="banner error" role="alert"><span>{err}</span></div>}
