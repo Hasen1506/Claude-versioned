@@ -4,7 +4,9 @@ import { Refused } from "../refused.ts";
 import type { Dataset, S } from "../types.ts";
 import { addDays, diffDays, runPlan, sellingPriceOf } from "./core.ts";
 import { createPurchaseOrders } from "./execution.ts";
+import { reversedMoves } from "./execution.ts";
 import { runPromise } from "./planning.ts";
+import { shipTogether } from "./promise/run.ts";
 
 type Demand = NonNullable<Dataset["demand"]>[number];
 type Promise_ = S["OrderPromise"];
@@ -13,7 +15,10 @@ const r3 = (n: number) => Math.round(n * 1000) / 1000;
 const no = (message: string): never => { throw new Refused(message, 422); };
 const isDay = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
 const nameOf = (ds: Dataset, id: string) => ds.locations?.find((l) => l.id === id)?.name || ds.products?.find((p) => p.id === id)?.name || id;
-export const deliveredOn = (ds: Dataset, id: string) => r3((ds.movements ?? []).filter((m) => m.type === "sale" && m.reference === id && !(ds.movements ?? []).some((x) => x.note === `Reversal of ${m.id}`)).reduce((t, m) => t + m.qty, 0));
+export function deliveredOn(ds: Dataset, id: string): number {
+  const back = reversedMoves(ds);
+  return r3((ds.movements ?? []).filter((m) => m.type === "sale" && m.reference === id && !back.has(m.id)).reduce((t, m) => t + m.qty, 0));
+}
 
 /** The plan the person looked at is still the plan: what they picked means the same orders. */
 export function samePlan(ds: Dataset, seen: unknown) {
@@ -33,7 +38,21 @@ export function commitPromise(ds: Dataset, mode: "entry" | "bop") {
   return { dataset: { ...ds, confirmations }, patch: null, committed: confirmations.length, result };
 }
 
-const promised = (p: Promise_) => p.status === "on_time" ? "all on the date asked"
+/** Put an order line in, promised after every order already taken. */
+export function takeLine(rest: Dataset, line: Demand): { dataset: Dataset; promise: Promise_ } {
+  const checked = runPromise(rest, "check", [line]), promise = checked.checked;
+  if (!checked.ok || !promise) return no(checked.issues.find((i) => i.severity === "error")?.message ?? "The order can't be checked against the plan.");
+  return { promise, dataset: { ...rest, demand: [...(rest.demand ?? []), line], confirmations: [...(rest.confirmations ?? []), ...kept({ orders: [{ ...promise, order: line.id! }] })] } };
+}
+/** Every open line of an order moved to the day the last of them can ship, or none promised until all can. */
+export function linesTogether(ds: Dataset, order: string): [Dataset, Promise_[]] {
+  const promises = shipTogether(ds, order), ids = new Set(promises.map((p) => p.order));
+  return [{ ...ds, confirmations: [...(ds.confirmations ?? []).filter((c) => !ids.has(c.order)), ...kept({ orders: promises })] }, promises];
+}
+/** What a line was ordered for: what is open and what already went. */
+export const orderedQty = (ds: Dataset, d: Demand) => d.ordered_qty ?? r3(d.qty + deliveredOn(ds, d.id!));
+
+export const promisedWords = (p: Promise_) => p.status === "on_time" ? "all on the date asked"
   : p.lines.length ? `promised ${p.lines.map((l) => `${r3(l.qty)} on ${l.date}`).join(", ")}${p.unconfirmed > EPS ? `; ${r3(p.unconfirmed)} not promised yet` : ""}`
     : `nothing can be promised yet${p.reason ? ` (${p.reason})` : ""}`;
 
@@ -43,12 +62,7 @@ export interface OrderRequest { action: string; order?: Partial<Demand> | null; 
 export function salesOrder(ds: Dataset, req: OrderRequest): S["SalesOrderResponse"] {
   const done = (dataset: Dataset, order: string, message: string, promise: Promise_ | null = null): S["SalesOrderResponse"] =>
     ({ dataset, patch: null, report: { ok: true, order, message, promise, firmed: [] } });
-  /** Put a line in, promised after every order already taken. */
-  const put = (rest: Dataset, line: Demand): { dataset: Dataset; promise: Promise_ } => {
-    const checked = runPromise(rest, "check", [line]), promise = checked.checked;
-    if (!checked.ok || !promise) return no(checked.issues.find((i) => i.severity === "error")?.message ?? "The order can't be checked against the plan.");
-    return { promise, dataset: { ...rest, demand: [...(rest.demand ?? []), line], confirmations: [...(rest.confirmations ?? []), ...kept({ orders: [{ ...promise, order: line.id! }] })] } };
-  };
+  const put = takeLine;
   const supply = (p: Promise_) => (p.lines.some((l) => l.method !== "atp") ? " It needs supply that is only planned: make that firm once the plan is recalculated." : "");
   const open = (): Demand => (ds.demand ?? []).find((d) => d.kind === "sales_order" && d.id === req.id) ?? no(`${req.id || "No order"} is not an open sales order.`);
   const without = (d: Demand): Dataset => ({ ...ds, demand: ds.demand!.filter((x) => x !== d), confirmations: (ds.confirmations ?? []).filter((c) => c.order !== d.id) });
@@ -64,10 +78,10 @@ export function salesOrder(ds: Dataset, req: OrderRequest): S["SalesOrderRespons
     if (usedIds(ds).has(id)) no(`${id} is an order number already. Leave it empty to get the next one.`);
     const line = { priority: 3, ...o, id, qty: Number(o.qty), kind: "sales_order", ordered_qty: null, period_days: null } as Demand;
     const r = put(ds, line);
-    return done(r.dataset, id, `${id} taken: ${line.qty} ${nameOf(ds, line.product)} for ${nameOf(ds, line.location)}, asked for ${line.date}; ${promised(r.promise)}.${supply(r.promise)}`, r.promise);
+    return done(r.dataset, id, `${id} taken: ${line.qty} ${nameOf(ds, line.product)} for ${nameOf(ds, line.location)}, asked for ${line.date}; ${promisedWords(r.promise)}.${supply(r.promise)}`, r.promise);
   }
   if (req.action === "change") {
-    const d = open(), c = req.changes ?? {}, ordered = d.ordered_qty ?? d.qty, sent = deliveredOn(ds, d.id!), line: Demand = { ...d };
+    const d = open(), c = req.changes ?? {}, ordered = orderedQty(ds, d), sent = deliveredOn(ds, d.id!), line: Demand = { ...d };
     if (c.qty != null) {
       const qty = Number(c.qty);
       if (!(qty > 0)) no("An order needs a quantity above zero.");
@@ -82,10 +96,10 @@ export function salesOrder(ds: Dataset, req: OrderRequest): S["SalesOrderRespons
     if (c.customer_ref != null) line.customer_ref = c.customer_ref;
     const r = put(without(d), line);
     r.dataset.demand = ds.demand!.map((x) => (x === d ? line : x));
-    return done(r.dataset, d.id!, `${d.id} changed; ${promised(r.promise)}.${supply(r.promise)}`, r.promise);
+    return done(r.dataset, d.id!, `${d.id} changed; ${promisedWords(r.promise)}.${supply(r.promise)}`, r.promise);
   }
   if (req.action === "cancel") {
-    const d = open(), ordered = d.ordered_qty ?? d.qty;
+    const d = open(), ordered = orderedQty(ds, d);
     return done(cancelled(without(d), ds, d, isDay(req.date) ? req.date : ds.settings.planning_start), d.id!,
       `${d.id} cancelled: ${r3(ordered - d.qty) > 0 ? `${r3(ordered - d.qty)} delivered, ` : ""}${d.qty} ${nameOf(ds, d.product)} no longer wanted${req.reason ? ` (${req.reason})` : ""}. Its promised stock is free for other orders.`);
   }
@@ -95,14 +109,14 @@ export function salesOrder(ds: Dataset, req: OrderRequest): S["SalesOrderRespons
       && (!s.valid_from || s.valid_from <= d.date) && (!s.valid_to || d.date <= s.valid_to));
     if (!ok) no(`${nameOf(ds, product)} is not a substitute for ${nameOf(ds, d.product)} for ${nameOf(ds, d.location)} on ${d.date}. Add it under Substitutions.`);
     if (!(qty > 0) || qty > d.qty + EPS) no(`${d.id} has ${d.qty} open. Between 0 and that can ship as a substitute.`);
-    const whole = qty >= d.qty - EPS, ordered = d.ordered_qty ?? d.qty;
+    const whole = qty >= d.qty - EPS, ordered = orderedQty(ds, d);
     let rest = without(d);
     if (whole) rest = cancelled(rest, ds, d, ds.settings.planning_start);
     else rest = put(rest, { ...d, qty: r3(d.qty - qty), ...(d.ordered_qty != null ? { ordered_qty: r3(ordered - qty) } : {}) }).dataset;
     const id = d.order ? nextLine(rest, d.order) : nextOrder({ ...rest, demand: ds.demand });
     const r = put(rest, { id, location: d.location, product, date: d.date, qty: r3(qty), kind: "sales_order", priority: d.priority, complete_delivery: d.complete_delivery,
       price: d.price ?? sellingPriceOf(ds, d.location, d.product), customer_ref: d.customer_ref, order: d.order, discount: d.discount, substitute_for: d.id } as Demand);
-    return done(r.dataset, id, `${id}: ${r3(qty)} ${nameOf(ds, product)} ship in place of ${nameOf(ds, d.product)}; ${promised(r.promise)}. ${whole ? `${d.id} is closed` : `${d.id} keeps ${r3(d.qty - qty)}`}.${supply(r.promise)}`, r.promise);
+    return done(r.dataset, id, `${id}: ${r3(qty)} ${nameOf(ds, product)} ship in place of ${nameOf(ds, d.product)}; ${promisedWords(r.promise)}. ${whole ? `${d.id} is closed` : `${d.id} keeps ${r3(d.qty - qty)}`}.${supply(r.promise)}`, r.promise);
   }
   return no(`This server cannot do '${req.action}' with an order. Nothing was changed.`);
 }
@@ -112,7 +126,7 @@ export const nextOrder = (ds: Dataset) => `SO-${String(Math.max(0, ...[...usedId
 export const nextLine = (ds: Dataset, order: string) => `${order}/${Math.max(0, ...[...usedIds(ds)].filter((id) => id.startsWith(`${order}/`)).map((id) => Number(id.slice(order.length + 1)) || 0)) + 10}`;
 /** `rest` with the line logged as closed: what was delivered, and that the remainder was cancelled. */
 function cancelled(rest: Dataset, ds: Dataset, d: Demand, on: string): Dataset {
-  const ordered = d.ordered_qty ?? d.qty;
+  const ordered = orderedQty(ds, d);
   const closed = { kind: "sales", id: d.id, location: d.location, product: d.product, counterparty: null, ordered_qty: ordered, delivered_qty: deliveredOn(ds, d.id!), due_date: d.date,
     closed_on: on, cancelled: true, price: d.price ?? null, source_order: d } as unknown as NonNullable<Dataset["closed_orders"]>[number];
   return { ...rest, closed_orders: [...(rest.closed_orders ?? []), closed] };

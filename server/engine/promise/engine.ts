@@ -115,6 +115,7 @@ function qualityStock(data: Data): Map<Node, number> {
     lots.set(node, by);
   }
   const out = new Map<Node, number>();
+  for (const l of data.inspection ?? []) out.set(nodeKey(l.location, l.product), (out.get(nodeKey(l.location, l.product)) ?? 0) + l.qty);
   for (const [node, by] of lots) {
     for (const [batch, q] of by) {
       const exp = batch ? expiry.get(nodeKey(nodeProd(node), batch)) : undefined;

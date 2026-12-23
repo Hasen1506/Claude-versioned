@@ -12,6 +12,8 @@ import type {
   ValuationView,
   WarehouseView,
 } from "../types.ts";
+import { hsnOf, splitBetween } from "./gst.ts";
+import { productRate } from "./prices.ts";
 import { addDays, diffDays, sellingPriceOf, toCompanyCurrency, unitValueOf } from "./core.ts";
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -782,10 +784,17 @@ export function executeWarehouseAction(ds: Dataset, action: string, input: Recor
     waves.push({ id: waveId, location: loc, created_on: start, deliveries: targetDeliveries.map((d) => d.id), status: "open" } as never);
     const { entries } = computeBinBalances(next, loc);
     const avail = [...entries.values()].sort((a, b) => (a.expires_on ?? "9999").localeCompare(b.expires_on ?? "9999") || (a.since ?? "9999").localeCompare(b.since ?? "9999"));
+    // stock an open task is about to take from a bin is spoken for
+    for (const t of tasks) {
+      const slot = t.status === "open" && t.location === loc ? avail.find((x) => x.bin === t.from_bin && x.product === t.product && (x.batch ?? null) === (t.batch ?? null)) : undefined;
+      if (slot) slot.qty = round4(slot.qty - Number(t.qty ?? 0));
+    }
     const created: string[] = [];
     for (const d of targetDeliveries) {
       for (const ln of d.lines ?? []) {
-        let rem = ln.qty;
+        // what earlier waves already took for this line is not picked twice
+        const asked = tasks.filter((t) => t.delivery === d.id && t.kind === "pick" && t.status !== "cancelled" && t.product === ln.product && ((t as { order?: string }).order ?? ln.order) === ln.order);
+        let rem = round4(ln.qty - Math.max(ln.picked ?? 0, asked.reduce((a, t) => a + Number(t.qty ?? 0), 0)));
         for (const slot of avail) {
           if (rem <= 1e-6) break;
           if (slot.product !== ln.product || slot.qty <= 1e-6) continue;
@@ -804,6 +813,7 @@ export function executeWarehouseAction(ds: Dataset, action: string, input: Recor
             batch: slot.batch,
             wave: waveId,
             delivery: d.id,
+            order: ln.order,
             status: "open",
             created_on: start,
           } as never);
@@ -825,6 +835,10 @@ export function executeWarehouseAction(ds: Dataset, action: string, input: Recor
     if (!task || task.status !== "open") throw new Error(`Warehouse task ${taskId} is not open.`);
     task.status = "confirmed";
     task.confirmed_on = start;
+    // the delivery ships what was picked for it
+    const dl = task.kind === "pick" ? (next.deliveries ?? []).find((d) => d.id === task.delivery && !d.issued_on) : undefined;
+    const line = dl?.lines.find((l) => l.order === task.order) ?? dl?.lines.find((l) => l.product === task.product);
+    if (line) line.picked = round4(Math.min(line.qty, (line.picked ?? 0) + Number(task.qty ?? 0)));
     const movId = nextId("MOV", movs.map((m) => m.id ?? ""));
     movs.push({
       id: movId,
@@ -857,6 +871,7 @@ export function executeWarehouseAction(ds: Dataset, action: string, input: Recor
     const taskId = String(input.task ?? "");
     const task = (tasks as unknown as Record<string, unknown>[]).find((t) => t.id === taskId);
     if (!task) throw new Error(`Warehouse task ${taskId} not found.`);
+    if (task.status !== "open") throw new Error(`Warehouse task ${taskId} is ${String(task.status)}: only an open task can be cancelled.`);
     task.status = "cancelled";
     return {
       dataset: next,
@@ -866,12 +881,7 @@ export function executeWarehouseAction(ds: Dataset, action: string, input: Recor
     };
   }
 
-  return {
-    dataset: next,
-    patch: null,
-    report: { message: `Warehouse action '${action}' recorded.`, tasks: [], wave: null, movements: [], next_task: null },
-    picks: null,
-  };
+  throw new Error(`The warehouse cannot do '${action}'. Nothing was changed.`);
 }
 
 // ====================================================================================================
@@ -969,7 +979,7 @@ export function runOutsideEngine(ds: Dataset, asOf?: string): OutsideView {
         }
 
         if (due < start) {
-          const taxRate = 0.18;
+          const taxRate = productRate(ds, prod);
           const tax = round2(lineVal * taxRate);
           deemedTax = round2(deemedTax + tax);
           deemed.push({
@@ -995,11 +1005,11 @@ export function runOutsideEngine(ds: Dataset, asOf?: string): OutsideView {
           date: sentOn,
           job_worker: jwId,
           job_worker_gstin: String(((ds.locations ?? []).find((l) => l.id === jwId) as unknown as Record<string, unknown> | undefined)?.tax_id ?? ""),
-          job_worker_state: String(((ds.locations ?? []).find((l) => l.id === jwId) as unknown as Record<string, unknown> | undefined)?.state ?? ""),
+          job_worker_state: (ds.locations ?? []).find((l) => l.id === jwId)?.region ?? "",
           their_challan: "",
           product: prod,
           description: prodName(ds, prod),
-          hsn: String(((ds.products ?? []).find((p) => p.id === prod) as unknown as Record<string, unknown> | undefined)?.hsn ?? ""),
+          hsn: hsnOf((ds.products ?? []).find((p) => p.id === prod)),
           uqc: (ds.products ?? []).find((p) => p.id === prod)?.base_uom ?? "NOS",
           qty: sentQty,
           value: round2(sentQty * unitVal),
@@ -1267,7 +1277,7 @@ export function executeOutsideAction(ds: Dataset, action: string, input: Record<
     return { dataset: next, patch: null, message: `Updated third-party order ${id}.`, id };
   }
 
-  return { dataset: next, patch: null, message: `Outside action '${action}' completed.`, id: null };
+  throw new Error(`'${action}' cannot be done here yet. Nothing was changed.`);
 }
 
 // ====================================================================================================
@@ -1470,10 +1480,8 @@ export function executeIntercompanyAction(ds: Dataset, action: string, input: Re
       const invId = (input.id && groups.size === 1) ? String(input.id) : nextId("IC", invs.map((x) => String(x.id)));
       const sellerEnt = view.entities.find((e) => e.id === first.seller);
       const buyerEnt = view.entities.find((e) => e.id === first.buyer);
-      const fromState = String(((next.locations ?? []).find((l) => l.id === first.ship_from) as unknown as Record<string, unknown> | undefined)?.state ?? "");
-      const toState = String(((next.locations ?? []).find((l) => l.id === first.ship_to) as unknown as Record<string, unknown> | undefined)?.state ?? "");
-      const sameState = Boolean(fromState && toState && fromState === toState);
-      const taxRate = 0.18;
+      const from = (next.locations ?? []).find((l) => l.id === first.ship_from), to = (next.locations ?? []).find((l) => l.id === first.ship_to);
+      const sameState = splitBetween({ tax_id: from?.tax_id || sellerEnt?.tax_id, region: from?.region }, { tax_id: to?.tax_id || buyerEnt?.tax_id, region: to?.region }) === "cgst_sgst";
       const lines = list.map((s) => {
         const net = round2(s.due_qty * s.price);
         return {
@@ -1481,13 +1489,13 @@ export function executeIntercompanyAction(ds: Dataset, action: string, input: Re
           order: s.order,
           product: s.product,
           product_name: s.product_name,
-          hsn: String(((next.products ?? []).find((p) => p.id === s.product) as unknown as Record<string, unknown> | undefined)?.hsn ?? ""),
+          hsn: hsnOf((next.products ?? []).find((p) => p.id === s.product)),
           unit: (next.products ?? []).find((p) => p.id === s.product)?.base_uom ?? "EA",
           qty: s.due_qty,
           price: s.price,
           net,
-          tax_rate: taxRate,
-          tax: round2(net * taxRate),
+          tax_rate: productRate(next, s.product),
+          tax: round2(net * productRate(next, s.product)),
         };
       });
       const net = round2(lines.reduce((s, l) => s + l.net, 0));
@@ -1514,7 +1522,7 @@ export function executeIntercompanyAction(ds: Dataset, action: string, input: Re
         ship_from_name: locName(next, first.ship_from),
         ship_to: first.ship_to,
         ship_to_name: locName(next, first.ship_to),
-        place_of_supply: toState || locName(next, first.ship_to),
+        place_of_supply: to?.region || locName(next, first.ship_to),
         split: sameState ? "cgst_sgst" : "igst",
         lines,
         net,
@@ -1548,5 +1556,5 @@ export function executeIntercompanyAction(ds: Dataset, action: string, input: Re
     return { dataset: next, patch: null, message: `Cancelled inter-company invoice ${id}.`, invoices: [id] };
   }
 
-  return { dataset: next, patch: null, message: `Intercompany action '${action}' recorded.`, invoices: [] };
+  throw new Error(`'${action}' cannot be done here. Nothing was changed.`);
 }

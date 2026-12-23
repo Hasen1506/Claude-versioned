@@ -1,6 +1,6 @@
 /**
  * Section 2 — Production-Grade Billing
- * - 1-click Quick GST Invoice creator (auto CGST+SGST intra-state vs IGST inter-state)
+ * - An invoice typed by hand, at the customer's prices and tax
  * - Live printable HTML / PDF document preview (Tax Invoices, Order Confirmations, Purchase Orders)
  * - Saved Company Bank / A/C / IFSC / UPI ID printed automatically on every Tax Invoice
  * - Ready-to-copy WhatsApp invoice message & plain-text email (zero window.open/alert popups)
@@ -18,8 +18,10 @@ import {
   type CompanyBankDetails,
 } from "../lib/msmeModel";
 import { poDocument, poEmail } from "../lib/podoc";
-import { go } from "../lib/router";
-import { confirmationDocument, customerEmail, invoiceDocument, lineRate, taxParts, taxSplit } from "../lib/sodoc";
+import { go, href } from "../lib/router";
+import { confirmationDocument, customerEmail, invoiceDocument } from "../lib/sodoc";
+import { moneyRounder } from "../../../../server/engine/money";
+import { lineRate, priceLine, taxParts, taxSplit } from "../../../../server/engine/prices";
 import { download } from "../lib/tabular";
 import { store, useFreshResult, useStore } from "../state/store";
 
@@ -29,7 +31,8 @@ type DocKind = "invoice" | "order" | "po";
 interface DraftLine {
   product: string;
   qty: number;
-  price: number;
+  /** Agreed for this line; null: the customer's price */
+  price: number | null;
 }
 
 export function BillingStudio({ ds }: { ds: Dataset }) {
@@ -71,26 +74,13 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
   const [custId, setCustId] = useState<string>(() => customers[0]?.id ?? "");
   const [invDate, setInvDate] = useState<string>(() => ds.settings.planning_start || new Date().toISOString().slice(0, 10));
   const [invNote, setInvNote] = useState<string>("");
-  const [lines, setLines] = useState<DraftLine[]>(() => {
-    const first = finishedProducts[0];
-    return first
-      ? [{ product: first.id, qty: 10, price: Number(first.price ?? first.standard_cost ?? 500) }]
-      : [];
-  });
+  const blank = (): DraftLine => ({ product: finishedProducts[0]?.id ?? "", qty: 1, price: null });
+  const [lines, setLines] = useState<DraftLine[]>(() => [blank()]);
+  const net = (l: DraftLine) => l.price ?? priceLine(ds, custId, l.product, l.qty).net;
 
   useEffect(() => {
     if (!custId && customers[0]) setCustId(customers[0].id);
   }, [custId, customers]);
-
-  useEffect(() => {
-    if (lines.length === 0 && finishedProducts[0]) {
-      setLines([{
-        product: finishedProducts[0].id,
-        qty: 10,
-        price: Number(finishedProducts[0].price ?? finishedProducts[0].standard_cost ?? 500),
-      }]);
-    }
-  }, [finishedProducts, lines.length]);
 
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -145,20 +135,13 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
     return "";
   }, [docKind, selectedRawInv, selectedOrder, selectedPo, ds, bank]);
 
-  // Live GST calculation for the Quick Invoice creator
-  const draftCalc = useMemo(() => {
-    const split = custId ? taxSplit(ds, custId) : "cgst_sgst";
-    const priced = lines
-      .filter((l) => l.product && l.qty > 0)
-      .map((l) => ({
-        amount: Math.round(l.qty * l.price * 100) / 100,
-        rate: custId ? lineRate(ds, custId, l.product) : (ds.sales?.tax_rate ?? 0.18),
-      }));
-    const net = priced.reduce((s, x) => s + x.amount, 0);
-    const parts = taxParts(priced, split || (cur === "INR" ? "cgst_sgst" : ""));
-    const tax = parts.reduce((s, x) => s + x.amount, 0);
-    return { split: split || (cur === "INR" ? "cgst_sgst" : ""), net, parts, tax, total: net + tax };
-  }, [lines, custId, ds, cur]);
+  // what the invoice will come to, by the server's own rules
+  const round = moneyRounder(cur);
+  const priced = lines.filter((l) => l.product && l.qty > 0).map((l) => ({ amount: l.qty * (net(l) ?? 0), rate: lineRate(ds, custId, l.product) }));
+  const parts = taxParts(priced, taxSplit(ds, custId), round);
+  const subtotal = round(priced.reduce((a, x) => a + x.amount, 0));
+  const total = round(subtotal + parts.reduce((a, x) => a + x.amount, 0));
+  const unpriced = lines.some((l) => l.product && l.qty > 0 && net(l) == null);
 
   const handleCreateInvoice = async (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -176,7 +159,7 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
         customer: custId,
         date: invDate,
         note: invNote,
-        lines: validLines.map((l) => ({ product: l.product, qty: l.qty, price: l.price })),
+        lines: validLines.map((l) => ({ product: l.product, qty: l.qty, price: net(l) })),
       } as unknown as SalesActionInput;
       const out = await api.salesAct(before, "create_invoices", payload);
       store.replace(out.dataset, before);
@@ -184,32 +167,10 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
       const createdId = out.report.documents?.[0] || out.dataset.invoices?.[out.dataset.invoices.length - 1]?.id || "";
       setStatusMsg(out.report.message || `Created GST Invoice ${createdId}.`);
       setInvNote("");
+      setLines([blank()]);
       setDocKind("invoice");
       if (createdId) setSelectedId(createdId);
       setTab("documents");
-    } catch (e) {
-      setErrMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRecordPayment = async () => {
-    if (!selectedInvView || selectedInvView.open <= 0.01) return;
-    setBusy(true);
-    setErrMsg(null);
-    setStatusMsg(null);
-    try {
-      const before = store.get().dataset!;
-      const out = await api.salesAct(before, "pay", {
-        id: selectedInvView.id,
-        amount: selectedInvView.open,
-        date: ds.settings.planning_start || new Date().toISOString().slice(0, 10),
-        reference: "UPI / NEFT Received",
-      });
-      store.replace(out.dataset, before);
-      await store.run("sales");
-      setStatusMsg(`Recorded full payment for ${selectedInvView.id}.`);
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
     } finally {
@@ -273,7 +234,7 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
           : format === "gstr1"
             ? `Downloaded GSTR-1 GST Sales Register (${out.name}).`
             : format === "einvoice"
-              ? `Downloaded GST E-Invoice IRP v1.1 JSON (${out.name}) ready for NIC / GSP upload.`
+              ? `Downloaded GST E-Invoice IRP v1.1 JSON (${out.name}) . Check it before you upload it to the e-invoice portal.`
               : `Downloaded Accounting Journal (${out.name}).`,
       );
     } catch (e) {
@@ -289,7 +250,7 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
     <div data-testid="billing-studio">
       <StageHeader
         title="Billing"
-        kicker="Issue GST invoices in one click, print PDFs with your Bank & UPI details, share via WhatsApp, and export Tally Prime XML, GSTR-1, or GST E-Invoice JSON."
+        kicker="Make invoices, print them with your bank details, and take the figures to Tally or your GST return."
         right={
           <div className="row wrap" style={{ gap: 8 }}>
             <button
@@ -298,7 +259,7 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
               onClick={() => setTab(tab === "create" ? "documents" : "create")}
               data-testid="billing-toggle-create"
             >
-              {tab === "create" ? "← Back to Documents" : "+ Quick GST Invoice"}
+              {tab === "create" ? "← Back to Documents" : "+ New invoice"}
             </button>
             <button
               type="button"
@@ -412,12 +373,12 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
 
         {/* MODE 1: Quick GST Invoice Creator */}
         {tab === "create" ? (
-          <Panel title="Create Quick GST Tax Invoice">
+          <Panel title="New invoice">
             {customers.length === 0 || finishedProducts.length === 0 ? (
               <Empty title="Add a customer and product first">
-                <p>Use the 10-Minute Setup Wizard to add your customers and products before billing.</p>
-                <button type="button" className="btn sm primary" onClick={() => go("msme", "onboarding")}>
-                  Open 10-Min Setup
+                <p>Bring in your spreadsheets, or type them in.</p>
+                <button type="button" className="btn sm primary" onClick={() => go("setup", "erp-import")}>
+                  Add your data
                 </button>
               </Empty>
             ) : (
@@ -478,12 +439,11 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
                               value={line.product}
                               onChange={(e) => {
                                 const pid = e.target.value;
-                                const p = finishedProducts.find((x) => x.id === pid);
                                 const next = [...lines];
                                 next[idx] = {
                                   ...line,
                                   product: pid,
-                                  price: Number(p?.price ?? p?.standard_cost ?? line.price),
+                                  price: null,
                                 };
                                 setLines(next);
                               }}
@@ -515,15 +475,17 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
                               type="number"
                               min={0}
                               step="any"
-                              value={line.price}
+                              value={line.price ?? ""}
+                              aria-label={`Unit price, line ${idx + 1}`}
+                              placeholder={net(line) != null ? String(round(net(line)!)) : "no price"}
                               onChange={(e) => {
                                 const next = [...lines];
-                                next[idx] = { ...line, price: Math.max(0, Number(e.target.value) || 0) };
+                                next[idx] = { ...line, price: e.target.value === "" ? null : Math.max(0, Number(e.target.value) || 0) };
                                 setLines(next);
                               }}
                             />
                           </td>
-                          <td className="num mono">{exactMoney(line.qty * line.price, cur)}</td>
+                          <td className="num mono">{net(line) == null ? "—" : exactMoney(line.qty * net(line)!, cur)}</td>
                           <td>
                             {lines.length > 1 && (
                               <button
@@ -546,13 +508,7 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
                   <button
                     type="button"
                     className="btn sm"
-                    onClick={() => {
-                      const p = finishedProducts[lines.length % finishedProducts.length] ?? finishedProducts[0];
-                      setLines([
-                        ...lines,
-                        { product: p.id, qty: 10, price: Number(p.price ?? p.standard_cost ?? 500) },
-                      ]);
-                    }}
+                    onClick={() => setLines([...lines, blank()])}
                   >
                     + Add product line
                   </button>
@@ -560,9 +516,9 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
                   <div className="msme-inv-totals">
                     <div className="msme-inv-tot-row">
                       <span>Taxable subtotal</span>
-                      <span className="mono">{exactMoney(draftCalc.net, cur)}</span>
+                      <span className="mono">{exactMoney(subtotal, cur)}</span>
                     </div>
-                    {draftCalc.parts.map((tp, i) => (
+                    {parts.map((tp, i) => (
                       <div key={i} className="msme-inv-tot-row muted small">
                         <span>
                           {tp.name} ({Math.round(tp.rate * 1000) / 10}%)
@@ -572,23 +528,17 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
                     ))}
                     <div className="msme-inv-tot-row grand">
                       <span>Grand total</span>
-                      <span className="mono">{exactMoney(draftCalc.total, cur)}</span>
+                      <span className="mono">{exactMoney(total, cur)}</span>
                     </div>
-                    <div className="faint small">
-                      Tax mode:{" "}
-                      {draftCalc.split === "cgst_sgst"
-                        ? "Intra-state (CGST + SGST)"
-                        : draftCalc.split === "igst"
-                          ? "Inter-state (IGST)"
-                          : "Standard tax"}
-                    </div>
+                    {parts.length === 0 && <p className="small" role="status" style={{ margin: 0 }}>
+                      {(ds.sales?.tax_rate ?? null) === null ? <>No tax rate is set, so this invoice carries no tax. <a href={href("selling", "customers", "settings")}>Set the rate</a></> : "No tax on this invoice."}</p>}
                     <button
                       type="submit"
                       className="btn primary"
-                      disabled={busy}
+                      disabled={busy || unpriced || priced.length === 0}
                       data-testid="quick-inv-submit"
                     >
-                      {busy ? "Issuing invoice…" : "Issue GST Invoice & Preview PDF"}
+                      {busy ? "Making the invoice…" : "Make the invoice"}
                     </button>
                   </div>
                 </div>
@@ -644,7 +594,7 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
                         className="btn sm primary"
                         onClick={() => setTab("create")}
                       >
-                        + Create your first GST Invoice
+                        + Make your first invoice
                       </button>
                     </div>
                   ) : (
@@ -736,15 +686,9 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
                 previewHtml ? (
                   <div className="row wrap" style={{ gap: 6 }}>
                     {docKind === "invoice" && selectedInvView && selectedInvView.open > 0.01 && (
-                      <button
-                        type="button"
-                        className="btn sm primary"
-                        disabled={busy}
-                        onClick={() => void handleRecordPayment()}
-                        data-testid="billing-mark-paid"
-                      >
-                        Mark Paid ({money(selectedInvView.open, cur)})
-                      </button>
+                      <a className="btn sm primary" href={href("selling", "bill", selectedInvView.id)}>
+                        {selectedInvView.kind === "credit_note" ? "Record what was paid out" : "Record a payment"}
+                      </a>
                     )}
                     <button type="button" className="btn sm" onClick={handlePrintPdf}>
                       Print / Save PDF
@@ -788,7 +732,7 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
                 />
               ) : (
                 <Empty title="Select or create a document">
-                  <p>Pick an invoice, order confirmation, or purchase order on the left — or click <b>+ Quick GST Invoice</b> above.</p>
+                  <p>Pick an invoice, order confirmation, or purchase order on the left — or press <b>+ New invoice</b> above.</p>
                 </Empty>
               )}
             </Panel>

@@ -294,7 +294,7 @@ export function buildCommandItems(ds: Dataset | null, mode: WorkspaceMode): Comm
       id: "act-msme",
       group: "Quick Actions",
       title: "Switch to MSME Simple mode",
-      subtitle: mode === "msme" ? "Currently active" : "6 plain-English screens: Today's Actions, GST Invoices, Tally XML & 10-Min Setup",
+      subtitle: mode === "msme" ? "Currently active" : "Plain-English screens: today's actions, invoices, stock and set-up",
       keywords: "msme smb simple owner factory plain english billing gst tally mode",
       action: "mode_msme",
     },

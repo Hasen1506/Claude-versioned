@@ -1,5 +1,5 @@
 import { GLOSSARY } from "../lib/glossary";
-import { Children, cloneElement, isValidElement, useEffect, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { Children, cloneElement, isValidElement, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { showDetail } from "./detail";
 import { useReadOnly } from "../state/store";
 
@@ -41,6 +41,19 @@ export function Badge({ sev, children }: { sev?: Severity; children?: ReactNode 
 export function Edits({ children }: { children: ReactNode }) {
   const ro = useReadOnly();
   return <fieldset className="edits" disabled={ro} title={ro ? "View only: you are a viewer of this company" : undefined}>{children}</fieldset>;
+}
+
+/** A table whose rows become cards on a phone. Each cell carries its column's heading, so nothing has to be labelled twice. */
+export function CardTable({ children, className }: { children: ReactNode; className?: string }) {
+  const table = useRef<HTMLTableElement>(null);
+  useLayoutEffect(() => {
+    const heads = [...(table.current?.tHead?.rows[0]?.cells ?? [])].map((c) => c.textContent?.trim() ?? "");
+    for (const body of table.current?.tBodies ?? []) for (const row of body.rows) {
+      if (row.cells.length !== heads.length) continue;
+      [...row.cells].forEach((cell, i) => { if (heads[i] && cell.dataset.label !== heads[i]) cell.dataset.label = heads[i]!; });
+    }
+  });
+  return <table ref={table} className={`t cards ${className ?? ""}`}>{children}</table>;
 }
 
 export function Panel({ title, actions, children, flush, className }: {

@@ -97,7 +97,7 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
             <button
               type="button"
               className="btn sm ghost"
-              onClick={() => go("msme", "onboarding")}
+              onClick={() => go("setup")}
               data-testid="msme-setup-btn"
             >
               Set up

@@ -8,7 +8,8 @@ import {
 } from "./core.ts";
 import { runForecast, releaseForecast, runValueAdd } from "./forecast.ts";
 import { runSop, releaseSop } from "./sop.ts";
-import { buildPayablesAndSpend, buildSalesView } from "./commercial.ts";
+import { buildPayablesAndSpend } from "./commercial.ts";
+import { buildSalesView } from "./selling.ts";
 import { memoizeEngine } from "./cache.ts";
 import { checkLines, runBop, runEntry } from "./promise/run.ts";
 import type {

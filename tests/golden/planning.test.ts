@@ -4,6 +4,7 @@ import { levelPreview } from "../../server/engine/plan/level.ts";
 import test from "node:test";
 import * as an from "../../server/engine/analytics.ts";
 import * as com from "../../server/engine/commercial.ts";
+import { buildSalesView } from "../../server/engine/selling.ts";
 import * as core from "../../server/engine/core.ts";
 import * as exe from "../../server/engine/execution.ts";
 import * as forecast from "../../server/engine/forecast.ts";
@@ -88,7 +89,7 @@ T("P17-EMPTYROW", "infeasible", () => { const l = new LinearProgram(); l.var("a"
 // BUG-009: 100 @50 on hand, receive 10 @50 -> inventory 110*50 = 5500
 T("BUG009-GR", 5500, () => { const r = (exe as any).postActual(std({ location_products: [lp({ on_hand: 100, unit_cost: 50 })], purchasing_sources: [buy({ price: 50 })], demand: [], receipts: [{ id: "PO1", kind: "purchase", location: "P", product: "FG", qty: 10, due_date: "2027-01-04", source: "PU" }] }), { action: "receive", order: "PO1", date: "2027-01-04" }); return (com as any).buildAccountingView(r.dataset).balances.find((b: any) => b.account === "1400").balance; });
 T("BUG012-NEGPAY", false, () => (com as any).purchasingAction(base({ supplier_invoices: [{ id: "S1", supplier: "SUP", date: "2027-01-04", due_date: "2027-02-04", currency: "INR", cancelled: true, lines: [{ product: "FG", location: "P", qty: 10, price: 10 }], payments: [] }] }), { action: "pay_invoice", reference: "S1", purchase_order: "S1", amount: -100 }).report.ok);
-T("BUG015-KWD", 1.125, () => (com as any).buildSalesView(base({ settings: { currency: "KWD" }, invoices: [{ id: "I", customer: "C", date: "2027-01-04", due_date: "2027-02-04", currency: "KWD", lines: [{ product: "FG", qty: 1, price: 1.125 }], payments: [] }] })).customers[0].receivable);
+T("BUG015-KWD", 1.125, () => (buildSalesView as any)(base({ settings: { currency: "KWD" }, invoices: [{ id: "I", customer: "C", date: "2027-01-04", due_date: "2027-02-04", currency: "KWD", lines: [{ product: "FG", qty: 1, price: 1.125 }], payments: [] }] })).customers[0].receivable);
 T("BUG016-POISON", "<>999999", () => { const d = () => std(); runPlan(d()).kpis.total_cost = 999999; return runPlan(d()).kpis.total_cost; }, (a) => a !== 999999);
 // BUG-030: finance "reconciled" lines must add to the plan cost when lane handling cost exists
 T("BUG030-RECON", 0, () => { const d = base({ locations: [{ id: "P", type: "plant" }, { id: "DC", type: "dc", handling_cost_per_unit: 5 }, { id: "SUP", type: "supplier" }], location_products: [lp({ location: "DC" }), lp({ on_hand: 100 })], lanes: [{ id: "L", origin: "P", destination: "DC", modes: [{ transit_days: 2 }] }], demand: [dem(100, "2027-01-25", { location: "DC" })] }); const r = (an as any).runFinance(d).reconciliation; return Math.round(r.total_plan - r.lines.reduce((s: number, l: any) => s + l.plan, 0)); });

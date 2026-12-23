@@ -1,6 +1,7 @@
 // The data check: what in a dataset would make the plan wrong (issues), which unfinished records are left out until
 // they are fixed (set_aside), and what is still missing before the company can be planned (setup).
 // Every rule has a stable code and a severity; errors stop planning, warnings are planned around.
+import { readDays } from "./money.ts";
 import { DatasetRejected, fieldWords, isRecord, shapeErrors, type ShapeError } from "../checkShape.ts";
 import type { Dataset, Issue, RuleInfo, SetupItem, ValidationResult } from "../types.ts";
 
@@ -63,6 +64,8 @@ const RULE_TABLE: Record<string, [Severity, string]> = {
   REVERSAL_UNKNOWN: ["warning", "Reversal of a movement that is not in the journal"],
   SERIALS_COUNT: ["warning", "Serial numbers that do not match the quantity"],
   COLD_CHAIN_LANE: ["warning", "Chilled product on a route without refrigeration"],
+  PRICE_CURRENCY: ["warning", "Customer prices marked in another currency"],
+  TERMS_READ: ["warning", "Payment terms that are not on the list: the number of days in them is used"],
   MOVEMENT_REF_UNKNOWN: ["warning", "Goods movement references no open or closed order"],
   PHANTOM_NOT_MADE: ["warning", "Phantom assembly that is not made at that plant"],
   FIXED_SOURCE_TWICE: ["warning", "More than one fixed source for a product at a place"],
@@ -353,6 +356,10 @@ function runRules(ds: Rec): { issues: Found[]; ix: Index; graph: ReturnType<type
     // "" is how a form sends "none" for an optional reference; a required one left empty is still reported
     if (value === undefined || value === null || (value === "" && OPTIONAL_REFS.has(field))) return true;
     if (has[kind](String(value))) return true;
+    if (kind === "payment_terms") {   // money, not planning: the plan runs, and invoices read the days out of the text
+      add("TERMS_READ", type, id, `${field} '${value}' is not one of your payment terms: invoices will be due ${readDays(String(value))} days after their date`, `Create payment terms '${value}', or pick one from the list`, field, { missing: String(value), refKind: kind });
+      return false;
+    }
     add("REF_UNKNOWN", type, id, `${field} refers to unknown ${words(kind)} '${value}'`, `Create ${words(kind)} '${value}' or fix the reference`, field,
       { missing: String(value), refKind: kind });
     return false;
@@ -432,6 +439,8 @@ function runRules(ds: Rec): { issues: Found[]; ix: Index; graph: ReturnType<type
     const id = `${cp.customer}/${cp.product}`;
     place(cp.customer, SELL, "customer_price", id, "customer", "a selling price belongs to a customer (or a place that sells)");
     prod(cp.product, "customer_price", id);
+    const theirs = (cp as { currency?: string }).currency;
+    if (theirs && theirs !== (ix.ds.settings.currency ?? "INR")) add("PRICE_CURRENCY", "customer_price", id, `the price is marked ${theirs}, but it is read as ${ix.ds.settings.currency ?? "INR"}: prices to customers are in the company's currency`, `Enter the price in ${ix.ds.settings.currency ?? "INR"}`);
   }
   ix.l("history").forEach((h, i) => {
     place(h.location, SELL, "history", `#${i}`, "location", "sales history belongs to a customer or stocking location");

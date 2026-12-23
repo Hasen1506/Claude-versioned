@@ -1,19 +1,20 @@
 import {
   addDays,
   diffDays,
-  sellingPriceOf,
   toCompanyCurrency,
   unitValueOf,
 } from "./core.ts";
 import { Refused } from "../refused.ts";
 import { postActual } from "./execution.ts";
+import { hsnOf, splitBetween } from "./gst.ts";
+import { moneyRounder } from "./money.ts";
+import { buildSalesView, invoiceTotals } from "./selling.ts";
 import type {
   AccountingView,
   Dataset,
   PlanResult,
   PurchasingView,
   S,
-  SalesView,
 } from "../types.ts";
 
 // ---------------------------------------------------------------------------
@@ -24,27 +25,10 @@ import type {
 // - Double-Entry General Ledger Vouchers, Trial Balance & CSV Journal Export
 // ---------------------------------------------------------------------------
 
-function parseTermsDays(terms?: string | null, fallback = 30): number {
-  if (!terms) return fallback;
-  const lower = terms.toLowerCase();
-  if (lower.includes("cod") || lower.includes("immediate") || lower.includes("prepay")) return 0;
-  const m = terms.match(/(\d+)/);
-  return m ? Math.max(0, Number(m[1])) : fallback;
-}
-
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-/** Rounds money to the smallest unit of its currency: 2 decimals for the rupee, 3 for the Kuwaiti dinar, none for the yen. */
-export function moneyRounder(currency: string): (n: number) => number {
-  let digits = 2;
-  try {
-    digits = new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
-  } catch { /* not an ISO code: two decimals */ }
-  const f = 10 ** digits;
-  return (n) => Math.round((n + Math.sign(n) * Number.EPSILON) * f) / f;
-}
 
 function nextSeqId(existing: Iterable<string>, prefix: string, pad = 4): string {
   const set = new Set(existing);
@@ -736,498 +720,6 @@ export function purchasingAction(
 }
 
 // ===========================================================================
-// 2. Order-to-Cash Sales View, Customer Credit Limit Enforcement & AR Actions
-// ===========================================================================
-
-export function buildSalesView(ds: Dataset): SalesView {
-  const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
-  const currency = ds.settings?.currency ?? "INR";
-  const round2 = moneyRounder(currency);
-  const custMetaById = new Map((ds.customers ?? []).map((c) => [c.customer, c]));
-  const confByOrder = new Map<string, NonNullable<Dataset["confirmations"]>[number]>();
-  for (const c of ds.confirmations ?? []) {
-    if (!confByOrder.has(c.order)) confByOrder.set(c.order, c);
-  }
-
-  // Track billed movements / orders from customer invoices
-  const invoicedQtyByOrder = new Map<string, number>();
-  const receivableByCust = new Map<string, number>();
-  const overdueByCust = new Map<string, number>();
-  const invoiceViews: SalesView["invoices"] = [];
-
-  for (const inv of ds.invoices ?? []) {
-    if (inv.cancelled) continue;
-    let net = 0;
-    let tax = 0;
-    for (const ln of inv.lines ?? []) {
-      const sub = ln.qty * ln.price;
-      const rate = ln.tax_rate ?? inv.tax_rate ?? 0;
-      net += sub;
-      tax += sub * rate;
-      if (ln.order) {
-        const sign = inv.kind === "credit_note" ? -1 : 1;
-        invoicedQtyByOrder.set(ln.order, (invoicedQtyByOrder.get(ln.order) ?? 0) + sign * ln.qty);
-      }
-    }
-    const total = round2(net + tax);
-    const paid = (inv.payments ?? []).reduce((s, p) => s + p.amount + p.discount, 0);
-    const open = Math.max(0, round2(total - paid));
-    const daysOverdue = open > 0.01 && inv.due_date < start ? diffDays(inv.due_date, start) : 0;
-
-    if (inv.kind !== "credit_note" && open > 0.01) {
-      receivableByCust.set(inv.customer, (receivableByCust.get(inv.customer) ?? 0) + open);
-      if (daysOverdue > 0) overdueByCust.set(inv.customer, (overdueByCust.get(inv.customer) ?? 0) + open);
-    }
-
-    invoiceViews.push({
-      id: inv.id,
-      kind: inv.kind,
-      customer: inv.customer,
-      date: inv.date,
-      due_date: inv.due_date,
-      net: round2(net),
-      tax: round2(tax),
-      total,
-      open,
-      status: open <= 0.01 ? "paid" : daysOverdue > 0 ? "overdue" : "open",
-      days_overdue: daysOverdue,
-      discount_until: inv.discount_date ?? null,
-      discount_amount: inv.discount ?? 0,
-      reminder_level: inv.reminder_level ?? 0,
-      reminded_on: inv.reminded_on ?? null,
-      reminder_due: daysOverdue > 14 ? 1 : 0,
-      tax_parts: tax > 0 ? [{ name: "Tax", rate: inv.tax_rate ?? 0, base: round2(net), amount: round2(tax) }] : [],
-    });
-  }
-
-  // Open sales orders value per customer -> credit exposure check
-  const openValByCust = new Map<string, number>();
-  const salesOrders = (ds.demand ?? []).filter((d) => d.kind === "sales_order");
-  for (const so of salesOrders) {
-    const price = so.price ?? sellingPriceOf(ds, so.location, so.product) ?? 0;
-    openValByCust.set(so.location, (openValByCust.get(so.location) ?? 0) + so.qty * price);
-  }
-
-  // Build delivered-not-yet-billed (`to_bill`) from both closed_orders and partial-delivery sale movements
-  const toBill: SalesView["to_bill"] = [];
-  const toBillByCust = new Map<string, number>();
-  const deliveredByOrder = new Map<
-    string,
-    { customer: string; product: string; qty: number; price: number | null; deliveredOn: string; movements: string[] }
-  >();
-  for (const co of ds.closed_orders ?? []) {
-    if (co.kind !== "sales" && co.kind !== "sales_order") continue;
-    deliveredByOrder.set(co.id, {
-      customer: co.location,
-      product: co.product,
-      qty: co.delivered_qty,
-      price: sellingPriceOf(ds, co.location, co.product),
-      deliveredOn: co.last_delivery || co.closed_on,
-      movements: (ds.movements ?? []).filter((m) => m.type === "sale" && m.reference === co.id).map((m) => m.id),
-    });
-  }
-  const soById = new Map(salesOrders.filter((s) => s.id).map((s) => [s.id!, s]));
-  for (const m of ds.movements ?? []) {
-    if (m.type !== "sale" || !m.reference) continue;
-    if (deliveredByOrder.has(m.reference)) continue; // already accounted via closed_orders
-    const so = soById.get(m.reference);
-    const cust = so?.location ?? m.counterparty ?? m.location;
-    const prev = deliveredByOrder.get(m.reference);
-    const q = Math.abs(m.qty);
-    if (prev) {
-      prev.qty = round2(prev.qty + q);
-      if (m.date > prev.deliveredOn) prev.deliveredOn = m.date;
-      prev.movements.push(m.id);
-    } else {
-      deliveredByOrder.set(m.reference, {
-        customer: cust,
-        product: m.product,
-        qty: q,
-        price: so?.price ?? sellingPriceOf(ds, cust, m.product),
-        deliveredOn: m.date,
-        movements: [m.id],
-      });
-    }
-  }
-  for (const [ordId, del] of deliveredByOrder.entries()) {
-    const billed = invoicedQtyByOrder.get(ordId) ?? 0;
-    const unbilled = round2(del.qty - billed);
-    if (unbilled > 0.01) {
-      const val = del.price !== null ? round2(unbilled * del.price) : null;
-      if (val !== null) toBillByCust.set(del.customer, (toBillByCust.get(del.customer) ?? 0) + val);
-      toBill.push({
-        order: ordId,
-        customer: del.customer,
-        product: del.product,
-        qty: unbilled,
-        price: del.price,
-        value: val,
-        delivered_on: del.deliveredOn,
-        movements: del.movements,
-      });
-    }
-  }
-
-  // Build customer credit exposure rows
-  const custBlocked = new Map<string, boolean>();
-  const customers: SalesView["customers"] = (ds.locations ?? [])
-    .filter((l) => l.type === "customer" || l.type === "store")
-    .map((c) => {
-      const meta = custMetaById.get(c.id);
-      const creditLimit = meta?.credit_limit ?? null;
-      const receivable = round2(receivableByCust.get(c.id) ?? 0);
-      const toBillVal = round2(toBillByCust.get(c.id) ?? 0);
-      const openOrderVal = round2(openValByCust.get(c.id) ?? 0);
-      const exposure = round2(receivable + toBillVal + openOrderVal);
-      const overdue = round2(overdueByCust.get(c.id) ?? 0);
-      const headroom = creditLimit !== null ? round2(creditLimit - exposure) : null;
-      const overLimit = creditLimit !== null && exposure > creditLimit + 0.01;
-      const isBlocked = Boolean(meta?.blocked || overLimit);
-      custBlocked.set(c.id, isBlocked);
-      return {
-        customer: c.id,
-        credit_limit: creditLimit,
-        open_orders: salesOrders.filter((d) => d.location === c.id).length,
-        to_bill: toBillVal,
-        receivable,
-        exposure,
-        overdue,
-        headroom,
-        payment_terms: meta?.payment_terms ?? ds.sales?.payment_terms ?? "Net 30",
-        blocked: isBlocked,
-        reminder_due: overdue > 0 ? 1 : 0,
-      };
-    });
-
-  // Build OrderView & ToDeliver rows
-  const orders: SalesView["orders"] = [];
-  const toDeliver: SalesView["to_deliver"] = [];
-  for (const so of salesOrders) {
-    const id = so.id || `SO-${so.location}-${so.product}-${so.date}`;
-    const meta = custMetaById.get(so.location);
-    const price = so.price ?? sellingPriceOf(ds, so.location, so.product);
-    const val = price !== null ? round2(price * so.qty) : null;
-    const conf = confByOrder.get(id);
-    const creditBlock = Boolean(custBlocked.get(so.location));
-    const shipFrom =
-      conf?.ship_from ??
-      (ds.lanes ?? []).find((l) => l.destination === so.location && (!l.products || l.products.length === 0 || l.products.includes(so.product)))?.origin ??
-      null;
-    const avail = shipFrom
-      ? ((ds.location_products ?? []).find((lp) => lp.location === shipFrom && lp.product === so.product)?.on_hand ?? 0)
-      : null;
-
-    orders.push({
-      id,
-      customer: so.location,
-      order_date: so.date,
-      customer_ref: "",
-      payment_terms: meta?.payment_terms ?? ds.sales?.payment_terms ?? "Net 30",
-      quotation: null,
-      credit_block: creditBlock,
-      credit_note: creditBlock ? "Customer credit exposure exceeds credit limit" : "",
-      confirmation_sent_on: null,
-      lines: [
-        {
-          id,
-          product: so.product,
-          qty: so.qty,
-          delivered: 0,
-          invoiced: invoicedQtyByOrder.get(id) ?? 0,
-          returned: 0,
-          open: so.qty,
-          on_delivery: 0,
-          date: so.date,
-          promised: conf?.date ?? null,
-          ship_from: shipFrom,
-          price,
-          list_price: price,
-          discount: 0,
-          value: val,
-          closed: false,
-          cancelled: false,
-        },
-      ],
-      value: val,
-      status: creditBlock ? "credit_blocked" : conf ? "confirmed" : "open",
-      header: false,
-    });
-
-    toDeliver.push({
-      order: id,
-      header: id,
-      customer: so.location,
-      product: so.product,
-      qty: so.qty,
-      ship_from: shipFrom,
-      ship_date: conf?.ship_date ?? so.date,
-      credit_block: creditBlock,
-      available: avail,
-    });
-  }
-
-  return {
-    currency,
-    as_of: start,
-    orders,
-    quotations: [],
-    deliveries: [],
-    invoices: invoiceViews,
-    returns: [],
-    to_deliver: toDeliver,
-    to_bill: toBill,
-    customers,
-  };
-}
-
-export function salesAction(
-  ds: Dataset,
-  req: Partial<S["SalesActionRequest"]>,
-): S["SalesActionResponse"] {
-  const next = JSON.parse(JSON.stringify(ds)) as Dataset;
-  if (!next.demand) next.demand = [];
-  if (!next.invoices) next.invoices = [];
-  const start = req.date || next.settings?.planning_start || new Date().toISOString().slice(0, 10);
-  const action = req.action;
-
-  if (action === "create_order" && req.customer && req.lines && req.lines.length > 0) {
-    const docs: string[] = [];
-    for (const ln of req.lines) {
-      const soId = nextSeqId(next.demand.filter((d) => d.id).map((d) => d.id!), "SO");
-      next.demand.push({
-        id: soId,
-        kind: "sales_order",
-        location: req.customer,
-        product: ln.product ?? "",
-        date: ln.date || start,
-        qty: ln.qty,
-        price: ln.price ?? sellingPriceOf(next, req.customer, ln.product ?? ""),
-        priority: 3,
-      } as NonNullable<Dataset["demand"]>[number]);
-      docs.push(soId);
-    }
-    const sv = buildSalesView(next);
-    const cRow = sv.customers.find((c) => c.customer === req.customer);
-    const creditBlock = Boolean(cRow?.blocked);
-    return {
-      dataset: next,
-      patch: null,
-      report: {
-        ok: true,
-        message: creditBlock
-          ? `Created order(s) ${docs.join(", ")} — credit block active (${cRow?.exposure} > limit ${cRow?.credit_limit}).`
-          : `Created sales order(s) ${docs.join(", ")}.`,
-        documents: docs,
-        movements: [],
-        promises: [],
-        firmed: [],
-        credit_block: creditBlock,
-      },
-    };
-  }
-
-  if (action === "release_credit" && req.customer) {
-    const cust = (next.customers ?? []).find((c) => c.customer === req.customer);
-    if (cust) {
-      cust.blocked = false;
-      cust.block_reason = "";
-      const sv = buildSalesView(next);
-      const row = sv.customers.find((c) => c.customer === req.customer);
-      if (cust.credit_limit != null && row && row.exposure > cust.credit_limit) {
-        cust.credit_limit = Math.ceil(row.exposure * 1.1);
-      }
-    }
-    return {
-      dataset: next,
-      patch: null,
-      report: { ok: true, message: `Released credit block for ${req.customer}.`, documents: [], movements: [], promises: [], firmed: [], credit_block: false },
-    };
-  }
-
-  if (action === "issue" && req.order) {
-    const res = postActual(next, { action: "deliver", order: req.order, qty: req.qty ?? undefined, date: start });
-    return {
-      dataset: res.dataset,
-      patch: null,
-      report: {
-        ok: res.report.ok,
-        message: res.report.message,
-        documents: res.report.id ? [res.report.id] : [],
-        movements: res.report.movements,
-        promises: [],
-        firmed: [],
-        credit_block: false,
-      },
-    };
-  }
-
-  if (action === "create_invoices") {
-    // Direct 1-click MSME Quick Invoice when customer + lines are supplied explicitly
-    if (req.customer && req.lines && req.lines.length > 0) {
-      const custId = req.customer;
-      const meta = (next.customers ?? []).find((c) => c.customer === custId);
-      const terms = meta?.payment_terms ?? next.sales?.payment_terms ?? "Net 30";
-      const dueDays = parseTermsDays(terms, 30);
-      const invId = nextSeqId(next.invoices.map((i) => i.id), "INV");
-      const custLoc = (next.locations ?? []).find((l) => l.id === custId);
-      const ourPlace = (next.settings?.company_region || "").trim().toLowerCase()
-        || (/^\d\d/.test(next.settings?.company_tax_id || "") ? (next.settings?.company_tax_id || "").trim().slice(0, 2) : "");
-      const custPlace = (custLoc?.region || "").trim().toLowerCase()
-        || (/^\d\d/.test(custLoc?.tax_id || "") ? (custLoc?.tax_id || "").trim().slice(0, 2) : "");
-      const taxRate = meta?.tax_rate ?? next.sales?.tax_rate ?? (next.settings?.currency === "INR" ? 0.18 : 0);
-      const computedSplit =
-        next.sales?.tax_split === "gst" || (next.settings?.currency === "INR" && taxRate > 0)
-          ? ourPlace && custPlace && ourPlace === custPlace
-            ? "cgst_sgst"
-            : "igst"
-          : "";
-      next.invoices.push({
-        id: invId,
-        kind: "invoice",
-        customer: custId,
-        date: start,
-        due_date: addDays(start, dueDays),
-        entered_by: req.by || "Planner",
-        discount: 0,
-        payment_terms: terms,
-        lines: req.lines.map((ln) => ({
-          order: null,
-          product: ln.product ?? "",
-          qty: Number(ln.qty || 0),
-          price: ln.price ?? sellingPriceOf(next, custId, ln.product ?? "") ?? 0,
-          movements: [],
-        })),
-        tax_rate: taxRate,
-        tax_split: computedSplit,
-        payments: [],
-        cancelled: false,
-        reminder_level: 0,
-        note: req.note ?? "",
-      });
-      return {
-        dataset: next,
-        patch: null,
-        report: {
-          ok: true,
-          message: `Created tax invoice ${invId} for ${custLoc?.name || custId}.`,
-          documents: [invId],
-          movements: [],
-          promises: [],
-          firmed: [],
-          credit_block: false,
-        },
-      };
-    }
-    const sv = buildSalesView(next);
-    const orderFilter = req.orders && req.orders.length > 0 ? new Set(req.orders) : null;
-    const targets = sv.to_bill.filter((tb) => (!orderFilter || orderFilter.has(tb.order)) && (!req.customer || tb.customer === req.customer));
-    const byCust = new Map<string, SalesView["to_bill"]>();
-    for (const tb of targets) {
-      if (!byCust.has(tb.customer)) byCust.set(tb.customer, []);
-      byCust.get(tb.customer)!.push(tb);
-    }
-    const createdIds: string[] = [];
-    for (const [custId, list] of byCust.entries()) {
-      const meta = (next.customers ?? []).find((c) => c.customer === custId);
-      const terms = meta?.payment_terms ?? next.sales?.payment_terms ?? "Net 30";
-      const dueDays = parseTermsDays(terms, 30);
-      const invId = nextSeqId(next.invoices.map((i) => i.id), "INV");
-      const custLoc = (next.locations ?? []).find((l) => l.id === custId);
-      const ourPlace = (next.settings?.company_region || "").trim().toLowerCase()
-        || (/^\d\d/.test(next.settings?.company_tax_id || "") ? (next.settings?.company_tax_id || "").trim().slice(0, 2) : "");
-      const custPlace = (custLoc?.region || "").trim().toLowerCase()
-        || (/^\d\d/.test(custLoc?.tax_id || "") ? (custLoc?.tax_id || "").trim().slice(0, 2) : "");
-      const computedSplit =
-        next.sales?.tax_split === "gst" || (next.settings?.currency === "INR" && (meta?.tax_rate ?? next.sales?.tax_rate ?? 0) > 0)
-          ? ourPlace && custPlace && ourPlace === custPlace
-            ? "cgst_sgst"
-            : "igst"
-          : "";
-      next.invoices.push({
-        id: invId,
-        kind: "invoice",
-        customer: custId,
-        date: start,
-        due_date: addDays(start, dueDays),
-        entered_by: req.by || "Planner",
-        discount: 0,
-        payment_terms: terms,
-        lines: list.map((tb) => ({
-          order: tb.order,
-          product: tb.product,
-          qty: tb.qty,
-          price: tb.price ?? sellingPriceOf(next, custId, tb.product) ?? 0,
-          movements: tb.movements,
-        })),
-        tax_rate: meta?.tax_rate ?? next.sales?.tax_rate ?? 0,
-        tax_split: computedSplit,
-        payments: [],
-        cancelled: false,
-        reminder_level: 0,
-        note: req.note ?? "",
-      });
-      createdIds.push(invId);
-    }
-    return {
-      dataset: next,
-      patch: null,
-      report: {
-        ok: true,
-        message: `Created ${createdIds.length} customer invoice(s).`,
-        documents: createdIds,
-        movements: [],
-        promises: [],
-        firmed: [],
-        credit_block: false,
-      },
-    };
-  }
-
-  if (action === "pay" && req.id) {
-    const inv = next.invoices.find((i) => i.id === req.id);
-    if (!inv) {
-      return { dataset: null, patch: null, report: { ok: false, message: `Invoice '${req.id}' not found.`, documents: [], movements: [], promises: [], firmed: [], credit_block: false } };
-    }
-    const net = inv.lines.reduce((s, l) => s + l.qty * l.price * (1 + (l.tax_rate ?? inv.tax_rate ?? 0)), 0);
-    const paid = (inv.payments ?? []).reduce((s, p) => s + p.amount + p.discount, 0);
-    const due = Math.max(0, round2(net - paid));
-    const payAmt = req.amount ?? due;
-    const refused = inv.cancelled ? `${inv.id} is cancelled.` : due <= 0 ? `${inv.id} is already paid.`
-      : !(Number.isFinite(payAmt) && payAmt > 0) ? "Enter an amount above zero."
-      : payAmt > due + 0.005 ? `${inv.id} has ${due} left to pay. Enter that or less.` : null;
-    if (refused) return { dataset: null, patch: null, report: { ok: false, message: refused, documents: [], movements: [], promises: [], firmed: [], credit_block: false } };
-    if (!inv.payments) inv.payments = [];
-    inv.payments.push({
-      date: start,
-      amount: round2(payAmt),
-      reference: req.reference || `RCPT-${inv.id}`,
-      discount: 0,
-    });
-    return {
-      dataset: next,
-      patch: null,
-      report: { ok: true, message: `Recorded customer payment of ${payAmt} on ${inv.id}.`, documents: [inv.id], movements: [], promises: [], firmed: [], credit_block: false },
-    };
-  }
-
-  if (action === "cancel_invoice" && req.id) {
-    const inv = next.invoices.find((i) => i.id === req.id);
-    const refused = !inv ? `There is no invoice '${req.id}'.` : inv.cancelled ? `${inv.id} is already cancelled.`
-      : (inv.payments ?? []).length ? `${inv.id} has a payment on it, so it cannot be cancelled.` : null;
-    if (refused || !inv) return { dataset: null, patch: null, report: { ok: false, message: refused ?? "", documents: [], movements: [], promises: [], firmed: [], credit_block: false } };
-    inv.cancelled = true;
-    return { dataset: next, patch: null, report: { ok: true, message: `Cancelled invoice ${req.id}.`, documents: [req.id], movements: [], promises: [], firmed: [], credit_block: false } };
-  }
-
-  if (action === "cancel_order" && req.id) {
-    next.demand = next.demand.filter((d) => d.id !== req.id);
-    return { dataset: next, patch: null, report: { ok: true, message: `Cancelled sales order ${req.id}.`, documents: [req.id], movements: [], promises: [], firmed: [], credit_block: false } };
-  }
-
-  return { dataset: null, patch: null, report: { ok: false, message: `This server cannot do '${action}' yet. Nothing was changed.`, documents: [], movements: [], promises: [], firmed: [], credit_block: false } };
-}
-
-// ===========================================================================
 // 4. Double-Entry General Ledger Vouchers, Trial Balance & CSV Journal Export
 // ===========================================================================
 
@@ -1332,6 +824,7 @@ export function buildAccountingView(ds: Dataset): AccountingView {
     ...(ds.closed_orders ?? []).filter((c) => c.kind === "production").map((c) => c.id),
   ]);
 
+  const returned = new Set((ds.returns ?? []).flatMap((r) => r.movements ?? []));
   const transfers = new Set((ds.movements ?? []).filter((m) => m.type === "transfer_out").map((m) => m.reference));
   for (const m of ds.movements ?? []) {
     // a reversal is the first posting turned round, in the same accounts
@@ -1356,6 +849,13 @@ export function buildAccountingView(ds: Dataset): AccountingView {
       addVoucher(m.date, "stock_transfer", m.id, `${m.qty} ${m.product} ${arrives ? "arrived at" : "left"} ${m.location}`, [
         makeLine("1400", arrives ? amt : 0, arrives ? 0 : amt, at),
         makeLine("1410", arrives ? 0 : amt, arrives ? amt : 0, at),
+      ]);
+    } else if (m.type === "receipt" && returned.has(m.id)) {
+      const lk = `${m.location}|${m.product}`;
+      qtyByLocProd.set(lk, (qtyByLocProd.get(lk) ?? 0) + Math.abs(m.qty));
+      addVoucher(m.date, "cogs", m.id, `${m.qty} ${m.product} came back to ${m.location} (${ref})`, [
+        makeLine("1400", amt, 0, { location: m.location, product: m.product }),
+        makeLine("5100", 0, amt, { location: m.location, product: m.product }),
       ]);
     } else if (m.type === "receipt") {
       const isProd = Boolean(ref && prodOrderIds.has(ref));
@@ -1442,9 +942,7 @@ export function buildAccountingView(ds: Dataset): AccountingView {
   // 3. Customer Invoices & Payments -> AR / Revenue / Tax / Bank
   for (const inv of ds.invoices ?? []) {
     if (inv.cancelled) continue;
-    const net = round2((inv.lines ?? []).reduce((s, l) => s + l.qty * l.price, 0));
-    const tax = round2((inv.lines ?? []).reduce((s, l) => s + l.qty * l.price * (l.tax_rate ?? inv.tax_rate ?? 0), 0));
-    const total = round2(net + tax);
+    const { net, tax, total } = invoiceTotals(inv, currency);
     if (total > 0.005) {
       if (inv.kind === "credit_note") {
         addVoucher(inv.date, "credit_note", inv.id, `Customer credit note ${inv.id} (${inv.customer})`, [
@@ -1461,10 +959,18 @@ export function buildAccountingView(ds: Dataset): AccountingView {
       }
     }
     for (const p of inv.payments ?? []) {
-      const amt = round2(p.amount + p.discount);
+      const off = round2(p.discount ?? 0), amt = round2(p.amount + off);
       if (amt <= 0.005) continue;
+      if (inv.kind === "credit_note") {
+        addVoucher(p.date, "customer_payment", `${inv.id}:${p.reference}`, `Paid out to ${inv.customer} on ${inv.id}`, [
+          makeLine("1200", amt, 0, { party: inv.customer }),
+          makeLine("1100", 0, amt, { party: inv.customer }),
+        ]);
+        continue;
+      }
       addVoucher(p.date, "customer_payment", `${inv.id}:${p.reference}`, `Receipt from ${inv.customer} on ${inv.id}`, [
-        makeLine("1100", amt, 0, { party: inv.customer }),
+        makeLine("1100", p.amount, 0, { party: inv.customer }),
+        ...(off > 0 ? [makeLine("4100", off, 0, { party: inv.customer })] : []),   // cash discount: less was earned
         makeLine("1200", 0, amt, { party: inv.customer }),
       ]);
     }
@@ -1743,8 +1249,7 @@ const csvText = (v: unknown) => `"${String(v ?? "").replace(/^(?=[=+\-@\t\r])/, 
 export function exportGstr1Csv(ds: Dataset, start?: string, end?: string): S["AccountingExport"] {
   const sv = buildSalesView(ds);
   const locMap = new Map((ds.locations ?? []).map((l) => [l.id, l]));
-  const ourPlace = (ds.settings?.company_region || "").trim().toLowerCase()
-    || (/^\d\d/.test(ds.settings?.company_tax_id || "") ? (ds.settings?.company_tax_id || "").trim().slice(0, 2) : "");
+  const us = { tax_id: ds.settings?.company_tax_id, region: ds.settings?.company_region };
   const rows = [
     "gstin,customer_name,invoice_no,invoice_date,invoice_type,place_of_supply,tax_split,taxable_value,cgst,sgst,igst,invoice_total,status",
   ];
@@ -1752,16 +1257,10 @@ export function exportGstr1Csv(ds: Dataset, start?: string, end?: string): S["Ac
   const invs = (ds.invoices ?? []).filter((inv) => !inv.cancelled && (!start || inv.date >= start) && (!end || inv.date <= end));
   for (const inv of invs) {
     const loc = locMap.get(inv.customer);
-    const custPlace = (loc?.region || "").trim().toLowerCase()
-      || (/^\d\d/.test(loc?.tax_id || "") ? (loc?.tax_id || "").trim().slice(0, 2) : "");
-    const split = inv.tax_split || (ourPlace && custPlace && ourPlace === custPlace ? "cgst_sgst" : "igst");
+    const split = inv.tax_split || splitBetween(us, loc);
     const sign = inv.kind === "credit_note" ? -1 : 1;
-    const taxable = round2(inv.lines.reduce((a, l) => a + l.qty * l.price, 0));
-    const totalTax = round2(inv.lines.reduce((a, l) => a + l.qty * l.price * (l.tax_rate ?? inv.tax_rate ?? 0), 0));
-    const cgst = split === "cgst_sgst" ? round2(totalTax / 2) : 0;
-    const sgst = split === "cgst_sgst" ? round2(totalTax - cgst) : 0;
-    const igst = split === "cgst_sgst" ? 0 : totalTax;
-    const total = round2(taxable + totalTax);
+    const t = invoiceTotals({ ...inv, tax_split: split }, ds.settings?.currency ?? "INR"), of = (name: string) => round2(t.parts.filter((x) => x.name === name).reduce((a, x) => a + x.amount, 0));
+    const taxable = t.net, cgst = of("CGST"), sgst = of("SGST"), igst = of("IGST"), total = t.total;
     const viewRow = sv.invoices.find((x) => x.id === inv.id);
     rows.push(
       [
@@ -1815,119 +1314,60 @@ export function exportAccountingCsv(ds: Dataset, start?: string, end?: string): 
   };
 }
 
-/**
- * Generates an Indian GST E-Invoice payload following the NIC IRP Schema v1.1
- * (`Version: "1.1"`, `TranDtls`, `DocDtls`, `SellerDtls`, `BuyerDtls`, `ItemList`, `ValDtls`).
- * Ready for upload to the GST E-Invoice Portal / GSP API.
- */
+/** The unit codes the e-invoice portal takes for the units people type; anything else is sent as "others". */
+const UNIT_CODE: Record<string, string> = {
+  EA: "NOS", NOS: "NOS", NO: "NOS", PC: "PCS", PCS: "PCS", UNIT: "UNT", UNITS: "UNT", KG: "KGS", KGS: "KGS", G: "GMS", GM: "GMS", T: "MTS", TON: "TON", MT: "MTS", L: "LTR", LTR: "LTR",
+  ML: "MLT", M: "MTR", MTR: "MTR", BOX: "BOX", BTL: "BTL", BAG: "BAG", ROLL: "ROL", SET: "SET", PAIR: "PRS", DOZ: "DOZ", CTN: "CTN", PKT: "PAC", PACK: "PAC", DRM: "DRM",
+};
+const GSTIN = /^\d{2}[A-Z0-9]{13}$/;
+const pinOf = (address?: string | null) => Number(/(?<!\d)[1-9]\d{2} ?\d{3}(?!\d)/.exec(address ?? "")?.[0].replace(" ", "") ?? 0);
+
+/** The GST e-invoice file (NIC schema 1.1) for the invoices to registered customers. Every legal field comes from the
+ *  company's own data: with one missing there is no file, and the answer names what to fill in. */
 export function exportEinvoiceJson(ds: Dataset, start?: string, end?: string): S["AccountingExport"] {
-  const locMap = new Map((ds.locations ?? []).map((l) => [l.id, l]));
-  const prodMap = new Map((ds.products ?? []).map((p) => [p.id, p]));
-  const companyName = ds.settings?.company_name || "Supply Chain Co.";
-  const sellerGstin = (ds.settings?.company_tax_id || "27AABCU9603R1ZM").trim();
-  const sellerStateCode = /^\d{2}/.test(sellerGstin) ? sellerGstin.slice(0, 2) : "27";
-  const sellerPlace = (ds.settings?.company_region || "Maharashtra").trim();
+  const currency = ds.settings?.currency ?? "INR", s = ds.settings;
+  const place = new Map((ds.locations ?? []).map((l) => [l.id, l])), product = new Map((ds.products ?? []).map((p) => [p.id, p]));
+  const invs = (ds.invoices ?? []).filter((inv) => !inv.cancelled && (!start || inv.date >= start) && (!end || inv.date <= end) && place.get(inv.customer)?.tax_id?.trim());
+  if (!invs.length) throw new Refused("No e-invoice file was made: there is no invoice to a customer with a GSTIN. E-invoices are only for registered customers.", 422);
 
-  const invs = (ds.invoices ?? []).filter(
-    (inv) => !inv.cancelled && (!start || inv.date >= start) && (!end || inv.date <= end),
-  );
+  const missing = new Set<string>(), need = (ok: unknown, what: string) => { if (!ok) missing.add(what); };
+  const us = (s?.company_tax_id ?? "").trim().toUpperCase();
+  need(GSTIN.test(us), us ? `a valid company GSTIN (now ${us})` : "the company's GSTIN");
+  need(s?.company_name?.trim(), "the company's name");
+  need(s?.company_address?.trim(), "the company's address");
+  if (s?.company_address?.trim()) need(pinOf(s.company_address), "the PIN code in the company's address");
+  for (const inv of invs) {
+    const c = place.get(inv.customer)!, name = c.name || c.id;
+    need(GSTIN.test(c.tax_id!.trim().toUpperCase()), `a valid GSTIN for ${name}`);
+    need(c.address?.trim(), `the address of ${name}`);
+    if (c.address?.trim()) need(pinOf(c.address), `the PIN code in the address of ${name}`);
+    for (const l of inv.lines) need(hsnOf(product.get(l.product)), `the HSN code of ${product.get(l.product)?.name || l.product}`);
+  }
+  if (missing.size) throw new Refused(`No e-invoice file was made. Still needed: ${[...missing].join("; ")}.`, 422);
 
-  const fmtDate = (iso: string) => {
-    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
-    return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
-  };
-
+  const date = (iso: string) => iso.split("-").reverse().join("/");
+  const party = (gstin: string, name: string, address: string, region?: string | null) =>
+    ({ Gstin: gstin, LglNm: name, Addr1: address.replace(/\s*\n\s*/g, ", ").slice(0, 100), Loc: (region || address.split(/[\n,]/).at(-1)!.trim()).slice(0, 50), Pin: pinOf(address), Stcd: gstin.slice(0, 2) });
   const payload = invs.map((inv) => {
-    const cust = locMap.get(inv.customer);
-    const buyerGstin = (cust?.tax_id || "URP").trim();
-    const buyerStateCode = /^\d{2}/.test(buyerGstin) ? buyerGstin.slice(0, 2) : sellerStateCode;
-    const buyerPlace = (cust?.region || sellerPlace).trim();
-    const isIntra =
-      inv.tax_split === "cgst_sgst" ||
-      (!inv.tax_split &&
-        (buyerStateCode === sellerStateCode ||
-          buyerPlace.toLowerCase() === sellerPlace.toLowerCase()));
-
-    let totAssVal = 0;
-    let totCgst = 0;
-    let totSgst = 0;
-    let totIgst = 0;
-
-    const ItemList = inv.lines.map((ln, idx) => {
-      const prod = prodMap.get(ln.product);
-      const qty = Math.max(0, Number(ln.qty) || 0);
-      const unitPrice = round2(Number(ln.price) || 0);
-      const assAmt = round2(qty * unitPrice);
-      const gstRatePct = round2((ln.tax_rate ?? inv.tax_rate ?? ds.sales?.tax_rate ?? 0.18) * 100);
-      const totalTax = round2((assAmt * gstRatePct) / 100);
-      const cgstAmt = isIntra ? round2(totalTax / 2) : 0;
-      const sgstAmt = isIntra ? round2(totalTax - cgstAmt) : 0;
-      const igstAmt = isIntra ? 0 : totalTax;
-      const totItemVal = round2(assAmt + totalTax);
-
-      totAssVal += assAmt;
-      totCgst += cgstAmt;
-      totSgst += sgstAmt;
-      totIgst += igstAmt;
-
+    const c = place.get(inv.customer)!, them = c.tax_id!.trim().toUpperCase();
+    const split = us.slice(0, 2) === them.slice(0, 2) ? "cgst_sgst" as const : "igst" as const;
+    const total = invoiceTotals({ ...inv, tax_split: split }, currency), of = (name: string) => round2(total.parts.filter((x) => x.name === name).reduce((a, x) => a + x.amount, 0));
+    const ItemList = inv.lines.map((l, i) => {
+      const p = product.get(l.product), amount = round2(l.qty * l.price), rate = l.tax_rate ?? inv.tax_rate ?? 0, tax = round2(amount * rate), half = split === "cgst_sgst" ? round2(tax / 2) : 0;
       return {
-        SlNo: String(idx + 1),
-        PrdDesc: prod?.name || ln.product,
-        IsServc: "N",
-        HsnCd: (prod as unknown as { hsn?: string })?.hsn || "84818090",
-        Qty: qty,
-        Unit: (prod?.base_uom || "NOS").toUpperCase().slice(0, 8),
-        UnitPrice: unitPrice,
-        TotAmt: assAmt,
-        Discount: 0,
-        AssAmt: assAmt,
-        GstRt: gstRatePct,
-        IgstAmt: igstAmt,
-        CgstAmt: cgstAmt,
-        SgstAmt: sgstAmt,
-        TotItemVal: totItemVal,
+        SlNo: String(i + 1), PrdDesc: p?.name || l.product, IsServc: "N", HsnCd: hsnOf(p), Qty: l.qty, Unit: UNIT_CODE[(p?.base_uom ?? "").trim().toUpperCase()] ?? "OTH",
+        UnitPrice: l.price, TotAmt: amount, Discount: 0, AssAmt: amount, GstRt: round2(rate * 100),
+        IgstAmt: split === "igst" ? tax : 0, CgstAmt: half, SgstAmt: split === "cgst_sgst" ? round2(tax - half) : 0, TotItemVal: round2(amount + tax),
       };
     });
-
-    const totInvVal = round2(totAssVal + totCgst + totSgst + totIgst);
     return {
       Version: "1.1",
-      TranDtls: {
-        TaxSch: "GST",
-        SupTyp: buyerGstin === "URP" ? "B2C" : "B2B",
-        RegRev: "N",
-        IgstOnIntra: "N",
-      },
-      DocDtls: {
-        Typ: inv.kind === "credit_note" ? "CRN" : "INV",
-        No: inv.id,
-        Dt: fmtDate(inv.date),
-      },
-      SellerDtls: {
-        Gstin: sellerGstin,
-        LglNm: companyName,
-        Addr1: ds.settings?.company_address || sellerPlace,
-        Loc: sellerPlace,
-        Pin: 411001,
-        Stcd: sellerStateCode,
-      },
-      BuyerDtls: {
-        Gstin: buyerGstin,
-        LglNm: cust?.name || inv.customer,
-        Pos: buyerStateCode,
-        Addr1: cust?.address || buyerPlace,
-        Loc: buyerPlace,
-        Pin: 400001,
-        Stcd: buyerStateCode,
-      },
+      TranDtls: { TaxSch: "GST", SupTyp: "B2B", RegRev: "N", IgstOnIntra: "N" },
+      DocDtls: { Typ: inv.kind === "credit_note" ? "CRN" : "INV", No: inv.id, Dt: date(inv.date) },
+      SellerDtls: party(us, s!.company_name!, s!.company_address!, s!.company_region),
+      BuyerDtls: { ...party(them, c.name || c.id, c.address!, c.region), Pos: them.slice(0, 2) },
       ItemList,
-      ValDtls: {
-        AssVal: round2(totAssVal),
-        CgstVal: round2(totCgst),
-        SgstVal: round2(totSgst),
-        IgstVal: round2(totIgst),
-        TotInvVal: totInvVal,
-      },
+      ValDtls: { AssVal: total.net, CgstVal: of("CGST"), SgstVal: of("SGST"), IgstVal: of("IGST"), TotInvVal: total.total },
     };
   });
 

@@ -1,6 +1,7 @@
 /** Actions posted straight to a company: each carries its own id, so a repeat (a double click, an answer lost on the way)
  *  gives the first answer instead of paying or receiving twice. */
-import { purchasingAction, salesAction } from "../engine/commercial.ts";
+import { purchasingAction } from "../engine/commercial.ts";
+import { salesAction } from "../engine/selling.ts";
 import { postActual } from "../engine/execution.ts";
 import { executeTransportAction } from "../engine/transport.ts";
 import { confirmLines } from "../engine/commercial.ts";

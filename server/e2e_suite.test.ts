@@ -39,8 +39,8 @@ import {
 import {
   exportAccountingCsv,
   purchasingAction,
-  salesAction,
 } from "./engine/commercial.ts";
+import { salesAction } from "./engine/selling.ts";
 import {
   runAccounting,
   runAsk,
@@ -382,6 +382,7 @@ test("Company 4 [Apex Precision Group]: Multi-Entity Intercompany + EWM + TMS + 
     entities: [
       { id: "ENT-WEST", name: "Apex Gujarat Distribution Pvt Ltd", tax_id: "24AAACB2222B1Z8", state: "GJ" },
     ],
+    sales: { tax_rate: 0.18, tax_split: "gst" },
     locations: [
       { id: "PLANT-MH", name: "Pune Plant", type: "plant", state: "MH", tax_id: "27AAACA1111A1Z5" },
       { id: "DC-GJ", name: "Ahmedabad Hub", type: "warehouse", entity: "ENT-WEST", state: "GJ", tax_id: "24AAACB2222B1Z8" },

@@ -12,7 +12,8 @@ import {
   validateDataset,
 } from "./core.ts";
 import { runForecast, runInventory, runPromise, runSchedule, runSop } from "./planning.ts";
-import { buildAccountingView, buildSalesView } from "./commercial.ts";
+import { buildAccountingView } from "./commercial.ts";
+import { buildSalesView } from "./selling.ts";
 import { memoizeEngine } from "./cache.ts";
 import {
   runIntercompanyEngine,

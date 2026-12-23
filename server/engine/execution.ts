@@ -5,7 +5,8 @@ import {
   unitValueOf,
 } from "./core.ts";
 import { runPurchasing } from "./planning.ts";
-import { attachQmLotInPlace } from "./quality.ts";
+import { attachQmLotInPlace, getQualityLots, readyStock } from "./quality.ts";
+import { sellingPriceOf } from "./core.ts";
 import type { Dataset, S } from "../types.ts";
 
 // ---------------------------------------------------------------------------
@@ -28,7 +29,8 @@ export class PostingRefused extends Error {}
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 
-function adjustStock(ds: Dataset, location: string, product: string, delta: number): void {
+/** Changes the stock at a place. `use`: the goods are used or sold, so what waits for inspection or is blocked stays put. */
+function adjustStock(ds: Dataset, location: string, product: string, delta: number, use = false): void {
   const rows = (ds.location_products ??= []);
   let lp = rows.find((x) => x.location === location && x.product === product);
   if (!lp) {
@@ -36,6 +38,12 @@ function adjustStock(ds: Dataset, location: string, product: string, delta: numb
     rows.push(lp);
   }
   const before = lp.on_hand ?? 0;
+  if (use) {
+    const s = readyStock(ds, location, product), held = r3(s.inspection + s.blocked);
+    if (held > 0 && before + 1e-6 >= -delta && s.ready + 1e-6 < -delta) {
+      throw new PostingRefused(`Only ${s.ready} of ${product} at ${location} ${s.ready === 1 ? "is" : "are"} ready to use, and this needs ${r3(-delta)}: ${held} ${held === 1 ? "is" : "are"} in inspection or blocked. Release them first. Nothing was posted.`);
+    }
+  }
   const after = r3(before + delta);
   if (delta < 0 && after < -1e-6) {
     throw new PostingRefused(`Only ${before} of ${product} ${before === 1 ? "is" : "are"} in stock at ${location}, and this needs ${r3(-delta)}. Nothing was posted: receive or count the stock first, or enter less.`);
@@ -54,9 +62,21 @@ export function transferOrigin(ds: Dataset, rec: OpenReceipt): string | null {
   return (ds.locations ?? []).some((l) => l.id === from) ? from : null;
 }
 
+/** Where a sales order ships from: where it was promised from, else the customer's first route, else its own place when
+ *  that holds stock. */
+export function shipsFrom(ds: Dataset, d: { id?: string | null; location: string; product: string }): string | null {
+  const promised = (ds.confirmations ?? []).filter((c) => c.order === d.id).sort((a, b) => a.ship_date.localeCompare(b.ship_date))[0]?.ship_from;
+  const stocks = (id: string) => (ds.locations ?? []).some((l) => l.id === id && l.type !== "customer" && l.type !== "supplier");
+  return promised ?? (ds.lanes ?? []).filter((l) => l.destination === d.location && (!l.products?.length || l.products.includes(d.product)) && stocks(l.origin)).sort((a, b) => (a.priority ?? 1) - (b.priority ?? 1))[0]?.origin
+    ?? (stocks(d.location) ? d.location : null);
+}
+
+/** Movements that were taken back, by their id. */
+export const reversedMoves = (ds: Dataset): Set<string> => new Set((ds.movements ?? []).flatMap((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1] ?? []));
+
 /** Units of an order moved so far in one direction, reversals taken off. */
 export function movedOn(ds: Dataset, order: string, type: Moves[number]["type"], location: string, product: string): number {
-  const back = new Set((ds.movements ?? []).map((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1]).filter(Boolean));
+  const back = reversedMoves(ds);
   return r3((ds.movements ?? []).filter((m) => m.reference === order && m.type === type && m.location === location
     && m.product === product && !back.has(m.id)).reduce((s, m) => s + m.qty, 0));
 }
@@ -110,6 +130,7 @@ function post(
     product?: string | null;
     movement?: string | null;
     note?: string;
+    stock_type?: S["StockType"] | null;
   },
 ): S["PoActionResponse"] {
   const next = JSON.parse(JSON.stringify(ds)) as Dataset;
@@ -167,14 +188,20 @@ function post(
     const rQty = Math.round(rawQty * 1000) / 1000;
 
     // Increase finished/purchased stock
-    adjustStock(next, rec.location, rec.product, rQty);
-    pushMov("receipt", rec.location, rec.product, rQty, rec.id);
+    const blocked = rec.id.startsWith("RWK-") ? (next.location_products ?? []).find((x) => x.location === rec.location && x.product === rec.product) as { blocked_qty?: number } | undefined : undefined;
+    if (blocked) {   // reworked goods never left the stock count: they only stop being blocked
+      blocked.blocked_qty = Math.max(0, r3((blocked.blocked_qty ?? 0) - rQty));
+      pushMov("status", rec.location, rec.product, rQty, rec.id, "Rework done: blocked stock is ready again");
+    } else {
+      adjustStock(next, rec.location, rec.product, rQty);
+      pushMov("receipt", rec.location, rec.product, rQty, rec.id);
+    }
     let note = "";
     const from = rec.kind === "transfer" ? transferOrigin(next, rec) : null;
     if (from) {
       const missing = r3(movedOn(next, rec.id, "receipt", rec.location, rec.product) - movedOn(next, rec.id, "transfer_out", from, rec.product));
       if (missing > 1e-6) {
-        adjustStock(next, from, rec.product, -missing);
+        adjustStock(next, from, rec.product, -missing, true);
         pushMov("transfer_out", from, rec.product, missing, rec.id, "Shipped on arrival (no dispatch was posted)");
         drawReservation(rec, from, rec.product, missing);
         note = ` ${missing} taken out of ${from}, which had not shipped them yet.`;
@@ -206,7 +233,7 @@ function post(
           : getProductionUsage(next, rec.id, rQty);
       for (const u of usageList) {
         if (u.qty <= 0) continue;
-        adjustStock(next, u.location, u.product, -u.qty);
+        adjustStock(next, u.location, u.product, -u.qty, true);
         pushMov("issue", u.location, u.product, u.qty, rec.id, "BOM backflush");
         drawReservation(rec, u.location, u.product, u.qty);
       }
@@ -304,10 +331,11 @@ function post(
         },
       };
     }
+    if ((next.sales_orders ?? []).find((o) => o.id === dem.order)?.credit_block) throw new PostingRefused(`${dem.order} is held by the credit check. Release it first.`);
     // Find shipping warehouse
     const shipFrom =
       req.ship_from ||
-      (next.lanes ?? []).find((l) => l.destination === dem.location && (!l.products || l.products.length === 0 || l.products.includes(dem.product)))?.origin ||
+      shipsFrom(next, dem) ||
       (next.location_products ?? []).find((lp) => lp.product === dem.product && (lp.on_hand ?? 0) > 0)?.location ||
       dem.location;
 
@@ -342,9 +370,10 @@ function post(
       };
     }
 
-    const earlier = r3((next.movements ?? []).filter((m) => m.type === "sale" && m.reference === dem.id && m.product === dem.product
-      && !(next.movements ?? []).some((x) => x.note === `Reversal of ${m.id}`)).reduce((t, m) => t + m.qty, 0));
-    adjustStock(next, shipFrom, dem.product, -shipQty);
+    const back = reversedMoves(next);
+    const earlier = r3((next.movements ?? []).filter((m) => m.type === "sale" && m.reference === dem.id && m.product === dem.product && !back.has(m.id)).reduce((t, m) => t + m.qty, 0));
+    adjustStock(next, shipFrom, dem.product, -shipQty, true);
+    dem.price ??= sellingPriceOf(next, dem.location, dem.product);   // billed at the price of the day it left
     pushMov("sale", shipFrom, dem.product, shipQty, dem.id, `Delivered to ${dem.location}`);
 
     // Log into closed-loop demand history immediately
@@ -362,6 +391,13 @@ function post(
     } as NonNullable<Dataset["history"]>[number]);
 
     const rem = Math.max(0, Math.round((dem.qty - shipQty) * 1000) / 1000);
+    // the promise is kept for what left, earliest first: the rest of it still holds
+    let gone = rem <= 1e-6 || req.final ? Infinity : shipQty;
+    next.confirmations = (next.confirmations ?? []).filter((c) => c.order === dem.id).sort((a, b) => a.ship_date.localeCompare(b.ship_date)).reduce((all, c) => {
+      const off = Math.min(gone, c.qty);
+      gone -= off;
+      return off <= 1e-6 ? all : all.flatMap((x) => (x !== c ? [x] : c.qty - off > 1e-6 ? [{ ...c, qty: r3(c.qty - off) }] : []));
+    }, next.confirmations ?? []);
     if (rem <= 1e-6 || req.final) {
       if (!next.closed_orders) next.closed_orders = [];
       next.closed_orders.push({
@@ -370,7 +406,7 @@ function post(
         location: dem.location,
         product: dem.product,
         counterparty: dem.location,
-        ordered_qty: r3(dem.qty + earlier),
+        ordered_qty: dem.ordered_qty ?? r3(dem.qty + earlier),
         delivered_qty: r3(shipQty + earlier),
         due_date: dem.date,
         last_delivery: postDate,
@@ -379,6 +415,7 @@ function post(
       } as unknown as NonNullable<Dataset["closed_orders"]>[number]);
       next.demand.splice(demIdx, 1);
     } else {
+      dem.ordered_qty ??= r3(dem.qty + earlier);   // the plan and the promises count on both
       dem.qty = rem;
     }
 
@@ -415,7 +452,7 @@ function post(
     const sQty = r3(req.qty != null ? Number(req.qty) : left);
     if (!Number.isFinite(sQty) || sQty <= 0) return refuse("Enter how many are shipped, above zero.");
     if (sQty > left + 1e-6) return refuse(`Only ${left} on ${rec.id} are still to ship.`);
-    adjustStock(next, fromLoc, rec.product, -sQty);
+    adjustStock(next, fromLoc, rec.product, -sQty, true);
     drawReservation(rec, fromLoc, rec.product, sQty);
     pushMov("transfer_out", fromLoc, rec.product, sQty, rec.id);
     return {
@@ -423,6 +460,19 @@ function post(
       patch: null,
       report: { ok: true, message: `Dispatched ${sQty} of ${rec.product} from ${fromLoc}.`, movements: createdMovIds, doc: null, id: rec.id, sent: [], short_orders: [] },
     };
+  }
+
+  if (action === "take_back") {   // a customer returns goods: back into stock, held until released unless they go straight to stock
+    const { location, product } = req, back = r3(Number(req.qty));
+    if (!location || !product || !Number.isFinite(back) || back <= 0) throw new PostingRefused("Say what came back, how many and where to.");
+    adjustStock(next, location, product, back);
+    pushMov("receipt", location, product, back, req.order, req.note);
+    if (req.stock_type === "quality") attachQmLotInPlace(next, { location, product, qty: back, origin: "customer_return", order_ref: req.order ?? null, date: postDate, note: req.note });
+    if (req.stock_type === "blocked") {
+      const lp = next.location_products!.find((x) => x.location === location && x.product === product) as { blocked_qty?: number };
+      lp.blocked_qty = r3((lp.blocked_qty ?? 0) + back);
+    }
+    return { dataset: next, patch: null, report: { ok: true, message: `${back} of ${product} back at ${location}.`, movements: createdMovIds, doc: null, id: req.order ?? null, sent: [], short_orders: [] } };
   }
 
   if (action === "count" || action === "cycle_count") {
@@ -484,6 +534,8 @@ function post(
       orig.type === "receipt" || orig.type === "opening" || orig.type === "return" || orig.type === "adjustment"
         ? -1
         : 1;
+    if (orig.type === "status") throw new PostingRefused(`${orig.id} changed what the stock may be used for, not how much there is. Set it right under Quality.`);
+    undoDocuments(next, orig);
     adjustStock(next, orig.location, orig.product, sign * orig.qty);
     pushMov("adjustment", orig.location, orig.product, sign * orig.qty, orig.reference ?? null, `Reversal of ${orig.id}`);
     reopen(next, orig);
@@ -499,6 +551,34 @@ function post(
     patch: null,
     report: { ok: false, message: `This server cannot do '${action}' yet. Nothing was changed.`, movements: [], doc: null, id: null, sent: [], short_orders: [] },
   };
+}
+
+/** What a posting did to other documents goes back with it, or the reversal is refused when it is too late for that. */
+function undoDocuments(ds: Dataset, m: Moves[number]): void {
+  const billed = (ds.invoices ?? []).find((i) => !i.cancelled && i.lines.some((l) => l.movements?.includes(m.id)));
+  if (billed) throw new PostingRefused(`${m.id} is on invoice ${billed.id}. Cancel the invoice first, or take the goods back as a customer return.`);
+  for (const d of ds.deliveries ?? []) {
+    if (!d.movements?.includes(m.id)) continue;
+    d.movements = d.movements.filter((x) => x !== m.id);
+    if (d.movements.length) d.lines = d.lines.filter((l) => l.order !== m.reference);   // the rest did leave
+    else Object.assign(d, { issued_on: null, pod_on: null, pod_by: "", pod_note: "" });
+  }
+  if (m.type !== "receipt") return;
+  const ret = (ds.returns ?? []).find((r) => r.movements?.includes(m.id));
+  if (ret?.credit_note) throw new PostingRefused(`${ret.id} is already credited (${ret.credit_note}). Cancel the credit note first.`);
+  if (ret?.stock_type === "blocked") {
+    const lp = (ds.location_products ?? []).find((x) => x.location === m.location && x.product === m.product) as { blocked_qty?: number } | undefined;
+    if (lp) lp.blocked_qty = Math.max(0, r3((lp.blocked_qty ?? 0) - m.qty));
+  }
+  if (ret) Object.assign(ret, { received_on: null, received_qty: null, movements: [] });
+  // an inspection lot of goods that never came has nothing left to inspect
+  let left = m.qty;
+  for (const l of getQualityLots(ds).filter((x) => x.status !== "closed" && x.order_ref === m.reference && x.location === m.location && x.product === m.product).reverse()) {
+    const off = Math.min(left, l.remaining_qty);
+    l.remaining_qty = r3(l.remaining_qty - off);
+    if (l.remaining_qty <= 1e-6) l.status = "closed";
+    left = r3(left - off);
+  }
 }
 
 /** A reversed receipt, delivery or issue leaves that much open on its order again; an order it had closed comes back. */
@@ -518,6 +598,9 @@ function reopen(ds: Dataset, m: Moves[number]): void {
   if ((sale || m.type === "receipt") && main(order)) order.qty = r3(order.qty + m.qty);
   else if (!sale && m.type !== "receipt") drawReservation(order, m.location, m.product, -m.qty);
   if (sale) {
+    const lane = (ds.lanes ?? []).find((l) => l.origin === m.location && l.destination === (order as { location: string }).location);
+    const ship_date = m.date, transit = Math.min(...(lane?.modes ?? []).map((x) => x.transit_days ?? 0), Infinity);
+    ds.confirmations = [...(ds.confirmations ?? []), { order: m.reference, ship_from: m.location, ship_date, date: addDays(ship_date, Number.isFinite(transit) ? transit : 0), qty: m.qty, method: "atp", goods_issue: ship_date }];
     const row = (ds.history ?? []).filter((h) => h.from_journal && h.product === m.product && h.date === m.date && h.qty === m.qty).pop();
     if (row) ds.history!.splice(ds.history!.indexOf(row), 1);
   }
@@ -544,7 +627,7 @@ export function issueDelivery(ds: Dataset, id: string, date: string): S["PoActio
   for (const l of d.lines) {
     const qty = l.picked ?? l.qty;
     if (qty <= 0) continue;
-    const r = postActual(next, { action: "deliver", order: l.order, qty, ship_from: d.ship_from, date });
+    const r = postActual(next, { action: "deliver", order: l.order, qty, ship_from: d.ship_from, date, final: l.final });
     if (!r.report.ok || !r.dataset) return failed(`${id}, order ${l.order}: ${r.report.message}`);
     next = r.dataset;
     movements.push(...r.report.movements);

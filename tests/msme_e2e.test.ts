@@ -11,8 +11,8 @@ import {
   exportAccounting,
   exportAccountingTallyXml,
   exportGstr1Csv,
-  salesAction,
 } from "../server/engine/commercial";
+import { salesAction } from "../server/engine/selling";
 import { runPurchasing, runSales } from "../server/engine/planning";
 import {
   normalizeShopifyOrders,

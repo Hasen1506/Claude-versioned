@@ -25,8 +25,8 @@ import {
   exportAccountingTallyXml,
   exportEinvoiceJson,
   exportGstr1Csv,
-  salesAction,
 } from "../server/engine/commercial.ts";
+import { salesAction } from "../server/engine/selling.ts";
 import { createQmLot, recordQmDecision } from "../server/engine/quality.ts";
 import { buildVariantsView, commitVariantOrder } from "../server/engine/variants.ts";
 import { buildMsmeDataset, STARTER_FACTORY_PRODUCTS } from "./fixtures/smallFactory.ts";
@@ -394,6 +394,10 @@ test("[Compliance] 10. Tally Prime XML, GSTR-1 CSV & NIC IRP v1.1 E-Invoice JSON
     planningStart: "2026-04-06",
     products: STARTER_FACTORY_PRODUCTS,
   });
+  // an e-invoice needs both addresses with their PIN codes and the goods' HSN codes
+  ds.settings.company_address = "4 Mill Road, Rajkot 360001";
+  ds.locations!.find((l) => l.id === "CUST-MAIN")!.address = "9 Ring Road, Ahmedabad 380001";
+  Object.assign(ds.products!.find((p) => p.id === "FG-KETTLE-15")!, { hsn_code: "8516" });
   const invRes = salesAction(ds as any, {
     action: "create_invoices",
     customer: "CUST-MAIN",

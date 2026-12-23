@@ -1,0 +1,79 @@
+import { expect, openExample, settled, test } from "./base";
+import type { Page } from "@playwright/test";
+
+const done = (page: Page, words: RegExp) => expect(page.getByRole("status").filter({ hasText: words }).first()).toBeVisible();
+const open = async (page: Page, hash: string) => { await page.evaluate((h) => { location.hash = `#/${h}`; }, hash); await settled(page); };
+const company = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("scp.dataset.v1") ?? "null"));
+
+test("an order goes from quotation to paid invoice, and a return to its credit note", async ({ page }) => {
+  await openExample(page, "kitchenware_network", "selling/new");
+  await page.getByLabel("Line 10 quantity").fill("4");
+  await page.getByLabel("Their order number").fill("PO-9");
+  await page.getByRole("button", { name: "Make a quotation" }).click();
+  await done(page, /QT-\d+/);
+  await open(page, "selling/quotes");
+  await page.getByRole("button", { name: "Won: make the order" }).first().click();
+  await done(page, /SO-\d+/);
+
+  const order = (await company(page)).sales_orders.at(-1).id as string;
+  await open(page, `selling/orders/${order}`);
+  await expect(page.locator("main")).toContainText(order);
+
+  // ship it today: the days ahead decide what is offered
+  await open(page, "selling/deliver");
+  await page.getByLabel("Days ahead to ship").fill("60");
+  await settled(page);
+  for (const box of await page.locator('main input[type="checkbox"][aria-label^="Deliver "]').all()) {
+    const mine = (await box.getAttribute("aria-label"))!.includes(order);
+    if (await box.isChecked() !== mine) await box.setChecked(mine);
+  }
+  await page.getByRole("button", { name: "Make deliveries for 1 line" }).click();
+  await done(page, /DL-\d+/);
+  await page.getByRole("cell", { name: /^DL-\d+$/ }).last().click();
+  await page.getByRole("button", { name: "Picked", exact: true }).click();
+  await done(page, /picked in full/);
+  await page.getByRole("button", { name: "Packed", exact: true }).click();
+  await page.getByRole("button", { name: "Ship it" }).click();
+  await done(page, /shipped/i);
+  await page.getByLabel("Signed by").fill("R. Rao");
+  await page.getByRole("button", { name: "Signed for" }).click();
+  await done(page, /R\. Rao|signed/i);
+
+  await open(page, "selling/bill");
+  await page.getByRole("button", { name: /^Invoice / }).click();
+  await done(page, /INV-\d+/);
+  const inv = (await company(page)).invoices.at(-1).id as string;
+  await open(page, `selling/bill/${inv}`);
+  await page.getByLabel("Bank reference").fill("UTR-1");
+  await page.getByRole("button", { name: "Payment received" }).click();
+  await done(page, /settled/);
+
+  await open(page, "selling/returns");
+  await page.getByLabel("Order line returned").selectOption({ value: `${order}/10` });
+  await page.getByLabel("Why it comes back").fill("dented");
+  await page.getByRole("button", { name: "Agree the return" }).click();
+  await page.getByRole("button", { name: "Goods are back" }).click();
+  await page.getByRole("button", { name: "Credit it" }).click();
+  await done(page, /credit/i);
+  const kept = await company(page);
+  expect(kept.invoices.at(-1).kind).toBe("credit_note");
+  expect(kept.returns.at(-1).credit_note).toBe(kept.invoices.at(-1).id);
+});
+
+test("a refused action says why and leaves the company as it was", async ({ page }) => {
+  await openExample(page, "kitchenware_network", "msme/billing");
+  const before = await company(page);
+  await page.route("**/api/sales/act", (r) => r.fulfill({ json: { dataset: null, patch: null, report: { ok: false, message: "This customer is blocked." } } }));
+  await page.getByTestId("billing-toggle-create").click();
+  await page.getByTestId("quick-inv-submit").click();
+  await expect(page.getByText(/Nothing was changed\. This customer is blocked\./)).toBeVisible();
+  expect((await company(page)).products.length).toBe(before.products.length);
+});
+
+test("an invoice typed by hand uses the customer's price and shows no tax nobody set", async ({ page }) => {
+  await openExample(page, "kitchenware_network", "msme/billing");
+  await page.getByTestId("billing-toggle-create").click();
+  await expect(page.getByText(/No tax rate is set/)).toBeVisible();
+  await page.getByRole("link", { name: "Set the rate" }).click();
+  await expect(page.locator("details[open]", { hasText: "Selling settings" }).getByText("Tax rate").first()).toBeVisible();
+});
