@@ -96,6 +96,38 @@ export function shareDone(clock: MachineClock | undefined, from: number, end: nu
   return all > 1e-9 ? worked(at) / all : 0;
 }
 
+/** The latest hour a run can start and still have no more than `workHours` of it done by `by`. */
+export function backOnClock(clock: MachineClock | undefined, by: number, workHours: number, overtime: boolean): number {
+  if (!clock || !clock.finite || !clock.windows.length) return by - workHours;
+  let left = workHours / Math.max(0.1, clock.efficiency);
+  if (left <= 1e-9) return by;
+  for (let i = clock.windows.length - 1; i >= 0; i--) {
+    const w = clock.windows[i], end = Math.min(by, overtime ? w.overtimeEnd : w.end);
+    if (end <= w.start) continue;
+    if (left <= end - w.start + 1e-9) return end - left;
+    left -= end - w.start;
+  }
+  return -Infinity;
+}
+
+/** The first hour a step can start and never stop for its parts: it uses them up unit by unit, so those that come later hold it up
+ *  only as far as what is there first runs out. A batch takes all of them at once. `parts`: what of each comes at which hour. */
+export function partsStart(st: { qty: number; whole: boolean; inOneGo: boolean; runHours: number }, parts: [hr: number, qty: number][][], clock: MachineClock | undefined, setupHours: number, overtime: boolean): number {
+  let from = 0;
+  for (const comes of parts) {
+    const all = comes.reduce((s, c) => s + c[1], 0);
+    let had = 0;
+    for (const [hr, qty] of [...comes].sort((a, b) => a[0] - b[0])) {
+      if (hr > from && qty > 1e-9) {
+        const units = (had / all) * st.qty, enough = st.inOneGo ? 0 : st.whole ? Math.floor(units + 1e-6) / st.qty : had / all;
+        from = Math.max(from, enough > 0 ? backOnClock(clock, hr, setupHours + enough * st.runHours, overtime) : hr);
+      }
+      had += qty;
+    }
+  }
+  return from;
+}
+
 /**
  * Advance `workHours` on a machine's shift clock starting at or after `earliestHr`.
  * Returns exact `{ startHr, endHr, overtimeUsed }` respecting non-working night/weekend/holiday gaps.

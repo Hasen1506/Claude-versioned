@@ -51,13 +51,14 @@ T("LATE-02-LONG a long run that starts early does not take them either", { A: 0,
 });
 
 // ---- 4: 365 large fans at 0.1 h (36.5 h and an hour to set up, five days) for Mon 4 Jan and 250 small ones at 0.1 h every Friday from 8 Jan. Both take a rotor;
-// 300 are in stock and more, ordered today, come on Thu 21 Jan (24 days). The large order was wanted first, so it runs as soon as its
-// rotors are there: from Thu 21 Jan, and the five days end on Wed 27 Jan.
+// 300 are in stock and more, ordered today, come on Thu 21 Jan (24 days). The large order was wanted first, so the stock is for it and it runs as soon as
+// its rotors last: 300 of the 365 take the hour to set up and 30 h, 31 h of work before Thu 21 Jan at 06:00. That is Mon 18 to Wed 20 Jan (24 h) and the
+// last 7 h of Fri 15 Jan. The other 65 follow without a stop, 6.5 h: done on Thu 21 Jan.
 const fans = () => base({ settings: limited, scheduling: { horizon_days: 84 }, products: [...goods("BIG", "SMALL"), { id: "ROTOR", type: "RM" }], resources: [res()],
   location_products: [lp({ product: "BIG" }), lp({ product: "SMALL" }), lp({ product: "ROTOR", on_hand: 300 })], purchasing_sources: [buy({ product: "ROTOR", lead_time_days: 24 })],
   production_sources: ["BIG", "SMALL"].map((p) => route({ id: "MK-" + p, product: p, components: [{ product: "ROTOR", qty: 1 }], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.1, setup_hours: 1 }] })),
   demand: [dem(365, "2027-01-04", { id: "L", product: "BIG", priority: 1 }), ...[...Array(8).keys()].map((i) => dem(250, addDays("2027-01-08", 7 * i), { id: "S" + i, product: "SMALL" }))] });
-T("LATE-04 Schedule runs the most urgent large order as soon as its parts are there", ["2027-01-21", "2027-01-27"], () => {
+T("LATE-04 Schedule runs the most urgent large order as soon as its parts last to the end", ["2027-01-15", "2027-01-21"], () => {
   const [op] = runSchedule(fans()).ops.filter((o) => o.product === "BIG");
   return [dayOf(op.setup_start), dayOf(op.end)];
 });

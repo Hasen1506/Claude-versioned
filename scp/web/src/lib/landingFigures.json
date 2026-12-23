@@ -4,8 +4,8 @@
     {
       "label": "Baseline",
       "on_time": 93.8,
-      "late_units": 231,
-      "late_value": 10467067
+      "late_units": 229,
+      "late_value": 10380400
     },
     {
       "label": "Monsoon at the port",
@@ -16,8 +16,8 @@
     {
       "label": "Monsoon + third shift",
       "on_time": 89.4,
-      "late_units": 394,
-      "late_value": 18543767
+      "late_units": 393,
+      "late_value": 18500433
     }
   ],
   "order": {

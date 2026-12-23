@@ -5,12 +5,18 @@ import { grAfter, grBefore, schedule as leadSchedule, scheduleMake } from "../pl
 import { nodeKey } from "../plan/model.ts";
 import type { SupplyOption } from "../plan/network.ts";
 import { entering, needs } from "../plan/structure.ts";
+import { type MachineClock, partsStart } from "./clock.ts";
 import { NoWorkingTime, toDay, toIso, type Day } from "../plan/time.ts";
-import type { Dataset, S } from "../../types.ts";
+import type { Dataset } from "../../types.ts";
 
 /** What a customer waits for from an order, straight from it or through what is made and shipped with it: how much of the
  *  order it takes, the hour it has to be off the line by, and which `units` of whose demand (`leaf`) it is. */
 export interface Want { byHr: number; qty: number; priority: number; leaf: string; units: number }
+
+/** A part a step uses: how much of it, what of that comes at which hour, and what it takes from the runs of this schedule:
+ *  the units after the first `from` a run makes, which are for others the plan serves first. Runs with the same `pool` may
+ *  take each other's: whichever is made first uses what is there first. Null when these are set aside for this run alone. */
+export interface PartNeed { product: string; qty: number; needHr: number; pool: string | null; comes: [hr: number, qty: number, supply: string | null][]; made: { id: string; from: number; qty: number }[] }
 
 export interface SchedOrderSpec {
   id: string;
@@ -19,27 +25,26 @@ export interface SchedOrderSpec {
   group: string;
   qty: number;
   releaseHr: number;
-  couldHr: number; // the first hour its bought parts allow: before its release, when starting then saves a customer
+  couldHr: number; // the first hour it may start on: before its release, when starting then saves a customer
   dueHr: number; // when the first of it is wanted
   whole: boolean; // comes in whole units only
   pool: Want[]; // everything wanted from this product's runs here, soonest first: the run that is done first serves it first
   priority: number;
   readyFrom: ((startHr: number) => number) | null; // when it is ready if it starts then, where the recipe gives a lead time in days
+  dayStart: number;
   afterHr: number; // hours between the end of the run and the goods being ready to use
   mrpStartDate: string;
   mrpDueDate: string;
   firm: boolean;
   frozen: boolean;
   partsReadyHr: number;
-  heldForParts: number;
-  partsFrom: (S["PartSupply"] & { needHr: number })[];
   missingParts: string[];
   totalWorkHours: number;
   steps: {
     seq: number;
     qty: number; // what enters the step
-    partsHr: number; // when the parts it uses are there
-    after: string[]; // the orders in this schedule that make its parts
+    whole: boolean;
+    parts: PartNeed[];
     inOneGo: boolean; // a batch: nothing is ready before all of it is
     resource: string;
     alternatives: string[];
@@ -57,6 +62,7 @@ export function buildOrderSpecs(
   horizonDays: number,
   frozenDays: number,
   waitForParts: boolean,
+  clocks: Map<string, MachineClock>,
 ): { specs: SchedOrderSpec[]; beyondHorizon: number; withoutRouting: number } {
   const { plan, requirements, pegs, reqCoverage } = computePlanBundle(ds), data = canonicalPlanInput(ds);
   const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
@@ -75,17 +81,20 @@ export function buildOrderSpecs(
   const planned = new Map(plan.orders.map((o) => [o.id, o])), firm = new Map(data.receipts.map((r) => [r.id, r]));
   type Wait = Omit<Want, "byHr"> & { on: Day; allDay: boolean };
   const waits = new Map<string, Wait[]>();
-  /** What `id` draws on the day `drawn`: the day it is drawn when `id` is to be there on `on`. */
+  /** What `id` draws on the day `drawn`: the day it is drawn when `id` is to be there on `on`, as much later or sooner as its
+   *  start would be. */
   const drawnBy = (id: string, drawn: Day, on: Day): Day => {
-    const o = planned.get(id), rc = firm.get(id);
+    const o = planned.get(id), rc = firm.get(id), was = o ? toDay(o.available_date) : rc ? rc.confirmed_date ?? rc.due_date : on;
+    if (was === on) return drawn;
+    const ps = rc?.kind === "production" ? data.productionSourceById.get(rc.source ?? "") : undefined;
+    const start = (available: Day) => (o ? leadSchedule(data, { kind: o.kind, source_id: o.source_id, node: nodeKey(o.location, o.product) } as SupplyOption, o.qty, { available }).start_date
+      : ps ? scheduleMake(data, ps, rc!.qty, { available }).start_date : available);
     try {
-      if (o) return drawn - toDay(o.start_date) + leadSchedule(data, { kind: o.kind, source_id: o.source_id, node: nodeKey(o.location, o.product) } as SupplyOption, o.qty, { available: on }).start_date;
-      const ps = rc?.kind === "production" ? data.productionSourceById.get(rc.source ?? "") : undefined;
-      if (rc && ps && rc.start_date !== null) return drawn - rc.start_date + scheduleMake(data, ps, rc.qty, { available: on }).start_date;
+      return drawn + start(on) - start(was);
     } catch (e) {
       if (!(e instanceof NoWorkingTime)) throw e;
     }
-    return drawn + on - (rc ? rc.confirmed_date ?? rc.due_date : o ? toDay(o.available_date) : on);
+    return drawn + on - was;
   };
   const pegsOn = new Map<string, typeof pegs>();
   for (const p of pegs) if (p.qty > 1e-9) (pegsOn.get(p.requirement_id) ?? pegsOn.set(p.requirement_id, []).get(p.requirement_id)!).push(p);
@@ -97,12 +106,18 @@ export function buildOrderSpecs(
       shares.set(r.id, (by = new Map()));
       const parent = r.parent_order!, total = planned.get(parent)?.qty ?? firm.get(parent)?.qty ?? 0, each = total > 0 ? r.qty / total : 0;
       const queue = each > 0 ? waitsOf(parent).map((w) => ({ ...w, on: drawnBy(parent, toDay(r.date), w.on), allDay: false, qty: w.qty * each })) : [];
-      let i = 0;
-      for (const p of pegsOn.get(r.id) ?? []) {
+      // a run of several days works off what it takes day by day: the last of it can come as many days later
+      const uses = (reqCoverage.get(r.id)?.uses ?? []).map(([d, qty]) => ({ later: diffDays(r.date, d), qty }));
+      let i = 0, k = 0;
+      const there = new Map((reqCoverage.get(r.id)?.comes ?? []).map((c) => [c.supply ?? "", c.day ?? "9999"]));
+      const comes = (p: (typeof pegs)[number]) => (p.supply_kind === "on_hand" ? "" : there.get(p.supply_id) ?? "9999");
+      for (const p of [...(pegsOn.get(r.id) ?? [])].sort((a, b) => (comes(a) < comes(b) ? -1 : comes(a) > comes(b) ? 1 : 0))) {
         const mine = by.get(p.supply_id) ?? by.set(p.supply_id, []).get(p.supply_id)!;
         for (let left = p.qty; i < queue.length && left > 1e-9;) {
-          const w = queue[i], qty = Math.min(left, w.qty), units = (w.units * qty) / w.qty;
-          mine.push({ ...w, qty, units });
+          while (k < uses.length - 1 && uses[k].qty <= 1e-9) k++;
+          const w = queue[i], qty = Math.min(left, w.qty, k < uses.length - 1 ? uses[k].qty : Infinity), units = (w.units * qty) / w.qty;
+          mine.push({ ...w, on: w.on + (uses[k]?.later ?? 0), qty, units });
+          if (uses[k]) uses[k].qty -= qty;
           left -= qty;
           w.qty -= qty;
           w.units -= units;
@@ -140,11 +155,15 @@ export function buildOrderSpecs(
     if (!partsOf.has(r.parent_order)) partsOf.set(r.parent_order, []);
     partsOf.get(r.parent_order)!.push(r);
   }
-  const drawnFrom = new Map<string, string[]>();
-  for (const p of pegs) {
-    if (p.supply_kind === "on_hand") continue;
-    if (!drawnFrom.has(p.requirement_id)) drawnFrom.set(p.requirement_id, []);
-    drawnFrom.get(p.requirement_id)!.push(p.supply_id);
+  // Which units of a run each of those that draw on it gets: the first it makes go to who needs them first, as in the plan.
+  const after = new Map<string, number>();
+  for (const [id, of] of pegsFrom) {
+    let given = 0;
+    const needed = (p: (typeof of)[number]) => reqById.get(p.requirement_id)?.date ?? "";
+    for (const p of [...of].sort((a, b) => needed(a).localeCompare(needed(b)))) {
+      if (!after.has(`${id}\u0001${p.requirement_id}`)) after.set(`${id}\u0001${p.requirement_id}`, given);
+      given += p.qty;
+    }
   }
 
   // Collect both firmed production receipts & planned make orders inside scheduling horizon
@@ -200,6 +219,8 @@ export function buildOrderSpecs(
   }
 
   const pools = new Map<string, Want[]>();
+  const dated = new Set(data.batches.filter((b) => b.expires_on !== null).map((b) => b.product));
+  const goesOff = (product: string) => dated.has(product) || !!(data.productById.get(product)?.shelf_life_days && data.batchManaged(product));
   const here = new Set(rawOrders.map((o) => o.id));
   let withoutRouting = 0;
   const specs: SchedOrderSpec[] = [];
@@ -229,8 +250,8 @@ export function buildOrderSpecs(
       return {
         seq: st.seq ?? 10,
         qty: enters,
-        partsHr: 0,
-        after: [] as string[],
+        whole: data.whole(ord.product),
+        parts: [] as PartNeed[],
         inOneGo: !!st.batch_qty,
         resource: rId,
         alternatives: (st.alternatives ?? []).filter((a) => a && a !== rId),
@@ -252,35 +273,38 @@ export function buildOrderSpecs(
     const dueHr = wants[0]?.byHr ?? day(ord.needDate) * 24 + 24;
 
     // Parts: each is there when the supply the plan gives it to this order arrives. The step that uses it waits.
-    const partsFrom: SchedOrderSpec["partsFrom"] = [];
     const missingParts: string[] = [];
-    let heldForParts = 0, couldHr = ord.firm ? releaseHr : dayStart;
+    let partsReadyHr = releaseHr;
     if (waitForParts) {
       const usedAt = new Map((source ? needs(data, source) : []).map((n) => [n.product, n.operation]));
       for (const r of partsOf.get(ord.id) ?? []) {
-        const cover = reqCoverage.get(r.id), from = drawnFrom.get(r.id) ?? [];
+        const cover = reqCoverage.get(r.id);
         if (!cover) continue;
         if (cover.arrives === null) {
           missingParts.push(r.product);
           continue;
         }
-        const hr = day(cover.arrives) * 24 + dayStart, step = steps.find((x) => x.seq === usedAt.get(r.product)) ?? steps[0];
-        const needHr = Math.max(releaseHr, day(r.date) * 24 + dayStart), made = [...new Set(from.filter((x) => here.has(x)))];
-        // made in this same schedule: there once that order is done
-        for (const id of made) {
-          step.after.push(id);
-          partsFrom.push({ supply: id, product: r.product, available: hr, scheduled: true, needHr });
+        const step = steps.find((x) => x.seq === usedAt.get(r.product)) ?? steps[0], needHr = Math.max(releaseHr, day(r.date) * 24 + dayStart);
+        const part: PartNeed = { product: r.product, qty: r.qty, needHr, pool: null, comes: [], made: [] };
+        for (const { supply, day: on, qty } of cover.comes ?? []) {
+          if (supply && here.has(supply)) {
+            // made in this same schedule: there as that run hands it over
+            const same = part.made.find((m) => m.id === supply);
+            if (same) same.qty += qty;
+            else part.made.push({ id: supply, from: after.get(`${supply}\u0001${r.id}`) ?? 0, qty });
+            continue;
+          }
+          const hr = supply ? day(on!) * 24 + dayStart : 0;
+          part.comes.push([hr, qty, supply]);
         }
-        if (made.length && from.every((x) => here.has(x))) continue;
-        couldHr = Math.max(couldHr, hr);
-        if (hr <= releaseHr) continue;
-        step.partsHr = Math.max(step.partsHr, hr);
-        heldForParts = Math.max(heldForParts, hr - needHr);
-        const supply = from.filter((x) => !here.has(x)).at(-1);
-        if (supply) partsFrom.push({ supply, product: r.product, available: hr, scheduled: false, needHr });
+        // what goes off, what is bought or made for one order, and what a released run has set aside is no other run's to take
+        const own = ord.firm || goesOff(r.product) || (cover.comes ?? []).some((c) => c.supply && (planned.get(c.supply)?.sales_order ?? firm.get(c.supply)?.sales_order));
+        if (!own) part.pool = [r.location, r.product].join("\u0001");
+        step.parts.push(part);
+        const bound = partsStart(step, [part.comes.map(([hr, qty]) => [hr, qty])], clocks.get(step.resource), step.setupHours, false);
+        partsReadyHr = Math.max(partsReadyHr, bound);
       }
     }
-    const partsReadyHr = Math.max(releaseHr, ...steps.map((x) => x.partsHr));
 
     const totalWorkHours = steps.reduce((s, st) => s + st.setupHours + st.runHours, 0);
     const known = new Map<number, number>();
@@ -306,7 +330,7 @@ export function buildOrderSpecs(
       group,
       qty: ord.qty,
       releaseHr,
-      couldHr: Math.min(releaseHr, couldHr),
+      couldHr: ord.firm ? releaseHr : Math.min(releaseHr, dayStart),
       dueHr,
       mrpStartDate: ord.startDate,
       mrpDueDate: ord.dueDate,
@@ -316,10 +340,9 @@ export function buildOrderSpecs(
       pool,
       priority: Math.min(9, ...wants.map((w) => w.priority)),
       readyFrom,
+      dayStart,
       afterHr: Math.max(0, grAfter(data, ord.location, ord.product, toDay(ord.dueDate)) - toDay(ord.dueDate)) * 24,
       partsReadyHr,
-      heldForParts,
-      partsFrom,
       missingParts,
       totalWorkHours,
       steps,

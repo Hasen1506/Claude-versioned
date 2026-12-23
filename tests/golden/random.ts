@@ -1,5 +1,7 @@
 // Small companies made up from a seed: the same seed always gives the same company.
-import { addDays } from "../../server/engine/core.ts";
+import { addDays, computePlanBundle } from "../../server/engine/core.ts";
+import { reservationsOf } from "../../server/engine/firm.ts";
+import { commit } from "../../server/engine/promise/run.ts";
 import { base, buy, dem, lp, res } from "./fixtures.ts";
 
 export function dice(seed: number) {
@@ -52,4 +54,42 @@ export function mixed(seed: number): any {
   }
   if (d.chance(0.4)) Object.assign(ds, { calendars: [{ id: "SHUT", holidays: ["2027-01-04", "2027-01-05"] }], resources: ds.resources.map((r: any, i: number) => (i ? r : { ...r, calendar: "SHUT" })) });
   return ds;
+}
+
+/** The same companies a while in use: shops of their own served from the plant and the warehouse, a forecast beside the orders,
+ *  dates promised to customers, and part of what the plan proposed already released: runs, transfers on the road, purchases. */
+export function inUse(seed: number): any {
+  const ds = mixed(seed), d = dice(seed + 9000), made: string[] = ds.production_sources.map((s: any) => s.product).filter((p: string) => p !== "HF");
+  const days = [...Array(20).keys()].map((i) => addDays("2027-01-04", i + 2 * Math.floor(i / 5)));
+  ds.locations.push({ id: "C1", type: "customer" }, { id: "C2", type: "customer" });
+  const lane = (origin: string, destination: string) => ({ id: `${origin}-${destination}`, origin, destination, products: null, modes: [{ mode: "truck", transit_days: d.int(1, 2), cost_per_unit: 1, default: true }] });
+  ds.lanes.push(lane("P", "C1"), lane("DC", "C2"));
+  for (const x of ds.demand) if (d.chance(0.5)) x.location = x.location === "DC" ? "C2" : "C1";
+  for (let i = 0; i < d.int(1, 3); i++) ds.demand.push(dem(d.int(1, 6) * 10, d.pick(days), { id: "FC-" + (i + 1), kind: "forecast", product: d.pick(made), location: d.pick(["P", "DC", "C1", "C2"]) }));
+  const promised = d.chance(0.7) ? commit(ds)[0] as any : ds, { plan, requirements } = computePlanBundle(promised), nth = { make: 0, buy: 0, transfer: 0 };
+  const firm = plan.orders.filter((o) => o.start_date <= "2027-01-08" && d.chance(0.5)).map((o) => ({
+    id: { make: "WO-", buy: "PO-9", transfer: "STO-" }[o.kind] + ++nth[o.kind], kind: { make: "production", buy: "purchase", transfer: "transfer" }[o.kind], location: o.location, product: o.product,
+    qty: o.qty, ordered_qty: o.qty, start_date: o.start_date, due_date: o.due_date, source: o.source_id, reservations: o.kind === "buy" ? [] : reservationsOf(requirements, o.id, (r) => r.date, o.start_date), step_resources: o.step_resources, sales_order: null,
+  }));
+  return { ...promised, receipts: [...promised.receipts, ...firm] };
+}
+
+/** Two or three products of two stages: what is made in between takes the same bought parts as the product it goes into. */
+export function twoStages(seed: number): any {
+  const d = dice(seed + 20000), made = ["AX", "BY", "CZ"].slice(0, d.int(1, 3)), half = ["HF", "KG"].slice(0, d.int(1, 2)), parts = ["PQ", "RS"].slice(0, d.int(1, 2)), machines = ["R1", "R2", "R3"].slice(0, d.int(1, 3));
+  const days = [...Array(20).keys()].map((i) => addDays("2027-01-04", i + 2 * Math.floor(i / 5)));
+  const step = () => [{ seq: 10, resource: d.pick(machines), run_hours_per_unit: d.pick([0.05, 0.1, 0.2]), setup_hours: d.pick([0, 0, 1]) }];
+  const some = (from: string[]) => { const x = from.filter(() => d.chance(0.6)); return (x.length ? x : [d.pick(from)]).map((product) => ({ product, qty: d.int(1, 2) })); };
+  return base({
+    settings: { capacity_constrained: true, horizon_days: 84 },
+    products: [...made.map((id) => ({ id, type: "FG", price: 100 })), ...half.map((id) => ({ id, type: "SFG", price: 20 })), ...parts.map((id) => ({ id, type: "RM", price: 5 }))],
+    resources: machines.map((id) => res({ id })),
+    location_products: [...made.map((product) => lp({ product, on_hand: d.pick([0, 0, 20]), lot_sizing: { policy: "L4L" } })), ...half.map((product) => lp({ product, on_hand: d.pick([0, 0, 50]), lot_sizing: { policy: "L4L" } })),
+      ...parts.map((product) => lp({ product, on_hand: d.pick([0, 50, 100, 200]), lot_sizing: { policy: "L4L" } }))],
+    production_sources: [...half.map((product) => ({ id: "MK-" + product, location: "P", product, yield_rate: 1, components: some(parts), operations: step() })),
+      ...made.map((product) => ({ id: "MK-" + product, location: "P", product, yield_rate: 1, components: [...some(half), ...some(parts)], operations: step() }))],
+    purchasing_sources: parts.map((product) => buy({ id: "BUY-" + product, product, lead_time_days: d.pick([3, 7, 14]) })),
+    receipts: parts.filter(() => d.chance(0.4)).map((product, i) => ({ id: "PO-" + (i + 1), kind: "purchase", location: "P", product, qty: d.int(3, 12) * 10, due_date: d.pick(days.slice(0, 8)), source: "BUY-" + product })),
+    demand: [...Array(d.int(2, 7)).keys()].map((i) => dem(d.int(1, 10) * 10, d.pick(days), { id: "SO-" + (i + 1), product: d.pick(made), priority: d.pick([5, 5, 1, 8]) })),
+  });
 }

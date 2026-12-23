@@ -72,6 +72,19 @@ export function orderByRule(
 export const orderByReadiness = (specs: SchedOrderSpec[]): SchedOrderSpec[] =>
   orderByRule(specs, "edd", 0, null).sort((a, b) => Math.max(a.releaseHr, a.partsReadyHr) - Math.max(b.releaseHr, b.partsReadyHr));
 
+/** The runs on the machine of `id` that start after it stood still, before `id` starts itself: places it could go. */
+function gapsFor(ev: EvalOutput, id: string): string[] {
+  const out: string[] = [];
+  for (const own of ev.ops.filter((o) => o.order === id)) {
+    let free = -Infinity;
+    for (const o of ev.ops.filter((x) => x.resource === own.resource && x.setup_start < own.setup_start).sort((a, b) => a.setup_start - b.setup_start)) {
+      if (o.setup_start > free + 0.5 && !out.includes(o.order)) out.push(o.order); // night counts as standing still: that only tries a place more
+      free = Math.max(free, o.end);
+    }
+  }
+  return out;
+}
+
 export function runLocalSearch(
   ds: Dataset,
   initialOrder: SchedOrderSpec[],
@@ -231,6 +244,35 @@ export function runLocalSearch(
     }
 
     if (!improvedInPass) break;
+  }
+
+  // 3. Late runs into the gaps before them: a machine that waits for the parts of one run has time for another
+  const tried = new Set<string>();
+  for (let more = true, left = maxMoves; more && left > 0; ) {
+    more = false;
+    const at = new Map(bestOrder.map((s, i) => [s.id, i])), late = bestEval.orders.filter((o) => o.tardy && !bestOrder[at.get(o.id)!].frozen);
+    for (const o of late.sort((x, y) => x.due - y.due || (x.id < y.id ? -1 : 1))) {
+      for (const before of gapsFor(bestEval, o.id)) {
+        const cand = bestOrder.filter((s) => s.id !== o.id), to = cand.findIndex((s) => s.id === before);
+        const key = `${o.id}|${before}|${trace.length}`;
+        if (to < 0 || cand[to].frozen || tried.has(key) || left <= 0) continue;
+        tried.add(key);
+        const run = bestOrder[at.get(o.id)!];
+        cand.splice(to, 0, { ...run, releaseHr: run.couldHr }); // late, it may start before its release
+        left -= 1;
+        movesTried += 1;
+        const ev = evaluateSequence(ds, cand, clocks, origin, dayStart, minorFactor, weights, allowOvertime, holds, backwardMode, backwardBufferDays, baselineCompletionMap);
+        if (ev.kpis.objective < bestEval.kpis.objective - 1e-4) {
+          bestOrder = cand;
+          bestEval = ev;
+          movesAccepted += 1;
+          trace.push(ev.kpis.objective);
+          more = true;
+          break;
+        }
+      }
+      if (more) break;
+    }
   }
 
   return { bestOrder, bestEval, movesTried, movesAccepted, passes, trace };
