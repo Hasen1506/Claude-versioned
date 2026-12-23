@@ -1,0 +1,207 @@
+/* Safety stock working, and the stock and requirements page. */
+/* SAP S/4HANA flow clarity strips, Safety Stock formula/CR cards, Strategy runtime matrix & MILP inspector */
+.formula-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cr-calc-card {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cr-calc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px 14px;
+  align-items: end;
+}
+.strategy-runtime-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.strategy-runtime-cell {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.strategy-runtime-cell b {
+  display: block;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+  margin-bottom: 4px;
+}
+
+/* ---------------------------------------------------------------------------------------------
+   SAP S/4HANA MD04 Stock / Requirements Redesign (KPI Bar, Sawtooth Chart & Structured Ledger)
+   ------------------------------------------------------------------------------------------- */
+.md04-kpi-bar {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 1200px) {
+  .md04-kpi-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 680px) {
+  .md04-kpi-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.md04-kpi {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.md04-kpi.is-critical {
+  background: var(--critical-soft);
+  border-color: color-mix(in srgb, var(--critical) 42%, transparent);
+}
+.md04-kpi.is-warn {
+  background: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--warning) 42%, transparent);
+}
+.md04-kpi-lbl {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+.md04-kpi-val {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  text-align: left !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.md04-kpi-sub {
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.md04-chart-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+.md04-chart-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin-bottom: 8px;
+}
+.md04-chart-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.md04-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.md04-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.md04-leg-line {
+  display: inline-block;
+  width: 14px;
+  height: 2px;
+  border-radius: 1px;
+}
+.md04-leg-line.stock {
+  background: var(--accent);
+}
+.md04-leg-line.safety {
+  border-top: 2px dashed var(--warning);
+  background: transparent;
+}
+.md04-leg-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.md04-leg-dot.danger {
+  background: var(--critical);
+}
+.md04-alerts-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.md04-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.md04-svg {
+  display: block;
+  width: 100%;
+  max-height: 230px;
+  height: auto;
+}
+.md04-axis-txt {
+  fill: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.md04-alert-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+}
+.md04-table td,
+.md04-table th {
+  font-variant-numeric: tabular-nums;
+}
+.md04-el-code {
+  display: inline-block;
+  min-width: 62px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+}

@@ -1,0 +1,122 @@
+/* Master data completeness and hierarchies. */
+/* ===============================================================================================
+   SAP MASTER DATA WORKBENCH — COMPLETENESS STRIP, T-CODE TAGS & HIERARCHY TREES
+   =============================================================================================== */
+.md-dir-label {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.md-completeness-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0;
+  margin-bottom: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+@media (max-width: 1180px) {
+  .md-completeness-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 720px) {
+  .md-completeness-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.md-comp-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.md-comp-cell:last-child {
+  border-right: 0;
+}
+.md-comp-cell:hover {
+  background: var(--surface-2);
+}
+.md-comp-cell.active {
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+.md-comp-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.md-comp-lbl {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-2);
+}
+.md-comp-code {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.md-comp-val {
+  font-size: 20px;
+  line-height: 1.15;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  text-align: left !important;
+}
+.md-comp-cell.warning .md-comp-val b {
+  color: var(--warning-text);
+}
+.md-comp-cell.error .md-comp-val b {
+  color: var(--critical-text);
+}
+.md-comp-cell.ok .md-comp-val b {
+  color: var(--good);
+}
+.md-comp-sub {
+  font-size: 12px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.md-tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.md-tree-body {
+  display: flex;
+  flex-direction: column;
+}
+.md-tree-branch + .md-tree-branch {
+  border-top: 1px solid var(--border);
+}
+.md-tree-branch-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}

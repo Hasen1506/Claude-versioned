@@ -1,0 +1,264 @@
+/* Forecast models, network, warehouse floor, service frontier, who is here. */
+/* Phase 6.2: 19-Model ML Competition & Explainability Workbench */
+.ml-filter-seg {
+  display: inline-flex;
+  border: 1px solid var(--border-strong, var(--border));
+  background: var(--surface-2);
+}
+.ml-filter-btn {
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+  background: transparent;
+  border: 0;
+  border-right: 1px solid var(--border);
+  cursor: pointer;
+}
+.ml-filter-btn:last-child { border-right: 0; }
+.ml-filter-btn:hover { color: var(--text); background: var(--surface); }
+.ml-filter-btn.on {
+  background: var(--hl);
+  color: var(--on-hl);
+  font-weight: 600;
+}
+
+.ml-fam-tag {
+  display: inline-block;
+  font: 600 12px var(--mono);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  flex: none;
+}
+.ml-fam-tag.fam-ml {
+  background: var(--hl);
+  color: var(--on-hl);
+  border-color: var(--hl);
+}
+.ml-fam-tag.fam-ensemble {
+  background: var(--surface-2);
+  color: var(--text);
+  border-color: var(--border);
+}
+.ml-fam-tag.fam-intermittent {
+  background: var(--warning-soft);
+  color: var(--warning-text);
+  border-color: var(--warning);
+}
+
+.ml-err-track {
+  width: 72px;
+  height: 7px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.ml-err-fill {
+  height: 100%;
+  background: var(--text-3);
+}
+.ml-err-fill.win {
+  background: var(--good);
+}
+
+.ml-vs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.ml-vs-card {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.ml-weight-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+/* Phase 7.2: Interactive Live-Flow Supply Chain Topology */
+@keyframes net-flow-dash {
+  from { stroke-dashoffset: 36; }
+  to { stroke-dashoffset: 0; }
+}
+.net .edge-flow-pulse {
+  fill: none;
+  stroke: var(--hl);
+  stroke-dasharray: 6 12;
+  stroke-linecap: round;
+  pointer-events: none;
+  opacity: 0.9;
+  animation: net-flow-dash 1.35s linear infinite;
+}
+.net .edge-flow-pulse.purchase {
+  stroke: var(--series-2);
+  opacity: 0.85;
+}
+.net .node.bottleneck rect {
+  stroke: var(--critical);
+  stroke-width: 2px;
+}
+
+/* Phase 7.3: WMS 2D Interactive Rack & Bin Occupancy Heatmap */
+.wms-floor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 268px;
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 920px) {
+  .wms-floor { grid-template-columns: 1fr; }
+}
+.wms-rack-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 8px;
+}
+.wms-bin-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+.wms-bin-cell:hover { border-color: var(--ink); transform: translateY(-1px); }
+.wms-bin-cell.sel { border: var(--rule) solid var(--ink); box-shadow: inset 3px 0 0 var(--ink); }
+.wms-bin-cell.tone-empty { background: var(--surface); }
+.wms-bin-cell.tone-ok { background: var(--good-soft); border-color: var(--good); }
+.wms-bin-cell.tone-warn { background: var(--warning-soft); border-color: var(--warning); }
+.wms-bin-cell.tone-full { background: var(--critical-soft); border-color: var(--critical); }
+.wms-bin-cell.tone-blocked { background: var(--surface-3); border-style: dashed; opacity: 0.72; }
+.wms-bin-sku {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wms-bin-bar {
+  width: 100%;
+  height: 4px;
+  background: rgba(0, 0, 0, 0.08);
+  overflow: hidden;
+}
+.wms-bin-bar > div {
+  height: 100%;
+  background: var(--ink);
+}
+.wms-bin-inspector {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.wms-insp-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 13px;
+}
+.wms-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--border-strong);
+  vertical-align: -1px;
+  margin-right: 3px;
+}
+.wms-swatch.sw-empty { background: var(--surface); }
+.wms-swatch.sw-ok { background: var(--good-soft); border-color: var(--good); }
+.wms-swatch.sw-warn { background: var(--warning-soft); border-color: var(--warning); }
+.wms-swatch.sw-full { background: var(--critical-soft); border-color: var(--critical); }
+
+/* Phase 7.3: Inventory Service-Level vs Working-Capital Efficient Frontier */
+.frontier-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 264px;
+  gap: 18px;
+  align-items: start;
+}
+@media (max-width: 920px) {
+  .frontier-grid { grid-template-columns: 1fr; }
+}
+.frontier-inspector {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.frontier-kv {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.frontier-kv.highlight {
+  background: var(--good-soft);
+  border-color: var(--good);
+}
+
+/* Phase 8: Real-Time Presence Avatars */
+.presence-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  white-space: nowrap;
+}
+.presence-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--good);
+  flex: none;
+}
+.presence-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.presence-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  border: 1.5px solid var(--surface);
+  cursor: default;
+}
+.presence-extra {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-3);
+  padding-left: 2px;
+}

@@ -1,0 +1,176 @@
+/* The Gantt chart and the load charts beside it. */
+/* ---------------------------------------------------------------------------------------------
+   SAP PP/DS Tall Labeled Gantt & Synchronized Resource Load / Order Timeline Charts
+   ------------------------------------------------------------------------------------------- */
+.gantt-label-head {
+  display: flex;
+  align-items: flex-end;
+  padding: 0 12px 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
+  background: var(--surface-2);
+}
+.gantt-lane-info {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.gantt-lane-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+.gantt-lane-meter {
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.gantt-lane-fill {
+  height: 100%;
+  border-radius: 2px;
+}
+.gantt-day-lbl {
+  fill: var(--text-3);
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.gantt-date-lbl {
+  fill: var(--text-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+.ds-charts-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 16px;
+}
+@media (max-width: 1080px) {
+  .ds-charts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.ds-chart-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  color: var(--text-2);
+  margin-bottom: 10px;
+}
+.ds-svg-wrap {
+  width: 100%;
+}
+.ds-chart-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.ds-bar-pct {
+  fill: var(--text-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+}
+.ds-order-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ds-order-row {
+  display: grid;
+  grid-template-columns: 146px minmax(0, 1fr) 56px;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.ds-order-row:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-3);
+}
+.ds-order-row.selected {
+  border-color: var(--ink-accent);
+  background: var(--accent-soft);
+}
+.ds-order-lbl {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.ds-order-id {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+.ds-order-prod {
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ds-order-track {
+  position: relative;
+  height: 16px;
+  border-radius: 3px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.ds-order-span {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 2px;
+}
+.ds-order-span.ontime {
+  background: var(--good);
+  opacity: 0.85;
+}
+.ds-order-span.tardy {
+  background: var(--critical);
+  opacity: 0.88;
+}
+.ds-due-diamond {
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  transform: translate(-50%, -50%) rotate(45deg);
+  border: 1.5px solid var(--surface);
+  z-index: 2;
+}
+.ds-due-diamond.ontime {
+  background: var(--ink);
+}
+.ds-due-diamond.tardy {
+  background: var(--hl);
+  border-color: var(--critical);
+}
+.ds-order-delta {
+  text-align: right;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}

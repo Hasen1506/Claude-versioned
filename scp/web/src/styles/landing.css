@@ -1,0 +1,330 @@
+/* The logo and the landing page. */
+/* ============================================================================
+   SAPINAXIS 67 Architectural Equilibrium Axis Logo (.sx-logo*) & Twin Switcher
+   ============================================================================ */
+.sx-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  line-height: 1;
+  user-select: none;
+  flex: none;
+}
+.sx-logo-svg {
+  display: block;
+  flex: none;
+}
+/* Default (Light / Mono): solid obsidian tile, crisp white axis, warm gold fulcrum */
+.sx-logo-tile {
+  fill: #18181b;
+  stroke: #18181b;
+}
+.sx-logo-fg {
+  stroke: #ffffff;
+}
+.sx-logo-accent-line {
+  stroke: #a1a1aa;
+}
+.sx-logo-fulcrum {
+  fill: #facc15;
+}
+
+/* Classic (Yellow & Black): solid brushed gold tile with obsidian frame & strokes */
+:root[data-theme="classic"] .sx-logo-tile {
+  fill: #e2b43b;
+  stroke: #18181b;
+}
+:root[data-theme="classic"] .sx-logo-fg {
+  stroke: #111111;
+}
+:root[data-theme="classic"] .sx-logo-accent-line {
+  stroke: #111111;
+}
+:root[data-theme="classic"] .sx-logo-fulcrum {
+  fill: #111111;
+}
+
+/* Noir (Gold & Black Night): brushed gold tile on obsidian */
+:root[data-theme="noir"] .sx-logo-tile {
+  fill: #d4a438;
+  stroke: #e4c373;
+}
+:root[data-theme="noir"] .sx-logo-fg {
+  stroke: #0b0c0f;
+}
+:root[data-theme="noir"] .sx-logo-accent-line {
+  stroke: #0b0c0f;
+}
+:root[data-theme="noir"] .sx-logo-fulcrum {
+  fill: #0b0c0f;
+}
+
+/* Sepia (Warm Print): deep espresso ink tile with warm cream strokes & antique bronze fulcrum */
+:root[data-theme="sepia"] .sx-logo-tile {
+  fill: #262018;
+  stroke: #262018;
+}
+:root[data-theme="sepia"] .sx-logo-fg {
+  stroke: #fbf8f0;
+}
+:root[data-theme="sepia"] .sx-logo-accent-line {
+  stroke: #b9a990;
+}
+:root[data-theme="sepia"] .sx-logo-fulcrum {
+  fill: #d49c3d;
+}
+
+/* Always-dark footer lockup */
+.sx-logo-dark .sx-logo-tile {
+  fill: #f4f4f5;
+  stroke: #f4f4f5;
+}
+.sx-logo-dark .sx-logo-fg {
+  stroke: #111111;
+}
+.sx-logo-dark .sx-logo-accent-line {
+  stroke: #52525b;
+}
+.sx-logo-dark .sx-logo-fulcrum {
+  fill: #d4a438;
+}
+:root[data-theme="classic"] .sx-logo-dark .sx-logo-tile,
+:root[data-theme="noir"] .sx-logo-dark .sx-logo-tile {
+  fill: #d4a438;
+  stroke: #d4a438;
+}
+:root[data-theme="classic"] .sx-logo-dark .sx-logo-fulcrum,
+:root[data-theme="noir"] .sx-logo-dark .sx-logo-fulcrum {
+  fill: #0b0c0f;
+}
+
+.sx-logo-wordmark {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.sx-logo-text {
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: 16px;
+  letter-spacing: -0.025em;
+  color: var(--text);
+}
+.sx-logo-num {
+  font-family: var(--mono);
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+:root[data-theme="classic"] .sx-logo-num {
+  color: #8a610c;
+}
+:root[data-theme="noir"] .sx-logo-num {
+  color: #d4a438;
+}
+:root[data-theme="sepia"] .sx-logo-num {
+  color: #8a5a18;
+}
+.sx-logo-dark .sx-logo-text,
+:root[data-theme="noir"] .sx-logo-text {
+  color: #f8fafc;
+}
+.sx-logo-dark .sx-logo-num {
+  color: #d4a438;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .sx-logo-tile {
+    fill: #f4f4f5;
+    stroke: #f4f4f5;
+  }
+  :root:not([data-theme]) .sx-logo-fg {
+    stroke: #111111;
+  }
+  :root:not([data-theme]) .sx-logo-text {
+    color: #f8fafc;
+  }
+  :root:not([data-theme]) .sx-logo-num {
+    color: #a1a1aa;
+  }
+}
+
+.twin-switcher-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.twin-switcher-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font: 600 13px/1 var(--font);
+  cursor: pointer;
+  max-width: 230px;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.twin-switcher-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-3);
+}
+.twin-switcher-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.twin-switcher-caret {
+  font-size: 12px;
+  color: var(--text-3);
+  flex: none;
+}
+.twin-switcher-menu {
+  left: 0;
+  right: auto;
+  width: 340px;
+  max-height: 76vh;
+  overflow-y: auto;
+  padding: 8px;
+  z-index: 140;
+}
+.twin-menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  font: 700 12px/1.2 var(--font);
+  color: var(--text-2);
+}
+.twin-menu-head a {
+  font-weight: 600;
+  color: var(--accent-text);
+  text-decoration: none;
+}
+.twin-menu-group + .twin-menu-group {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.twin-menu-cat {
+  padding: 3px 8px 4px;
+  font: 700 12px/1.2 var(--font);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-3);
+}
+.twin-menu-item {
+  width: 100%;
+  font-family: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+.twin-menu-item:hover {
+  background: var(--surface-2);
+}
+.twin-menu-item.active {
+  background: var(--accent-soft);
+}
+.twin-menu-item-name {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.twin-menu-item-name b {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.twin-menu-item-badge {
+  flex: none;
+  font: 600 12px/1 var(--mono);
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+.twin-menu-item.active .twin-menu-item-badge {
+  background: var(--ink);
+  color: var(--surface);
+  border-color: var(--ink);
+}
+
+/* Landing page: the app's own tokens, so every theme works without special cases */
+.lp { min-height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); overflow-x: clip; }
+.lp-in { width: 100%; max-width: 1120px; margin: 0 auto; padding-inline: 24px; }
+.lp-nav { position: sticky; top: 0; z-index: 20; background: var(--surface); border-bottom: 1px solid var(--border); }
+.lp-nav .lp-in { display: flex; align-items: center; gap: 8px; min-height: 60px; }
+.lp-nav nav { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.lp-brand { display: inline-flex; text-decoration: none; }
+.lp h1 { font-size: clamp(32px, 5vw, 50px); line-height: 1.08; font-weight: 800; letter-spacing: -0.03em; max-width: 15ch; }
+.lp h2 { font-size: clamp(22px, 3vw, 30px); line-height: 1.2; }
+.lp h3 { font-size: 16px; }
+.lp p { margin: 0; line-height: 1.6; max-width: 65ch; }
+.lp-hero { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 56px; align-items: center; padding-top: 72px; padding-bottom: 72px; }
+.lp-lead { display: grid; gap: 20px; justify-items: start; }
+.lp-lead > p:not(.small) { font-size: 18px; color: var(--text-2); }
+.lp-cta { display: flex; flex-wrap: wrap; gap: 12px; }
+.lp-cta .btn { min-height: 46px; padding: 0 20px; font-size: 15px; }
+.lp-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px; display: grid; gap: 16px; }
+.lp-bars { display: grid; gap: 16px; margin: 0; padding: 0; list-style: none; }
+.lp-bars li { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; align-items: baseline; }
+.lp-bars b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.lp-bar { grid-column: 1 / -1; height: 10px; background: var(--surface-3); border-radius: 3px; overflow: hidden; }
+.lp-bar span { display: block; height: 100%; background: var(--text-2); border-radius: 0 3px 3px 0; }
+.lp-bars small { grid-column: 1 / -1; color: var(--text-3); font-size: 13px; }
+.lp-sec { padding-top: 64px; padding-bottom: 64px; display: grid; gap: 28px; }
+.lp-band { background: var(--surface); border-block: 1px solid var(--border); }
+.lp-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; margin: 0; padding: 0; list-style: none; }
+.lp-steps li { display: grid; gap: 6px; align-content: start; border-top: 2px solid var(--text); padding-top: 14px; }
+.lp-steps p { color: var(--text-2); font-size: 15px; }
+.lp-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 56px; align-items: center; }
+.lp-split > div { display: grid; gap: 14px; }
+.lp-sum { width: 100%; border-collapse: collapse; }
+.lp-sum th, .lp-sum td { padding: 10px 0; border-bottom: 1px solid var(--border); text-align: left; font-weight: 400; }
+.lp-sum td { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; padding-left: 16px; white-space: nowrap; }
+.lp-sum tr:last-child :is(th, td) { border-bottom: 0; border-top: 2px solid var(--text); font-weight: 700; }
+.lp-examples { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
+.lp-ex { display: grid; gap: 4px; align-content: start; text-align: left; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 16px; cursor: pointer; }
+.lp-ex:hover:not(:disabled) { border-color: var(--text); }
+.lp-ex span { color: var(--text-2); font-size: 14px; line-height: 1.5; }
+.lp-ex small { color: var(--text-3); font-size: 13px; }
+.lp-two { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; }
+.lp-two ul { margin: 12px 0 0; padding-left: 20px; display: grid; gap: 8px; line-height: 1.55; }
+.lp-foot { border-top: 1px solid var(--border); padding: 24px 0 32px; margin-top: auto; }
+.lp-foot .lp-in { display: flex; flex-wrap: wrap; gap: 8px 20px; justify-content: space-between; font-size: 14px; color: var(--text-3); }
+.lp-foot nav { display: flex; flex-wrap: wrap; gap: 20px; }
+.lp-foot nav a { padding: 4px 0; }
+@media (max-width: 860px) {
+  .lp-hero, .lp-split { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+  .lp-hero { padding-top: 40px; padding-bottom: 48px; }
+  .lp-steps, .lp-two { grid-template-columns: minmax(0, 1fr); }
+  .lp-sec { padding-top: 48px; padding-bottom: 48px; }
+}
+@media (max-width: 560px) {
+  .lp-in { padding-inline: 16px; }
+  .lp-nav .lp-wide { display: none; }
+  .lp-cta, .lp-cta .btn { width: 100%; }
+  .lp-cta .btn { justify-content: center; }
+}

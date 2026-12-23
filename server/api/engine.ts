@@ -1,7 +1,7 @@
 /** The fixed lists (examples, rules, scenarios), and every calculation, which a thread of its own works out. */
 import { Router } from "express";
 import { CASES, datedNow, FORECAST_MODELS, getExample, getJsonSchema, listExamples, SCENARIO_EXAMPLES, SCENARIOS, SCHEDULE_CATALOGUE } from "../examples.ts";
-import { RULES } from "../engine/validate.ts";
+import { RULES } from "../engine/validate/ruleTable.ts";
 import { Refused } from "../refused.ts";
 import { answer } from "./answer.ts";
 import { CALLS } from "./calls.ts";

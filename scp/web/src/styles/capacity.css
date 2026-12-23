@@ -1,0 +1,107 @@
+/* The series workbench and levelling. */
+/* Series Workbench sticky sidebar */
+.series-workbench-split { align-items: start; }
+.series-sidebar { position: sticky; top: 12px; align-self: start; }
+@media (max-width: 900px) {
+  .series-sidebar { position: static; }
+}
+
+/* Capacity Levelling Interactive Day Strip & Drag Handle */
+.cap-strip-wrap {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.cap-day-strip {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 4px 2px 8px;
+}
+.cap-day-tile {
+  flex: 0 0 68px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  padding: 6px 6px 5px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.12s, background 0.12s, transform 0.12s;
+}
+.cap-day-tile:hover {
+  border-color: var(--ink);
+  background: var(--surface-2);
+}
+.cap-day-tile.is-sel {
+  border: 2px solid var(--ink);
+  background: color-mix(in srgb, var(--hl) 20%, var(--surface));
+}
+.cap-day-tile.is-over {
+  border-color: var(--critical);
+  background: var(--critical-soft);
+}
+.cap-day-tile.is-over.is-sel {
+  border: 2px solid var(--critical);
+}
+.cap-day-tile.is-drop-ready {
+  border-style: dashed;
+  border-color: var(--accent);
+}
+.cap-day-tile.is-drop {
+  border: 2px solid var(--accent);
+  background: var(--accent-soft);
+  transform: translateY(-2px);
+}
+.cap-day-dow {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+.cap-day-dom {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+.cap-day-bar {
+  display: block;
+  height: 5px;
+  width: 100%;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.cap-day-bar i {
+  display: block;
+  height: 100%;
+}
+.cap-day-hrs {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.cap-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: grab;
+  user-select: none;
+}
+.cap-drag-handle:hover {
+  border-color: var(--ink);
+  color: var(--text);
+  background: var(--hl);
+}
+tr.is-dragging {
+  opacity: 0.55;
+  background: var(--accent-soft);
+}
