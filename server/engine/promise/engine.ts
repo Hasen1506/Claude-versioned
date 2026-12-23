@@ -785,8 +785,8 @@ export class Promiser {
     this.leadTimeReason(d, res);
     if (res.unconfirmed > EPS) {
       res.reason = `${num(res.unconfirmed)} not available from ${nodeLoc(sh.node)} within the horizon` +
-        (this.cfg.ctp ? "; no capable-to-promise route either" : "") +
-        ". ATP promises stock and receipts to orders, never the forecast: firm or plan more supply to confirm more";
+        (this.cfg.ctp ? ", and no route can bring or make it in time" : "") +
+        ". Orders are promised from stock and orders on the way, not from the forecast: order or make more to confirm more";
     }
     return res;
   }
@@ -851,7 +851,8 @@ export class Promiser {
           actions: [{ kind: "out", node, day: k, qty }] };
       }
     }
-    for (const opt of (this.g.options.get(node) ?? []).slice(0, 4)) {
+    // a place that never had the product yet is not in the plan's network, but can still be supplied
+    for (const opt of (this.g.options.get(node) ?? supplyOptions(this.data, node)).slice(0, 4)) {
       let cand: CtpPlan | null = null;
       if (opt.kind === "transfer") {
         const src = opt.upstream[0];

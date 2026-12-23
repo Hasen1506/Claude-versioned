@@ -6,6 +6,7 @@ import { runPlan } from "../../server/engine/core.ts";
 import { canonicalPlanInput } from "../../server/engine/plan/input.ts";
 import { planData } from "../../server/engine/plan/mrp.ts";
 import { generateUblOrderXml } from "../../server/engine/portal.ts";
+import { runPromise } from "../../server/engine/planning.ts";
 import { runPriceTest, slopeWithin } from "../../server/engine/priceTest.ts";
 import { quantile, runRisk, shocked } from "../../server/engine/risk.ts";
 import { unitValueOf } from "../../server/engine/unitvalue.ts";
@@ -148,4 +149,14 @@ test("a purchase order message carries the order's own price and currency, and n
   assert.match(one, /<cbc:PriceAmount currencyID="USD">7\.125</);
   assert.match(one, /<cbc:PayableAmount currencyID="USD">71\.25</);
   assert.doesNotMatch(two, /PriceAmount|PayableAmount|LineExtensionAmount/);
+});
+
+// ---- the first order for a product at a warehouse that never had it ----
+// Nothing in stock. Bought at P in 7 days (Mon 4 to Mon 11 Jan), 2 days to the DC (13 Jan), 1 day to the customer (14 Jan)
+T("HN-PROMISE-FIRSTTIME", [[10, "2027-01-14", "ctp", "DC"]], () => {
+  const d = base({ location_products: [lp()], purchasing_sources: [buy()], lanes: [
+    { id: "L1", origin: "P", destination: "DC", products: ["FG"], modes: [{ mode: "road", transit_days: 2 }] },
+    { id: "L2", origin: "DC", destination: "C", modes: [{ mode: "road", transit_days: 1 }] }] });
+  const r = runPromise(d, "check", [{ id: "", location: "C", product: "FG", qty: 10, date: "2027-01-05", priority: 3, kind: "sales_order" }] as never);
+  return r.checked!.lines.map((l) => [l.qty, l.date, l.method, l.ship_from]);
 });

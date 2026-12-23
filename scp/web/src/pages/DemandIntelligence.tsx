@@ -4,7 +4,7 @@ import { api } from "../api/client";
 import type { PriceTestResult } from "../../../../server/engine/priceTestTypes";
 import type { Dataset } from "../api/types";
 import { Badge, CardTable, Edits, Panel, Reading, StatTile } from "../components/ui";
-import { day, money, pct, plural, qty } from "../lib/format";
+import { day, exactMoney, money, pct, plural, qty } from "../lib/format";
 import { Loc, Prod, useNames } from "../lib/names";
 import { store, useStore } from "../state/store";
 
@@ -555,7 +555,7 @@ function PriceTest({ ds }: { ds: Dataset }) {
           {slider("Promotion discount", discount, `${discount}%`, 0, 60, setDiscount)}
           {slider("Change of all prices", price, signedPct(price), -30, 30, setPrice)}
           {slider(series.length ? `Change of ${name.trim() || "your series"}` : "Demand change from something else", other, signedPct(other), -40, 40, setOther)}
-          {slider("If sales history shows no price effect, 1% cheaper sells", assumed, `${assumed.toFixed(1)}% more`, 0, 4, setAssumed, 0.1)}
+          {slider("1% cheaper sells (if not measured)", assumed, `${assumed.toFixed(1)}% more`, 0, 4, setAssumed, 0.1)}
           <button type="button" className="btn sm" style={{ justifySelf: "start" }} aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Close the outside series" : "Add an outside series"}</button>
         </div>
         {open && <div className="grid-2" style={{ marginTop: 14 }}>
@@ -579,7 +579,7 @@ function PriceTest({ ds }: { ds: Dataset }) {
           <StatTile label="Units" value={signedQty(t.new_qty - t.qty)} sub={`${qty(t.qty)} to ${qty(t.new_qty)} in the open forecast`} />
           <StatTile label="Sales value" value={change(t.revenue_change)} sub={t.without_price ? `${plural(t.without_price, "product")} without a price left out` : "At the changed prices"} />
           <StatTile label="Margin" value={change(t.margin_change)} sub={t.without_price + t.without_cost ? `${plural(t.without_price + t.without_cost, "product")} without a price or cost left out` : "After the cost of the units"} />
-          {discount > 0 && <StatTile label="Promotion pays for itself at" value={data.break_even_pct === null ? "Never" : `${signedPct(data.break_even_pct)} units`}
+          {discount > 0 && <StatTile label="Pays for itself at" value={data.break_even_pct === null ? "Never" : `${signedPct(data.break_even_pct)} units`}
             sub={data.break_even_pct === null ? "The lower price does not cover the cost, or one of them is not known" : "Not an estimate: worked out from price and cost"} />}
         </div>
         <Panel flush title="By product">
@@ -589,7 +589,7 @@ function PriceTest({ ds }: { ds: Dataset }) {
               <tbody>{data.rows.map((r) => (
                 <tr key={r.product}>
                   <td><b>{nm.prod(r.product)}</b></td>
-                  <td className="num">{r.price === null ? "No price" : money(r.price, cur)}</td>
+                  <td className="num">{r.price === null ? "No price" : exactMoney(r.price, cur)}</td>
                   <td className="num">{(-r.response).toFixed(1)}% more<div className="small muted">{r.response_basis === "measured" ? `measured on ${r.points} sales` : "assumed"}</div></td>
                   <td>{sideText(r)}</td>
                   <td className="num">{qty(r.qty)}</td><td className="num"><b>{qty(r.new_qty)}</b></td>

@@ -81,7 +81,7 @@ export function filterNavForMode(nav: NavGroup[], mode: WorkspaceMode): NavGroup
         ],
       },
       {
-        label: "Boardroom views",
+        label: "Results",
         items: [
           { id: "demand", label: "Demand Outlook", question: "Customer demand forecast and accuracy", run: "forecast" },
           { id: "tower", label: "Risk & Actions", question: "What is wrong, what it costs, and which fix helps", run: "tower" },
@@ -217,7 +217,7 @@ export function buildExecutiveDigest(
     actions.push({
       id: "late-orders",
       severity: "critical",
-      headline: `${lateOrders} delivery ${lateOrders === 1 ? "risk is" : "risks are"} projected across the horizon`,
+      headline: `${lateOrders} of ${totalOrders} orders ${lateOrders === 1 ? "is" : "are"} planned late`,
       detail: "See what each fix does to the plan before you keep one: hurrying orders, a quicker supplier, overtime.",
       route: "#/tower/fixes",
       cta: "Compare recovery options",
@@ -228,8 +228,8 @@ export function buildExecutiveDigest(
     actions.push({
       id: "bottleneck",
       severity: "warning",
-      headline: `${bottleneckName} is running at ${Math.round(bottleneckUtil * 100)}% peak load`,
-      detail: "A single breakdown or demand spike here will cascade into missed deliveries. Test adding an extra shift below.",
+      headline: `${bottleneckName} needs ${Math.round(bottleneckUtil * 100)}% of its hours at the peak`,
+      detail: "There is no slack here: more demand or a breakdown makes deliveries late. Try one more shift.",
       route: "#/sop",
       cta: "Inspect capacity plan",
     });
@@ -242,7 +242,7 @@ export function buildExecutiveDigest(
     actions.push({
       id: "shortage",
       severity: "critical",
-      headline: `Material shortage detected for ${pName} at ${lName}`,
+      headline: `${pName} runs short at ${lName}`,
       detail: shortEx.message || "Check supplier lead times or reallocate stock from another warehouse.",
       route: "#/plan",
       cta: "Open supply plan",
@@ -253,7 +253,7 @@ export function buildExecutiveDigest(
     actions.push({
       id: "healthy",
       severity: "ok",
-      headline: "Operations are running on schedule across all planned locations",
+      headline: "Nothing is planned late or short",
       detail: "The risk test shows how the plan holds when a supplier is late or demand moves.",
       route: "#/whatif/risk",
       cta: "Open the risk test",
@@ -364,7 +364,7 @@ export function buildCommandItems(ds: Dataset | null, mode: WorkspaceMode): Comm
       id: "nav-exec",
       group: "Workbenches",
       title: "Executive Brief",
-      subtitle: "Boardroom KPIs, 1-click shock simulator & priority digest",
+      subtitle: "Service, cash, margin and what needs a decision",
       keywords: "executive brief summary dashboard ceo",
       route: "executive",
     },

@@ -24,31 +24,30 @@ interface QuickShock {
 }
 
 function buildQuickShocks(ds: Dataset): QuickShock[] {
-  const firstSup = (ds.locations ?? []).find((l) => l.type === "supplier")?.id ?? null;
-  const firstRes = (ds.resources ?? [])[0]?.id ?? "";
+  const supplier = (ds.locations ?? []).find((l) => l.type === "supplier"), machine = (ds.resources ?? [])[0];
   return [
     {
       id: "demand-surge",
-      label: "Demand surges +25%",
-      subtitle: "Test peak-season or promotional growth readiness across plants and stock.",
+      label: "Demand rises 25%",
+      subtitle: "Can your stock, suppliers and machines keep up?",
       build: () => [{ kind: "demand", pct: 25, products: [] }],
     },
-    {
+    ...(supplier ? [{
       id: "supplier-delay",
-      label: "Key supplier delayed +10 days",
-      subtitle: "Measure customer delivery impact if inbound raw materials stall at port or customs.",
-      build: () => [{ kind: "lead_time", days: 10, supplier: firstSup }],
-    },
-    {
+      label: `${supplier.name || supplier.id} is 10 days late`,
+      subtitle: "Which sales become late if this supplier slips?",
+      build: (): WhatIfChip[] => [{ kind: "lead_time", days: 10, supplier: supplier.id }],
+    }] : []),
+    ...(machine ? [{
       id: "overtime-shift",
-      label: "Add an extra plant shift",
-      subtitle: "Check how much on-time service you buy back by adding overtime capacity.",
-      build: () => (firstRes ? [{ kind: "add_shift", resource: firstRes }] : [{ kind: "safety_days", days: 10, products: [] }]),
-    },
+      label: `One more shift on ${machine.name || machine.id}`,
+      subtitle: "What does it cost, and what does it bring forward?",
+      build: (): WhatIfChip[] => [{ kind: "add_shift", resource: machine.id }],
+    }] : []),
     {
       id: "lean-inventory",
-      label: "Demand softens −15%",
-      subtitle: "Inspect excess inventory buildup and cash margin resilience in a downturn.",
+      label: "Demand falls 15%",
+      subtitle: "How much stock and margin would that leave you with?",
       build: () => [{ kind: "demand", pct: -15, products: [] }],
     },
   ];
@@ -120,55 +119,55 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
     <div data-testid="executive-brief-page">
       <StageHeader
         title="Executive Brief"
-        kicker={`Plain-English operational health, cash exposure, and decision priorities for ${cleanCompanyDisplayName(ds.settings.company_name)}.`}
+        kicker={`How ${cleanCompanyDisplayName(ds.settings.company_name)} is doing: service, cash, margin and what needs a decision.`}
       />
 
       <div className="content stack" style={{ gap: 18 }}>
         {/* 4-Column Responsive Executive KPI Strip */}
         <div className="exec-kpi-grid">
           <div className="exec-kpi">
-            <div className="exec-kpi-label">Customer delivery (OTIF)</div>
+            <div className="exec-kpi-label">Delivered on time</div>
             <div className="exec-kpi-val num">
               {digest.otif !== null ? pct(digest.otif, 1) : "Planning…"}
             </div>
             <div className="exec-kpi-bar">
               <div
-                className={`exec-kpi-fill ${digest.otif !== null && digest.otif >= 0.95 ? "good" : digest.otif !== null && digest.otif >= 0.85 ? "warn" : "crit"}`}
+                className={`exec-kpi-fill ${digest.otif !== null && digest.otif >= 0.95 ? "good" : digest.otif === null || digest.otif >= 0.85 ? "warn" : "crit"}`}
                 style={{ width: `${Math.min(100, Math.round((digest.otif ?? 0) * 100))}%` }}
               />
             </div>
             <div className="exec-kpi-sub">
-              {digest.lateOrders > 0
-                ? `${digest.lateOrders} of ${digest.totalOrders} orders projected late`
-                : `All ${digest.totalOrders} orders on schedule`}
+              {digest.otif === null ? " " : digest.lateOrders > 0
+                ? `${digest.lateOrders} of ${digest.totalOrders} orders planned late`
+                : `All ${digest.totalOrders} orders on time`}
             </div>
-            <a className="exec-kpi-link" href={href("plan")}>Inspect delivery plan →</a>
+            <a className="exec-kpi-link" href={href("plan")}>See the supply plan →</a>
           </div>
 
           <div className="exec-kpi">
-            <div className="exec-kpi-label">Cash tied in inventory</div>
+            <div className="exec-kpi-label">Money in stock</div>
             <div className="exec-kpi-val num">
               {digest.inventoryValue !== null ? money(digest.inventoryValue, cur) : "—"}
             </div>
             <div className="exec-kpi-sub">
               {digest.workingCapitalDays !== null
                 ? `${qty(Math.round(digest.workingCapitalDays))} days of inventory on hand`
-                : "Average stock valuation across network"}
+                : "Average over the plan, all places"}
             </div>
-            <a className="exec-kpi-link" href={href("inventory")}>Optimize stock & cash →</a>
+            <a className="exec-kpi-link" href={href("inventory")}>See the stock plan →</a>
           </div>
 
           <div className="exec-kpi">
-            <div className="exec-kpi-label">Planned revenue & margin</div>
+            <div className="exec-kpi-label">Planned sales and margin</div>
             <div className="exec-kpi-val num">
               {digest.revenue !== null ? money(digest.revenue, cur) : "—"}
             </div>
             <div className="exec-kpi-sub">
               {digest.marginPct !== null
-                ? `${pct(digest.marginPct, 1)} gross margin · ${money(digest.totalCost ?? 0, cur)} total cost`
-                : "Across current planning horizon"}
+                ? `${pct(digest.marginPct, 1)} margin · ${money(digest.totalCost ?? 0, cur)} total cost`
+                : "Over the planning period"}
             </div>
-            <a className="exec-kpi-link" href={href("finance")}>Open financial view →</a>
+            <a className="exec-kpi-link" href={href("finance")}>See the finance plan →</a>
           </div>
 
           <div className="exec-kpi">
@@ -198,11 +197,11 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
 
         {/* Interactive 1-Click "What Happens If…?" Executive Shock Simulator */}
         <Panel
-          title="Interactive Boardroom Simulator — “What happens if…?”"
-          actions={<a className="btn sm ghost" href={href("whatif")}>Open full scenario lab →</a>}
+          title="What happens if…?"
+          actions={<a className="btn sm ghost" href={href("whatif")}>All what-if scenarios →</a>}
         >
           <p className="muted small" style={{ marginTop: 0, marginBottom: 12 }}>
-            Test real supply-chain shocks against your live network in one click — no formulas or spreadsheets required.
+            Plans your company again with one change and compares it with today’s plan. Your data stays as it is.
           </p>
 
           <div className="exec-shock-grid">
@@ -221,41 +220,38 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
             ))}
           </div>
 
-          {simRunning && <div className="faint small" style={{ marginTop: 14 }}>Running live MRP + Finance comparison…</div>}
+          {simRunning && <div className="faint small" style={{ marginTop: 14 }}>Planning…</div>}
           {simErr && <div className="banner error" style={{ marginTop: 12 }}>{simErr}</div>}
 
           {!simRunning && baseCase && testCase && (
             <div className="exec-sim-results" data-testid="exec-sim-results">
               <div className="exec-sim-header">
-                <b>Baseline vs. {testCase.label}</b>
-                <span className="faint small">
-                  Live multi-echelon comparison across service, cost, margin, and cash
-                </span>
+                <b>Plan now against: {testCase.label}</b>
               </div>
               <div className="exec-sim-bars">
                 <CompareBar
-                  label="On-Time Delivery (OTIF)"
+                  label="Delivered on time"
                   baseVal={baseCase.service}
                   testVal={testCase.service}
                   fmt={(v) => pct(v, 1)}
                   higherIsBetter
                 />
                 <CompareBar
-                  label="Total Supply Chain Cost"
+                  label="Total cost"
                   baseVal={baseCase.total_cost}
                   testVal={testCase.total_cost}
                   fmt={(v) => money(v, cur)}
                   higherIsBetter={false}
                 />
                 <CompareBar
-                  label="Sales at Risk (Late Orders)"
+                  label="Late sales"
                   baseVal={baseCase.late_revenue}
                   testVal={testCase.late_revenue}
                   fmt={(v) => money(v, cur)}
                   higherIsBetter={false}
                 />
                 <CompareBar
-                  label="Average Inventory Cash"
+                  label="Average stock"
                   baseVal={baseCase.inventory_value_avg}
                   testVal={testCase.inventory_value_avg}
                   fmt={(v) => money(v, cur)}
@@ -268,7 +264,7 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
 
         {/* Bottom 2-Column Split: Priority Decisions + Guided Doorways */}
         <div className="grid-2" style={{ alignItems: "start" }}>
-          <Panel title="Priority decisions waiting for you">
+          <Panel title="Needs a decision">
             <div className="stack" style={{ gap: 10 }}>
               {digest.actions.map((a) => (
                 <div key={a.id} className="exec-action-row">
@@ -287,23 +283,23 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
             </div>
           </Panel>
 
-          <Panel title="Common leadership & operations jobs">
+          <Panel title="Common jobs">
             <div className="exec-jobs-grid">
               <a className="exec-job-card" href={href("promise", "simulate")}>
                 <b>Check a new customer order</b>
-                <span className="small muted">See the earliest reliable delivery date and margin before quoting.</span>
+                <span className="small muted">See the earliest date before you promise it.</span>
               </a>
               <a className="exec-job-card" href={href("demand", "intelligence")}>
-                <b>Simulate price & promo impact</b>
-                <span className="small muted">Test price changes, promotions, and short-term order sensing.</span>
+                <b>Test a price or a promotion</b>
+                <span className="small muted">See what it does to sales, margin and quantity.</span>
               </a>
               <a className="exec-job-card" href={href("start")}>
                 <b>Bring in spreadsheets</b>
                 <span className="small muted">Drop Excel or CSV exports and see what changes before it is saved.</span>
               </a>
               <a className="exec-job-card" href={href("network")}>
-                <b>Explore the supply chain map</b>
-                <span className="small muted">Trace how materials flow from suppliers through plants to customers.</span>
+                <b>See the supply chain map</b>
+                <span className="small muted">From suppliers through your plants to your customers.</span>
               </a>
             </div>
           </Panel>
@@ -342,12 +338,12 @@ function CompareBar({
         </span>
       </div>
       <div className="exec-bar-track">
-        <span className="exec-bar-tag faint">Base</span>
+        <span className="exec-bar-tag faint">Now</span>
         <div className="exec-bar-rail"><div className="exec-bar-fill base" style={{ width: `${basePct}%` }} /></div>
         <span className="num small" style={{ minWidth: 82 }}>{fmt(baseVal)}</span>
       </div>
       <div className="exec-bar-track">
-        <span className="exec-bar-tag">Sim</span>
+        <span className="exec-bar-tag">Then</span>
         <div className="exec-bar-rail"><div className={`exec-bar-fill ${good}`} style={{ width: `${testPct}%` }} /></div>
         <span className="num small" style={{ minWidth: 82 }}><b>{fmt(testVal)}</b></span>
       </div>

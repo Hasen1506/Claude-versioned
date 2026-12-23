@@ -113,8 +113,8 @@ export function RiskTwin({ ds }: { ds: Dataset }) {
           <Slider label="How slow" value={chances.lane_late_days} shown={plural(chances.lane_late_days, "day")} max={30} onChange={(v) => set({ lane_late_days: v })} />
           <Slider label="Chance a machine loses hours" value={Math.round(chances.machine_loss_prob * 100)} shown={`${Math.round(chances.machine_loss_prob * 100)}%`} max={80} onChange={(v) => set({ machine_loss_prob: v / 100 })} />
           <Slider label="Hours it loses" value={Math.round(chances.machine_loss * 100)} shown={`${Math.round(chances.machine_loss * 100)}%`} max={90} onChange={(v) => set({ machine_loss: v / 100 })} />
-          <div className="row" style={{ gap: 8, alignItems: "end" }}>
-            <label className="field" style={{ flex: 1 }}>
+          <div className="row" style={{ gap: 8, alignItems: "end", flexWrap: "wrap" }}>
+            <label className="field" style={{ flex: "1 0 84px" }}>
               <span className="label">Runs</span>
               <select className="input" value={chances.trials} onChange={(e) => set({ trials: Number(e.target.value) })}>
                 {[50, 100, 250, 500].map((n) => <option key={n} value={n}>{n}</option>)}
@@ -132,12 +132,12 @@ export function RiskTwin({ ds }: { ds: Dataset }) {
         {stale && !busy && <div className="banner info" role="status">These results are for the earlier chances. Run the test again.</div>}
         {res.trials < res.config.trials && <div className="banner warning">Stopped after {res.trials} of {res.config.trials} runs: planning this company takes longer than the time allowed.</div>}
         {!res.has_forecast && <div className="banner info">Your data has no forecast, so “forecast is off” changes nothing.</div>}
-        {!res.machines_limit && (ds.resources ?? []).length > 0 && <div className="banner info">Your plan is not limited to machine hours, so lost machine hours make nothing late here. You can switch the limit on in Settings.</div>}
+        {!res.machines_limit && (ds.resources ?? []).length > 0 && <div className="banner info">Your plan is not limited to machine hours, so lost hours only make each order take longer here; they do not hold up the next one. You can switch the limit on in Settings.</div>}
         <div className="grid-auto">
           <StatTile label="On time, middle run" value={pct(res.on_time.p50)} sub={<>Plan now {pct(res.baseline.on_time)}</>} />
           <StatTile label="On time, bad run" value={pct(res.on_time.p5)} sub="1 run in 20 is worse than this" />
           <StatTile label="Late sales, bad run" value={money(res.late_value.p95, cur)} sub={<>Plan now {money(res.baseline.late_value, cur)}</>} />
-          <StatTile label="Runs below 95% on time" value={pct(res.below_95, 0)} sub={<>Below 90%: {pct(res.below_90, 0)}</>} />
+          <StatTile label="Runs below 95%" value={pct(res.below_95, 0)} sub={<>Below 90%: {pct(res.below_90, 0)}</>} />
         </div>
         {res.unpriced.length > 0 && <p className="small muted" style={{ margin: 0 }}>{plural(res.unpriced.length, "product")} without a selling price {res.unpriced.length === 1 ? "is" : "are"} not in the money figures.</p>}
 
@@ -148,7 +148,7 @@ export function RiskTwin({ ds }: { ds: Dataset }) {
             <div className="risk-causes">
               {res.causes.map((c) => (
                 <div key={c.id}>
-                  <div className="row between"><b>{c.label}</b><b className="num">{c.on_time_loss >= 0.0005 ? `${(c.on_time_loss * 100).toFixed(1)} pts` : "No effect"}</b></div>
+                  <div className="row between"><b>{c.label}</b><b className="num">{c.on_time_loss >= 0.0005 ? `${(c.on_time_loss * 100).toFixed(1)} pts` : c.late_value > 0 ? "Under 0.1 pts" : "No effect"}</b></div>
                   <div className="bar-track" aria-hidden="true"><div className="bar-fill" style={{ width: `${Math.max(0, c.on_time_loss / most) * 100}%` }} /></div>
                   <div className="small muted">{c.note}{c.late_value > 0 ? `; ${money(c.late_value, cur)} more late` : ""}</div>
                 </div>

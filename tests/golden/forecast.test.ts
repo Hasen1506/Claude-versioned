@@ -148,10 +148,6 @@ test("demand intelligence shows no invented accuracy figures", () => {
   assert.ok(!("estimated_wape_gain_pp" in runDemandSensing(ds).totals));
   assert.ok(!("estimated_wape_reduction_pp" in runHierarchicalForecast(ds).summary));
 });
-  assert.equal(causal.external_driver.fitted, false);
-  assert.equal(causal.external_driver.r_squared, null);
-  assert.ok(causal.skus.every((s) => s.estimation_method === "ols_log_log" || s.r_squared === null));
-});
 
 test("hierarchy: series that only add up are reconciled without moving", () => {
   // two places each selling exactly 100 and 50 a week: every level's own forecast is the sum

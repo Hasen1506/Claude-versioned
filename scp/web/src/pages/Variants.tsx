@@ -119,18 +119,18 @@ export function Variants({ ds }: { ds: Dataset }) {
               </div>
             </Panel>
             <Panel title="Parts it needs" flush>
-              {!cfg ? <p className="muted" style={{ padding: 16 }}>Enter a quantity to see the parts.</p> : <CardTable label="Parts it needs">
+              {!cfg ? <p className="muted" style={{ padding: 16 }}>Enter a quantity to see the parts.</p> : <div className="table-wrap"><CardTable label="Parts it needs">
                 <thead><tr><th>Part</th><th className="num">Per unit</th><th className="num">Needed</th><th className="num">In stock</th><th>Stock covers it</th></tr></thead>
                 <tbody>{cfg.parts.map((p) => <tr key={p.product}><td>{p.name}{p.added && <Badge sev="info">option</Badge>}</td>
                   <td className="num">{q(p.per_unit)}</td><td className="num">{q(p.required)}</td><td className="num">{q(p.on_hand)}</td>
                   <td>{p.on_hand >= p.required ? "Yes, before other orders" : `${q(p.required - p.on_hand)} short`}</td></tr>)}</tbody>
-              </CardTable>}
+              </CardTable></div>}
             </Panel>
-            {view!.orders.length > 0 && <Panel title="Variants on order" flush><CardTable label="Variants on order">
+            {view!.orders.length > 0 && <Panel title="Variants on order" flush><div className="table-wrap"><CardTable label="Variants on order">
               <thead><tr><th>Order</th><th>Variant</th><th>Customer</th><th className="num">Quantity</th><th className="num">Unit price</th><th>Wanted on</th></tr></thead>
               <tbody>{view!.orders.map((o) => <tr key={o.order}><td>{o.order}</td><td>{o.name}</td><td>{o.customer}</td><td className="num">{q(o.qty)}</td>
                 <td className="num">{o.price == null ? "Not entered" : exactMoney(o.price, cur)}</td><td>{day(o.due_date)}</td></tr>)}</tbody>
-            </CardTable></Panel>}
+            </CardTable></div></Panel>}
           </div>
         </div>
       </>}
