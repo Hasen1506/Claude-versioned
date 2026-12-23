@@ -6,6 +6,7 @@ import { addDays, computePlanBundle, diffDays, runPlan, sellingPriceOf } from ".
 import { createPurchaseOrders } from "./buying.ts";
 import { reversedMoves } from "./execution.ts";
 import { freeNumber, reservationsOf } from "./firm.ts";
+import { suggested } from "./suggestions.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
 import { scheduleMake } from "./plan/leadtime.ts";
 import { toDay, toIso } from "./plan/time.ts";
@@ -153,7 +154,7 @@ export function firmOrders(ds: Dataset, b: { ids?: string[] | null; within_days?
   const skipped: Record<string, string> = {}, notes: string[] = [];
   for (const id of wanted ?? []) if (!picked.some((o) => o.id === id)) skipped[id] = "not in the plan any more";
   const firmed: S["FirmedOrder"][] = [];
-  const made = picked.filter((o) => o.kind !== "buy");
+  const made = picked.filter((o) => o.kind !== "buy"), from = suggested(plan.orders);
   const next: Dataset = { ...ds, receipts: [...(ds.receipts ?? [])] };
   for (const o of made) {
     const kind = o.kind === "make" ? "production" : "transfer", moved = b.starts?.[o.id];
@@ -173,7 +174,7 @@ export function firmOrders(ds: Dataset, b: { ids?: string[] | null; within_days?
     const reservations = reservationsOf(requirements, o.id, (q) => addDays(q.date, shift), first);
     const receipt_id = freeNumber(next, kind === "production" ? "WO" : "STO");
     next.receipts!.push({ id: receipt_id, kind, location: o.location, product: o.product, qty: o.qty, ordered_qty: o.qty, start_date, due_date, source: o.source_id,
-      reservations, step_resources: { ...o.step_resources }, sales_order: o.sales_order ?? null, planned_as: o.id } as NonNullable<Dataset["receipts"]>[number]);
+      reservations, step_resources: { ...o.step_resources }, sales_order: o.sales_order ?? null, ...from(o) } as NonNullable<Dataset["receipts"]>[number]);
     firmed.push({ planned_id: o.id, receipt_id, kind, location: o.location, product: o.product, qty: o.qty, start_date, due_date, reservations: reservations.length });
   }
   let dataset = next;

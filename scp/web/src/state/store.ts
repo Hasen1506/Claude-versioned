@@ -528,6 +528,7 @@ async function mergeQuietly(c: OpenCompany, ds: Dataset, rev: number): Promise<b
       : [rep.left_out?.length
           ? `${r.merged_with || "Someone"} had already ordered the same suggestions, so they are ordered once: ${rep.left_out.join("; ")}. Your own order for them was left out; change that one if you wanted another date.`
           : `${r.merged_with || "Someone"} saved while you were working; both sets of changes are kept (${rep.summary}).`,
+        rep.also?.length ? `Both of you ordered the same goods, so check that you need both: ${rep.also.join("; ")}.` : "",
         rep.renumbered.length ? `Renumbered: ${rep.renumbered.join(", ")}.` : ""].filter(Boolean).join(" ");
     // undo would bring back a copy without the colleague's changes, and autosave would then undo them on the server
     adopt(r.dataset as unknown as Dataset, r.meta, note, r.held ? heldNote(r.held.summary) : null);

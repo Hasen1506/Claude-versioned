@@ -16,19 +16,76 @@ const added = (base: Doc, side: Doc, name: string) => { const had = new Set(rows
 const texts = (x: unknown) => (Array.isArray(x) ? x.map(String) : []);
 const place = (r: Rec) => `${String(r.location)}\u0001${String(r.product)}`;
 
-/** `mine` without the orders `theirs` already holds for the same suggestions, and which suggestions those were. */
-export function orderedOnce(base: Doc, mine: Doc, theirs: Doc): { mine: Doc; left: string[] } {
-  const taken = new Map<string, Rec[]>(), gone = new Set<Rec>(), left: string[] = [];
-  for (const r of added(base, theirs, "receipts")) if (r.planned_as) taken.set(String(r.planned_as), [...(taken.get(String(r.planned_as)) ?? []), r]);
-  for (const r of added(base, mine, "receipts")) {
-    const first = r.planned_as ? taken.get(String(r.planned_as))?.shift() : undefined;
-    if (!first) continue;
-    gone.add(r);
-    left.push(`${String(r.product)}, on ${String(first.po ?? first.id)}`);
+/** The orders a side made, also those that were filled since. */
+const ordered = (base: Doc, side: Doc) => [...added(base, side, "receipts"), ...added(base, side, "closed_orders").filter((c) => !c.cancelled && c.source_order && !rows(base, "receipts").some((r) => r.id === c.id))
+  .map((c): Rec => ({ ...(c.source_order as Rec), id: c.id, ordered_qty: c.ordered_qty }))];
+/** The orders a side made from suggestions, by which suggestion of the plan each was. The number alone doesn't say: a
+ *  colleague's new order shifts it to something else. What is wanted, where and for which day says it, and which one of
+ *  several equal ones; one made after an equal one was already ordered is the next of them. */
+function bySuggestion(base: Doc, side: Doc): Map<string, Rec> {
+  const out = new Map<string, Rec>();
+  for (const r of ordered(base, side)) {
+    if (!r.planned_as) continue;
+    const what = JSON.stringify([r.kind, r.location, r.product, r.planned_due ?? r.due_date]);
+    let n = Number(r.planned_nth ?? 1);
+    while (out.has(`${what}${n}`)) n++;
+    out.set(`${what}${n}`, r);
   }
-  if (!gone.size) return { mine, left };
-  const receipts = rows(mine, "receipts").filter((r) => !gone.has(r)), orders = new Set([...gone].map((r) => r.po).filter(Boolean)), kept = new Set(receipts.map((r) => r.po)), before = new Set(rows(base, "purchase_orders").map((p) => p.id));
-  return { left, mine: { ...mine, receipts, ...(mine.purchase_orders ? { purchase_orders: rows(mine, "purchase_orders").filter((p) => before.has(p.id) || !orders.has(p.id) || kept.has(p.id)) } : {}) } };
+  return out;
+}
+const orderedOn = (r: Rec) => Number(r.ordered_qty ?? r.qty ?? 0);
+
+/** `mine` without the orders `theirs` already holds for the same suggestions (`left`), and what both ordered where that
+ *  can't be told, for another day or without a suggestion (`also`): both stand, and the page says so. */
+export function orderedOnce(base: Doc, mine: Doc, theirs: Doc): { mine: Doc; left: string[]; also: string[] } {
+  const taken = bySuggestion(base, theirs), gone = new Set<Rec>(), used = new Set<unknown>(), left: string[] = [], also: string[] = [], kept: Rec[] = [];
+  // an order of yours that went to the supplier, or that goods or a bill came on, can't be left out any more
+  const sent = new Set(rows(mine, "purchase_orders").filter((p) => p.sent_on).map((p) => p.id)), acted = new Set([...added(base, mine, "movements").map((m) => m.reference), ...added(base, mine, "supplier_invoices").flatMap((i) => rows(i, "lines").map((l) => l.order))]);
+  for (const [key, own] of bySuggestion(base, mine)) {
+    const first = taken.get(key);
+    if (!first || sent.has(own.po) || acted.has(own.id)) { kept.push(own); continue; }
+    const [a, b] = [orderedOn(first), orderedOn(own)];
+    gone.add(own);
+    used.add(first.id);
+    left.push(`${String(own.product)}, on ${String(first.po ?? first.id)}${Math.abs(a - b) > EPS ? ` (${a} ordered there, ${b} in yours)` : ""}`);
+  }
+  for (const r of kept) {
+    const more = ordered(base, theirs).filter((x) => !used.has(x.id) && x.kind === r.kind && place(x) === place(r));
+    if (more.length) also.push(`${String(r.product)}: ${r3(more.reduce((s, x) => s + orderedOn(x), 0))} due ${[...new Set(more.map((x) => String(x.due_date)))].join(", ")} on ${[...new Set(more.map((x) => String(x.po ?? x.id)))].join(", ")}, and yours of ${orderedOn(r)} due ${String(r.due_date)}`);
+  }
+  if (!gone.size) return { mine, left, also };
+  const receipts = rows(mine, "receipts").filter((r) => !gone.has(r)), orders = new Set([...gone].map((r) => r.po).filter(Boolean)), still = new Set(receipts.map((r) => r.po)), before = new Set(rows(base, "purchase_orders").map((p) => p.id));
+  return { left, also, mine: { ...mine, receipts, ...(mine.purchase_orders ? { purchase_orders: rows(mine, "purchase_orders").filter((p) => before.has(p.id) || !orders.has(p.id) || still.has(p.id)) } : {}) } };
+}
+
+/** What a side counted: the place, the product and the batch, or no batch when all of it was counted together. */
+interface Count { at: string; batch: string | null; what: string }
+const newlyPosted = (base: Doc, side: Doc) => { const was = new Map(rows(base, "inventory_docs").map((d) => [d.id, d.status])); return rows(side, "inventory_docs").filter((d) => d.status === "posted" && was.get(d.id) !== "posted"); };
+function counts(base: Doc, side: Doc): Count[] {
+  const sheets = newlyPosted(base, side), on = new Set(sheets.map((d) => d.id));
+  return [...sheets.flatMap((d) => rows(d, "items")), ...added(base, side, "movements").filter((m) => m.type === "adjustment" && !m.reversal_of && !on.has(m.doc)).map((m): Rec => ({ ...m, batch: null }))]
+    .map((i) => ({ at: place(i), batch: i.batch ? String(i.batch) : null, what: `${String(i.product)} at ${String(i.location)}` }));
+}
+/** Why two people's counts can't both stand. A count says what is there, so it is never added to another: not to a second
+ *  count of the same goods, one that is taken back, or postings on goods held for a count that was opened meanwhile. */
+function countedTwice(base: Doc, mine: Doc, theirs: Doc, who: string): string | null {
+  const [m, t] = [counts(base, mine), counts(base, theirs)], meets = (a: Count) => (b: Count) => a.at === b.at && (!a.batch || !b.batch || a.batch === b.batch);
+  const both = m.find((a) => t.some(meets(a)));
+  if (both) return `${who} counted ${both.what} at the same time, so your count can't be added to theirs. Open the saved company, see what it says now, and count again if that is not what is there.`;
+  const undone = (side: Doc): Count[] => added(base, side, "movements").filter((x) => x.type === "adjustment" && x.reversal_of).map((x) => ({ at: place(x), batch: null, what: `${String(x.product)} at ${String(x.location)}` }));
+  const back = m.find((a) => undone(theirs).some(meets(a))) ?? undone(mine).find((a) => t.some(meets(a)));
+  if (back) return `One of you counted ${back.what} while the other took an earlier count of it back. Open the saved company, see what it says now, and count again if that is not what is there.`;
+  const had = new Map(rows(base, "inventory_docs").map((d) => [d.id, d]));
+  for (const [one, other, words] of [[mine, theirs, (id: string) => `${who} changed the count ${id} while you posted it.`], [theirs, mine, (id: string) => `${who} posted the count ${id} while you changed it.`]] as const) {
+    const now = new Map(rows(other, "inventory_docs").map((d) => [d.id, d]));
+    const d = newlyPosted(base, one).find((x) => had.has(x.id) && !same(now.get(x.id), had.get(x.id)));
+    if (d) return `${words(String(d.id))} Open the saved company, see what the count says now, and go on from there.`;
+  }
+  const held = (side: Doc) => added(base, side, "inventory_docs").filter((d) => d.status === "open" && d.block).flatMap((d) => rows(d, "items").map((i) => ({ at: place(i), id: String(d.id), what: `${String(i.product)} at ${String(i.location)}` })));
+  const posted = (side: Doc) => new Set(added(base, side, "movements").map(place));
+  const theirSheet = held(theirs).find((i) => posted(mine).has(i.at)), mySheet = held(mine).find((i) => posted(theirs).has(i.at));
+  if (theirSheet) return `${who} started to count ${theirSheet.what} (${theirSheet.id}), and postings for it wait until that count is done. Open the saved company and post yours after it.`;
+  return mySheet ? `${who} posted ${mySheet.what} while you started to count it, so your sheet has the stock from before. Open the saved company and start the count again.` : null;
 }
 
 /** What each new record acts on that only one of two people can act on at a time, and how that reads. */
@@ -70,6 +127,8 @@ function orderMoved(base: Doc, one: Doc, other: Doc): string | undefined {
 export function cantBoth(base: Doc, mine: Doc, theirs: Doc, who: string): string | null {
   const first = actsOn(base, theirs), again = "Open the saved company, see what is still to do, and do that.";
   for (const [what] of actsOn(base, mine)) if (first.has(what)) return `${who} ${first.get(what)} at the same time, and doing it twice would be wrong. ${again}`;
+  const twice = countedTwice(base, mine, theirs, who);
+  if (twice) return twice;
   const mineOn = orderMoved(base, mine, theirs), theirsOn = mineOn ? undefined : orderMoved(base, theirs, mine);
   if (mineOn) return `${who} changed or closed ${mineOn} while you posted goods on it. ${again}`;
   return theirsOn ? `${who} posted goods on ${theirsOn} while you changed or closed it. ${again}` : null;

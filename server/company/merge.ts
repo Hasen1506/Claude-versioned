@@ -17,7 +17,7 @@ export interface Clash {
   id: string; list: string; record: string; mine_removed: boolean; theirs_removed: boolean;
   fields: FieldClash[]; kept: Side; group: string;
 }
-export interface MergeReport { mine: number; theirs: number; conflicts: string[]; renumbered: string[]; summary: string; clashes: Clash[]; left_out: string[]; cannot: string | null }
+export interface MergeReport { mine: number; theirs: number; conflicts: string[]; renumbered: string[]; summary: string; clashes: Clash[]; left_out: string[]; also: string[]; cannot: string | null }
 
 const isRec = (x: unknown): x is Rec => x !== null && typeof x === "object" && !Array.isArray(x);
 const list = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
@@ -114,9 +114,10 @@ function renumber(base: Doc, mine: Doc, theirs: Doc, report: MergeReport): Doc {
 
 /** `who` saved first; the reasons name them. */
 export function merge(base: Doc, mineAsMade: Doc, theirs: Doc, choose: Record<string, Side> = {}, preferMine = false, who = "Somebody else"): { merged: Doc; report: MergeReport } {
-  const report: MergeReport = { mine: 0, theirs: 0, conflicts: [], renumbered: [], summary: "", clashes: [], left_out: [], cannot: null };
+  const report: MergeReport = { mine: 0, theirs: 0, conflicts: [], renumbered: [], summary: "", clashes: [], left_out: [], also: [], cannot: null };
   const once = orderedOnce(base, mineAsMade, theirs);
   report.left_out = once.left;
+  report.also = once.also;
   const mine = renumber(base, once.mine, theirs, report);
   report.cannot = cantBoth(base, mine, theirs, who);
   const stock = addPostings(base, mine, theirs);
@@ -195,6 +196,7 @@ export function merge(base: Doc, mineAsMade: Doc, theirs: Doc, choose: Record<st
     kept.length ? `kept ${kept.join(" and ")}` : "nothing to merge",
     n && `${n} changed on both sides (${!yours ? "theirs kept" : yours === n ? "yours kept" : `yours kept for ${yours}, theirs for ${n - yours}`})`,
     report.left_out.length && `ordered already and left out of yours: ${report.left_out.join("; ")}`,
+    report.also.length && `both ordered, so check that you need both: ${report.also.join("; ")}`,
     report.renumbered.length && `renumbered ${report.renumbered.join(", ")}`,
   ].filter(Boolean).join("; ");
   return { merged, report };

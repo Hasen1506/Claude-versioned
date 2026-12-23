@@ -14,12 +14,13 @@ import { agreedPrice, billable, blockedReason, cannotRelease, invoicedOn, isCred
   replacementsDue, same, supplierInvoiceTotals, supplierTerms, validOn, vendorOf, type Closed, type PurchaseLine, type PurchaseOrder, type Receipt, type Source, type SupplierInvoice } from "./purchases.ts";
 import { pieceFields, readyStock, record, takeOut, type TakeOptions } from "./stocklots.ts";
 import { count, currencyOf, EPS, isDay, money, nameOf, no, numbered, r6, says, sum, today } from "./say.ts";
+import { suggested } from "./suggestions.ts";
 
 export type BuyingRequest = Partial<S["PoActionRequest"]>;
 export type LineInput = Partial<S["PoLineInput"]>;
 interface Done { message: string; movements?: string[]; doc?: string; id?: string; sent?: string[]; dataset?: Dataset }
 type Create = S["CreatePoResponse"];
-interface Wanted { key: string; source: Source; qty: number; planned?: { qty: number; source: string; start: string; due: string }; due?: string | null; sales_order?: string | null; planned_as?: string | null }
+interface Wanted { key: string; source: Source; qty: number; planned?: { qty: number; source: string; start: string; due: string }; due?: string | null; sales_order?: string | null; from?: ReturnType<ReturnType<typeof suggested>> }
 
 const poIds = (ds: Dataset) => [...(ds.purchase_orders ?? []), ...(ds.cancelled_purchase_orders ?? [])].map((p) => p.id)
   .concat([...(ds.receipts ?? []).map((r) => r.po ?? ""), ...(ds.closed_orders ?? []).map((c) => c.po ?? "")]);
@@ -71,7 +72,7 @@ function placeOrders(ds: Dataset, wanted: Wanted[], day: string, skipped: Record
       if (id.startsWith(`${g.po.id}-`)) n = Math.max(n, Number(id.slice(g.po.id.length + 1)) || 0);
     const id = `${g.po.id}-${(Math.floor(n / 10) + 1) * 10}`;
     next.receipts.push({ id, kind: "purchase", location: s.location, product: s.product, qty, ordered_qty: qty, due_date: due, start_date: day, source: s.id, po: g.po.id, price: deal.price, contract: deal.contract,
-      planned_as: w.planned_as ?? null, sales_order: w.sales_order ?? null, scheduled: false, erp_ref: "", erp_sent: "", erp_generation: "" });
+      ...(w.from ?? { planned_as: null }), sales_order: w.sales_order ?? null, scheduled: false, erp_ref: "", erp_sent: "", erp_generation: "" });
     lineOf[w.key] = id;
     g.lines.push(id);
     g.notes.push(...notes);
@@ -98,7 +99,7 @@ function placeOrders(ds: Dataset, wanted: Wanted[], day: string, skipped: Record
 
 /** Purchase orders for what the plan wants bought: the suggested source and quantity, or those chosen instead. */
 export function createPurchaseOrders(ds: Dataset, picks: { requisition_id?: string; id?: string; source_id?: string | null; qty?: number | null }[], orderDate?: string | null): Create {
-  const day = dayOr(orderDate, today(ds)), plan = new Map(runPlan(ds).orders.map((o) => [o.id, o])), skipped: Record<string, string> = {}, wanted: Wanted[] = [];
+  const day = dayOr(orderDate, today(ds)), planned = runPlan(ds).orders, plan = new Map(planned.map((o) => [o.id, o])), from = suggested(planned), skipped: Record<string, string> = {}, wanted: Wanted[] = [];
   for (const p of picks ?? []) {
     const id = (p.requisition_id || p.id || "").trim(), o = plan.get(id), key = id || "(no number)";
     if (skipped[key] || wanted.some((w) => w.key === key)) continue;
@@ -108,7 +109,7 @@ export function createPurchaseOrders(ds: Dataset, picks: { requisition_id?: stri
     else if (!source) skipped[key] = `There is no source ${p.source_id || o.source_id}.`;
     else if (source.product !== o.product || source.location !== o.location) skipped[key] = `${nameOf(ds, source.supplier)} does not sell ${nameOf(ds, o.product)} to ${nameOf(ds, o.location)} under source ${source.id}.`;
     else if (!(qty > 0) || !Number.isFinite(qty)) skipped[key] = "The quantity must be more than 0.";
-    else wanted.push({ key, source, qty, planned: { qty: o.qty, source: o.source_id, start: o.start_date, due: o.due_date }, sales_order: o.sales_order, planned_as: o.id });
+    else wanted.push({ key, source, qty, planned: { qty: o.qty, source: o.source_id, start: o.start_date, due: o.due_date }, sales_order: o.sales_order, from: from(o) });
   }
   return placeOrders(ds, wanted, day, skipped);
 }

@@ -2802,6 +2802,7 @@ export interface components {
       "clashes": (components["schemas"]["Clash"])[];
       /** What the other person had ordered already, so that it is not ordered twice. */
       "left_out": (string)[];
+      "also": (string)[];
     };
     "MergeResult": {
       "meta": components["schemas"]["CompanyMeta"];
@@ -4852,6 +4853,8 @@ export interface components {
       "po"?: (string | null);
       "sales_order"?: (string | null);
       "planned_as"?: (string | null);
+      "planned_due"?: (string | null);
+      "planned_nth"?: (number | null);
       "price"?: (number | null);
       "confirmed_date"?: (string | null);
       "confirmed_qty"?: (number | null);
