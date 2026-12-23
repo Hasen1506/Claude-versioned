@@ -3,7 +3,7 @@
 import { Refused } from "../refused.ts";
 import type { Dataset, S } from "../types.ts";
 import { addDays, diffDays, runPlan, sellingPriceOf } from "./core.ts";
-import { createPurchaseOrders } from "./execution.ts";
+import { createPurchaseOrders } from "./buying.ts";
 import { reversedMoves } from "./execution.ts";
 import { runPromise } from "./planning.ts";
 import { shipTogether } from "./promise/run.ts";
@@ -163,8 +163,8 @@ export function firmOrders(ds: Dataset, b: { ids?: string[] | null; within_days?
       purchase_orders.push(...po.report.created.map((c) => c.id));
       notes.push(...po.report.created.flatMap((c) => c.notes));
       for (const o of buys) {
-        const id = po.report.lines[o.id];
-        if (id) firmed.push({ planned_id: o.id, receipt_id: id, kind: "purchase", location: o.location, product: o.product, qty: o.qty, start_date: o.start_date, due_date: o.due_date, reservations: 0 });
+        const r = po.dataset.receipts!.find((x) => x.id === po.report.lines[o.id]);
+        if (r) firmed.push({ planned_id: o.id, receipt_id: r.id, kind: "purchase", location: r.location, product: r.product, qty: r.qty, start_date: r.start_date ?? o.start_date, due_date: r.due_date, reservations: 0 });
       }
     }
   }

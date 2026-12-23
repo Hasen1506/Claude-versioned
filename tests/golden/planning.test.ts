@@ -3,6 +3,7 @@
 import { levelPreview } from "../../server/engine/plan/level.ts";
 import test from "node:test";
 import * as an from "../../server/engine/analytics.ts";
+import * as buying from "../../server/engine/buying.ts";
 import * as com from "../../server/engine/commercial.ts";
 import { buildSalesView } from "../../server/engine/selling.ts";
 import * as core from "../../server/engine/core.ts";
@@ -88,13 +89,13 @@ T("P16-SCRAPSTOCK", [[200, 200], 0], () => { const p = runPlan(bom({ qty: 1 }, {
 T("P17-EMPTYROW", "infeasible", () => { const l = new LinearProgram(); l.var("a", 1, 0, Infinity); l.row("e", {}, 10, Infinity); return l.solve().status; });
 // BUG-009: 100 @50 on hand, receive 10 @50 -> inventory 110*50 = 5500
 T("BUG009-GR", 5500, () => { const r = (exe as any).postActual(std({ location_products: [lp({ on_hand: 100, unit_cost: 50 })], purchasing_sources: [buy({ price: 50 })], demand: [], receipts: [{ id: "PO1", kind: "purchase", location: "P", product: "FG", qty: 10, due_date: "2027-01-04", source: "PU" }] }), { action: "receive", order: "PO1", date: "2027-01-04" }); return (com as any).buildAccountingView(r.dataset).balances.find((b: any) => b.account === "1400").balance; });
-T("BUG012-NEGPAY", false, () => (com as any).purchasingAction(base({ supplier_invoices: [{ id: "S1", supplier: "SUP", date: "2027-01-04", due_date: "2027-02-04", currency: "INR", cancelled: true, lines: [{ product: "FG", location: "P", qty: 10, price: 10 }], payments: [] }] }), { action: "pay_invoice", reference: "S1", purchase_order: "S1", amount: -100 }).report.ok);
+T("BUG012-NEGPAY", false, () => (buying as any).purchasingAction(base({ supplier_invoices: [{ id: "S1", supplier: "SUP", date: "2027-01-04", due_date: "2027-02-04", currency: "INR", cancelled: true, lines: [{ product: "FG", location: "P", qty: 10, price: 10 }], payments: [] }] }), { action: "pay_invoice", po: "S1", amount: -100 }).report.ok);
 T("BUG015-KWD", 1.125, () => (buildSalesView as any)(base({ settings: { currency: "KWD" }, invoices: [{ id: "I", customer: "C", date: "2027-01-04", due_date: "2027-02-04", currency: "KWD", lines: [{ product: "FG", qty: 1, price: 1.125 }], payments: [] }] })).customers[0].receivable);
 T("BUG016-POISON", "<>999999", () => { const d = () => std(); runPlan(d()).kpis.total_cost = 999999; return runPlan(d()).kpis.total_cost; }, (a) => a !== 999999);
 // BUG-030: finance "reconciled" lines must add to the plan cost when lane handling cost exists
 T("BUG030-RECON", 0, () => { const d = base({ locations: [{ id: "P", type: "plant" }, { id: "DC", type: "dc", handling_cost_per_unit: 5 }, { id: "SUP", type: "supplier" }], location_products: [lp({ location: "DC" }), lp({ on_hand: 100 })], lanes: [{ id: "L", origin: "P", destination: "DC", modes: [{ transit_days: 2 }] }], demand: [dem(100, "2027-01-25", { location: "DC" })] }); const r = (an as any).runFinance(d).reconciliation; return Math.round(r.total_plan - r.lines.reduce((s: number, l: any) => s + l.plan, 0)); });
 // BUG-031: invoice 100 + credit memo 100 -> net spend 0, open AP 0
-T("BUG031-CREDITMEMO", [0, 0], () => { const inv = (o: any) => ({ supplier: "SUP", date: "2027-01-04", due_date: "2027-02-04", currency: "INR", lines: [{ product: "FG", location: "P", qty: 10, price: 10 }], payments: [], ...o }); const r = (com as any).buildPayablesAndSpend(base({ supplier_invoices: [inv({ id: "I1" }), inv({ id: "CM1", kind: "credit_memo" })] }), { orders: [], buckets: [], currency: "INR" }, [], []); return [r.payables.open_value, r.spend.spent]; });
+T("BUG031-CREDITMEMO", [0, 0], () => { const inv = (o: any) => ({ supplier: "SUP", date: "2027-01-04", due_date: "2027-02-04", currency: "INR", lines: [{ product: "FG", location: "P", qty: 10, price: 10 }], payments: [], ...o }); const r = (planning as any).runPurchasing(base({ supplier_invoices: [inv({ id: "I1", kind: "invoice" }), inv({ id: "CM1", kind: "credit_memo" })] })); return [r.payables.open_value, r.spend.spent]; });
 T("BUG032-GSTR1CANCEL", false, () => JSON.stringify((com as any).exportGstr1Csv(base({ invoices: [{ id: "INV-CANCEL", cancelled: true, customer: "C", date: "2027-01-04", due_date: "2027-02-04", lines: [{ product: "FG", qty: 2, price: 100 }], payments: [] }] }))).includes("INV-CANCEL"));
 // BUG-033: the same 10-unit transfer must not ship twice
 T("BUG033-SHIPTWICE", false, () => { const a = (exe as any).postActual(std({ location_products: [lp({ on_hand: 10 })], receipts: [{ id: "TR1", kind: "transfer", location: "DC", source: "P", product: "FG", qty: 10, due_date: "2027-01-11" }] }), { action: "ship", order: "TR1", ship_from: "P" }); return (exe as any).postActual(a.dataset, { action: "ship", order: "TR1", ship_from: "P" }).report.ok; });
@@ -183,7 +184,7 @@ T("PL-15-WHYPART", [200, "RM", "S9 FG 100"], () => { const [r] = reqs(bom({}, {}
 // Ordering what is due leaves nothing to order again, even when it can only arrive late: needed today, 7 days away.
 T("PR-01-ORDERTWICE", [1, 1, 0], () => {
   const ds = std({ demand: [dem(100, "2027-01-04")] }), first = reqs(ds);
-  const made = (exe as any).createPurchaseOrders(ds, first.map((r: any) => ({ id: r.id })), "2027-01-04");
+  const made = (buying as any).createPurchaseOrders(ds, first.map((r: any) => ({ id: r.id })), "2027-01-04");
   return [first.length, made.report.created.length, reqs(made.dataset).length];
 });
 // Fixed lead time 1 working day, 40 units x 1 h on one 8 h machine = 40 h = 5 machine days. Within capacity the order cannot be

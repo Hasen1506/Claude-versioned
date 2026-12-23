@@ -1,0 +1,269 @@
+// Procure to pay, worked by hand. Plant P holds 100 A worth 40 each. Sunrise (S) sells A at 40, 38 from 100 a line; Tara (T)
+// sells it at 42. Sunrise adds 10 % tax, gives 2 % for payment within 10 days, net 30, confirms orders within 3 days, may
+// deliver 5 % more, and a line that comes 5 % short is done.
+// The order used throughout: 50 A at 40 = 2,000, with tax 2,200.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createOneOffPo, createPurchaseOrders, purchasingAction, type BuyingRequest } from "../../server/engine/buying.ts";
+import { buildAccountingView } from "../../server/engine/commercial.ts";
+import { runPlan } from "../../server/engine/core.ts";
+import { postActual } from "../../server/engine/execution.ts";
+import { runValuationEngine } from "../../server/engine/operations.ts";
+import { runPurchasing } from "../../server/engine/planning.ts";
+import { createQmLot, recordQmDecision } from "../../server/engine/quality.ts";
+import type { Dataset } from "../../server/types.ts";
+
+const START = "2026-01-05"; // a Monday
+const near = (a: number | null | undefined, b: number) => assert.ok(a != null && Math.abs(a - b) <= 0.005, `${a} is not ${b}`);
+
+function shop(o: Record<string, unknown> = {}, vendor: Record<string, unknown> = {}): Dataset {
+  return {
+    settings: { planning_start: START, horizon_days: 56, bucket: "week", currency: "INR", default_lot_policy: "L4L", fx_rates: { EUR: 90 } },
+    locations: [{ id: "P", name: "Plant", type: "plant" }, { id: "S", name: "Sunrise", type: "supplier" }, { id: "T", name: "Tara", type: "supplier" }, { id: "K", name: "Kumar", type: "customer" }],
+    products: [{ id: "A", name: "Tin", type: "RM", uom: "EA", standard_cost: 40 }],
+    location_products: [{ location: "P", product: "A", on_hand: 100, unit_cost: 40 }],
+    purchasing_sources: [{ id: "PA", supplier: "S", product: "A", location: "P", price: 40, lead_time_days: 5, price_scales: [{ from_qty: 100, price: 38 }] }, { id: "PT", supplier: "T", product: "A", location: "P", price: 42, lead_time_days: 2, priority: 2 }],
+    payment_terms: [{ id: "2-10-30", name: "2 % 10 days, net 30", net_days: 30, discount_days: 10, discount: 0.02 }],
+    vendors: [{ supplier: "S", payment_terms: "2-10-30", tax_rate: 0.1, confirmation_required: true, confirmation_days: 3, over_delivery_tolerance: 0.05, under_delivery_tolerance: 0.05, ...vendor }],
+    demand: [], receipts: [], lanes: [], ...o,
+  } as unknown as Dataset;
+}
+const act = (ds: Dataset, action: string, req: BuyingRequest = {}) => purchasingAction(ds, { action, date: START, ...req } as BuyingRequest);
+const must = (ds: Dataset, action: string, req: BuyingRequest = {}): Dataset => { const r = act(ds, action, req); assert.ok(r.report.ok, r.report.message); return r.dataset!; };
+const refused = (ds: Dataset, action: string, req: BuyingRequest, why: RegExp) => { const r = act(ds, action, req); assert.equal(r.report.ok, false, `${action} was accepted: ${r.report.message}`); assert.equal(r.dataset, null); assert.match(r.report.message, why); };
+const order = (ds: Dataset, qty = 50, source = "PA") => { const r = createOneOffPo(ds, source, qty, "2026-01-19", START); assert.ok(r.report.ok, JSON.stringify(r.report.skipped)); return r.dataset!; };
+const receive = (ds: Dataset, qty: number, date = "2026-01-12") => must(ds, "receive", { po: "PO-00001", date, lines: [{ id: "PO-00001-10", qty } as never] });
+const bill = (ds: Dataset, qty: number, price?: number, date = "2026-01-12", more: BuyingRequest = {}) => must(ds, "enter_invoice", { date, lines: [{ id: "PO-00001-10", qty, price } as never], ...more });
+const account = (ds: Dataset, code: string) => buildAccountingView(ds).balances.find((b) => b.account === code)?.balance ?? 0;
+const booksAgree = (ds: Dataset) => { for (const c of buildAccountingView(ds).checks) assert.ok(c.ok, `${c.what}: ${c.why}`); };
+const po = (ds: Dataset) => runPurchasing(ds).orders.find((o) => o.id === "PO-00001")!;
+
+test("BUY-01 the price is the contract's, else the quantity's, else the source's; lots follow the supplier's minimum and pack", () => {
+  const line = (ds: Dataset, qty: number) => { const d = order(ds, qty); return [d.receipts![0].qty, d.receipts![0].price]; };
+  assert.deepEqual(line(shop(), 90), [90, 40]);
+  assert.deepEqual(line(shop(), 100), [100, 38]);
+  const contract = { contracts: [{ id: "K-1", supplier: "S", valid_from: "2026-01-01", valid_to: "2026-12-31", currency: "INR", lines: [{ product: "A", price: 36, target_qty: 100 }] }] };
+  assert.deepEqual(line(shop(contract), 90), [90, 36]);
+  // at least 20, in packs of 12: for 15 that is 24
+  const packs = shop(); Object.assign(packs.purchasing_sources![0], { moq: 20, rounding_qty: 12 });
+  const made = createOneOffPo(packs, "PA", 15, "2026-01-19", START);
+  assert.equal(made.dataset!.receipts![0].qty, 24);
+  assert.match(made.report.created[0].notes.join(" "), /24 instead of 15/);
+  // the contract: 90 of its 100 are called off, 10 are left
+  const k = runPurchasing(order(shop(contract), 90)).payables!.contracts[0];
+  assert.deepEqual([k.lines[0].ordered, k.lines[0].left, k.ordered_value, k.status], [90, 10, 3240, "active"]);
+});
+
+test("BUY-02 nothing is ordered from a blocked supplier or outside a price's validity, and an order below the minimum says so", () => {
+  const blocked = createOneOffPo(shop({}, { blocked: true, block_reason: "failed audit" }), "PA", 50, "2026-01-19", START);
+  assert.equal(blocked.dataset, null);
+  assert.match(blocked.report.skipped.PA, /Sunrise is blocked \(failed audit\)/);
+  const old = shop(); old.purchasing_sources![0].valid_to = "2026-01-10";
+  assert.match(createOneOffPo(old, "PA", 50, "2026-01-19", START).report.skipped.PA, /only until 2026-01-10/);
+  assert.match(createOneOffPo(shop({}, { min_order_value: 3000 }), "PA", 50, "2026-01-19", START).report.created[0].notes.join(" "), /at least .*3,000.*2,000/);
+});
+
+test("BUY-03 an order above a limit is released level by level, by those who may, and by nobody twice", () => {
+  // 2,000 is above the lead's 1,000 only; 200 x 38 = 7,600 is above the director's 5,000 too
+  const levels = { purchasing: { release_levels: [{ name: "Lead", above: 1000, approvers: ["lead@x.in", "boss@x.in"] }, { name: "Director", above: 5000, approvers: ["boss@x.in"] }] } };
+  const small = order(shop(levels));
+  assert.deepEqual([po(small).status, po(small).levels_needed, po(small).next_level], ["awaiting approval", ["Lead"], "Lead"]);
+  refused(small, "send", { po: "PO-00001" }, /not released/);
+  refused(small, "receive", { po: "PO-00001" }, /not released/);
+  refused(small, "approve", { po: "PO-00001", by: "me@x.in" }, /only by lead@x.in or boss@x.in/);
+  const ready = must(small, "approve", { po: "PO-00001", by: "Lead@x.in" });
+  assert.equal(po(ready).status, "to send");
+  refused(ready, "approve", { po: "PO-00001", by: "boss@x.in" }, /released already/);
+  const big = must(order(shop(levels), 200), "approve", { po: "PO-00001", by: "boss@x.in" });
+  assert.deepEqual([po(big).approved, po(big).next_level], [false, "Director"]);
+  refused(big, "approve", { po: "PO-00001", by: "boss@x.in" }, /needs someone else/);
+  refused(big, "send_all", {}, /still waits for release/);
+});
+
+test("BUY-04 a sent order waits for its confirmation, and is chased after three days", () => {
+  const sent = must(order(shop()), "send", { po: "PO-00001" });
+  assert.equal(po(sent).status, "awaiting confirmation");
+  refused(sent, "send", { po: "PO-00001" }, /was sent on 2026-01-05/);
+  const on = (day: string) => runPurchasing({ ...sent, settings: { ...sent.settings, planning_start: day } } as Dataset).totals.confirmations_overdue;
+  assert.deepEqual([on("2026-01-08"), on("2026-01-09")], [0, 1]);
+  // 40 of 50, two days late: confirmed short and late
+  const said = must(sent, "confirm", { po: "PO-00001", lines: [{ id: "PO-00001-10", qty: 40, date: "2026-01-21" } as never] });
+  assert.deepEqual([po(said).status, po(said).lines[0].status, po(said).lines[0].days_late], ["confirmed", "confirmed short", 2]);
+});
+
+test("BUY-05 the supplier may deliver 5 % more; a line within 5 % of the order is done", () => {
+  const ds = order(shop());   // 52 of 50 is 4 % more, 53 is 6 %; 48 is 4 % short, 47 is 6 %
+  refused(ds, "receive", { po: "PO-00001", lines: [{ id: "PO-00001-10", qty: 53 } as never] }, /over-delivery tolerance of 5%/);
+  assert.equal(receive(ds, 52).location_products![0].on_hand, 152);
+  assert.equal(postActual(ds, { action: "receive", order: "PO-00001-10", qty: 53 }).report.ok, false, "the warehouse page keeps to it too");
+  assert.equal(receive(ds, 48).receipts!.length, 0);
+  assert.equal(receive(ds, 47).receipts![0].qty, 3);
+});
+
+test("BUY-06 an invoice is held against what was ordered and received", () => {
+  const part = receive(order(shop()), 30), early = bill(part, 50), row = (ds: Dataset) => runPurchasing(ds).payables!.invoices[0];
+  assert.deepEqual([row(early).status, row(early).net, row(early).tax, row(early).total], ["blocked", 2000, 200, 2200]);
+  assert.match(row(early).blocks[0], /50 billed, 30 received/);
+  refused(early, "pay_invoice", { po: "SI-00001", date: "2026-01-12" }, /blocked for payment/);
+  const all = receive(early, 20, "2026-01-13");
+  assert.equal(row(all).status, "to pay", "the other 20 came, so it can be paid");
+  // 42 is exactly 5 % over 40 and passes; 43 is 7.5 % over
+  const whole = receive(order(shop()), 50);
+  assert.equal(row(bill(whole, 50, 42)).status, "to pay");
+  const dear = bill(whole, 50, 43);
+  assert.match(row(dear).blocks[0], /43.* is over the order's .*40/);
+  const free = must(dear, "release_invoice", { po: "SI-00001", date: "2026-01-12", by: "me@x.in" });
+  assert.equal(row(free).status, "released");
+  refused(free, "release_invoice", { po: "SI-00001", date: "2026-01-12" }, /was released/);
+  // a small total above is let through when the company says so: 3 x 50 = 150 is under 200
+  assert.equal(row(bill({ ...whole, purchasing: { amount_tolerance: 200 } } as unknown as Dataset, 50, 43)).status, "to pay");
+});
+
+test("BUY-07 nothing is invented on an invoice, and none is entered twice", () => {
+  const ds = receive(order(shop()), 50);
+  assert.equal(bill(ds, 50).supplier_invoices![0].lines[0].price, 40, "the order's price when none is given");
+  const waiting = must(ds, "enter_invoice", { po: "PO-00001", date: "2026-01-12" }).supplier_invoices![0];
+  assert.deepEqual([waiting.lines[0].qty, waiting.reference, waiting.due_date, waiting.discount_date], [50, "", "2026-02-11", "2026-01-22"]);
+  const named = bill(ds, 20, 40, "2026-01-12", { reference: "S/77" });
+  refused(named, "enter_invoice", { reference: "s/77 ", lines: [{ id: "PO-00001-10", qty: 20 } as never] }, /entered already, as SI-00001/);
+  refused(ds, "enter_invoice", { lines: [{ id: "NOPE", qty: 20 } as never] }, /not a purchase order line/);
+  refused(ds, "enter_invoice", { lines: [{ id: "PO-00001-10", qty: 0 } as never] }, /more than 0/);
+  refused(ds, "enter_invoice", { supplier: "T", lines: [{ id: "PO-00001-10", qty: 20 } as never] }, /ordered from Sunrise, not Tara/);
+  const free = shop(); free.purchasing_sources![0].price = 0; free.purchasing_sources![0].price_scales = [];
+  refused(receive(order(free), 50), "enter_invoice", { lines: [{ id: "PO-00001-10", qty: 50 } as never] }, /no price/);
+});
+
+test("BUY-08 paid in ten days 2 % stays with us; a payment can be taken back; the books follow", () => {
+  const owed = bill(receive(order(shop()), 50), 50), row = (ds: Dataset) => runPurchasing(ds).payables!.invoices[0];
+  // 2,200 less 2 % = 44: 2,156 leave the bank
+  const paid = must(owed, "pay_invoice", { po: "SI-00001", date: "2026-01-22" });
+  assert.deepEqual([row(paid).payments[0].amount, row(paid).payments[0].discount, row(paid).open, row(paid).status], [2156, 44, 0, "paid"]);
+  near(account(paid, "1100"), -2156); near(account(paid, "5230"), -44); near(account(paid, "2100"), 0); near(account(paid, "1250"), 200); near(account(paid, "2110"), 0);
+  booksAgree(paid);
+  refused(paid, "pay_invoice", { po: "SI-00001", date: "2026-01-22" }, /paid already/);
+  assert.equal(must(owed, "pay_invoice", { po: "SI-00001", date: "2026-01-23" }).supplier_invoices![0].payments![0].amount, 2200);
+  const half = must(owed, "pay_invoice", { po: "SI-00001", date: "2026-01-22", amount: 1000 });
+  assert.deepEqual([row(half).payments[0].discount, row(half).open], [0, 1200]);
+  refused(half, "pay_invoice", { po: "SI-00001", date: "2026-01-22", amount: 1200.01 }, /1,200.00 open/);
+  refused(paid, "cancel_invoice", { po: "SI-00001", date: "2026-01-23" }, /Reverse the payment first/);
+  const back = must(paid, "reverse_invoice_payment", { po: "SI-00001", date: "2026-01-23", note: "bank refused it" });
+  assert.equal(row(back).open, 2200);
+  near(account(back, "1100"), 0); near(account(back, "5230"), 0); near(account(back, "2100"), -2200);
+  booksAgree(back);
+  const gone = must(back, "cancel_invoice", { po: "SI-00001", date: "2026-01-23" });
+  assert.deepEqual([row(gone).status, runPurchasing(gone).payables!.to_invoice[0].value], ["cancelled", 2000]);
+  near(account(gone, "2110"), -2000);
+});
+
+test("BUY-09 ten sent back for credit: 440 come off what we owe, and the order counts 40", () => {
+  const ds = bill(receive(order(shop()), 50), 50);
+  refused(ds, "return_goods", { lines: [{ id: "PO-00001-10", qty: 10 } as never], note: "dented" }, /has 0 of Tin blocked/);
+  refused(ds, "return_goods", { lines: [{ id: "PO-00001-10", qty: 51 } as never], stock_type: "unrestricted" }, /50 were received/);
+  const back = must(ds, "return_goods", { date: "2026-01-14", lines: [{ id: "PO-00001-10", qty: 10 } as never], stock_type: "unrestricted", note: "dented" }), v = runPurchasing(back);
+  assert.deepEqual([back.location_products![0].on_hand, v.payables!.returns[0].status, v.payables!.to_invoice[0].qty, v.orders[0].lines[0].received], [140, "to credit", -10, 40]);
+  near(account(back, "2110"), 400); booksAgree(back);
+  const credited = must(back, "enter_invoice", { return_id: "RS-00001", date: "2026-01-15" }), w = runPurchasing(credited);
+  assert.deepEqual([w.payables!.invoices[1].total, w.payables!.invoices[1].status, w.payables!.payables[0].open, w.payables!.returns[0].status, w.payables!.to_invoice.length], [440, "credit open", 1760, "credited", 0]);
+  near(account(credited, "2110"), 0); near(account(credited, "2100"), -1760); near(account(credited, "1450"), 0); booksAgree(credited);
+  refused(credited, "enter_invoice", { return_id: "RS-00001" }, /credited with CM-00001 already/);
+  refused(credited, "cancel_invoice", { po: "SI-00001", date: "2026-01-16" }, /CM-00001 corrects SI-00001/);
+  // the return itself can be undone until it is credited
+  const move = back.movements!.at(-1)!.id, undone = postActual(back, { action: "reverse", movement: move, date: "2026-01-15" });
+  assert.ok(undone.report.ok, undone.report.message);
+  assert.deepEqual([undone.dataset!.location_products![0].on_hand, runPurchasing(undone.dataset!).orders[0].lines[0].received, runPurchasing(undone.dataset!).payables!.returns.length], [150, 50, 0]);
+  booksAgree(undone.dataset!);
+  assert.equal(postActual(credited, { action: "reverse", movement: move }).report.ok, false);
+});
+
+test("BUY-10 ten sent back for replacement: the order is open for ten again and nothing more is owed", () => {
+  const back = must(bill(receive(order(shop()), 50), 50), "return_goods", { date: "2026-01-14", replace: true, stock_type: "unrestricted", note: "wrong size", lines: [{ id: "PO-00001-10", qty: 10 } as never] }), line = po(back).lines[0];
+  assert.deepEqual([line.ordered, line.received, line.open, line.closed], [50, 40, 10, false]);
+  assert.equal(runPurchasing(back).payables!.to_invoice.length, 0);
+  assert.equal(runPurchasing(back).payables!.invoices[0].status, "to pay", "50 billed: 40 here and 10 on their way again");
+  const again = receive(back, 10, "2026-01-20");
+  assert.deepEqual([runPurchasing(again).payables!.returns[0].status, again.location_products![0].on_hand, again.receipts!.length], ["replaced", 150, 0]);
+});
+
+test("BUY-11 the stock account is the value of the stock: bought dearer, sold at the average, invoiced dearer still", () => {
+  // 100 at 40 and 50 at 46 are 6,300 for 150: 42 each. 30 sold cost 1,260. The invoice asks 49, 3 more for each of 50 = 150,
+  // and 120 are still there, so all of it goes on the stock: 6,300 - 1,260 + 150 = 5,190
+  const ds = shop(); ds.purchasing_sources![0].price = 46;
+  let d = receive(order(ds), 50, "2026-01-12");
+  d = { ...d, movements: [...d.movements!, { id: "M9", date: "2026-01-13", type: "sale", location: "P", product: "A", qty: 30, reference: "SO1" }], location_products: [{ location: "P", product: "A", on_hand: 120, unit_cost: 40 }] } as unknown as Dataset;
+  near(account(d, "5100"), 1260);
+  d = bill(d, 50, 49, "2026-01-14");
+  near(account(d, "1400"), 5190); near(runValuationEngine(d).total_value, 5190); near(account(d, "2110"), 0); booksAgree(d);
+  // at a standard price stock stays at 40: 120 x 40 = 4,800; the 6 and the 3 more on 50 are a price difference of 450
+  const s = { ...d, execution: { price_control: "standard" } } as unknown as Dataset;
+  near(account(s, "1400"), 4800); near(account(s, "5220"), 450); near(account(s, "5100"), 1200); booksAgree(s);
+});
+
+test("BUY-12 an order can be changed until the goods and the money say otherwise", () => {
+  const ds = must(order(shop({ purchasing: { approval_limit: 2500 } })), "send", { po: "PO-00001" }), line = (l: object) => ({ po: "PO-00001", lines: [{ id: "PO-00001-10", ...l } as never] });
+  const more = must(ds, "change", line({ qty: 70 }));   // 70 x 40 = 2,800 is above 2,500
+  assert.deepEqual([po(more).status, po(more).lines[0].ordered], ["awaiting approval", 70]);
+  const some = receive(ds, 30);
+  refused(some, "change", line({ qty: 20 }), /30 are received already/);
+  refused(some, "change", line({ price: 39 }), /subsequent debit or credit/);
+  const done = must(some, "change", line({ qty: 30 }));
+  assert.deepEqual([done.receipts!.length, done.closed_orders![0].ordered_qty, done.closed_orders![0].delivered_qty], [0, 30, 30]);
+  refused(some, "cancel", { po: "PO-00001" }, /partly received/);
+  refused(ds, "change", line({ qty: 50 }), /Nothing would change/);
+  const gone = must(ds, "cancel", { po: "PO-00001" });
+  assert.deepEqual([gone.receipts!.length, gone.purchase_orders!.length, gone.cancelled_purchase_orders!.length], [0, 0, 1]);
+  assert.equal(order(gone).purchase_orders![0].id, "PO-00002", "a cancelled order's number is not used again");
+});
+
+test("BUY-13 orders under a scheduling agreement become its deliveries", () => {
+  const ds = must(shop(), "create_agreement", { supplier: "S", location: "P", product: "A", valid_to: "2026-06-30", qty: 60 });
+  refused(ds, "create_agreement", { supplier: "S", location: "P", product: "A", valid_to: "2026-06-30" }, /SA-00001 holds for this already/);
+  const first = createOneOffPo(ds, "PA", 50, "2026-01-19", START), second = createOneOffPo(first.dataset!, "PA", 20, "2026-02-02", START);
+  assert.deepEqual(second.dataset!.receipts!.map((r) => r.id), ["SA-00001-10", "SA-00001-20"]);
+  assert.match(second.report.created[0].notes.join(" "), /70 are called off, more than the 60 agreed/);
+});
+
+test("BUY-14 a dearer price agreed later: 2 on each of 50 is 100, with tax 110", () => {
+  const ds = must(bill(receive(order(shop()), 50), 50), "enter_invoice", { kind: "subsequent_debit", date: "2026-01-20", lines: [{ id: "PO-00001-10", price: 2 } as never] }), v = runPurchasing(ds).payables!;
+  assert.deepEqual([v.invoices[1].id, v.invoices[1].total, v.invoices[1].status, v.to_invoice.length, v.open_value], ["SD-00001", 110, "to pay", 0, 2310]);
+  near(account(ds, "1400"), 100 * 40 + 50 * 42); booksAgree(ds);
+  // credited 12 of 50: at what was invoiced in the end, 42
+  assert.equal(must(ds, "enter_invoice", { kind: "credit_memo", date: "2026-01-21", lines: [{ id: "PO-00001-10", qty: 12 } as never] }).supplier_invoices![2].lines[0].price, 42);
+});
+
+test("BUY-15 an order in euros is shown in euros and counted in rupees at 90", () => {
+  const ds = shop(); Object.assign(ds.purchasing_sources![1], { currency: "EUR", price: 5 });
+  const v = runPurchasing(order(ds, 10, "PT"));
+  assert.deepEqual([v.orders[0].currency, v.orders[0].value, v.orders[0].open_value, v.totals.open_value], ["EUR", 50, 50, 4500]);
+  const got = receive(order(ds, 10, "PT"), 10);
+  near(account(got, "2110"), -4500);
+  Object.assign(ds.purchasing_sources![1], { currency: "XYZ" });
+  refused(receive(order(ds, 10, "PT"), 10), "enter_invoice", { lines: [{ id: "PO-00001-10", qty: 10 } as never] }, /no exchange rate for XYZ/);
+});
+
+test("BUY-16 how late a supplier really is: 0, 2 and 4 days are 2 on average, give or take 2", () => {
+  const closed = [0, 2, 4].map((n, i) => ({ kind: "purchase", id: `OLD-${i}`, po: "OLD", location: "P", product: "A", counterparty: "S", ordered_qty: 10, delivered_qty: i === 2 ? 9 : 10, due_date: "2025-12-01", last_delivery: `2025-12-0${1 + n}`, closed_on: `2025-12-0${1 + n}`, cancelled: false }));
+  const v = runPurchasing(shop({ closed_orders: closed })).vendors.find((x) => x.supplier === "S")!;
+  assert.deepEqual(v.info_records[0].measured, { lines: 3, mean_days_late: 2, std_days: 2, basis: "source" });
+  assert.deepEqual([v.on_time, v.in_full, v.avg_days_late], [0.333, 0.667, 2]);
+  const mine = runPurchasing(receive(order(shop()), 50, "2026-01-19")).vendors.find((x) => x.supplier === "S")!;
+  assert.deepEqual([mine.closed_lines, mine.on_time], [1, 1], "an order received here counts for its supplier");
+});
+
+test("BUY-17 rejected in inspection and sent back is owed to nobody: no production cost, a credit is expected", () => {
+  let d = receive(order(shop()), 50);
+  const lot = createQmLot(d, { location: "P", product: "A", qty: 50, origin: "purchase_receipt", order_ref: "PO-00001-10" } as never);
+  assert.ok(lot.ok, lot.message);
+  d = recordQmDecision(lot.dataset, { lot_id: lot.lot!.id, pass_qty: 38, return_qty: 12, date: "2026-01-13" } as never).dataset;
+  const v = runPurchasing(d).payables!;
+  assert.deepEqual([v.returns[0].qty, v.returns[0].status, v.to_invoice[0].qty], [12, "to credit", 38]);
+  near(account(d, "1450"), 0); near(account(d, "2110"), -38 * 40); booksAgree(d);
+});
+
+test("BUY-18 what the plan wants bought is ordered at the plan's date, and the plan then wants no more", () => {
+  const ds = shop({ location_products: [{ location: "P", product: "A", on_hand: 0 }], demand: [{ id: "D1", kind: "sales_order", location: "P", product: "A", qty: 60, date: "2026-01-26" }] }), want = runPurchasing(ds).requisitions;
+  assert.deepEqual([want.length, want[0].qty, want[0].value, want[0].choices.map((c) => c.supplier)], [1, 60, 2400, ["S", "T"]]);
+  const made = createPurchaseOrders(ds, [{ requisition_id: want[0].id }], START);
+  assert.deepEqual([made.dataset!.receipts![0].due_date, made.report.lines[want[0].id]], [want[0].due_date, "PO-00001-10"]);
+  assert.equal(runPlan(made.dataset!).orders.filter((o) => o.kind === "buy").length, 0);
+  assert.match(createPurchaseOrders(ds, [{ requisition_id: "GONE" }], START).report.skipped.GONE, /not in the current plan/);
+});

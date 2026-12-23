@@ -15,7 +15,7 @@ const WORK: Record<string, string> = {
   events: "planning", overrides: "planning", family_overrides: "planning", stock_targets: "planning",
 };
 const INVOICES = ["supplier_invoices", "invoices", "intercompany_invoices"];
-const LATER = new Set(["payments", "released_by", "released_on", "note", "sent_on", "reminded_on", "reminder_level"]);
+const LATER = new Set(["payments", "blocks", "released_by", "released_on", "note", "sent_on", "reminded_on", "reminder_level"]);
 const rec = (x: unknown) => (x ?? {}) as Rec;
 const list = (x: unknown) => (Array.isArray(x) ? x as Rec[] : []);
 const without = (r: Rec, drop: Set<string>) => Object.fromEntries(Object.entries(r).filter(([k]) => !drop.has(k)));
@@ -87,4 +87,16 @@ export function stampEntrants(before: Doc, after: Doc, email: string): Doc {
     if (next.some((r, i) => r !== rows[i])) out = { ...out, [name]: next };
   }
   return out;
+}
+
+/** Whoever releases an order or a blocked invoice is the person (or the key) that saves it, whatever the browser said. */
+export function stampReleases(before: Doc, after: Doc, who: string): Doc {
+  const change = (doc: Doc, name: string, stamp: (r: Rec, was: Rec) => Rec): Doc => {
+    const known = new Map(list(before[name]).map((r) => [r.id, r])), rows = list(after[name]), next = rows.map((r) => stamp(r, rec(known.get(r.id))));
+    return next.some((r, i) => r !== rows[i]) ? { ...doc, [name]: next } : doc;
+  };
+  return change(change(after, "supplier_invoices", (r, was) => ((r.released_by || r.released_on) && r.released_by !== who && !(was.released_by === r.released_by && was.released_on === r.released_on) ? { ...r, released_by: who } : r)), "purchase_orders", (r, was) => {
+    const had = new Set(list(was.approvals).map((a) => JSON.stringify(a)));
+    return list(r.approvals).some((a) => !had.has(JSON.stringify(a)) && a.by !== who) ? { ...r, approvals: list(r.approvals).map((a) => (had.has(JSON.stringify(a)) ? a : { ...a, by: who })) } : r;
+  });
 }

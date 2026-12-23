@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { getExample, listExamples, SCENARIOS } from "../server/examples";
 import { runFinance, runScenarioProof, runTower } from "../server/engine/analytics";
 import { runPlan } from "../server/engine/core";
-import { createPurchaseOrders } from "../server/engine/execution";
+import { createPurchaseOrders } from "../server/engine/buying";
 import { runPromise, runPurchasing } from "../server/engine/planning";
 import {
   cleanCompanyDisplayName,

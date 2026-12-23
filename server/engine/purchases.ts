@@ -1,0 +1,227 @@
+/** What is known about a purchase: its lines open and closed, what was received, invoiced and sent back, the price that
+ *  holds, and who still has to release it. Read by the buying steps, the goods receipt, the books and the save check. */
+import type { Dataset } from "../types.ts";
+import { fxRateOf, toCompanyCurrency } from "./core.ts";
+import { moneyRounder } from "./money.ts";
+import { count, currencyOf, EPS, nameOf, r6, says, sum } from "./say.ts";
+
+type List<K extends keyof Dataset> = NonNullable<Dataset[K]> extends (infer T)[] ? T : never;
+export type Receipt = List<"receipts">;
+export type Closed = List<"closed_orders">;
+export type PurchaseOrder = List<"purchase_orders">;
+export type SupplierInvoice = List<"supplier_invoices">;
+export type Source = List<"purchasing_sources">;
+/** Fields of a purchasing source that older files name differently. */
+type SourceTerms = Source & { min_order_qty?: number | null; order_multiple?: number | null; fixed_vendor?: boolean };
+
+export interface PurchaseLine {
+  id: string; po: string | null; supplier: string; location: string; product: string; currency: string;
+  /** What one unit costs on this order, in its currency; null when nobody has said. */
+  price: number | null;
+  ordered: number; received: number; open: number; closed: boolean; contract: string | null;
+  /** The last day goods came in, and whether a goods receipt was posted here (old orders from a file have none). */
+  last_receipt: string | null; posted: boolean;
+  rec?: Receipt; done?: Closed;
+}
+
+export const isCredit = (kind: string) => kind === "credit_memo" || kind === "subsequent_credit";
+export const vendorOf = (ds: Dataset, supplier: string | null | undefined) => (ds.vendors ?? []).find((v) => v.supplier === supplier);
+export const orderOf = (ds: Dataset, id: string | null | undefined) => (id ? (ds.purchase_orders ?? []).find((p) => p.id === id) : undefined);
+
+/** The supplier of an open or closed order line: the order's, else that of its source (which may be named by its own id). */
+export function supplierOf(ds: Dataset, po: string | null | undefined, source: string | null | undefined): string {
+  return orderOf(ds, po)?.supplier ?? (ds.purchasing_sources ?? []).find((p) => p.id === source)?.supplier ?? source ?? "";
+}
+
+export const minimumOf = (s: Source) => (s as SourceTerms).min_order_qty ?? s.moq ?? 0;
+export const packOf = (s: Source) => (s as SourceTerms).order_multiple ?? s.rounding_qty ?? 0;
+export const isFixed = (s: Source) => !!((s as SourceTerms).fixed_vendor || s.fixed);
+/** The quantity this source delivers when `qty` is wanted: at least its minimum, in whole packs. */
+export function lotOf(s: Source, qty: number): number {
+  const q = Math.max(qty, minimumOf(s)), pack = packOf(s);
+  return r6(pack > 0 ? Math.ceil(q / pack - 1e-9) * pack : q);
+}
+
+/** The price for `qty` ordered on a day: the lowest of the contracts that hold, else the source's price for the quantity. */
+export function agreedPrice(ds: Dataset, s: Source, qty: number, on: string): { price: number | null; contract: string | null } {
+  const cur = (c: string | null | undefined) => (c || currencyOf(ds)).toUpperCase();
+  let best: { price: number; contract: string } | null = null;
+  for (const k of ds.contracts ?? []) {
+    if (k.supplier !== s.supplier || (k.location && k.location !== s.location) || on < k.valid_from || on > k.valid_to || cur(k.currency) !== cur(s.currency)) continue;
+    const line = k.lines.find((l) => l.product === s.product);
+    if (line && (!best || line.price < best.price)) best = { price: line.price, contract: k.id };
+  }
+  if (best) return best;
+  const scale = [...(s.price_scales ?? [])].filter((x) => qty >= x.from_qty - 1e-9).sort((a, b) => b.from_qty - a.from_qty)[0];
+  return { price: scale?.price ?? (s.price || null), contract: null };
+}
+
+/** Every purchase order line, open or closed, by its number. */
+export function purchaseLines(ds: Dataset): Map<string, PurchaseLine> {
+  const out = new Map<string, PurchaseLine>(), src = new Map((ds.purchasing_sources ?? []).map((s) => [s.id, s]));
+  const headers = new Map((ds.purchase_orders ?? []).map((p) => [p.id, p])), taken = new Set<string>(), last = new Map<string, string>();
+  for (const m of ds.movements ?? []) { const back = /^Reversal of (.+)$/.exec(m.note ?? "")?.[1]; if (back) taken.add(back); }
+  for (const m of ds.movements ?? []) if (m.type === "receipt" && m.reference && !taken.has(m.id) && m.date > (last.get(m.reference) ?? "")) last.set(m.reference, m.date);
+  const find = (id: string | null | undefined, location: string, product: string) => (id ? src.get(id) : undefined)
+    ?? (ds.purchasing_sources ?? []).find((s) => s.supplier === id && s.location === location && s.product === product);
+  const line = (id: string, po: string | null, source: string | null | undefined, at: { location: string; product: string }, price: number | null | undefined, ordered: number, received: number): PurchaseLine => {
+    const h = po ? headers.get(po) : undefined, s = find(source, at.location, at.product);
+    return { id, po: h ? po : null, supplier: h?.supplier ?? s?.supplier ?? source ?? "", location: at.location, product: at.product, currency: h?.currency || s?.currency || currencyOf(ds),
+      price: price ?? (s ? agreedPrice(ds, s, ordered, "").price : null), ordered, received, open: 0, closed: false, contract: null, last_receipt: last.get(id) ?? null, posted: last.has(id) };
+  };
+  for (const r of ds.receipts ?? []) {
+    if (r.kind !== "purchase") continue;
+    const ordered = Math.max(r.ordered_qty ?? 0, r.qty);
+    out.set(r.id, { ...line(r.id, r.po ?? null, r.source, r, r.price, ordered, r6(Math.max(0, ordered - r.qty))), open: r.qty, contract: r.contract ?? null, rec: r });
+  }
+  for (const c of ds.closed_orders ?? []) {
+    if (c.kind !== "purchase") continue;
+    const was = (c.source_order ?? {}) as Partial<Receipt>;
+    const l = line(c.id, c.po ?? was.po ?? null, was.source ?? c.counterparty, c, c.price ?? was.price, c.ordered_qty, c.delivered_qty);
+    out.set(c.id, { ...l, closed: true, contract: was.contract ?? null, last_receipt: l.last_receipt ?? c.last_delivery ?? c.closed_on, done: c });
+  }
+  return out;
+}
+
+export const supplierInvoiceTotals = (inv: SupplierInvoice, currency: string) => {
+  const round = moneyRounder(inv.currency || currency);
+  const net = round(sum(inv.lines ?? [], (l) => l.qty * l.price) + (inv.delivery_costs ?? 0)), tax = round(inv.tax ?? 0), total = round(net + tax);
+  const settled = round(sum(inv.payments ?? [], (p) => (p.amount ?? 0) + (p.discount ?? 0)));
+  return { net, tax, total, settled, open: inv.cancelled ? 0 : Math.max(0, round(total - settled)) };
+};
+
+/** What was invoiced per line (credit memos taken off), and the last price it was invoiced at with later corrections. */
+export function invoicedOn(ds: Dataset) {
+  const net = new Map<string, number>(), credited = new Map<string, number>(), price = new Map<string, number>();
+  for (const i of ds.supplier_invoices ?? []) {
+    if (i.cancelled) continue;
+    for (const l of i.lines ?? []) {
+      if (i.kind === "subsequent_debit") price.set(l.order, r6((price.get(l.order) ?? 0) + l.price));
+      else if (i.kind === "subsequent_credit") price.set(l.order, r6((price.get(l.order) ?? 0) - l.price));
+      else if (i.kind === "credit_memo") { net.set(l.order, r6((net.get(l.order) ?? 0) - l.qty)); credited.set(l.order, r6((credited.get(l.order) ?? 0) + l.qty)); }
+      else { net.set(l.order, r6((net.get(l.order) ?? 0) + l.qty)); price.set(l.order, l.price); }
+    }
+  }
+  return { net, credited, price };
+}
+
+/** Goods sent back that still wait for their replacement (per return), the first sent back being the first replaced. */
+export function replacementsDue(ds: Dataset): Map<string, number> {
+  const due = new Map<string, number>(), wants = (ds.supplier_returns ?? []).filter((r) => r.replace);
+  if (!wants.length) return due;
+  const back = new Set((ds.movements ?? []).flatMap((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1] ?? []));
+  for (const m of ds.movements ?? []) {
+    if (back.has(m.id)) continue;
+    if (m.type === "return") { const r = wants.find((x) => x.movement === m.id); if (r) due.set(r.id, r.qty); }
+    if (m.type !== "receipt") continue;
+    let came = m.qty;
+    for (const r of wants) {
+      if (r.order !== m.reference || !(due.get(r.id)! > EPS) || came <= EPS) continue;
+      const q = Math.min(came, due.get(r.id)!);
+      due.set(r.id, r6(due.get(r.id)! - q));
+      came -= q;
+    }
+  }
+  return due;
+}
+
+/** Units of a line the supplier may bill in all: received, and gone back but not credited or replaced yet. */
+export function billable(ds: Dataset, l: PurchaseLine, due = replacementsDue(ds)): number {
+  return r6(l.received + sum((ds.supplier_returns ?? []).filter((r) => r.order === l.id), (r) => (r.replace ? due.get(r.id) ?? 0 : r.credit_memo ? 0 : r.qty)));
+}
+
+// ------------------------------------------------------------------------------------------------ release
+interface Level { name: string; above: number; approvers: string[] }
+/** The levels an order is released at, lowest first: the company's own, else its single approval limit. */
+export function releaseLevels(ds: Dataset): Level[] {
+  const own = ((ds.purchasing?.release_levels ?? []) as (Partial<Level> & { up_to?: number; approver?: string })[])
+    .map((l, i) => ({ name: l.name || `Level ${i + 1}`, above: Number(l.above ?? l.up_to ?? 0), approvers: (l.approvers ?? (l.approver ? [l.approver] : [])).map(String).filter(Boolean) }));
+  if (own.length) return own.sort((a, b) => a.above - b.above);
+  const limit = ds.purchasing?.approval_limit;
+  return limit == null ? [] : [{ name: "Approval", above: limit, approvers: [] }];
+}
+export const levelsFor = (ds: Dataset, value: number) => releaseLevels(ds).filter((l) => value > l.above + 0.005);
+
+/** What an order comes to in the company's currency; a scheduling agreement counts for its target quantity. */
+export function orderValue(ds: Dataset, po: PurchaseOrder, lines = purchaseLines(ds)): number {
+  const own = [...lines.values()].filter((l) => l.po === po.id), v = sum(own, (l) => l.ordered * (l.price ?? 0));
+  const s = po.kind === "scheduling_agreement" && po.target_qty ? (ds.purchasing_sources ?? []).find((x) => x.supplier === po.supplier && x.location === po.location && x.product === po.product) : undefined;
+  const target = s ? (agreedPrice(ds, s, po.target_qty!, po.order_date).price ?? 0) * po.target_qty! : 0;
+  return moneyRounder(currencyOf(ds))(toCompanyCurrency(ds, Math.max(v, target), po.currency));
+}
+/** The levels an order needs and has not been released at yet. */
+export function levelsMissing(ds: Dataset, po: PurchaseOrder, value = orderValue(ds, po)): Level[] {
+  const given = new Set((po.approvals ?? []).map((a) => a.level));
+  return levelsFor(ds, value).filter((l) => !given.has(l.name));
+}
+export const same = (a: string | null | undefined, b: string | null | undefined) => (a ?? "").trim().toLowerCase() === (b ?? "").trim().toLowerCase();
+/** Why this person can't release at this level, or null. */
+export function cannotRelease(po: PurchaseOrder, level: Level, by: string): string | null {
+  if (level.approvers.length && !level.approvers.some((a) => same(a, by))) return `${po.id} is released at level ${level.name} only by ${level.approvers.join(" or ")}${by ? `, not by ${by}` : ". Sign in as that person"}.`;
+  const done = by ? (po.approvals ?? []).find((a) => same(a.by, by)) : undefined;
+  return done ? `${by} released ${po.id} at level ${done.level} already. Level ${level.name} needs someone else.` : null;
+}
+
+/** Checked on every save, whatever the browser said: an order over a limit counts as released only with a release at every
+ *  level, each by a person who may and no person twice. `may` lets an owner load orders that were released elsewhere. */
+export function releaseProblem(before: Dataset, after: Dataset, may: boolean): string | null {
+  if (!releaseLevels(after).length) return null;
+  const was = new Map((before.purchase_orders ?? []).map((p) => [p.id, p])), now = purchaseLines(after);
+  let then: Map<string, PurchaseLine> | null = null;
+  for (const po of after.purchase_orders ?? []) {
+    const old = was.get(po.id), had = old?.approvals ?? [];
+    const levels = releaseLevels(after);
+    for (const [i, a] of (po.approvals ?? []).entries()) {
+      if (had.some((h) => h.level === a.level && same(h.by, a.by) && h.on === a.on)) continue;
+      const level = levels.find((l) => l.name === a.level);
+      const why = level && cannotRelease({ ...po, approvals: (po.approvals ?? []).slice(0, i) }, level, a.by);
+      if (why) return why;
+    }
+    if (!po.approved || (!old && may)) continue;
+    const missing = levelsMissing(after, po, orderValue(after, po, now));
+    if (!missing.length) continue;
+    // an order that was let through before the limit was set, and has not grown since, stays as it is
+    if (old?.approved && orderValue(before, old, then ??= purchaseLines(before)) >= orderValue(after, po, now) - 0.005) continue;
+    return `${po.id} is worth ${says(after, orderValue(after, po, now))} and still has to be released: ${missing.map((l) => l.name).join(", ")}.`;
+  }
+  return null;
+}
+
+/** Said when goods arrive for a line: over the supplier's tolerance is refused, and just short of the order closes it. */
+export function deliveryLimits(ds: Dataset, r: Receipt, qty: number): { refused: string | null; closes: boolean } {
+  const po = orderOf(ds, r.po), v = vendorOf(ds, supplierOf(ds, r.po, r.source)), ordered = r.ordered_qty ?? r.qty, total = r6(ordered - r.qty + qty);
+  if (po && !po.approved) return { refused: `${po.id} is not released yet. Approve it before goods are received on it.`, closes: false };
+  const over = v?.over_delivery_tolerance;
+  if (over != null && total > ordered * (1 + over) + EPS) return { refused: `${r.id}: receiving ${qty} makes ${total} of ${ordered} ordered, more than the supplier's over-delivery tolerance of ${Math.round(over * 1000) / 10}%.`, closes: false };
+  return { refused: null, closes: (v?.under_delivery_tolerance ?? 0) > 0 && total < ordered - EPS && total >= ordered * (1 - v!.under_delivery_tolerance) - EPS };
+}
+/** What one received unit cost in the company's currency: the order's price; null when the order has none. */
+export function receivedCost(ds: Dataset, r: Receipt): number | null {
+  const l = purchaseLines(ds).get(r.id);
+  return l?.price ? r6(toCompanyCurrency(ds, l.price, l.currency)) : null;
+}
+/** Can an amount in this currency be turned into the company's? */
+export function rateKnown(ds: Dataset, currency: string): boolean {
+  const c = currency.toUpperCase();
+  return c === currencyOf(ds).toUpperCase() || fxRateOf(ds, c) !== 1 || !!(ds.settings?.fx_rates?.[c] ?? ds.settings?.fx_rates?.[c.toLowerCase()]);
+}
+
+interface Terms { net: number; discountDays: number; discount: number; text: string }
+/** A supplier's payment terms: the named ones, else its own days, else 30 days, said as assumed. */
+export function supplierTerms(ds: Dataset, supplier: string): Terms {
+  const v = vendorOf(ds, supplier), t = (ds.payment_terms ?? []).find((x) => x.id === v?.payment_terms);
+  if (t) {
+    const net = t.net_days ?? 0, discount = t.discount ?? 0, last = net > 0 ? `net ${count(net, "day")}` : "due at once";
+    return { net, discountDays: t.discount_days ?? 0, discount, text: discount > 0 ? `${+(discount * 100).toFixed(2)}% within ${count(t.discount_days ?? 0, "day")}, ${last}` : last };
+  }
+  const net = v?.payment_terms_days;
+  return { net: net ?? 30, discountDays: 0, discount: 0, text: net == null ? "net 30 days (assumed)" : net > 0 ? `net ${count(net, "day")}` : "due at once" };
+}
+
+/** Why nothing may be bought from this source, or "". */
+export function blockedReason(ds: Dataset, s: Source): string {
+  const v = vendorOf(ds, s.supplier);
+  if (v?.blocked) return `${nameOf(ds, s.supplier)} is blocked${v.block_reason ? ` (${v.block_reason})` : ""}`;
+  return s.blocked ? `buying ${nameOf(ds, s.product)} from ${nameOf(ds, s.supplier)} is blocked` : "";
+}
+export const validOn = (s: Source, day: string) => (!s.valid_from || s.valid_from <= day) && (!s.valid_to || day <= s.valid_to);

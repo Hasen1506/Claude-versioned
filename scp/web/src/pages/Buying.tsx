@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, PoLineInput, PoView, PurchasingView, Requisition, ShortOrder, VendorRow } from "../api/types";
 import {
@@ -18,7 +18,7 @@ import { LotFields, lotExtra, NO_LOT, ShortOrders, type LotInput } from "./Execu
 import { applyPurchasing, Contracts, Invoices, Owed, Returns, usePoAction } from "./BuyingPay";
 import { PortalTab } from "./BuyingPortal";
 
-type View = "order" | "orders" | "invoices" | "owed" | "returns" | "contracts" | "suppliers" | "scorecard" | "spend" | "portal";
+type View = "order" | "orders" | "invoices" | "owed" | "returns" | "contracts" | "suppliers" | "spend" | "portal";
 type Sev = "error" | "warning" | "info" | "ok";
 
 const STATUS_SEV: Record<string, Sev> = {
@@ -67,19 +67,17 @@ export function Buying({ route }: { route: string[] }) {
       { id: "returns", label: "Returns", count: res.payables?.returns.length ?? 0 },
       { id: "contracts", label: "Contracts", count: res.payables?.contracts.length ?? 0 },
       { id: "suppliers", label: "Suppliers", count: res.vendors.length },
-      { id: "scorecard", label: "Quality, CAPA & ESG" },
       { id: "spend", label: "Spend & sourcing", count: res.spend?.single_products || undefined },
       { id: "portal", label: "Supplier portal", count: (ds.shipping_notices ?? []).filter((n) => !n.received_on && !n.cancelled).length || undefined },
     ]} />
     {view === "order" && <ToOrder res={res} ds={ds} />}
     {view === "orders" && <Orders res={res} ds={ds} sel={route[2]} />}
-    {view === "invoices" && res.payables && <Invoices res={res} ds={ds} sel={/^(SI|CM)-/.test(route[2] ?? "") ? route[2] : undefined}
-      po={/^(SI|CM)-/.test(route[2] ?? "") ? undefined : route[2]} key={route[2] ?? ""} />}
+    {view === "invoices" && res.payables && <Invoices res={res} ds={ds} sel={/^(SI|CM|SD|SC)-/.test(route[2] ?? "") ? route[2] : undefined}
+      po={/^(SI|CM|SD|SC)-/.test(route[2] ?? "") ? undefined : route[2]} key={route[2] ?? ""} />}
     {view === "owed" && res.payables && <Owed res={res} ds={ds} />}
     {view === "returns" && res.payables && <Returns res={res} ds={ds} />}
     {view === "contracts" && res.payables && <Contracts res={res} ds={ds} />}
     {view === "suppliers" && <Suppliers res={res} ds={ds} />}
-    {view === "scorecard" && <SupplierScorecardView ds={ds} />}
     {view === "spend" && <Spend res={res} ds={ds} />}
     {view === "portal" && <PortalTab ds={ds} />}
   </>);
@@ -523,7 +521,7 @@ function OrderDetail({ po, ds }: { po: PoView; ds: Dataset }) {
 
 const MODE_HINT: Record<Exclude<Mode, null>, string> = {
   confirm: "The date and quantity the supplier promised, or several deliveries. The plan expects each then, and counts no more than confirmed.",
-  receive: "Posts a goods receipt per line. Stock and the order update when the plan moves past this date (Stock & actuals → Start a new week).",
+  receive: "Puts the goods in stock and takes them off the order at once. Tick final when the rest of a short line will not come.",
   change: "A new quantity or date needs a new confirmation from a supplier who confirms; an order that grows above the approval limit needs releasing again.",
   cancel: "Only lines nothing has been received for can be cancelled. The plan buys again what is still needed.",
 };
@@ -604,7 +602,7 @@ function Suppliers({ res, ds }: { res: PurchasingView; ds: Dataset }) {
         <div className="table-wrap">
           <table className="t">
             <thead><tr><th>Supplier</th><th>Buying</th><th className="num">Open lines</th><th className="num">Still to come</th><th className="num">Delivered lines</th>
-              <th className="num">On time</th><th className="num">In full</th><th className="num">Avg late</th><th>Last delivery</th></tr></thead>
+              <th className="num">On time</th><th className="num">In full</th><th className="num">Avg late</th><th className="num">Sent back</th><th>Last delivery</th></tr></thead>
             <tbody>
               {res.vendors.map((v) => (
                 <PickRow key={v.supplier} selected={open === v.supplier} onPick={() => setOpen(open === v.supplier ? null : v.supplier)}>
@@ -615,6 +613,7 @@ function Suppliers({ res, ds }: { res: PurchasingView; ds: Dataset }) {
                   <td className="num">{v.closed_lines || ""}</td>
                   <td className="num">{v.on_time != null ? pct(v.on_time, 0) : "—"}</td><td className="num">{v.in_full != null ? pct(v.in_full, 0) : "—"}</td>
                   <td className="num">{v.avg_days_late != null ? `${v.avg_days_late.toFixed(1)} d` : "—"}</td>
+                  <td className="num">{v.received_lines ? <>{v.returned_lines} of {v.received_lines}</> : "—"}</td>
                   <td>{v.last_delivery ? day(v.last_delivery) : "—"}</td>
                 </PickRow>
               ))}
@@ -623,10 +622,10 @@ function Suppliers({ res, ds }: { res: PurchasingView; ds: Dataset }) {
         </div>
       </Panel>
       {open && <div data-detail><SupplierDetail v={res.vendors.find((x) => x.supplier === open)!} currency={res.currency} ds={ds} /></div>}
-      <Reading formula={<>On time: share of delivered lines fully in by their due date. In full: delivered within the tolerance
-        ({pct(ds.execution?.delivery_tolerance ?? 0.02, 0)}, or the supplier's own). Spread measured (a supplier's sources): the standard
+      <Reading formula={<>On time: share of delivered lines fully in by their due date. In full: share that brought the whole quantity ordered.
+        Sent back: lines with goods returned, of the lines received. Spread measured (a supplier's sources): the standard
         deviation of goods receipt less due date over the last year, from the source's own receipts once it has three, else from all its supplier's.</>}
-        soWhat="The score comes from lines closed by the roll-forward, so it grows as the weeks roll. Safety stock covers the spread planned; planning with the measured one makes it cover what the supplier really does, and a supplier late on average needs a longer lead time instead. Blocking a supplier keeps planning and new orders off it; its open orders are still received." />
+        soWhat="It is measured on order lines that are complete, so it grows as goods come in. Safety stock covers the spread planned; planning with the measured one makes it cover what the supplier really does, and a supplier late on average needs a longer lead time instead. Blocking a supplier keeps planning and new orders off it; its open orders are still received." />
     </div>
   );
 }
@@ -712,114 +711,6 @@ function SupplierDetail({ v, currency, ds }: { v: VendorRow; currency: string; d
       </div></Edits>}
       <p className="faint small" style={{ marginTop: 8 }}>{currency !== v.currency ? `Values in ${currency}; prices in the source's currency.` : ""}</p>
     </Panel>
-  );
-}
-
-
-/** Phase 9.4: Supplier Quality, OTIF, CAPA & ESG Risk Scorecard */
-function SupplierScorecardView({ ds }: { ds: Dataset }) {
-  const [data, setData] = useState<Awaited<ReturnType<typeof api.supplierScorecard>> | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [tierFilter, setTierFilter] = useState<string>("all");
-
-  useEffect(() => {
-    let live = true;
-    api.supplierScorecard(ds).then(
-      (res) => { if (live) { setData(res); setErr(null); } },
-      (e) => { if (live) setErr(String(e)); },
-    );
-    return () => { live = false; };
-  }, [ds]);
-
-  if (err) return <div className="banner error" role="alert"><Badge sev="error">Scorecard error</Badge>{err}</div>;
-  if (!data) return <Panel><p className="muted small">Scoring suppliers across OTIF, quality PPM, ESG, and single-source risk…</p></Panel>;
-
-  const s = data.summary;
-  const rows = tierFilter === "all" ? data.suppliers : data.suppliers.filter((r) => r.tier === tierFilter);
-  const tierSev = (tier: string): Sev =>
-    tier === "Strategic A" ? "ok" : tier === "Preferred B" ? "info" : tier === "Watchlist C" ? "warning" : "error";
-
-  return (
-    <div className="stack" data-testid="supplier-scorecard">
-      <div className="grid-auto">
-        <StatTile label="Composite score" value={`${s.avg_composite_score}/100`} sub={`across ${plural(s.supplier_count, "supplier")}`} />
-        <StatTile label="Average OTIF" value={pct(s.avg_otif, 1)} sub="on-time & in-full delivery" />
-        <StatTile label="Single-sourced SKUs" value={qty(s.single_sourced_skus)} sub="backup vendor recommended" tone={s.single_sourced_skus > 0 ? "hl" : undefined} />
-        <StatTile label="Open CAPA actions" value={qty(s.open_capa_count)} sub={`${s.watchlist_or_critical} supplier(s) on watchlist`} />
-        <StatTile label="Evaluated spend" value={money(s.total_annualized_spend, data.currency)} sub="active PO & sourcing base" />
-      </div>
-
-      <Panel
-        flush
-        title="Supplier Quality, Delivery & ESG Scorecard"
-        actions={
-          <div className="row wrap" style={{ gap: 6 }}>
-            {(["all", "Strategic A", "Preferred B", "Watchlist C", "Critical D"] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                className={`btn sm ${tierFilter === t ? "primary" : "ghost"}`}
-                onClick={() => setTierFilter(t)}
-              >
-                {t === "all" ? `All (${data.suppliers.length})` : t}
-              </button>
-            ))}
-          </div>
-        }
-      >
-        {rows.length === 0 ? (
-          <Empty title="No suppliers match this tier">Adjust the tier filter or add purchasing sources in Master Data.</Empty>
-        ) : (
-          <div className="table-wrap">
-            <table className="t">
-              <thead>
-                <tr>
-                  <th>Supplier</th>
-                  <th>Tier</th>
-                  <th className="num">Composite</th>
-                  <th className="num">OTIF</th>
-                  <th className="num">Quality</th>
-                  <th className="num">Defect PPM</th>
-                  <th className="num">ESG</th>
-                  <th className="num">Single-Source</th>
-                  <th className="num">Spend</th>
-                  <th>Open CAPA &amp; Risk Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r) => (
-                  <tr key={r.supplier_id}>
-                    <td>
-                      <b>{r.supplier_name}</b>
-                      <div className="faint small">{r.supplier_id} · {r.region} · {r.active_skus} SKUs · {r.avg_lead_time_days}d LT</div>
-                    </td>
-                    <td><Badge sev={tierSev(r.tier)}>{r.tier}</Badge></td>
-                    <td className="num"><b>{r.composite_score}</b>/100</td>
-                    <td className="num">{pct(r.otif_rate, 1)}</td>
-                    <td className="num">{r.quality_score}/100</td>
-                    <td className="num">{r.defect_ppm.toLocaleString("en-US")}</td>
-                    <td className="num">{r.esg_score}/100</td>
-                    <td className="num">{r.single_sourced_skus > 0 ? <Badge sev="warning">{r.single_sourced_skus}</Badge> : <span className="faint">0</span>}</td>
-                    <td className="num">{money(r.total_spend, data.currency)}</td>
-                    <td className="small">
-                      {r.open_capas.length === 0 ? (
-                        <span className="faint">No open CAPAs</span>
-                      ) : (
-                        r.open_capas.map((c, idx) => <div key={idx}>• {c}</div>)
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
-      <Reading
-        formula="Composite = 40% OTIF + 30% Quality Score (from defect PPM & holds) + 15% ESG Score (regional & Scope-3 transit footprint) + 15% Dual-Source Resilience."
-        soWhat="Use this scorecard in quarterly business reviews (QBRs) to qualify second sources on single-sourced SKUs and track 8D CAPA closures."
-      />
-    </div>
   );
 }
 

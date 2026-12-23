@@ -1,4 +1,6 @@
 import { addDays, unitValueOf } from "./core.ts";
+import { sendBack } from "./buying.ts";
+import { purchaseLines } from "./purchases.ts";
 import type { Dataset } from "../types.ts";
 
 // ---------------------------------------------------------------------------
@@ -525,9 +527,11 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
     pushMov("scrap", scrapQty, `QM Usage Decision SCRAP (${lot.id}${input.defect_code ? ` · ${input.defect_code}` : ""})`);
   }
 
-  if (returnQty > 0) {
+  const bought = returnQty > 0 && lot.order_ref && purchaseLines(next).has(lot.order_ref) ? lot.order_ref : null;
+  if (bought) movements.push(sendBack(next, { order: bought, qty: returnQty }, { day: asOf, reason: input.note || `Rejected in inspection ${lot.id}${input.defect_code ? ` (${input.defect_code})` : ""}`, replace: false, stock_type: "quality" }).movement);
+  else if (returnQty > 0) {
     lp.on_hand = Math.max(0, round3((lp.on_hand ?? 0) - returnQty));
-    pushMov("issue", returnQty, `QM Return to Vendor (${lot.counterparty || "supplier"} · ${lot.id}${input.defect_code ? ` · ${input.defect_code}` : ""})`);
+    pushMov("return", returnQty, `QM Return to Vendor (${lot.counterparty || "supplier"} · ${lot.id}${input.defect_code ? ` · ${input.defect_code}` : ""})`);
   }
 
   lot.passed_qty = round3(lot.passed_qty + passQty);

@@ -5917,6 +5917,8 @@ export interface components {
       "in_full": (number | null);
       "avg_days_late": (number | null);
       "confirmed_late": number;
+      "received_lines": number;
+      "returned_lines": number;
       "last_delivery": (string | null);
       "info_records": (components["schemas"]["InfoRecord"])[];
     };

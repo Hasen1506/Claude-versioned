@@ -20,7 +20,7 @@ export function Books({ ds }: { ds: Dataset }) {
   const [tab, setTab] = useState<"stock" | "differences" | "postings">("stock");
   const v = books.value;
   const cur = ds.settings.currency;
-  const control = (ds.execution?.price_control ?? "standard") as Control;
+  const control = (ds.execution?.price_control ?? "moving_average") as Control;
   const setControl = (c: Control) => store.update((d) => { d.execution = { ...(d.execution ?? {}), price_control: c } as Dataset["execution"]; });
   const q = find.trim().toLowerCase();
   const rows = useMemo(() => (v?.rows ?? []).filter((r) => !q || nm.prod(r.product).toLowerCase().includes(q) || nm.loc(r.location).toLowerCase().includes(q)),

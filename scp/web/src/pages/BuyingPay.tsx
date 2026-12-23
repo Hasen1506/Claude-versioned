@@ -236,7 +236,7 @@ export function Invoices({ res, ds, sel, po }: { res: PurchasingView; ds: Datase
       {cur && <div data-detail><InvoiceDetail key={cur.id} inv={cur} ds={ds} /></div>}
       {domestic ? <p className="small muted">Invoice the unbilled goods already received on the invoice date at the saved purchase order price.</p>
         : <Reading formula={<>Each line is checked when entered: the quantity against what arrived and is not yet invoiced, the price against the order's
-        (more than {Math.round((ds.purchasing?.price_tolerance ?? 0.02) * 1000) / 10} % and {exactMoney(ds.purchasing?.amount_tolerance ?? 1, res.currency)} over blocks it).</>}
+        (more than {Math.round((ds.purchasing?.price_tolerance ?? 0.05) * 1000) / 10} % and {exactMoney(ds.purchasing?.amount_tolerance ?? 0, res.currency)} over blocks it).</>}
         soWhat={<>A quantity block lifts by itself once the goods arrive; a price block waits until someone releases the invoice. {nm.loc(supplier ?? "")
           ? `${nm.loc(supplier!)} is paid on ${vendor?.payment_terms ? "its payment terms" : `${vendor?.payment_terms_days ?? 30} days`}.` : ""}</>} />}
     </div>
@@ -323,7 +323,7 @@ function InvoiceDetail({ inv, ds }: { inv: SupplierInvoiceView; ds: Dataset }) {
         </table>
       </div>
       {inv.payments.length > 0 && <ul className="small">{inv.payments.map((p, i) => <li key={i}>
-        {p.reverses ? `Reversal of payment ${p.reverses} · ` : domestic ? `Payment ${i + 1} · ` : ""}
+        {p.reverses ? `Reversal of payment ${p.reverses} · ` : `Payment ${i + 1} · `}
         {exactMoney(p.amount, inv.currency)} on {day(p.date)}{p.discount ? ` (discount ${exactMoney(p.discount, inv.currency)})` : ""}
         {p.reference ? ` · ${p.reference}` : ""}{p.bank_account ? ` · ${p.bank_account}` : ""}{p.reason ? ` · ${p.reason}` : ""}</li>)}</ul>}
       {domestic && !!ds.carrier_bank_accounts?.length && <a href={href("buying", "owed")}>Supplier bank reconciliation</a>}
@@ -348,10 +348,10 @@ function InvoiceDetail({ inv, ds }: { inv: SupplierInvoiceView; ds: Dataset }) {
               : `Pay ${exactMoney(amount === "" ? due : Number(amount), inv.currency)}`}</button>
         {discount > 0 && <span className="small faint">in time for the cash discount of {exactMoney(discount, inv.currency)}</span>}
       </div></Edits>}
-      {domestic && live && active.length > 0 && <Edits><div className="row wrap" style={{ gap: 10 }}>
+      {(!domestic || live) && active.length > 0 && <Edits><div className="row wrap" style={{ gap: 10 }}>
         <label className="row small">Payment to reverse <select className="input" value={reverseNumber} onChange={(e) => setReverseNumber(Number(e.target.value))}>
           <option value={0}>Choose a payment</option>
-          {active.map((number) => <option key={number} value={number}>{number} · {inv.payments[number - 1].reference}</option>)}
+          {active.map((number) => <option key={number} value={number}>{[number, exactMoney(inv.payments[number - 1].amount, inv.currency), inv.payments[number - 1].reference].filter(Boolean).join(" · ")}</option>)}
         </select></label>
         <label className="row small">Reversal date <input className="input" type="date" min={latest} value={reversalDate}
           onChange={(e) => setReverseOn(e.target.value)} /></label>

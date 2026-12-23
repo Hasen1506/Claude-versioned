@@ -9,6 +9,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createPurchaseOrders, purchasingAction } from "./engine/buying.ts";
 import { getExample, normalizeDataset } from "./examples.ts";
 import {
   addDays,
@@ -31,14 +32,12 @@ import {
   runSales,
 } from "./engine/planning.ts";
 import {
-  createPurchaseOrders,
   getProductionUsage,
   postActual,
   rollForward,
 } from "./engine/execution.ts";
 import {
   exportAccountingCsv,
-  purchasingAction,
 } from "./engine/commercial.ts";
 import { salesAction } from "./engine/selling.ts";
 import {
