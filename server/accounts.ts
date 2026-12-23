@@ -5,7 +5,7 @@
 import "./oldState.ts";
 import crypto from "node:crypto";
 import { promisify } from "node:util";
-import { files, readJson } from "./files.ts";
+import { files, passingOnly, readJson, storageTrouble } from "./files.ts";
 import { Refused } from "./refused.ts";
 import { newTotpSecret, totpMatch } from "./totp.ts";
 import type { AuthConfig, Session, User } from "./types.ts";
@@ -143,11 +143,14 @@ export const renew = (token: string): SignedIn => keep((k) => {
 });
 export const signOut = (token: string | null) => { if (token && kept.sessions[hashSecret(token)]) keep((k) => { delete k.sessions[hashSecret(token)]; }); };
 
+export const requireSignIn = () => ["1", "true", "yes", "on"].includes((process.env.SCP_REQUIRE_SIGNIN || "").toLowerCase());
 export function authConfig(): AuthConfig {
-  const mode = process.env.SCP_SIGNUP;
+  const mode = (process.env.SCP_SIGNUP || "open").trim().toLowerCase();
   return {
-    signup: mode === "invite" || mode === "closed" ? mode : "open", first_account: kept.users.length === 0, mail: false, sso: null, password_min: PASSWORD_MIN,
-    require_signin: ["1", "true", "yes", "on"].includes((process.env.SCP_REQUIRE_SIGNIN || "").toLowerCase()),
+    // anything else somebody wrote there ("false", "no") was meant to keep people out
+    signup: mode === "invite" || mode === "open" ? mode : "closed", notice: storageTrouble() ? "Accounts and shared companies are not available right now: this app can't reach the place where it keeps them."
+      : passingOnly ? "This is a test copy. Accounts and companies made here are gone when it goes to sleep." : null, first_account: kept.users.length === 0, mail: false, sso: null, password_min: PASSWORD_MIN,
+    require_signin: requireSignIn(),
   };
 }
 

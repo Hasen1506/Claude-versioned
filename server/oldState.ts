@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
-import { files, dataDir } from "./files.ts";
+import { files, dataDir, kind } from "./files.ts";
 import { changedRecords, summarise, type Doc } from "./company/rights.ts";
 
 type Row = Record<string, unknown>;
@@ -87,4 +87,4 @@ export function moveOldState(file: string, to = files, say = console.log): boole
   return true;
 }
 
-if (process.env.SCP_DISABLE_PERSIST !== "1") moveOldState(process.env.SCP_STATE_FILE || path.join(dataDir(), "state.json"));
+if (kind === "file") moveOldState(process.env.SCP_STATE_FILE || path.join(dataDir(), "state.json"));

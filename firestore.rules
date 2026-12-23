@@ -7,6 +7,18 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // What the server keeps (accounts, companies): its own user only. The user is made by hand in Firebase
+    // Authentication before these rules are published; its address is under this project's own domain.
+    match /server/{part} {
+      allow read, write: if isServer();
+    }
+
+    function isServer() {
+      return isSignedIn()
+        && request.auth.token.email == 'server@gen-lang-client-0028713952.firebaseapp.com'
+        && request.auth.token.firebase.sign_in_provider == 'password';
+    }
+
     // Reusable hardened primitives
     function isSignedIn() {
       return request.auth != null;

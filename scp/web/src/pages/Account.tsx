@@ -370,6 +370,7 @@ export function SignIn({ config, onDone, hideGoogle = false }: { config: AuthCon
   );
   return (
     <form className="signin stack" onSubmit={submit} aria-label={mode === "in" ? "Sign in" : mode === "up" ? "Make an account" : "Forgot your password"}>
+      {config?.notice && <div className="banner warn" role="status" style={{ margin: 0 }}>{config.notice}</div>}
       {mode !== "forgot" && (!hideGoogle || config?.sso) && (
         <div className="stack" style={{ gap: 8 }}>
           {!hideGoogle && <GoogleSignInButton onSignedIn={onDone} />}

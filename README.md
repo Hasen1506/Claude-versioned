@@ -11,14 +11,19 @@ npm run build:web
 npm start            # http://localhost:3000
 ```
 
-Node 22.18 or later. Or in a container: `docker build -t scp . && docker run -p 3000:3000 -v scp-data:/data scp`
+Node 22.18 or later. Or in a container:
+`docker build -f docker/Dockerfile -t scp . && docker run -p 3000:3000 -v scp-data:/data scp`. Published from Google AI
+Studio it keeps its data in Firestore: see [docs/AI_STUDIO.md](docs/AI_STUDIO.md) first.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `PORT` | `3000` | Port to listen on |
 | `SCP_DATA_DIR` | `.scp-data` | The folder where accounts and companies are kept, as plain files. Back it up. |
+| `SCP_STORE` | `firestore` on Google Cloud Run, else `file` | Where the server keeps its data |
+| `SCP_STORE_PASSWORD` | none | The password of the server's own Firebase user. Keep it with the host's secrets. |
+| `SCP_PUBLIC_URL` | none | The address people use, when a proxy hides it from the server |
 | `SCP_STATE_FILE` | `state.json` in that folder | The single file earlier versions kept. It is read once, into the folder, and left as it was. |
-| `SCP_SIGNUP` | `open` (container: `invite`) | `open`, `invite` or `closed`. The first account can always be made. |
+| `SCP_SIGNUP` | `open` (container: `invite`) | `open`, `invite` or `closed`; anything else counts as `closed`. The first account can always be made. |
 | `SCP_REQUIRE_SIGNIN` | `0` (container: `1`) | `1` refuses everything except sign-in to signed-out visitors |
 | `SCP_IMPORT_HOSTS` | none | Hosts scheduled imports may read, separated by commas |
 | `SCP_FRAME_ANCESTORS` | none | Sites that may show the app in a frame |
@@ -30,8 +35,8 @@ Without an account, your company stays in your browser. Signed in, it is saved o
 
 ## Keep it running
 
-- **Health**: `GET /api/health` answers 503 when nothing can be saved (the data folder can't be written to, or its disk
-  is full). Point your monitor at it.
+- **Health**: `GET /api/health` answers 503 when nothing can be saved (the data folder can't be written to, its disk
+  is full, or the database can't be reached). Point your monitor at it.
 - **Log**: one line on standard output for a request that failed on the server or took over five seconds: the time, the
   route, the answer and how long. No names, addresses or data.
 - **Backup**: copy `SCP_DATA_DIR` at any time; every file in it is written whole. To restore, stop the server, put the
@@ -48,9 +53,10 @@ Without an account, your company stays in your browser. Signed in, it is saved o
 npm run lint         # types and lint
 npm test             # engine and API tests, including hand-worked planning cases in tests/golden
 npm run test:e2e     # a planner's journeys in a real browser
+npm run test:store   # storage on its own; CI runs it against Google's Firestore emulator
 ```
 
-CI runs all three, then builds the container and restarts it to check that data survives.
+CI runs them all, then builds the container and restarts it to check that data survives.
 
 ## Where things are
 
