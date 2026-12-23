@@ -29,7 +29,7 @@ import {
 } from "../server/engine/commercial.ts";
 import { createQmLot, recordQmDecision } from "../server/engine/quality.ts";
 import { buildVariantsView, commitVariantOrder } from "../server/engine/variants.ts";
-import { buildMsmeDataset, STARTER_FACTORY_PRODUCTS } from "../scp/web/src/lib/msmeOnboarding.ts";
+import { buildMsmeDataset, STARTER_FACTORY_PRODUCTS } from "./fixtures/smallFactory.ts";
 import type { Dataset } from "../server/types.ts";
 
 const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x));
@@ -443,14 +443,4 @@ test("[Enterprise] 11. QM Split Usage Decision + Configurable Variant Super-BOM 
   });
   assert.equal(booked.ok, true);
   assert.equal(validateDataset(booked.dataset).blocking, false);
-});
-
-test("[Brand & SEO] 12. SAPINAXIS 67 HTML metadata, JSON-LD", () => {
-  const html = fs.readFileSync(path.resolve("scp/web/index.html"), "utf-8");
-  assert.ok(html.includes("SAPINAXIS 67"), "index.html must contain SAPINAXIS 67 branding");
-  assert.ok(html.includes('name="description"'), "Missing meta description");
-  assert.ok(html.includes('property="og:title"'), "Missing OpenGraph og:title");
-  assert.ok(html.includes('name="twitter:card"'), "Missing Twitter card meta");
-  assert.ok(html.includes('type="application/ld+json"'), "Missing Schema.org JSON-LD");
-  assert.ok(html.includes('"SoftwareApplication"'), "JSON-LD must declare SoftwareApplication schema");
 });

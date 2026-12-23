@@ -1,142 +1,127 @@
 import type { ExampleInfo } from "../api/types";
 
 export type TwinCategory =
-  | "All 12"
-  | "Discrete Mfg"
-  | "High-Tech & Aero"
-  | "Process & Life Sciences"
-  | "Retail & 3PL";
+  | "Made in pieces"
+  | "Electronics and aerospace"
+  | "Food, drink, pharma and chemicals"
+  | "Shops and wholesale";
 
 export const TWIN_CATEGORIES: TwinCategory[] = [
-  "All 12",
-  "Discrete Mfg",
-  "High-Tech & Aero",
-  "Process & Life Sciences",
-  "Retail & 3PL",
+  "Made in pieces",
+  "Electronics and aerospace",
+  "Food, drink, pharma and chemicals",
+  "Shops and wholesale",
 ];
 
 export interface TwinCatalogEntry {
   id: string;
   shortName: string;
   industry: string;
-  category: Exclude<TwinCategory, "All 12">;
+  category: TwinCategory;
   tagline: string;
-  badge: string;
 }
 
 export const TWIN_CATALOG: TwinCatalogEntry[] = [
   {
     id: "chennai_port_pumps",
     shortName: "Coromandel Pumps",
-    industry: "Industrial & Maritime",
-    category: "Discrete Mfg",
-    tagline: "Monsoon port delays, imported seal lead times, domestic & export pump assembly.",
-    badge: "Flagship Case",
+    industry: "Pumps",
+    category: "Made in pieces",
+    tagline: "Farm and export pumps. Imported seals and exports share one port, which the monsoon slows.",
   },
   {
     id: "kitchenware_network",
     shortName: "Kaveri Kitchenware",
-    industry: "Consumer Manufacturing",
-    category: "Discrete Mfg",
-    tagline: "Multi-echelon Pune plant, regional DCs, distributors & 2-year sales history.",
-    badge: "Multi-Echelon",
+    industry: "Kitchenware",
+    category: "Made in pieces",
+    tagline: "One plant, regional warehouses and distributors, with a year of weekly sales.",
   },
   {
     id: "auto_tier1_ev",
     shortName: "VoltaDrive Mobility",
-    industry: "Automotive EV Tier-1",
-    category: "Discrete Mfg",
-    tagline: "3-level EV inverter BOM, SiC wafer supply, sequence changeovers & OEM JIT.",
-    badge: "3-Level BOM",
+    industry: "Car parts",
+    category: "Made in pieces",
+    tagline: "Inverters in two assembly steps on busy lines, for two car makers.",
   },
   {
     id: "semicon_electronics",
     shortName: "Apex Silicon Systems",
-    industry: "Semiconductors & AI",
-    category: "High-Tech & Aero",
-    tagline: "63-day 4nm wafer fab lead times, CoWoS packaging bottlenecks & air vs sea CO₂.",
-    badge: "Long Lead Time",
+    industry: "Chips",
+    category: "Electronics and aerospace",
+    tagline: "Wafers ordered 63 days ahead, and a choice of air or sea freight.",
   },
   {
     id: "aerospace_mro_spares",
-    shortName: "Stratos Aero MRO",
-    industry: "Aerospace & MRO Spares",
-    category: "High-Tech & Aero",
-    tagline: "Lumpy AOG spares demand (Syntetos-Boylan), 56-day forge LT & outage buffers.",
-    badge: "AOG Spares",
+    shortName: "AeroTurbine MRO",
+    industry: "Aircraft spares",
+    category: "Electronics and aerospace",
+    tagline: "Spares that sell rarely and in lumps, on lead times of up to 56 days.",
   },
   {
     id: "pharma_cold_chain",
     shortName: "Helios Biologics",
-    industry: "Pharma & Life Sciences",
-    category: "Process & Life Sciences",
-    tagline: "2–8°C sterile fill-finish, FEFO expiry, cold-chain reefer lanes & hospital networks.",
-    badge: "Cold-Chain FEFO",
+    industry: "Pharma",
+    category: "Food, drink, pharma and chemicals",
+    tagline: "Refrigerated injectables with short shelf lives, sold in lots by expiry date.",
   },
   {
     id: "specialty_chemicals",
     shortName: "NordChem Specialty",
-    industry: "Chemicals & Batch Process",
-    category: "Process & Life Sciences",
-    tagline: "Reactor campaigns, forward/backward lot recall traceability & Scope-3 abatement.",
-    badge: "Lot Trace",
+    industry: "Chemicals",
+    category: "Food, drink, pharma and chemicals",
+    tagline: "Coatings made in batches on one reactor, traced by lot.",
   },
   {
     id: "cpg_fresh_dairy",
-    shortName: "GreenPasture Dairy",
-    industry: "Fresh CPG & Food",
-    category: "Process & Life Sciences",
-    tagline: "18-day ultra-short shelf life, allergen washdowns & weekly grocery promos.",
-    badge: "18d Shelf Life",
+    shortName: "Verdant Farms Dairy",
+    industry: "Dairy",
+    category: "Food, drink, pharma and chemicals",
+    tagline: "Yogurt and milk that keep for days, and grocery promotions.",
   },
   {
     id: "single_product_plant",
-    shortName: "Deccan Bottling Co.",
-    industry: "Beverage & Bottling",
-    category: "Process & Life Sciences",
-    tagline: "Focused single-plant bottling twin ideal for fast MRP & lot-sizing onboarding.",
-    badge: "Starter Twin",
+    shortName: "Single-product bottler",
+    industry: "Drinks",
+    category: "Food, drink, pharma and chemicals",
+    tagline: "The smallest example: one drink, one plant. Good for following every number by hand.",
   },
   {
     id: "apparel_omnichannel",
-    shortName: "Verve Omnichannel",
-    industry: "Apparel & Retail",
-    category: "Retail & 3PL",
-    tagline: "52-week holiday seasonality, promo lift events & e-commerce + store fulfillment.",
-    badge: "Omnichannel",
+    shortName: "Meridian Apparel",
+    industry: "Clothing",
+    category: "Shops and wholesale",
+    tagline: "Seasonal clothing sold through shops and online, sewn in one cell.",
   },
   {
     id: "d2c_quick_commerce",
-    shortName: "SwiftCart Consumer",
-    industry: "D2C & Quick-Commerce",
-    category: "Retail & 3PL",
-    tagline: "10-minute dark-store replenishment, flash-sale spikes & marketplace margin.",
-    badge: "Quick-Comm",
+    shortName: "Velora Botanics",
+    industry: "Online retail",
+    category: "Shops and wholesale",
+    tagline: "Cosmetics sold online and through city hubs, with flash sales.",
   },
   {
     id: "wholesale_distributor",
-    shortName: "Bharat Trade C&F",
-    industry: "Wholesale & Distribution",
-    category: "Retail & 3PL",
-    tagline: "Hub-and-spoke C&F depots, Cash-to-Cash CCC (DIO/DSO/DPO) & credit aging.",
-    badge: "Cash-to-Cash",
+    shortName: "Bharat TradeLink",
+    industry: "Wholesale",
+    category: "Shops and wholesale",
+    tagline: "No factory: a wholesaler with depots, stock and customer credit.",
   },
 ];
 
 export const TWIN_BY_ID = new Map(TWIN_CATALOG.map((t) => [t.id, t]));
 
-export function categoryForExample(x: Pick<ExampleInfo, "name" | "industry">): Exclude<TwinCategory, "All 12"> {
+export function categoryForExample(x: Pick<ExampleInfo, "name" | "industry">): TwinCategory {
   const known = TWIN_BY_ID.get(x.name);
   if (known) return known.category;
   const ind = (x.industry ?? "").toLowerCase();
-  if (ind.includes("aero") || ind.includes("semi")) return "High-Tech & Aero";
+  if (ind.includes("aero") || ind.includes("semi")) return "Electronics and aerospace";
   if (ind.includes("pharma") || ind.includes("chem") || ind.includes("dairy") || ind.includes("food") || ind.includes("bev")) {
-    return "Process & Life Sciences";
+    return "Food, drink, pharma and chemicals";
   }
   if (ind.includes("retail") || ind.includes("d2c") || ind.includes("wholesale") || ind.includes("apparel")) {
-    return "Retail & 3PL";
+    return "Shops and wholesale";
   }
-  return "Discrete Mfg";
+  return "Made in pieces";
 }
 
 export function shortTitleForExample(x: Pick<ExampleInfo, "name" | "title">): string {

@@ -6,9 +6,10 @@ import { Edits } from "../components/ui";
 import { api } from "../api/client";
 import type { Dataset, Kpi, PlannedOrder } from "../api/types";
 import { addDays, dayName, money, pct, plural, qty, unitMoney } from "../lib/format";
+import { localToday } from "../lib/today";
 import { href } from "../lib/router";
 import { earliestArrival } from "../lib/situations";
-import { earnings } from "../lib/earnings";
+import { earnings, uncosted } from "../lib/earnings";
 import { guideDone } from "../lib/guide";
 import { Checklist, setupTodo } from "../components/Checklist";
 import { WorkList } from "../components/WorkWaiting";
@@ -89,6 +90,7 @@ function fmtKpi(k: Kpi, v: number | null, cur: string): string {
   if (v === null) return "—";
   if (k.unit === "ratio") return pct(v, 0);
   if (k.unit === "days") return `${qty(v)} days`;
+  if (k.unit === "times") return `${v.toFixed(1)} a year`;
   if (k.unit === "money_per_unit") return unitMoney(v, cur);
   return money(v, cur);
 }
@@ -170,6 +172,7 @@ export function Home({ ds }: { ds: Dataset }) {
   const settingUp = (todo.length > 0 || blocked) && planned === "none";
 
   const plan = s.runs.plan.data?.ok ? s.runs.plan.data : null;
+  const noDemand = !!plan && plan.kpis.independent_demand < 1e-6;
   const noStock = !(ds.location_products ?? []).some((x) => (x.on_hand ?? 0) > 0) && !(ds.movements ?? []).length;
   const prom = s.runs.promise.data?.ok ? s.runs.promise.data : null;
   const fin = s.runs.finance.data?.ok ? s.runs.finance.data : null;
@@ -185,10 +188,10 @@ export function Home({ ds }: { ds: Dataset }) {
     const k = plan.kpis;
     const late = Math.max(0, k.independent_demand - k.on_time_qty);
     const risk = plan.exceptions.filter((e) => e.code === "DEMAND_AT_RISK").sort((a, b) => (b.qty ?? 0) - (a.qty ?? 0));
-    serveAttn = late >= 0.5;
+    serveAttn = late >= 0.5 || noDemand;
     const first = risk.map((e) => e.date).filter((d): d is string => !!d).sort()[0];
     const early = risk.map(earliestArrival).filter((d): d is string => !!d).sort()[0];
-    serve = late < 0.5 ? (
+    serve = noDemand ? <NoDemand ds={ds} /> : late < 0.5 ? (
       <p className="answer">Yes. All {qty(k.independent_demand)} units of demand are covered on time.</p>
     ) : (<>
       <p className="answer">{pct(k.on_time_fill_rate, 1)} on time. <em>{qty(late)} units</em> may arrive late or short.</p>
@@ -201,6 +204,11 @@ export function Home({ ds }: { ds: Dataset }) {
         {risk.length > 3 && <li className="faint">and {plural(risk.length - 3, "more product and place", "more products and places")}</li>}
       </ul>}
     </>);
+    // Dates that assume a machine works more hours than it has are not dates anyone can keep.
+    if (!noDemand && k.max_utilization > 1.005 && !ds.settings.capacity_constrained) {
+      serveAttn = true;
+      serve = <>{serve}<p>This assumes a machine works <b>{pct(k.max_utilization, 0)}</b> of its hours in the busiest period. <a href={href("capacity")}>Plan within machine hours</a> to see what really fits.</p></>;
+    }
   }
 
   // --- customer orders
@@ -247,16 +255,17 @@ export function Home({ ds }: { ds: Dataset }) {
   let moneyBody: ReactNode = null;
   if (plan) {
     const { revenue: rev, margin: mar, unpriced } = fin ? earnings(fin.serve) : { revenue: 0, margin: 0, unpriced: [] as string[] };
-    const t = inv?.totals;
+    const t = inv?.totals, blind = uncosted(ds);
     moneyBody = (<>
       <dl className="kv">
-        <dt>Plan cost, whole horizon</dt><dd>{money(plan.kpis.total_cost, cur)}</dd>
+        <dt>Plan cost, whole horizon</dt><dd>{blind.length ? "not known" : money(plan.kpis.total_cost, cur)}</dd>
         {fin && rev > 0 && <><dt>Revenue</dt><dd>{money(rev, cur)}</dd>
-          <dt>Margin</dt><dd>{money(mar, cur)} · {pct(mar / rev, 0)}</dd></>}
+          <dt>Margin</dt><dd>{blind.length ? "not known" : <>{money(mar, cur)} · {pct(mar / rev, 0)}</>}</dd></>}
         {fin && unpriced.length > 0 && <><dt>{rev > 0 ? "Not in revenue" : "Revenue"}</dt>
           <dd>{plural(unpriced.length, "product")} without a selling price · <a href={href("setup", "products")}>Set prices</a></dd></>}
-        <dt>Average stock value</dt><dd>{money(plan.kpis.inventory_value_avg, cur)}</dd>
+        <dt>Average stock value</dt><dd>{blind.length ? "not known" : money(plan.kpis.inventory_value_avg, cur)}</dd>
       </dl>
+      {blind.length > 0 && <p className="muted">{plural(blind.length, "product")} {blind.length === 1 ? "has" : "have"} no cost yet, so costs and margin would come out too good. <a href={href("setup", "purchasing_sources")}>Enter what you pay</a></p>}
       {t && t.saving_vs_current > 0.5 && <p className="muted">Safety stock worth {money(t.current_ss_value, cur)} today could be{" "}
         <em>{money(t.meio_ss_value, cur)}</em> if placed where it protects most, saving {money(t.saving_vs_current, cur)} a year to carry.</p>}
     </>);
@@ -264,7 +273,8 @@ export function Home({ ds }: { ds: Dataset }) {
 
   // --- off track
   let track: ReactNode = null;
-  if (tow) {
+  if (tow && noDemand) track = <p className="answer">Nothing to measure until there is demand to serve.</p>;
+  else if (tow) {
     const scored = tow.kpis.filter((k) => k.status !== "none");
     const bad = scored.filter((k) => k.status === "critical" || k.status === "warning")
       .sort((a, b) => (a.status === b.status ? 0 : a.status === "critical" ? -1 : 1));
@@ -335,8 +345,8 @@ export function Home({ ds }: { ds: Dataset }) {
           {s.company.role === "viewer" ? "A planner or owner approves them." : "Someone other than who made each one approves it."}</span>
         <a href={href("history")}>See {s.company.pending === 1 ? "it" : "them"}</a>
       </div>}
+      {locations.length > 0 && !settingUp && <PlanAge start={start} />}
       {locations.length > 0 && !settingUp && <StockAlert ds={ds} />}
-      {locations.length > 0 && !settingUp && !guideHidden && <Guide planned={planned !== "none"} onHide={() => setGuideVisibility(true)} />}
 
       {locations.length === 0 ? (
         <section className="hcard attn">
@@ -358,7 +368,7 @@ export function Home({ ds }: { ds: Dataset }) {
       ) : (
         <div className="hgrid">
           <Card q="Will customers get what they need?" attn={serveAttn} loading={loading("plan")}
-            links={[{ to: href("plan"), label: serveAttn ? "See which, and why" : "Open the supply plan" }]}>
+            links={[{ to: href("plan"), label: serveAttn && !noDemand ? "See which, and why" : "Open the supply plan" }]}>
             {staleNote(["plan"])}{serve}
           </Card>
           <Card q="What to do this week" attn={weekAttn} loading={loading("plan")}
@@ -385,8 +395,39 @@ export function Home({ ds }: { ds: Dataset }) {
           {dataCard}
         </div>
       )}
+      {locations.length > 0 && !settingUp && !guideHidden && <Guide planned={planned !== "none"} onHide={() => setGuideVisibility(true)} />}
     </div>
   );
+}
+
+/** Stock and nothing wanted looks like perfect service. Say there is no demand, and offer the shortest way to some. */
+function NoDemand({ ds }: { ds: Dataset }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const forecast = async () => {
+    setBusy(true); setErr(null);
+    try {
+      const out = await api.release(ds);
+      store.replace(out.dataset, ds);
+      await store.planAll();
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+  };
+  return (<>
+    <p className="answer"><em>There is no demand to plan for yet.</em></p>
+    {(ds.history ?? []).length > 0
+      ? <><p className="muted">The past sales are in. Forecast them and the plan has something to serve.</p>
+        <Edits><button className="btn primary" disabled={busy} onClick={() => void forecast()}>{busy ? "Forecasting…" : "Forecast from past sales"}</button></Edits></>
+      : <p className="muted">Bring in <a href={href("start")}>past sales, a forecast or customer orders</a>.</p>}
+    {err && <p className="small" role="alert" style={{ color: "var(--critical-text)" }}>{err}</p>}
+  </>);
+}
+
+/** A plan goes stale with the stock it started from. */
+function PlanAge({ start }: { start: string }) {
+  const days = Math.round((Date.parse(localToday()) - Date.parse(start)) / 86_400_000);
+  if (!(days >= 7)) return null;
+  return <div className="banner info" role="status" data-testid="plan-age"><span><b>This plan starts from {plural(days, "day")} ago.</b> Bring in today's stock, sales and open orders to plan from now.</span>
+    <a className="btn sm" href={href("start")}>Update it</a></div>;
 }
 
 /** Stock the plan starts from that the goods movements disagree with comes first: every answer below builds on it (Q15). */

@@ -303,9 +303,9 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
                 <b>Simulate price & promo impact</b>
                 <span className="small muted">Test price changes, promotions, and short-term order sensing.</span>
               </a>
-              <a className="exec-job-card" href={href("setup", "erp-import")}>
-                <b>Import company spreadsheets</b>
-                <span className="small muted">Drop Excel or CSV exports — auto-mapped and cleaned in one pass.</span>
+              <a className="exec-job-card" href={href("start")}>
+                <b>Bring in spreadsheets</b>
+                <span className="small muted">Drop Excel or CSV exports and see what changes before it is saved.</span>
               </a>
               <a className="exec-job-card" href={href("network")}>
                 <b>Explore the supply chain map</b>

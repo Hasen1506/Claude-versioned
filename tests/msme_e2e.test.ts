@@ -4,9 +4,8 @@ import assert from "node:assert/strict";
 import { buildMsmeDigest, buildWhatsAppInvoiceMessage } from "../scp/web/src/lib/msmeModel";
 import {
   buildMsmeDataset,
-  parsePastedProducts,
   STARTER_FACTORY_PRODUCTS,
-} from "../scp/web/src/lib/msmeOnboarding";
+} from "./fixtures/smallFactory.ts";
 import { invoiceDocument } from "../scp/web/src/lib/sodoc";
 import {
   exportAccounting,
@@ -37,26 +36,6 @@ describe("Sections 1-4 End-to-End MSME & Billing Suite", () => {
     planningStart: "2026-04-06",
     products: STARTER_FACTORY_PRODUCTS,
   };
-
-  it("Section 3: parsePastedProducts handles Excel TSV and CSV rows cleanly", () => {
-    const tsv = [
-      "SKU\tName\tType\tPrice\tCost\tStock\tWeekly Sales\tLead Days\tSupplier",
-      "FG-BOT-1L\tSteel Bottle 1L\tfinished\t450\t240\t300\t120\t2\tIn-house Plant",
-      "RM-SS-304\t304 Steel Sheet\traw\t0\t140\t200\t0\t10\tJindal Metals",
-    ].join("\n");
-    const parsed = parsePastedProducts(tsv);
-    assert.equal(parsed.length, 2);
-    assert.equal(parsed[0].sku, "FG-BOT-1L");
-    assert.equal(parsed[0].kind, "finished");
-    assert.equal(parsed[0].sellingPrice, 450);
-    assert.equal(parsed[1].kind, "raw");
-    assert.equal(parsed[1].supplierName, "Jindal Metals");
-
-    const csv = "FG-CUP,Steel Cup,finished,180,90,400,80,1,In-house";
-    const parsedCsv = parsePastedProducts(csv);
-    assert.equal(parsedCsv.length, 1);
-    assert.equal(parsedCsv[0].sku, "FG-CUP");
-  });
 
   it("Section 3: buildMsmeDataset generates a valid dataset with 0 blocking errors and live MRP orders", () => {
     const ds = buildMsmeDataset(sampleInput);

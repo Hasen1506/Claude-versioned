@@ -27,7 +27,7 @@ const EXTRA_PAGE_LABELS: Record<string, string> = {
   executive: "Executive Brief",
   verticals: "Verticals Hub",
   msme: "MSME Ops",
-  account: "Sign in & Cloud Sync",
+  account: "Account",
   proof: "Mathematical Proof",
   history: "Change History",
   connections: "Connections",

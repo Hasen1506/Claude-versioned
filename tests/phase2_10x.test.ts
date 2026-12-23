@@ -10,11 +10,6 @@ import { getExample } from "../server/examples.ts";
 import { computePlanBundle } from "../server/engine/core.ts";
 import { applyEdits, compareFixes, runTower } from "../server/engine/tower.ts";
 import { applyMasterRepairs, auditMasterData } from "../scp/web/src/lib/masterClean.ts";
-import {
-  analyzeErpWorkbook,
-  detectSheetEntity,
-  SAMPLE_MESSY_ERP_SHEETS,
-} from "../scp/web/src/lib/erpWorkbook.ts";
 import type { Dataset } from "../scp/web/src/api/types.ts";
 
 test("2.1 compared fixes are the plan before and after the edits, not an estimate", () => {
@@ -32,7 +27,7 @@ test("2.1 compared fixes are the plan before and after the edits, not an estimat
   }
 });
 
-test("2.2 auditMasterData & applyMasterRepairs detect and atomically heal all major master-data faults", () => {
+test("repairs fix only what has one right answer and never invent a price, cost or lead time", () => {
   const base = JSON.parse(JSON.stringify(getExample("kitchenware_network"))) as Dataset;
   // Inject 6 distinct real-world ERP faults
   base.location_products![0].on_hand = -42; // negative stock
@@ -56,43 +51,17 @@ test("2.2 auditMasterData & applyMasterRepairs detect and atomically heal all ma
     priority: 1,
   } as unknown as NonNullable<Dataset["demand"]>[number]);
 
-  const before = auditMasterData(base);
-  assert.ok(before.critical_count >= 4, `Expected >=4 critical findings, got ${before.critical_count}`);
-  assert.ok(before.findings.some((f) => f.category === "stock"));
-  assert.ok(before.findings.some((f) => f.category === "valuation"));
-  assert.ok(before.findings.some((f) => f.category === "lead_times"));
-  assert.ok(before.findings.some((f) => f.category === "bom_routing"));
-  assert.ok(before.findings.some((f) => f.category === "orphans"));
-
-  const repaired = applyMasterRepairs(base);
-  assert.ok(repaired.applied >= 5, `Expected >=5 repairs applied, got ${repaired.applied}`);
-
-  const after = auditMasterData(repaired.dataset);
-  assert.ok(after.score > before.score, `Expected score to improve (${before.score} -> ${after.score})`);
-  assert.equal(after.findings.filter((f) => f.category === "stock").length, 0);
-  assert.equal(after.findings.filter((f) => f.category === "orphans").length, 0);
-  assert.equal(after.findings.filter((f) => f.category === "bom_routing").length, 0);
-});
-
-test("2.3 Universal Multi-Sheet ERP Onboarding auto-detects sheets, bootstraps missing nodes, and runs hygiene", () => {
-  // Check individual sheet detection
-  assert.equal(detectSheetEntity("MB52_Stock_OnHand", ["Plant_Code", "Item_No", "SOH_Qty"]).entity, "location_products");
-  assert.equal(detectSheetEntity("Transport_Routes", ["From_Site", "To_Site", "Transit_Days"]).entity, "lanes");
-  assert.equal(detectSheetEntity("Weekly_Demand_Orders", ["Ship_To", "SKU_Code", "Delivery_Date", "Order_Qty"]).entity, "demand");
-
-  const base = JSON.parse(JSON.stringify(getExample("kitchenware_network"))) as Dataset;
-  const preview = analyzeErpWorkbook(SAMPLE_MESSY_ERP_SHEETS, base, {
-    replaceExisting: true,
-    autoHygiene: true,
-  });
-
-  assert.equal(preview.sheets.length, 6);
-  assert.equal(preview.sheets.filter((s) => s.entity === "unknown").length, 0, "All 6 ERP sheets must be recognized");
-  assert.ok(preview.bootstrappedLocations.includes("BLR-DC"), "Should bootstrap orphan DC BLR-DC");
-  assert.ok(preview.bootstrappedProducts.includes("VLV-300"), "Should bootstrap orphan SKU VLV-300");
-  assert.ok(preview.hygieneBefore.score < 70, `Raw messy ERP pack should score < 70, got ${preview.hygieneBefore.score}`);
-  assert.ok(preview.hygieneAfter.score > preview.hygieneBefore.score, "Auto-hygiene must significantly raise score");
-  assert.ok(preview.hygieneFixesApplied >= 5, `Expected >=5 auto-fixes, got ${preview.hygieneFixesApplied}`);
-  assert.ok(preview.resultingDataset.locations!.some((l) => l.id === "BLR-DC"));
-  assert.ok(preview.resultingDataset.products!.some((p) => p.id === "VLV-300"));
+  const found = auditMasterData(base);
+  assert.deepEqual([...new Set(found.map((f) => f.category))].sort(), ["bom_routing", "history", "lead_times", "orphans", "stock", "valuation"]);
+  const { dataset: d, applied } = applyMasterRepairs(base);
+  assert.equal(applied.length, 4); // stock, the self-reference, the place and the product
+  assert.equal(d.location_products![0].on_hand, 0);
+  assert.ok(!d.production_sources![0].components!.some((c) => c.product === d.production_sources![0].product));
+  assert.ok(d.locations!.some((l) => l.id === "ORPHAN-DC-99"));
+  // What only the planner knows is left as it was: no invented price, cost or lead time.
+  assert.equal(d.products!.find((p) => p.id === fg.id)!.price, 0);
+  assert.equal(d.purchasing_sources![0].lead_time_days, 0);
+  const added = d.products!.find((p) => p.id === "ORPHAN-SKU-99")!;
+  assert.deepEqual([added.price, added.standard_cost], [undefined, undefined]);
+  assert.ok(!auditMasterData(d).some((f) => f.apply));
 });

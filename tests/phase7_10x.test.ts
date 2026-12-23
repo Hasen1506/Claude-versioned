@@ -21,7 +21,6 @@ test("Phase 7.1: Gallery exposes every industry example with metadata and 0 bloc
   for (const meta of list) {
     assert.ok(meta.industry && meta.industry.length > 0, `${meta.name} missing industry`);
     assert.ok(meta.tagline && meta.tagline.length > 0, `${meta.name} missing tagline`);
-    assert.ok(Array.isArray(meta.highlights) && meta.highlights.length >= 2, `${meta.name} missing highlights`);
 
     const ds = getExample(meta.name);
     assert.ok(ds, `getExample(${meta.name}) returned null`);

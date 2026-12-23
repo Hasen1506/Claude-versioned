@@ -95,7 +95,7 @@ export function GoogleSignInButton({ onSignedIn, label = "Continue with Google",
   );
 }
 
-/** Persistent Google Account & Firestore Cloud Workspace panel. */
+/** Companies kept in the person's Google account. */
 export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
   const { authReady, user } = useFirebaseAuth();
   const ds = useStore((s) => s.dataset);
@@ -130,7 +130,7 @@ export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
     setMsg(null);
     try {
       const saved = await saveCloudCompany(user, ds, existingId);
-      setMsg(`Saved "${saved.name}" to your Google Cloud workspace (${saved.locationsCount} sites · ${saved.productsCount} SKUs). Clearing browser cache will not erase it.`);
+      setMsg(`Saved “${saved.name}” in your Google account.`);
       await refresh(user.uid);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -144,7 +144,7 @@ export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
     setBusy(true);
     setErr(null);
     try {
-      const loaded = await loadCloudCompany(user.uid, meta.id);
+      const loaded = await loadCloudCompany(user.uid, meta);
       store.load(loaded);
       onOpened?.();
       go("home");
@@ -159,8 +159,8 @@ export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
   const removeCloud = async (meta: CloudCompanyMeta) => {
     if (!user) return;
     if (!(await confirmAction({
-      title: "Delete cloud company?",
-      message: `Delete "${meta.name}" from your Google Cloud workspace?`,
+      title: "Delete this copy?",
+      message: `“${meta.name}” will be deleted from your Google account. This cannot be undone.`,
       confirmLabel: "Delete",
       tone: "danger",
     }))) return;
@@ -168,7 +168,7 @@ export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
     setErr(null);
     try {
       await deleteCloudCompany(user.uid, meta.id);
-      setMsg(`Removed "${meta.name}" from Cloud.`);
+      setMsg(`Deleted “${meta.name}”.`);
       await refresh(user.uid);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -178,17 +178,15 @@ export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
   };
 
   if (!authReady) {
-    return <Panel title="Google Cloud Workspace"><span className="faint small">Checking Google sign-in status…</span></Panel>;
+    return <Panel title="Your Google account"><span className="faint small">Checking Google sign-in status…</span></Panel>;
   }
 
   if (!user) {
     return (
-      <Panel
-        title="Continue with Google (Cloud Persistence)"
-        actions={<Badge sev="ok">Firestore Cloud</Badge>}
-      >
+      <Panel title="Keep a copy in your Google account">
         <p className="small muted" style={{ marginTop: 0 }}>
-          Sign in with your Google account to save companies to your private encrypted cloud workspace. Your supply chain models, master data, MRP 1–4 settings, and forecasts stay safe even if you clear browser storage or switch computers.
+          For one person who works on more than one computer. The company is stored in a database run by Google, where
+          other people using this app cannot open it. To work with colleagues, use an account on this server instead. Pressing the button contacts Google; nothing is sent before that.
         </p>
         <GoogleSignInButton />
       </Panel>
@@ -201,10 +199,9 @@ export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
 
   return (
     <Panel
-      title={`Google Cloud Workspace · ${user.displayName || user.email}`}
+      title={`Google account · ${user.displayName || user.email}`}
       actions={
         <div className="row" style={{ gap: 8 }}>
-          <Badge sev="ok">Synced</Badge>
           <button type="button" className="btn sm ghost" onClick={() => void signOutGoogle()}>Sign out of Google</button>
         </div>
       }
@@ -212,7 +209,7 @@ export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
       <div className="stack" style={{ gap: 12 }}>
         <div className="row wrap" style={{ justifyContent: "space-between", alignItems: "center", gap: 10 }}>
           <span className="small muted">
-            Signed in as <b>{user.email}</b> · Private Firestore database (strictly isolated to your account).
+            Signed in as <b>{user.email}</b>. A copy is saved only when you press save.
           </span>
           {ds && (
             <div className="row wrap" style={{ gap: 8 }}>
@@ -224,10 +221,10 @@ export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
                 onClick={() => void saveCurrent(matchingCloud?.id)}
               >
                 {busy
-                  ? "Saving to Cloud…"
+                  ? "Saving…"
                   : matchingCloud
-                    ? `Update "${ds.settings.company_name}" in Cloud`
-                    : `Save "${ds.settings.company_name}" to Cloud`}
+                    ? `Save “${ds.settings.company_name}”`
+                    : `Save a copy of “${ds.settings.company_name}”`}
               </button>
               {matchingCloud && (
                 <button
@@ -247,10 +244,10 @@ export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
         {err && <div className="banner error" role="alert" style={{ margin: 0 }}>{err}</div>}
 
         {list === null ? (
-          <div className="faint small">Loading your cloud companies…</div>
+          <div className="faint small">Loading your companies…</div>
         ) : list.length === 0 ? (
           <p className="small muted" style={{ margin: 0 }}>
-            No companies saved to your Google Cloud workspace yet. Open any industry twin or create your company, then click <b>Save to Cloud</b> above.
+            Nothing saved here yet.
           </p>
         ) : (
           <ul className="company-list" data-testid="cloud-company-list">
@@ -262,18 +259,18 @@ export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
                   style={{ flex: 1 }}
                   disabled={busy}
                   onClick={() => void openCloud(c)}
-                  aria-label={`Open cloud company ${c.name}`}
+                  aria-label={`Open ${c.name}`}
                 >
                   <b>{c.name}</b>
                   <span className="faint small">
-                    {c.currency} · {c.locationsCount} sites · {c.productsCount} SKUs · saved {when(c.updatedAt)}
+                    {c.currency} · {c.locationsCount} places · {c.productsCount} products · saved {when(c.updatedAt)}
                   </span>
                 </button>
                 <button
                   type="button"
                   className="btn sm ghost"
                   disabled={busy}
-                  aria-label={`Delete cloud company ${c.name}`}
+                  aria-label={`Delete ${c.name}`}
                   onClick={() => void removeCloud(c)}
                 >
                   Delete
@@ -1002,7 +999,7 @@ export function Account({ route = [] }: { route?: string[] }) {
       store.assertWorking(before, true);
       const doc = await api.company(m.id);
       store.assertWorking(before, true);
-      store.openCompany(doc, before);
+      store.openCompany(doc, before, true);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1024,8 +1021,7 @@ export function Account({ route = [] }: { route?: string[] }) {
 
   return (
     <div>
-      <StageHeader title="Sign in & Cloud Sync" kicker={<>Save companies permanently to your private Google Cloud (Firestore) workspace across devices, or sign in to a Team Server workspace for multi-user roles, 4-eyes approval, ERP API keys, and revision history.</>}
-        howLabel="Cloud vs Team Server" how={<>Google Cloud (Firestore) keeps your personal companies safely persisted in the cloud across browsers and restarts. Team Server workspaces add multi-user collaboration (owner/planner/viewer roles, 4-eyes master-data approval, conflict merge, ERP connectors, and supplier portal links) with optimistic revision control.</>} />
+      <StageHeader title="Account" kicker={<>Keep your companies on the server, open them on another computer and work on them with colleagues. <a href={href("privacy")}>What is stored where</a></>} />
       <div className="content">
         {route[1] === "reset" && route[2] ? <ResetPassword token={route[2]} />
           : route[1] === "sso" ? <SsoDone />
@@ -1033,22 +1029,21 @@ export function Account({ route = [] }: { route?: string[] }) {
           : route[1] === "invite" && route[2] ? <AcceptInvite token={route[2]} />
           : route[1] === "verify" && route[2] ? <VerifyEmail token={route[2]} />
           : null}
-        {route[1] !== "reset" && route[1] !== "sso" && <GoogleCloudPanel />}
         {route[1] === "reset" || route[1] === "sso" ? null : !session ? (
           <div className="welcome-grid">
             <section className="hcard">
-              <h2 className="q">Team server sign in</h2>
+              <h2 className="q">Sign in</h2>
               {config?.require_signin && <p className="muted small">This server keeps companies only for signed-in people.</p>}
               <SignIn config={config} hideGoogle />
             </section>
             <section className="hcard">
-              <h2 className="q">Why sign in</h2>
+              <h2 className="q">What an account gives you</h2>
               <ul className="small" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.6 }}>
-                <li><b>Google Cloud Sync:</b> Persist your companies in Firestore so clearing browser data never erases your work.</li>
-                <li><b>Team Server Access:</b> Colleagues work on the same company with owners, planners, and read-only viewers.</li>
-                <li><b>Full Audit Trail:</b> Every change on the team server is recorded with who made it, the old value and the new. The last 50 saves can be restored, then one an hour for two days and one a day before that.</li>
+                <li>Your companies stay on the server, so clearing this browser loses nothing.</li>
+                <li>Colleagues work on the same company as owners, planners or viewers.</li>
+                <li>Every change is recorded: who made it, the old value and the new. You can go back to an earlier save.</li>
               </ul>
-              {ds && !company && <p className="small muted">After signing in you can save <b>{ds.settings.company_name}</b> to your Google Cloud workspace or team server.</p>}
+              {ds && !company && <p className="small muted">After signing in you can keep <b>{ds.settings.company_name}</b>, open in this browser now, on the server.</p>}
             </section>
           </div>
         ) : (
@@ -1083,6 +1078,7 @@ export function Account({ route = [] }: { route?: string[] }) {
           </>
         )}
         {!session && !ds && <Empty title="No company open">Sign in to open a company kept on the server, or go back to <a href="#/">the start</a>.</Empty>}
+        {route[1] !== "reset" && route[1] !== "sso" && <GoogleCloudPanel />}
       </div>
     </div>
   );

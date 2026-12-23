@@ -9,7 +9,8 @@ import { Loc, Prod, namesOf } from "../lib/names";
 import { poAddresses, poDocument, poEmail } from "../lib/podoc";
 import { ServerSend } from "../components/ServerSend";
 import { openPrintPreview } from "../components/PrintPreviewModal";
-import { download } from "../lib/tabular";
+import { buyListRows, purchaseOrderRows } from "../lib/sheets";
+import { download, toCsv } from "../lib/tabular";
 import { go, href } from "../lib/router";
 import { SchemaForm, type Obj } from "../schema/SchemaForm";
 import { isStale, store, useFreshResult, useStore } from "../state/store";
@@ -88,7 +89,7 @@ function buyingAnswer(res: PurchasingView, window: number) {
   const t = res.totals;
   if (!res.ok) return <>The supply plan could not run, so there is nothing to order yet: see the Data check.</>;
   const parts: string[] = [];
-  if (t.due_now) parts.push(`${plural(t.due_now, "purchase")} worth ${money(t.due_now_value, res.currency)} should be ordered in the next ${plural(window, "day")}${t.late_to_order ? ` (${t.late_to_order} already late)` : ""}`);
+  if (t.due_now) parts.push(`${plural(t.due_now, "purchase")}${t.due_now_value > 0 ? ` worth ${money(t.due_now_value, res.currency)}` : ""} should be ordered in the next ${plural(window, "day")}${t.late_to_order ? ` (${t.late_to_order} already late)` : ""}`);
   else parts.push(`Nothing needs ordering in the next ${plural(window, "day")}`);
   if (t.open_orders) parts.push(`${plural(t.open_orders, "purchase order")} ${t.open_orders === 1 ? "is" : "are"} open, ${money(t.open_value, res.currency)} still to come`);
   const todo = [t.awaiting_approval && `${t.awaiting_approval} to approve`, t.to_send && `${t.to_send} to send`,
@@ -117,6 +118,7 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
     if (basis) setSelection({ basis, pick: chosen, source: { ...source, [id]: sourceId } });
   };
   const [orderDate, setOrderDate] = useState(ds.settings.planning_start);
+  const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "ok" | "warning" | "error"; body: React.ReactNode } | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -160,7 +162,7 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
     <div className="stack">
       <div className="grid-auto">
         <StatTile label="Due to order" value={qty(res.totals.due_now)} sub={`within ${ds.purchasing?.release_window_days ?? 7} days`} tone="hl" />
-        <StatTile label="Worth" value={money(res.totals.due_now_value, res.currency)} sub="duty included" />
+        <StatTile label="Worth" value={res.totals.due_now && !(res.totals.due_now_value > 0) ? "not known" : money(res.totals.due_now_value, res.currency)} sub={res.totals.due_now && !(res.totals.due_now_value > 0) ? "no purchase price entered" : "duty included"} />
         <StatTile label="Already late" value={qty(res.totals.late_to_order)} sub="order date before today" />
         <StatTile label="All requisitions" value={qty(res.totals.requisitions)} sub="in the plan's horizon" />
       </div>
@@ -172,6 +174,7 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
         <label className="row small"><input type="checkbox" checked={all} onChange={(e) => { setAll(e.target.checked); setPick(null); }} /> Show later ones too</label>
         <label className="row small" htmlFor="po-date">Order date <input id="po-date" type="date" className="input" style={{ width: 150 }} value={orderDate}
           min={ds.settings.planning_start} onChange={(e) => setOrderDate(e.target.value || ds.settings.planning_start)} /></label>
+        <button className="btn" disabled={!rows.length} onClick={() => download(`to-buy-${ds.settings.planning_start}.csv`, toCsv(buyListRows(ds, rows, res.currency)))}>Export CSV</button>
         <Edits><button className="btn accent" disabled={busy || !basis || picked.length === 0} onClick={create}>
           {busy ? "Ordering…" : `Create purchase orders (${picked.length})`}</button></Edits>
       </>}>
@@ -179,21 +182,22 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
           {res.requisitions.length ? <>The next purchase is due to be ordered on {day(res.requisitions[0].order_date)}. Tick “Show later ones too” to order ahead.</>
             : <>The supply plan buys nothing in its horizon: stock and open orders cover demand.</>}</Empty> : (
           <div className="table-wrap" style={{ maxHeight: 520 }}>
-            <table className="t">
+            <table className="t cards">
               <thead><tr><th aria-label="Order" /><th>Product</th><th>To</th><th className="num">Qty</th><th>Needed</th><th>Order by</th>
                 <th>Supplier</th><th className="num">Price</th><th className="num">Value</th><th>Arrives</th></tr></thead>
               <tbody>
                 {rows.slice(0, ROW_LIMIT).map((r) => {
                   const c = choiceOf(r);
                   return (
-                    <tr key={r.id} className={chosen.has(r.id) ? "selected" : ""}>
+                    <Fragment key={r.id}><tr className={chosen.has(r.id) ? "selected" : ""}>
                       <td><input type="checkbox" checked={chosen.has(r.id)} onChange={() => toggle(r.id)} aria-label={`Order ${r.id}`} /></td>
-                      <td><Prod id={r.product} /><div className="faint small">{r.id}</div>
+                      <td><Prod id={r.product} /><div className="small">{r.why && <button type="button" className="linkish" aria-expanded={open === r.id} onClick={() => setOpen(open === r.id ? null : r.id)}>Why {qty(r.qty)}?</button>} <span className="faint">{r.id}</span></div>
                         {!!r.open_later?.length && <div className="small" style={{ color: "var(--warning-text)" }}>{r.open_later.join(", ")} is already on order
-                          but arrives later: expedite it instead?</div>}</td><td><Loc id={r.location} /></td>
-                      <td className="num">{qty(c?.qty ?? r.qty)}</td><td>{day(r.need_date)}</td>
-                      <td>{r.late ? <><b>Now</b> <Badge sev="warning">late</Badge><div className="faint small">should have been {day(r.wanted_order_date ?? r.order_date)}</div></> : day(r.order_date)}</td>
-                      <td>
+                          but arrives later: expedite it instead?</div>}</td>
+                      <td data-label="Deliver to"><Loc id={r.location} /></td>
+                      <td className="num" data-label="Quantity">{qty(c?.qty ?? r.qty)}</td><td data-label="Needed">{day(r.need_date)}</td>
+                      <td data-label="Order by">{r.late ? <><b>Now</b> <Badge sev="warning">late</Badge><div className="faint small">should have been {day(r.wanted_order_date ?? r.order_date)}</div></> : day(r.order_date)}</td>
+                      <td data-label="Supplier">
                         {r.choices.length > 1 ? (
                           <select className="input" aria-label={`Supplier for ${r.id}`} value={c?.source_id}
                             onChange={(e) => chooseSource(r.id, e.target.value)}>
@@ -205,10 +209,11 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
                         {(c?.contract ?? r.contract) && <div className="faint small">contract {c?.contract ?? r.contract}</div>}
                         {r.agreement && (source[r.id] ?? r.source_id) === r.source_id && <div className="faint small">onto scheduling agreement {r.agreement}</div>}
                       </td>
-                      <td className="num">{unitMoney(c?.price ?? r.price, c?.currency ?? r.currency)}</td>
-                      <td className="num">{money(c?.value ?? r.value, res.currency)}</td>
-                      <td>{c ? day(c.arrives) : day(r.due_date)} {c && c.days_late > 0 && <Badge sev="warning">{c.days_late} d late</Badge>}</td>
+                      <td className="num" data-label="Price">{(c?.price ?? r.price) > 0 ? unitMoney(c?.price ?? r.price, c?.currency ?? r.currency) : <span className="muted">none</span>}</td>
+                      <td className="num" data-label="Value">{(c?.price ?? r.price) > 0 ? money(c?.value ?? r.value, res.currency) : <span className="muted">none</span>}</td>
+                      <td data-label="Arrives">{c ? day(c.arrives) : day(r.due_date)} {c && c.days_late > 0 && <Badge sev="warning">{c.days_late} d late</Badge>}</td>
                     </tr>
+                    {open === r.id && r.why && <tr className="why-row"><td colSpan={10}><Why r={r} ds={ds} /></td></tr>}</Fragment>
                   );
                 })}
               </tbody>
@@ -224,6 +229,31 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
           : res.approval_limit != null && <> Orders above {money(res.approval_limit, res.currency)} need approval before they are sent.</>}</>}
         soWhat="Each supplier gets one order per receiving place. Choosing another supplier applies its minimum, pack size and lead time; the line's date moves if it can't deliver in time." />}
       <PurchasingSettings ds={ds} />
+    </div>
+  );
+}
+
+const LOT_WORDS = {
+  moq: (n: string) => `to reach the supplier's smallest order of ${n}`, min: (n: string) => `to reach the smallest order of ${n}`,
+  rounding: (n: string) => `because it is bought ${n} at a time`, fixed: (n: string) => `because it is always ordered ${n} at a time`,
+  period: (n: string) => n === "1" ? "for more needs in the same period, bought together" : `for later needs: this item is bought for ${n} periods at a time`,
+  other: () => "from the order size rule: later needs are bought together with this one",
+};
+
+/** Why this much, and what goes wrong without it: the plan's own figures, in words. */
+function Why({ r, ds }: { r: Requisition; ds: Dataset }) {
+  const w = r.why!, nm = namesOf(ds), first = w.serves[0], unit = (ds.products ?? []).find((p) => p.id === r.product)?.base_uom ?? "";
+  const parts = [[w.for_need, "is needed: stock and open orders run out"], [w.for_buffer, "brings the safety stock back up"], [w.for_lot_size, w.lot_rule ? LOT_WORDS[w.lot_rule.kind](qty(w.lot_rule.qty ?? 0)) : "from the order size rule"]] as const;
+  return (
+    <div className="why" data-testid="why">
+      <div><h4>Why {qty(r.qty)} {unit}</h4>
+        <p>{qty(w.stock)} in stock{w.on_order > 0 ? ` and ${qty(w.on_order)} already on order` : ", nothing on order"}. The next is needed on {day(r.need_date)}.</p>
+        <ul>{parts.filter(([n]) => n > 1e-6).map(([n, words], i) => <li key={i}><b>{qty(n)}</b> {words}</li>)}</ul></div>
+      <div><h4>If you don't order it</h4>
+        {first ? <><p>{w.serves_count === 1 ? "This runs short:" : `${w.serves_count} demands run short, the first ones:`}</p>
+          <ul>{w.serves.map((s, i) => <li key={i}>{day(s.date)}: {s.kind === "sales_order" ? <>order <b>{s.id}</b></> : "forecast"} for {qty(s.qty)} {nm.prod(s.product)} at {nm.loc(s.location)}</li>)}</ul></>
+          : <p>No customer demand in the plan counts on it: only the safety stock stays low.</p>}
+        <a href={href("plan", "orders", r.id)}>Follow it through the plan</a></div>
     </div>
   );
 }
@@ -299,7 +329,8 @@ function Orders({ res, ds, sel }: { res: PurchasingView; ds: Dataset; sel?: stri
       <Panel flush title="Purchase orders" actions={<>
         {!adding && <Edits><button className="btn sm" onClick={() => setAdding(true)}>New purchase order</button></Edits>}
         <label className="row small"><input type="checkbox" checked={showClosed}
-        onChange={(e) => setShowClosed(e.target.checked)} /> Show received and closed</label></>}>
+        onChange={(e) => setShowClosed(e.target.checked)} /> Show received and closed</label>
+        <button className="btn sm" disabled={!list.length} onClick={() => download(`purchase-orders-${ds.settings.planning_start}.csv`, toCsv(purchaseOrderRows(ds, list)))}>Export CSV</button></>}>
         {list.length === 0 ? <Empty title="No open purchase orders">Create them from <a href={href("buying")}>To order</a>, or make a one-off with <b>New purchase order</b>.</Empty> : (
           <div className="table-wrap" style={{ maxHeight: 380 }}>
             <table className="t">

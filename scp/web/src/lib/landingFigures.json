@@ -1,0 +1,34 @@
+{
+  "currency": "INR",
+  "scenarios": [
+    {
+      "label": "Baseline",
+      "on_time": 93.8,
+      "late_units": 228,
+      "late_value": 10342267
+    },
+    {
+      "label": "Monsoon at the port",
+      "on_time": 82.2,
+      "late_units": 659,
+      "late_value": 24579100
+    },
+    {
+      "label": "Monsoon + third shift",
+      "on_time": 88.4,
+      "late_units": 431,
+      "late_value": 18225767
+    }
+  ],
+  "order": {
+    "product": "Motor 5 HP",
+    "qty": 116,
+    "stock": 260,
+    "need": 34,
+    "safety": 0,
+    "together": 82,
+    "weeks": 2,
+    "demands": 18,
+    "serves": "Farm monoblock pump 5 HP"
+  }
+}

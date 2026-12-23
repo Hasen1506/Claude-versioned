@@ -4,7 +4,7 @@ import { BucketChart } from "../components/charts";
 import {
   Badge, Empty, Panel, Provenance, Reading, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, RunButton, Term, PickRow } from "../components/ui";
 import { day, money, pct, plural, qty, unitMoney } from "../lib/format";
-import { earnings, listNames } from "../lib/earnings";
+import { earnings, listNames, uncosted } from "../lib/earnings";
 import { useNames } from "../lib/names";
 import { go, href } from "../lib/router";
 import { Books } from "./Books";
@@ -42,7 +42,7 @@ export function Finance({ route }: { route: string[] }) {
         absorbs is kept separate, so the totals reconcile category by category. Stock is valued week by week. Capacity investments
         are appraised on the capacity plan: <Term t="Shadow price">shadow prices</Term> first, confirmed by solving again with the
         extra capacity, then <Term t="NPV" />.</>}
-      answer={res?.reconciliation && <MoneyAnswer res={res} cur={cur} days={ds.settings.horizon_days} />}
+      answer={res?.reconciliation && uncosted(ds).length > 0 ? <NoCosts ids={uncosted(ds)} /> : res?.reconciliation && <MoneyAnswer res={res} cur={cur} days={ds.settings.horizon_days} />}
       right={<>
       {res && <Provenance kind="derived" at={run.at} stale={stale} />}
       <RunButton running={run.running} has={!!res} onClick={() => store.run("finance")} /></>} />
@@ -84,6 +84,12 @@ export function Finance({ route }: { route: string[] }) {
     {view === "inventory" && <Inventory res={res} cur={cur} />}
     {view === "capacity" && <Capacity res={res} cur={cur} ds={ds} sel={route[2]} />}
   </>);
+}
+
+/** Costs with holes in them flatter every margin on the page, so that is said before any figure. */
+function NoCosts({ ids }: { ids: string[] }) {
+  const n = useNames();
+  return <><em>The figures below leave out cost that nobody has entered</em>, so costs are too low and margins too high: {listNames(ids, n.prod)}. <a href={href("setup", "purchasing_sources")}>Enter what you pay</a></>;
 }
 
 function MoneyAnswer({ res, cur, days }: { res: FinanceResult; cur: string; days: number }) {

@@ -1,7 +1,7 @@
 import { BackToList, forgetList } from "./components/detail";
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ErrorInfo, type ReactNode } from "react";
 import { api } from "./api/client";
-import type { Dataset } from "./api/types";
+import { shelved, unshelve, type Shelved } from "./state/shelf";
 import { SapinaxisLogo } from "./components/SapinaxisLogo";
 import { Badge, FontSwitch, ThemeSwitch, readTheme } from "./components/ui";
 import { setPlanYear } from "./lib/format";
@@ -11,6 +11,7 @@ import { TWIN_CATALOG, TWIN_CATEGORIES } from "./lib/twins";
 import { cleanCompanyDisplayName } from "./lib/safeMath";
 import { Home, markVisited } from "./pages/Home";
 import { LandingPage } from "./pages/LandingPage";
+import { Privacy } from "./pages/Privacy";
 import { Account } from "./pages/Account";
 import { SaveBanner, SaveChip } from "./components/SaveStatus";
 import { ImpactStrip } from "./components/ImpactStrip";
@@ -66,7 +67,8 @@ const Buying = lazyWithRetry(() => import("./pages/Buying").then((m) => ({ defau
 const Schedule = lazyWithRetry(() => import("./pages/Schedule").then((m) => ({ default: m.Schedule })));
 const MsmeHome = lazyWithRetry(() => import("./pages/MsmeHome").then((m) => ({ default: m.MsmeHome })));
 const BillingStudio = lazyWithRetry(() => import("./pages/BillingStudio").then((m) => ({ default: m.BillingStudio })));
-const MsmeOnboarding = lazyWithRetry(() => import("./pages/MsmeOnboarding").then((m) => ({ default: m.MsmeOnboarding })));
+const Start = lazyWithRetry(() => import("./pages/Start").then((m) => ({ default: m.Start })));
+const NewCompany = lazyWithRetry(() => import("./pages/Start").then((m) => ({ default: m.NewCompany })));
 const Quality = lazyWithRetry(() => import("./pages/Quality").then((m) => ({ default: m.Quality })));
 const Variants = lazyWithRetry(() => import("./pages/Variants").then((m) => ({ default: m.Variants })));
 const VerticalsHub = lazyWithRetry(() => import("./pages/VerticalsHub").then((m) => ({ default: m.VerticalsHub })));
@@ -94,13 +96,6 @@ const Connections = lazyWithRetry(() => import("./pages/Connections").then((m) =
 const SupplierPortal = lazyWithRetry(() => import("./pages/SupplierPortal").then((m) => ({ default: m.SupplierPortal })));
 const ExecutiveBrief = lazyWithRetry(() => import("./pages/ExecutiveBrief").then((m) => ({ default: m.ExecutiveBrief })));
 
-/** Open a dataset and calculate everything, so no page opens empty. */
-function openAndPlan(ds: Dataset) {
-  store.load(ds);
-  go("home");
-  void store.planAll();
-}
-
 export function App() {
   const route = useRoute();
   const ds = useStore((s) => s.dataset);
@@ -114,7 +109,7 @@ export function App() {
     } else if (isAutostart) {
       void api.example("chennai_port_pumps").then((ex) => {
         if (!store.get().dataset) {
-          store.load(ex);
+          store.load(ex, null, true);
           const h = window.location.hash;
           if (!h || h === "#" || h === "#/") go("home");
           void store.planAll();
@@ -155,17 +150,7 @@ export function App() {
     if (!supplier && ds) collab.updatePage(page);
   }, [supplier, ds, page]);
   const profile = resolveIndustryProfile(ds);
-  const [showAllModules, setShowAllModules] = useState<boolean>(() => {
-    try { return localStorage.getItem("scp_show_all_modules") === "1"; } catch { return false; }
-  });
-  const toggleShowAllModules = () => {
-    setShowAllModules((prev) => {
-      const next = !prev;
-      try { localStorage.setItem("scp_show_all_modules", next ? "1" : "0"); } catch { /* ignore */ }
-      return next;
-    });
-  };
-  const adaptedBase = ds ? adaptNavForIndustry(NAV, profile, showAllModules) : null;
+  const adaptedBase = ds ? adaptNavForIndustry(NAV, profile, true) : null;
   const item = ds
     ? (adaptedBase?.groups.flatMap((g) => g.items).find((it) => it.id === page || it.tabs?.some((t) => t.id === page)) ?? navItemFor(page))
     : undefined;
@@ -257,7 +242,7 @@ export function App() {
   }
   // Root route ("/" or "#/") always renders the conversion-ready Landing Page unless ?autostart=1 is explicitly passed.
   const isRootRoute = route.length === 0 && !isAutostart;
-  if (isRootRoute || (!ds && page !== "proof" && page !== "account" && !(page === "msme" && route[1] === "onboarding"))) {
+  if (isRootRoute || (!ds && page !== "proof" && page !== "privacy" && page !== "account" && page !== "start" && page !== "new")) {
     return (
       <>
         <LandingPage />
@@ -291,20 +276,18 @@ export function App() {
           page={page}
           route={route}
           profile={profile}
-          showAllModules={showAllModules}
-          onToggleShowAll={toggleShowAllModules}
         />
       ) : (
         <nav className="rail" id="main-nav" aria-label="Main">
           <div className="rail-group">
-            <a className={`rail-item ${page !== "proof" && page !== "account" && !(page === "msme" && route[1] === "onboarding") ? "active" : ""}`} href="#/">
-              <RailIcon id="home" /><span className="rail-text">Start</span>
+            <a className="rail-item" href="#/">
+              <RailIcon id="home" /><span className="rail-text">About</span>
             </a>
-            <a className={`rail-item ${page === "msme" && route[1] === "onboarding" ? "active" : ""}`} href={href("msme", "onboarding")}>
-              <RailIcon id="msme/onboarding" /><span className="rail-text">10-Min Quick Setup</span>
+            <a className={`rail-item ${page === "start" || page === "new" ? "active" : ""}`} href={href("start")}>
+              <RailIcon id="start" /><span className="rail-text">Bring your data</span>
             </a>
             <a className={`rail-item ${page === "account" ? "active" : ""}`} href={href("account")}>
-              <RailIcon id="setup" /><span className="rail-text">Sign in &amp; Cloud Sync</span>
+              <RailIcon id="setup" /><span className="rail-text">Sign in</span>
             </a>
             <a className={`rail-item ${page === "proof" ? "active" : ""}`} href={href("proof")}>
               <RailIcon id="tower" /><span className="rail-text">Proof</span>
@@ -319,8 +302,10 @@ export function App() {
         <PageErrorBoundary resetKey={route.join("/")}>
         <Suspense fallback={<div className="content"><p className="muted" aria-live="polite">Opening the page…</p></div>}>
         {page === "proof" ? <Proof route={route} />
+          : page === "privacy" ? <Privacy />
           : page === "account" ? <Account route={route} />
-          : page === "msme" && route[1] === "onboarding" ? <MsmeOnboarding ds={ds} />
+          : page === "start" ? <Start ds={ds} />
+          : page === "new" ? <NewCompany />
           : !ds ? <LandingPage />
           : page === "msme" && route[1] === "billing" ? <BillingStudio ds={ds} />
           : page === "msme" ? <MsmeHome ds={ds} />
@@ -493,7 +478,7 @@ function AppearanceMenu({ page }: { page: string }) {
             <div className="app-pop-group">
               <div className="app-pop-label">View</div>
               <div className="seg" role="group" aria-label="View">
-                {(["msme", "executive", "guided", "expert"] as WorkspaceMode[]).map((m) => (
+                {(["guided", "expert", "executive", "msme"] as WorkspaceMode[]).map((m) => (
                   <button key={m} type="button" className={mode === m ? "on" : ""} aria-pressed={mode === m}
                     title={`${MODE_META[m].label}: ${MODE_META[m].summary}`} data-testid={`mode-btn-${m}`}
                     onClick={() => {
@@ -517,10 +502,14 @@ function AppearanceMenu({ page }: { page: string }) {
 function TwinSwitcher({ activeCompany }: { activeCompany: string }) {
   const [open, setOpen] = useState(false);
   const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [mine, setMine] = useState<Shelved[]>([]);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
+    setFailed(null);
+    void shelved().then(setMine, () => setMine([]));
     const off = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
     document.addEventListener("mousedown", off);
@@ -534,11 +523,26 @@ function TwinSwitcher({ activeCompany }: { activeCompany: string }) {
     setLoadingId(id);
     try {
       const ds = await api.example(id);
+      store.load(ds, null, true);
+      void store.planAll();
+      setOpen(false);
+    } catch (err) {
+      setFailed(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingId(null);
+    }
+  };
+
+  const pickMine = async (it: Shelved) => {
+    setLoadingId(it.id);
+    try {
+      const ds = await unshelve(it.id);
+      if (!ds) throw new Error(`${it.name} is no longer kept in this browser.`);
       store.load(ds);
       void store.planAll();
       setOpen(false);
     } catch (err) {
-      console.error("Failed to switch twin:", err);
+      setFailed(err instanceof Error ? err.message : String(err));
     } finally {
       setLoadingId(null);
     }
@@ -551,7 +555,7 @@ function TwinSwitcher({ activeCompany }: { activeCompany: string }) {
         className="twin-switcher-btn"
         aria-expanded={open}
         aria-haspopup="menu"
-        title={`Active digital twin: ${activeCompany}. Click to switch across all 12 Industry Digital Twins.`}
+        title={`${activeCompany}: open another company`}
         onClick={() => setOpen((o) => !o)}
         data-testid="twin-switcher-btn"
       >
@@ -559,10 +563,10 @@ function TwinSwitcher({ activeCompany }: { activeCompany: string }) {
         <span className="twin-switcher-caret" aria-hidden>▾</span>
       </button>
       {open && (
-        <div className="menu twin-switcher-menu" role="menu" aria-label="Switch workspace or sample industry twin" data-testid="twin-switcher-menu">
+        <div className="menu twin-switcher-menu" role="menu" aria-label="Open another company" data-testid="twin-switcher-menu">
           <div className="twin-menu-head">
-            <span>Sample Industry Blueprints (12)</span>
-            <a href="#/" onClick={() => setOpen(false)}>All examples →</a>
+            <span>Companies</span>
+            <a href={href("account")} onClick={() => setOpen(false)}>Companies on the server</a>
           </div>
           <div className="twin-menu-create-bar">
             <a
@@ -571,20 +575,27 @@ function TwinSwitcher({ activeCompany }: { activeCompany: string }) {
               onClick={() => setOpen(false)}
               data-testid="twin-menu-company-settings"
             >
-              Configure this company &amp; industry
+              Company settings
             </a>
             <a
-              href={href("msme", "onboarding")}
+              href={href("start")}
               className="twin-menu-create-link"
               onClick={() => setOpen(false)}
               data-testid="twin-menu-new-company"
             >
-              + New company wizard
+              + New company from your files
             </a>
           </div>
-          {TWIN_CATEGORIES.filter((c) => c !== "All 12").map((cat) => (
+          {failed && <div className="banner error" role="alert">{failed}</div>}
+          {mine.length > 0 && <div className="twin-menu-group">
+            <div className="twin-menu-cat">Kept in this browser</div>
+            {mine.map((it) => <button key={it.id} type="button" role="menuitem" className="twin-menu-item" disabled={!!loadingId} onClick={() => void pickMine(it)}>
+              <span className="twin-menu-item-name"><b>{it.name}</b><span className="faint small">{it.products.toLocaleString()} {it.products === 1 ? "product" : "products"}, closed {new Date(it.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</span></span>
+            </button>)}
+          </div>}
+          {TWIN_CATEGORIES.map((cat) => (
             <div key={cat} className="twin-menu-group">
-              <div className="twin-menu-cat">{cat}</div>
+              <div className="twin-menu-cat">Examples: {cat}</div>
               {TWIN_CATALOG.filter((t) => t.category === cat).map((t) => {
                 const isCurrent = display.toLowerCase().includes(t.shortName.toLowerCase());
                 return (
@@ -601,7 +612,7 @@ function TwinSwitcher({ activeCompany }: { activeCompany: string }) {
                       <b>{t.shortName}</b>
                       <span className="faint small">{t.industry}</span>
                     </span>
-                    <span className="twin-menu-item-badge">{isCurrent ? "Active" : t.badge}</span>
+                    {isCurrent && <span className="twin-menu-item-badge">Open</span>}
                   </button>
                 );
               })}
@@ -638,8 +649,8 @@ function RailIcon({ id }: { id: string }) {
   switch (id) {
     case "msme/billing":
       return <svg {...props}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /><path d="M8 13h8" /><path d="M8 17h5" /></svg>;
-    case "msme/onboarding":
-      return <svg {...props}><path d="M12 2v4" /><path d="M12 18v4" /><path d="m4.93 4.93 2.83 2.83" /><path d="m16.24 16.24 2.83 2.83" /><path d="M2 12h4" /><path d="M18 12h4" /><circle cx="12" cy="12" r="3" /></svg>;
+    case "start":
+      return <svg {...props}><path d="M12 15V3" /><path d="m7 8 5-5 5 5" /><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" /></svg>;
     default:
       break;
   }
@@ -697,7 +708,6 @@ function TopBar({
   const where = (id: string) => PAGES.find((p) => p.id === id)?.label ?? (id === "data" ? "Master data" : id);
   const engineError = useStore((s) => s.engineError);
   const schemaBad = useStore((s) => s.schemaErrors.length > 0);
-  const file = useRef<HTMLInputElement>(null);
   const version = useStore((s) => s.version);
   const modified = useStore(isModified);
   const company = useStore((s) => s.company);
@@ -773,12 +783,11 @@ function TopBar({
         <button className="btn ghost icon-btn" aria-label="Redo" disabled={!canRedo} onClick={() => store.redo()}
           title={redoElsewhere ? `The change to redo was made on ${where(redoElsewhere)}: open it to redo it` : "Redo on this screen (Ctrl+Shift+Z)"}>↷</button>
       </>}
-      {!ds && <button className="btn" onClick={() => file.current?.click()}>Import a file</button>}
       <AppearanceMenu page={page} />
       <Menu label="More">
         {ds && <>
-          <button role="menuitem" data-close onClick={() => file.current?.click()}>Import a dataset file…</button>
-          <button role="menuitem" data-close onClick={exportJson}>Export this dataset</button>
+          <a role="menuitem" data-close href={href("start")}>Bring in files…</a>
+          <button role="menuitem" data-close onClick={exportJson}>Save a copy as a file</button>
           <a role="menuitem" data-close href={href("versions")}>Versions and what-ifs</a>
           <a role="menuitem" data-close href={href("whatif")}>What if… side by side</a>
           {company && <a role="menuitem" data-close href={href("history")}>History: who changed what</a>}
@@ -786,7 +795,7 @@ function TopBar({
           <a role="menuitem" data-close href={href("proof")}>Proof: check the numbers</a>
           <hr />
         </>}
-        <a role="menuitem" data-close href={href("account")}>{session ? `${session.user.name}: companies & cloud` : "Sign in & Cloud Sync"}</a>
+        <a role="menuitem" data-close href={href("account")}>{session ? `${session.user.name}: account and companies` : "Sign in"}</a>
         {ds && <>
           <hr />
           <button
@@ -802,16 +811,6 @@ function TopBar({
           </button>
         </>}
       </Menu>
-      <input ref={file} type="file" accept="application/json,.json" hidden onChange={async (e) => {
-        const f = e.target.files?.[0];
-        e.target.value = "";
-        if (!f) return;
-        try {
-          openAndPlan(JSON.parse(await f.text()) as Dataset);
-        } catch (err) {
-          console.warn("Imported file is not valid JSON:", err);
-        }
-      }} />
     </header>
   );
 }
@@ -856,17 +855,13 @@ function Rail({
   page,
   route,
   profile,
-  showAllModules,
-  onToggleShowAll,
 }: {
   page: string;
   route: string[];
   profile: IndustryProfile;
-  showAllModules: boolean;
-  onToggleShowAll: () => void;
 }) {
   const s = useStore((x) => x);
-  const [mode] = useWorkspaceMode();
+  const [mode, setMode] = useWorkspaceMode();
   const issues = s.validation?.issues ?? NO_ISSUES;
   const errors = issues.filter((i) => i.severity === "error").length + s.schemaErrors.length;
   const tower = s.runs.tower.data;
@@ -874,12 +869,7 @@ function Rail({
   const active = navItemFor(page);
   const fullRoute = route.slice(0, 2).join("/") || "home";
   const live = !!s.company?.live;
-  const modeFiltered = filterNavForMode(NAV, mode);
-  const { groups: navGroups, hiddenCount } = adaptNavForIndustry(
-    modeFiltered,
-    profile,
-    showAllModules || mode === "msme",
-  );
+  const { groups: navGroups } = adaptNavForIndustry(filterNavForMode(NAV, mode), profile, true); // the industry's words, never fewer pages
   const isItemActive = (id: string) => {
     if (id.includes("/")) return fullRoute === id;
     if (id === "msme") return (page === "msme" && !route[1]) || (mode === "msme" && (page === "home" || !page));
@@ -912,22 +902,12 @@ function Rail({
           })}
         </div>
       ))}
-      {mode !== "msme" && (hiddenCount > 0 || showAllModules) && profile.hiddenPages.size > 0 && (
-        <div className="rail-hidden-toggle">
-          <button
-            type="button"
-            className="linkish small"
-            onClick={onToggleShowAll}
-            data-testid="toggle-all-modules"
-          >
-            {showAllModules
-              ? `Streamline for ${profile.shortLabel}`
-              : `Show ${hiddenCount} other module${hiddenCount === 1 ? "" : "s"}`}
-          </button>
-        </div>
-      )}
+      {(mode === "guided" || mode === "expert") && <div className="rail-hidden-toggle">
+        <button type="button" className="linkish small" data-testid="rail-mode" title={MODE_META[mode === "guided" ? "expert" : "guided"].summary}
+          onClick={() => setMode(mode === "guided" ? "expert" : "guided")}>{mode === "guided" ? "Show all pages" : "Show fewer pages"}</button>
+      </div>}
       <div className="rail-foot">
-        <a className={page === "account" || page === "history" ? "active" : ""} href={href("account")}>Sign in &amp; Cloud Sync</a>
+        <a className={page === "account" || page === "history" ? "active" : ""} href={href("account")}>{s.session ? "Account" : "Sign in"}</a>
         {live && <a className={page === "connections" ? "active" : ""} href={href("connections")}>Connections</a>}
         <a className={page === "proof" ? "active" : ""} href={href("proof")}>Proof</a>
       </div>

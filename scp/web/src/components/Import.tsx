@@ -1,6 +1,6 @@
 // Upload a table from CSV or Excel (or paste it), see exactly which rows will be added, updated or skipped and why,
-// then apply. Phase 9.1: Automatically detects and bootstraps unknown products, locations, resources, and
-// location_products pairs (opt-out checkbox ON by default) so importing messy spreadsheets never breaks downstream planning.
+// then apply. Phase 9.1: A row naming a product or place the company does not have is left out and says why; one tick adds those
+// names as new records instead. Never without being asked: a misspelt code would become a product or a warehouse.
 import { useMemo, useState } from "react";
 import { Edits } from "../components/ui";
 import type { Dataset } from "../api/types";
@@ -28,7 +28,7 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
   const [err, setErr] = useState<string | null>(null);
   const [dayFirst, setDayFirst] = useState(true);
   const [replace, setReplace] = useState(false);
-  const [autoBootstrap, setAutoBootstrap] = useState(true);
+  const [autoBootstrap, setAutoBootstrap] = useState(false);
   const [done, setDone] = useState<string | null>(null);
 
   const cols = useMemo(() => (schema ? columnsFor(schema, ckey, kind) : []), [schema, ckey, kind]);
@@ -74,7 +74,7 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
       if (outcome.created.createdLocations) extras.push(`${outcome.created.createdLocations} new location${outcome.created.createdLocations === 1 ? "" : "s"}`);
       if (outcome.created.createdResources) extras.push(`${outcome.created.createdResources} new resource${outcome.created.createdResources === 1 ? "" : "s"}`);
       if (outcome.created.createdLocationProducts) extras.push(`${outcome.created.createdLocationProducts} stocking pair${outcome.created.createdLocationProducts === 1 ? "" : "s"}`);
-      summary = `${outcome.imported} row${outcome.imported === 1 ? "" : "s"} imported${outcome.skipped ? `; ${outcome.skipped} skipped` : ""}${extras.length ? ` · Auto-created ${extras.join(", ")} in Master Data` : ""}. Undo (Ctrl+Z) reverts everything.`;
+      summary = `${outcome.imported} row${outcome.imported === 1 ? "" : "s"} imported${outcome.skipped ? `; ${outcome.skipped} skipped` : ""}${extras.length ? `. Also added: ${extras.join(", ")}` : ""}. Undo brings the old data back.`;
     });
     setDone(summary);
     setGrid(null);
@@ -116,7 +116,7 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
         <div className="import-help">
           <p className="small">
             One row per {kind === "records" ? def.singular : kind === "bom" ? "component of a product" : "step"}, first row the column names. CSV, Excel (.xlsx) or text pasted from a spreadsheet.
-            Columns can be in any order; names like “Qty”, “SKU”, “Store”, or “Item” are recognised automatically — and <b>unknown products or stores can be auto-created in Master Data on import</b>.
+            Columns can be in any order; names like “Qty”, “SKU”, “Store”, or “Item” are recognised.
           </p>
           <details>
             <summary className="small">The columns</summary>
@@ -138,7 +138,7 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
                         : c.kind === "list"
                         ? "several, separated by ;"
                         : c.ref
-                        ? `a ${c.ref} id or name (auto-created if new)`
+                        ? `a ${c.ref} id or name that exists already`
                         : c.help ?? ""}
                     </td>
                   </tr>
@@ -222,8 +222,8 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
                     data-testid="import-auto-bootstrap-toggle"
                   />
                   <span>
-                    <b>Auto-create missing master records so planning runs immediately with zero errors:</b>{" "}
-                    <span className="small">{autoCreateSummary}</span>
+                    <b>Add names the company does not have as new records.</b>{" "}
+                    <span className="small">{autoBootstrap ? "Will be added" : "Rows with these are left out unless you tick this"}: {autoCreateSummary}. Check for misspelt codes first.</span>
                   </span>
                 </label>
               </div>
