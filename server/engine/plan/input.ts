@@ -12,6 +12,7 @@
 import type { Dataset } from "../../types.ts";
 import { Data, type LotSizing, type LotPolicy, type SafetyStockPolicy, type Shift } from "./model.ts";
 import { toDay, type Day } from "./time.ts";
+import { readyStock } from "../quality.ts";
 
 /** What holding stock costs a year on top of the cost of capital, when the settings don't say. */
 export const HOLDING_SPREAD = 0.08;
@@ -81,6 +82,13 @@ export function canonicalPlanInput(ds: Dataset): Data {
   const fx: Record<string, number> = {};
   for (const [k, v] of Object.entries(s.fx_rates ?? {})) if ((v as number) > 0) fx[k.toUpperCase()] = v as number;
 
+  // blocked stock can't be used; stock in inspection counts unless the company says it doesn't
+  const inspected = d.execution?.quality_in_planning ?? true;
+  const usable = (lp: Raw): number => {
+    const s = readyStock(ds, lp.location, lp.product);
+    return s.blocked || s.inspection ? s.ready + (inspected ? s.inspection : 0) : Math.max(0, or(lp.on_hand, 0));
+  };
+
   return new Data({
     settings: {
       currency,
@@ -112,7 +120,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
       location: lp.location, product: lp.product, procurement: lp.procurement ?? "any", phantom: !!lp.phantom,
       float_before_workdays: or(lp.float_before_workdays, 0), float_after_workdays: or(lp.float_after_workdays, 0),
       strategy: lp.strategy ?? "MTS_CONSUME", mrp_type: lp.mrp_type ?? "deterministic",
-      on_hand: Math.max(0, or(lp.on_hand, 0)),
+      on_hand: usable(lp),
       order_stock: list(lp.order_stock).map((o) => ({ order: o.order, qty: or(o.qty, 0) })),
       unit_cost: pick(0, lp.unit_value, lp.unit_cost),
       lot_sizing: lotSizing(lp.lot_sizing, defPolicy, defPeriods),
@@ -248,6 +256,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
     },
     processing_workdays: or(d.purchasing?.processing_workdays, 0),
     day_start_hour: or(d.scheduling?.day_start_hour, 6),
-    quality_in_planning: d.execution?.quality_in_planning ?? true,
+    quality_in_planning: inspected,
+    inspection: list((ds as unknown as Raw).quality_lots).filter((l) => l.status !== "closed" && l.remaining_qty > 0).map((l) => ({ location: l.location, product: l.product, qty: l.remaining_qty })),
   });
 }

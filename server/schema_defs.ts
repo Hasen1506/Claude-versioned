@@ -105,6 +105,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
       setup_group: { type: "string", title: "Setup group", default: "", description: "Changeover group (e.g. DARK, LIGHT, 500W) used by PP/DS detailed scheduling to minimize machine setups." },
       purchasing_group: { type: "string", title: "Purchasing group (EKGRP)", default: "", description: "Buyer team code responsible for purchasing info records and PO releases for this SKU." },
       hsn_code: { type: "string", title: "HSN / Commodity code", default: "", description: "Harmonized tariff / GST HSN classification code." },
+      tax_rate: { anyOf: [{ type: "number", "x-unit": "fraction", minimum: 0, maximum: 0.5 }, { type: "null" }], title: "Tax rate on sales", description: "Tax on this product where the customer has no rate of its own. Left blank, the company's rate is used." },
       storage_condition: {
         type: "string",
         enum: ["ambient", "chilled", "frozen", "hazmat", "bonded"],
@@ -535,6 +536,15 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
       discount_days: { type: "integer", minimum: 0, maximum: 180, default: 10, title: "Early discount window (days)", description: "Days within which early payment discount applies." },
     },
   },
+  PriceScale: {
+    title: "PriceScale",
+    type: "object",
+    required: ["from_qty", "price"],
+    properties: {
+      from_qty: { type: "number", minimum: 0, "x-unit": "qty", title: "From quantity", description: "The price holds from this many units on one line." },
+      price: { type: "number", minimum: 0, title: "Unit price", description: "Price per unit from that quantity." },
+    },
+  },
   CustomerPrice: {
     title: "CustomerPrice",
     type: "object",
@@ -543,7 +553,8 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
       customer: { type: "string", "x-ref": "location", title: "Customer", description: "Customer account getting this price." },
       product: { type: "string", "x-ref": "product", title: "Product", description: "SKU being priced." },
       price: { type: "number", minimum: 0, default: 0, title: "Unit selling price", description: "Contracted selling price per base unit." },
-      currency: { type: "string", default: "INR", title: "Currency", description: "Billing currency code (e.g. INR, USD, EUR)." },
+      discount: { type: "number", "x-unit": "fraction", minimum: 0, maximum: 1, default: 0, title: "Discount", description: "Taken off this price, before the customer's own discount." },
+      scales: { type: "array", items: { $ref: "#/$defs/PriceScale" }, default: [], title: "Quantity prices", description: "Another price from a quantity upwards on one order line." },
     },
   },
   Allocation: {
@@ -866,6 +877,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
         description: "Commercial sales channel for pricing and product allocation rules.",
       },
       tax_id: { type: "string", default: "", title: "Tax ID / GSTIN", description: "Customer statutory GSTIN / VAT number for tax invoices." },
+      tax_rate: { anyOf: [{ type: "number", "x-unit": "fraction", minimum: 0, maximum: 0.5 }, { type: "null" }], title: "Tax rate for this customer", description: "Set 0 for an exempt or export customer. Left blank, the product's rate is used, then the company's." },
       incoterms: {
         type: "string",
         enum: ["EXW", "FCA", "FOB", "CIF", "DAP", "DDP"],
@@ -1061,7 +1073,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
       processing_workdays: { type: "integer", "x-unit": "workdays", minimum: 0, maximum: 30, default: 1, title: "Buyer processing days", description: "Internal admin workdays to convert a requisition into an issued PO." },
       price_tolerance: { type: "number", "x-unit": "fraction", minimum: 0, maximum: 1, default: 0.05, title: "3-way match price tolerance", description: "Allowed % price variance between PO and supplier invoice before blocking payment." },
       amount_tolerance: { type: "number", "x-unit": "money", minimum: 0, default: 500, title: "3-way match amount tolerance", description: "Allowed flat monetary variance on supplier invoice matching." },
-      tax_rate: { type: "number", "x-unit": "fraction", minimum: 0, maximum: 0.5, default: 0.18, title: "Default input GST / VAT rate", description: "Default tax rate applied to new purchase orders (e.g. 18%)." },
+      tax_rate: { anyOf: [{ type: "number", "x-unit": "fraction", minimum: 0, maximum: 0.5 }, { type: "null" }], title: "Tax rate on purchases", description: "Used where the supplier has no rate of its own. Left blank, no tax is worked out." },
       release_levels: { type: "array", items: { $ref: "#/$defs/ReleaseLevel" }, default: [], title: "Multi-tier PO release matrix", description: "Escalating PO approval tiers by order value." },
     },
   },
@@ -1070,11 +1082,11 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
     type: "object",
     properties: {
       payment_terms: { anyOf: [{ type: "string", "x-ref": "payment_terms" }, { type: "null" }], title: "Default payment terms", description: "Default customer credit term applied to new quotes and sales orders." },
-      tax_rate: { type: "number", "x-unit": "fraction", minimum: 0, maximum: 0.5, default: 0.18, title: "Default GST / VAT rate", description: "Default output sales tax rate on customer invoices (e.g. 18%)." },
-      tax_split: { type: "string", enum: ["none", "gst"], default: "gst", title: "Tax presentation", description: "GST splits intra-state invoices into CGST + SGST and inter-state into IGST; None shows a single tax line." },
+      tax_rate: { anyOf: [{ type: "number", "x-unit": "fraction", minimum: 0, maximum: 0.5 }, { type: "null" }], title: "Tax rate on sales", description: "Used where neither the customer nor the product has its own rate. Left blank, invoices carry no tax." },
+      tax_split: { type: "string", enum: ["none", "gst"], default: "none", title: "Tax presentation", description: "GST splits intra-state invoices into CGST + SGST and inter-state into IGST; None shows a single tax line." },
       credit_check: { type: "boolean", default: true, title: "Enforce customer credit limit", description: "Flag or hold new orders when open invoices + order value exceed the customer's credit limit." },
-      quotation_days: { type: "integer", "x-unit": "days", minimum: 1, maximum: 180, default: 15, title: "Quotation validity (days)", description: "Default days a customer price quote remains valid." },
-      delivery_days: { type: "integer", "x-unit": "days", minimum: 1, maximum: 90, default: 7, title: "Delivery dispatch window", description: "Lookahead window for surfacing upcoming customer deliveries." },
+      quotation_days: { type: "integer", "x-unit": "days", minimum: 1, maximum: 180, default: 30, title: "Quotation validity (days)", description: "Default days a customer price quote remains valid." },
+      delivery_days: { type: "integer", "x-unit": "days", minimum: 0, maximum: 90, default: 3, title: "Delivery dispatch window", description: "Lookahead window for surfacing upcoming customer deliveries." },
       delivery_check: { type: "boolean", default: true, title: "Block delivery without stock", description: "Prevent posting a goods issue if warehouse unrestricted stock is insufficient." },
     },
   },

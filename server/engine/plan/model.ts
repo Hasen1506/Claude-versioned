@@ -167,6 +167,7 @@ export interface CanonicalData {
   processing_workdays: number; // purchasing.processing_workdays
   day_start_hour: number; // scheduling.day_start_hour
   quality_in_planning: boolean; // execution.quality_in_planning
+  inspection?: { location: string; product: string; qty: number }[]; // open inspection lots, inside on_hand
 }
 
 export type Node = string;

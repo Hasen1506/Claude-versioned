@@ -235,7 +235,12 @@ const planPost = <T>(path: string, ds: Dataset) => send<T>(path, ds, true, (d) =
 /** An engine answer that changed the company: the company whole, or what changed when it was sent by reference. */
 type Changed<T> = Omit<T, "dataset" | "patch"> & { dataset: Dataset };
 type ChangeAnswer = { dataset?: Dataset | null; patch?: Record<string, unknown> | null };
-function changed<T extends ChangeAnswer>(before: Dataset, out: T): Changed<T> {
+/** The reason in an answer that changed nothing, wherever that answer keeps it. */
+function whyNot(out: unknown): string {
+  const o = out as { message?: string; report?: { message?: string; skipped?: Record<string, string> }; result?: { issues?: { severity?: string; message?: string }[] } };
+  return o.message || o.report?.message || Object.values(o.report?.skipped ?? {})[0] || o.result?.issues?.find((i) => i.severity === "error")?.message || "The server did not say why.";
+}
+export function changed<T extends ChangeAnswer>(before: Dataset, out: T): Changed<T> {
   const v = planningViewOf(before);
   const { patch, dataset, ...rest } = out;
   if (patch) {
@@ -243,7 +248,9 @@ function changed<T extends ChangeAnswer>(before: Dataset, out: T): Changed<T> {
     // the records set aside stay in the working copy, except in a list the answer sends whole
     return { ...rest, dataset: v.restore(applyPatch(before, p), Object.keys(p.set ?? {})) } as Changed<T>;
   }
-  return { ...rest, dataset: v.restore(dataset as Dataset) } as Changed<T>;
+  // no company in the answer: the server refused. Taking it as the new company would wipe the one on screen.
+  if (!dataset) throw new Error(`Nothing was changed. ${whyNot(out)}`);
+  return { ...rest, dataset: v.restore(dataset) } as Changed<T>;
 }
 
 /** POST `{ dataset, ...extra }` for a change, and put the set-aside records back into the dataset that comes back. */

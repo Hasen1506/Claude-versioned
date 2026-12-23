@@ -3,6 +3,7 @@
 //          promises no longer covered by supply are flagged at risk.
 //   bop    backorder processing: segments in sequence, each order per its segment's strategy.
 //   check  the entry state plus simulated orders (not persisted).
+import { reversedMoves } from "../execution.ts";
 import type { Dataset, S } from "../../types.ts";
 import { canonicalPlanInput } from "../plan/input.ts";
 import { nodeKey, nodeLoc, type Data, type Node } from "../plan/model.ts";
@@ -55,7 +56,8 @@ const singleDelivery = (ds: Dataset) =>
 
 /** What the journal has delivered on a sales order. */
 export function delivered(ds: Dataset, oid: string): number {
-  return sum(list(ds.movements).filter((m) => m.type === "sale" && m.reference === oid), (m) => (m.reversal_of ? -m.qty : m.qty));
+  const back = reversedMoves(ds);
+  return sum(list(ds.movements).filter((m) => m.type === "sale" && m.reference === oid && !back.has(m.id)), (m) => (m.reversal_of ? -m.qty : m.qty));
 }
 
 /** The order's price and value: its own price, else the customer's, else the product's; empty without one. */

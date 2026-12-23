@@ -3,7 +3,7 @@
 import crypto from "node:crypto";
 import { addDays, carryingRate, computePlanBundle, diffDays, toCompanyCurrency, validateDataset } from "./core.ts";
 import { BUCKETS, capitalAt, CREDIT, netQty, stockOnStart, TREND_WEEKS, type Capital } from "./capital.ts";
-import { buildSalesView } from "./commercial.ts";
+import { buildSalesView } from "./selling.ts";
 import { costToServe } from "./ledger.ts";
 import { runPromise, runPurchasing } from "./planning.ts";
 import { sellingPrice } from "./promise/engine.ts";

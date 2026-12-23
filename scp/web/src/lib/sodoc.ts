@@ -4,6 +4,8 @@
 import type { Dataset, InvoiceView, OrderView } from "../api/types";
 import { exactMoney, qty } from "./format";
 import { namesOf } from "./names";
+import { moneyRounder } from "../../../../server/engine/money";
+import { lineRate, taxParts, taxSplit } from "../../../../server/engine/prices";
 
 type Inv = NonNullable<Dataset["invoices"]>[number];
 
@@ -26,43 +28,7 @@ function parts(ds: Dataset, customer: string) {
   };
 }
 
-const r2 = (v: number) => Math.round(v * 100) / 100;
 const pct = (r: number) => `${Math.round(r * 1000) / 10} %`;
-
-/** The tax on a line (N123), as the server bills it: the customer's own rate, then the product's, then the company's. */
-export function lineRate(ds: Dataset, customer: string, product: string): number {
-  const c = (ds.customers ?? []).find((x) => x.customer === customer);
-  if (c?.tax_rate != null) return c.tax_rate;
-  const p = (ds.products ?? []).find((x) => x.id === product);
-  return p?.tax_rate ?? ds.sales?.tax_rate ?? 0;
-}
-
-const supplyPlace = (taxId?: string | null, region?: string | null) =>
-  (region ?? "").trim() ? (region ?? "").trim().toLowerCase() : /^\d\d/.test((taxId ?? "").trim()) ? (taxId ?? "").trim().slice(0, 2) : "";
-
-/** How tax to this customer is shown with the GST split: CGST and SGST within the company's state, else IGST. */
-export function taxSplit(ds: Dataset, customer: string): "" | "cgst_sgst" | "igst" {
-  if (ds.sales?.tax_split !== "gst") return "";
-  const loc = (ds.locations ?? []).find((l) => l.id === customer);
-  const ours = supplyPlace(ds.settings.company_tax_id, ds.settings.company_region);
-  return ours && ours === supplyPlace(loc?.tax_id, loc?.region) ? "cgst_sgst" : "igst";
-}
-
-/** Tax per rate on amounts at their rates, split as the invoice says (mirrors the server's Invoice.tax_parts). */
-export function taxParts(lines: { amount: number; rate: number }[], split: string): { name: string; rate: number; base: number; amount: number }[] {
-  const base = new Map<number, number>();
-  for (const l of lines) base.set(l.rate, (base.get(l.rate) ?? 0) + l.amount);
-  const out: { name: string; rate: number; base: number; amount: number }[] = [];
-  for (const [r, b] of [...base.entries()].sort((a, c) => a[0] - c[0])) {
-    if (r <= 0) continue;
-    const t = r2(b * r);
-    if (split === "cgst_sgst") {
-      const c = r2(t / 2);
-      out.push({ name: "CGST", rate: r / 2, base: r2(b), amount: c }, { name: "SGST", rate: r / 2, base: r2(b), amount: r2(t - c) });
-    } else out.push({ name: split === "igst" ? "IGST" : "Tax", rate: r, base: r2(b), amount: t });
-  }
-  return out;
-}
 
 const taxRows = (ps: ReturnType<typeof taxParts>, currency: string, cols: number) => {
   const several = new Set(ps.map((x) => x.rate)).size > 1 || ps.some((x) => x.name !== "Tax");
@@ -116,7 +82,7 @@ export function confirmationDocument(o: OrderView, ds: Dataset): string {
       <td>${esc(long(l.promised ?? l.date))}${l.promised && l.promised > l.date ? `<div class="muted">asked for ${esc(long(l.date))}</div>` : ""}</td></tr>`;
   }).join("");
   const net = o.value ?? 0;
-  const ps = taxParts(lines.map((l) => ({ amount: l.value ?? 0, rate: lineRate(ds, o.customer, l.product) })), taxSplit(ds, o.customer));
+  const ps = taxParts(lines.map((l) => ({ amount: l.value ?? 0, rate: lineRate(ds, o.customer, l.product) })), taxSplit(ds, o.customer), moneyRounder(p.currency));
   const tax = ps.reduce((a, x) => a + x.amount, 0);
   const body = `<header><div><h1>Order confirmation ${esc(o.id)}</h1>${o.credit_block ? `<div class="flag">Held: awaiting credit release</div>` : ""}</div>
 <div style="text-align:right"><b>${esc(p.company)}</b>${block(p.from.address)}<div class="muted">Order date ${esc(long(o.order_date))}</div>
@@ -147,8 +113,8 @@ export function invoiceDocument(
   const credit = inv.kind === "credit_note";
   const amt = (x: { qty: number; price: number }) => Math.round(x.qty * x.price * 100) / 100;
   const net = inv.lines.reduce((a, l) => a + amt(l), 0);
-  const ps = taxParts(inv.lines.map((l) => ({ amount: amt(l), rate: l.tax_rate ?? inv.tax_rate ?? 0 })), inv.tax_split ?? "");
-  const tax = r2(ps.reduce((a, x) => a + x.amount, 0));
+  const ps = taxParts(inv.lines.map((l) => ({ amount: amt(l), rate: l.tax_rate ?? inv.tax_rate ?? 0 })), inv.tax_split, moneyRounder(p.currency));
+  const tax = ps.reduce((a, x) => a + x.amount, 0);
   const rated = new Set(inv.lines.map((l) => l.tax_rate ?? inv.tax_rate ?? 0)).size > 1;
   const paid = (inv.payments ?? []).reduce((a, x) => a + x.amount + (x.discount ?? 0), 0);
   const rows = inv.lines.map((l, i) => `<tr><td>${(i + 1) * 10}</td><td><b>${esc(p.nm.prod(l.product))}</b><div class="id">${esc(l.product)}${l.order ? ` · order ${esc(l.order)}` : ""}</div></td>

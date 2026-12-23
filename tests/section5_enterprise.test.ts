@@ -6,7 +6,8 @@ import { postActual } from "../server/engine/execution.ts";
 import { runActuals } from "../server/engine/planning.ts";
 import { buildQmView, createQmLot, recordQmDecision, toggleProductInspection } from "../server/engine/quality.ts";
 import { buildVariantsView, commitVariantOrder, configureVariant } from "../server/engine/variants.ts";
-import { exportAccounting, exportEinvoiceJson, salesAction } from "../server/engine/commercial.ts";
+import { exportAccounting, exportEinvoiceJson } from "../server/engine/commercial.ts";
+import { salesAction } from "../server/engine/selling.ts";
 
 function loadSampleDataset() {
   const examples = listExamples();
@@ -142,6 +143,9 @@ test("Section 5C: GST E-Invoice (NIC IRP v1.1 JSON) export generates valid struc
   const cust = (base.locations ?? []).find((l) => l.type === "customer")!;
   const prod = (base.products ?? []).find((p) => p.type === "FG") ?? base.products[0];
 
+  Object.assign(base.settings, { company_name: "Kaveri", company_tax_id: "27AAJCK4821M1Z3", company_address: "1 Mill Road, Pune 411001" });
+  Object.assign(cust, { tax_id: "24AABCT2222E1Z8", address: "9 Ring Road, Ahmedabad 380001" });
+  Object.assign(prod, { hsn_code: "8509" });
   // Ensure there is at least one invoice
   const issued = salesAction(base, {
     action: "create_invoices",

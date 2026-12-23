@@ -52,8 +52,8 @@ import {
 import {
   exportAccountingCsv,
   purchasingAction,
-  salesAction,
 } from "./engine/commercial.ts";
+import { salesAction } from "./engine/selling.ts";
 import { computeCycleFigures } from "./engine/cycle.ts";
 import { addDays } from "./engine/core.ts";
 import { changeItem } from "./engine/tower.ts";
@@ -929,17 +929,19 @@ test("Invariant 15: 3-Way AP invoice verification, customer credit limits, balan
     customer: custLoc.id,
     lines: [{ product: fgProd, qty: 100, price: 200, date: start }],
   });
+  assert.ok(overOrder.report.ok, overOrder.report.message);
   assert.equal(overOrder.report.credit_block, true, "Order exceeding credit limit must flag credit_block");
   ds = overOrder.dataset!;
   const salesOver = runSales(ds);
   const cRow = salesOver.customers.find((c) => c.customer === custLoc.id)!;
-  assert.equal(cRow.blocked, true);
+  assert.equal(cRow.blocked, false, "the order is held, the customer was not blocked by anyone");
+  assert.equal(salesOver.orders.find((o) => o.id === overOrder.report.documents[0])!.credit_block, true);
   assert.ok((cRow.headroom ?? 0) < 0, "Credit headroom must be negative when exposure exceeds limit");
 
   // Release credit, deliver & invoice, then pay customer invoice
-  ds = salesAction(ds, { action: "release_credit", customer: custLoc.id }).dataset!;
+  ds = salesAction(ds, { action: "release_credit", id: overOrder.report.documents[0] }).dataset!;
   const newSoId = overOrder.report.documents[0];
-  ds = salesAction(ds, { action: "issue", order: newSoId, qty: 20, date: start }).dataset!;
+  ds = salesAction(ds, { action: "issue", order: `${newSoId}/10`, qty: 20, date: start }).dataset!;
   const invCustRes = salesAction(ds, { action: "create_invoices", orders: [newSoId], date: start });
   assert.ok(invCustRes.report.documents.length >= 1, "Expected customer invoice created");
   ds = invCustRes.dataset!;

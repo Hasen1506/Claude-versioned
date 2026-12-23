@@ -167,6 +167,15 @@ export function getQualityLots(ds: Dataset): QmInspectionLot[] {
   return Array.isArray(raw) ? raw : [];
 }
 
+/** What stands at a place: all of it, what waits for inspection or is blocked, and what is ready to use or sell. */
+export function readyStock(ds: Dataset, location: string, product: string) {
+  const lp = (ds.location_products ?? []).find((x) => x.location === location && x.product === product) as LpWithBlocked | undefined;
+  const stock = Math.max(0, lp?.on_hand ?? 0), blocked = Math.min(stock, Math.max(0, Number(lp?.blocked_qty) || 0));
+  const waiting = getQualityLots(ds).filter((l) => l.location === location && l.product === product && l.status !== "closed").reduce((s, l) => s + Math.max(0, l.remaining_qty), 0);
+  const inspection = Math.min(stock - blocked, waiting);
+  return { stock, inspection: round3(inspection), blocked: round3(blocked), ready: round3(stock - blocked - inspection) };
+}
+
 function nextLotId(lots: QmInspectionLot[]): string {
   const used = new Set(lots.map((l) => l.id));
   let seq = lots.length + 1;

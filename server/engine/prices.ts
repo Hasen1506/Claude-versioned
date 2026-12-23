@@ -1,0 +1,51 @@
+/** What a line is sold for and the tax on it: the same rules for the server's invoices and for what the screens show
+ *  before anything is saved. Nothing here needs the planning engine. */
+import type { Dataset, S } from "../types.ts";
+import { splitBetween } from "./gst.ts";
+
+const r6 = (n: number) => Math.round(n * 1e6) / 1e6;
+
+/** The price of one line: the customer's own price at the quantity bought (its scale), else the product's, less the
+ *  customer's discounts. `own` is a price agreed for this line. */
+export function priceLine(ds: Dataset, customer: string, product: string, qty: number, own?: number | null): { net: number | null; list: number | null; discount: number } {
+  const agreed = (ds.customer_prices ?? []).find((c) => c.customer === customer && c.product === product);
+  const scale = [...(agreed?.scales ?? [])].filter((s) => qty >= s.from_qty - 1e-6).sort((a, b) => b.from_qty - a.from_qty)[0];
+  const list = scale?.price ?? (agreed?.price || (ds.products ?? []).find((p) => p.id === product)?.price) ?? null;
+  const all = (ds.customers ?? []).find((c) => c.customer === customer)?.discount ?? 0;
+  const less = 1 - (1 - (agreed?.discount ?? 0)) * (1 - all);
+  if (own != null) return { net: own, list, discount: list ? Math.max(0, r6(1 - own / list)) : 0 };
+  return list ? { net: r6(list * (1 - less)), list, discount: r6(less) } : { net: null, list: null, discount: 0 };
+}
+
+/** The rate an invoice to this customer carries unless a line has its own. */
+export const customerRate = (ds: Dataset, customer: string): number =>
+  (ds.customers ?? []).find((c) => c.customer === customer)?.tax_rate ?? ds.sales?.tax_rate ?? 0;
+/** The tax on a line: the customer's own rate (an exemption, an export) first, then the product's, then the company's. */
+export const lineRate = (ds: Dataset, customer: string, product: string): number =>
+  (ds.customers ?? []).find((c) => c.customer === customer)?.tax_rate ?? (ds.products ?? []).find((p) => p.id === product)?.tax_rate ?? ds.sales?.tax_rate ?? 0;
+
+/** The tax on goods where the buyer has no rate of its own (a group company, a job worker). */
+export const productRate = (ds: Dataset, product: string): number =>
+  (ds.products ?? []).find((p) => p.id === product)?.tax_rate ?? ds.sales?.tax_rate ?? 0;
+
+/** How tax to this customer is shown with the GST split: CGST and SGST within the company's state, else IGST. */
+export function taxSplit(ds: Dataset, customer: string): "" | "cgst_sgst" | "igst" {
+  if (ds.sales?.tax_split !== "gst") return "";
+  return splitBetween({ tax_id: ds.settings?.company_tax_id, region: ds.settings?.company_region }, (ds.locations ?? []).find((l) => l.id === customer));
+}
+
+/** Tax per rate on amounts at their rates, in the parts the invoice shows. */
+export function taxParts(lines: { amount: number; rate: number }[], split: string | null | undefined, round: (n: number) => number): S["TaxPart"][] {
+  const at = new Map<number, number>(), parts: S["TaxPart"][] = [];
+  for (const l of lines) at.set(l.rate, (at.get(l.rate) ?? 0) + l.amount);
+  for (const [rate, base] of [...at].sort((a, b) => a[0] - b[0])) {
+    if (rate <= 0) continue;
+    const tax = round(base * rate), row = (name: string, share: number, amount: number) => parts.push({ name, rate: r6(rate * share), base: round(base), amount });
+    if (split === "cgst_sgst") {
+      const half = round(tax / 2);
+      row("CGST", 0.5, half);
+      row("SGST", 0.5, round(tax - half));
+    } else row(split === "igst" ? "IGST" : "Tax", 1, tax);
+  }
+  return parts;
+}

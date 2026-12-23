@@ -7,7 +7,7 @@ import type {
   Dataset, DeliveryView, DemandRecord, InvoiceView, OrderView, PromiseResult, SalesAction, SalesActionInput, SalesActionResponse, SalesView,
 } from "../api/types";
 import {
-  Badge, Edits, Empty, Panel, Provenance, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, PickRow } from "../components/ui";
+  Badge, CardTable, Edits, Empty, Panel, Provenance, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, PickRow } from "../components/ui";
 import { addDays, day, exactMoney, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { Loc, Msg, Prod, namesOf, useNames } from "../lib/names";
 import { highEnd, safeWords } from "../lib/safe";
@@ -16,6 +16,7 @@ import { ServerSend } from "../components/ServerSend";
 import { openPrintPreview } from "../components/PrintPreviewModal";
 import { SchemaForm, type Obj } from "../schema/SchemaForm";
 import { download } from "../lib/tabular";
+import { priceLine } from "../../../../server/engine/prices";
 import { checkBlocked, orderWarnings } from "../lib/orderchecks";
 import { go, href } from "../lib/router";
 import { useSettlement } from "../state/settlement";
@@ -148,22 +149,6 @@ function sellingAnswer(res: SalesView) {
 }
 
 // ------------------------------------------------------------------------------------------------ prices
-/** The price a line gets, as the engine works it out: the customer's price at its quantity scale, else the product's,
- *  less the customer's price discount and their own discount. */
-export function linePrice(ds: Dataset, customer: string, product: string, n: number): { net: number | null; list: number | null; discount: number } {
-  const cust = (ds.customers ?? []).find((c) => c.customer === customer);
-  const cd = cust?.discount ?? 0;
-  const cp = (ds.customer_prices ?? []).find((c) => c.customer === customer && c.product === product);
-  if (cp) {
-    let base = cp.price;
-    for (const sc of [...(cp.scales ?? [])].sort((a, b) => a.from_qty - b.from_qty)) if (n + 1e-9 >= sc.from_qty) base = sc.price;
-    const d = 1 - (1 - (cp.discount ?? 0)) * (1 - cd);
-    return { net: base * (1 - d), list: base, discount: d };
-  }
-  const p = (ds.products ?? []).find((x) => x.id === product)?.price ?? null;
-  return { net: p == null ? null : p * (1 - cd), list: p, discount: cd };
-}
-
 function customersOf(ds: Dataset) {
   return (ds.locations ?? []).filter((l) => l.type === "customer" || ((ds.customer_prices ?? []).some((c) => c.customer === l.id)));
 }
@@ -185,7 +170,7 @@ function Orders({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: string })
     <Panel flush title="Sales orders" actions={<>
       <input className="search" placeholder="Find an order or customer" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find an order" />
       <label className="row small"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />Show invoiced and cancelled</label></>}>
-      <div className="table-wrap"><table className="t">
+      <div className="table-wrap"><CardTable>
         <thead><tr><th>Order</th><th>Customer</th><th>Ordered</th><th>Their number</th><th className="num">Lines</th><th className="num">Value</th><th>Status</th></tr></thead>
         <tbody>{rows.map((o) => (
           <PickRow key={o.id} selected={sel === o.id} onPick={() => go("selling", "orders", sel === o.id ? undefined : o.id)}>
@@ -196,7 +181,7 @@ function Orders({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: string })
           </PickRow>))}
           {rows.length === 0 && <tr><td colSpan={7} className="faint">Nothing matches.</td></tr>}
         </tbody>
-      </table></div>
+      </CardTable></div>
     </Panel>
   </div>;
 }
@@ -224,7 +209,7 @@ function OrderDetail({ o, ds, res }: { o: OrderView; ds: Dataset; res: SalesView
         sub={`${plural(openLines.length, "line")} still to ship`} />
       <StatTile label="Confirmation" value={o.confirmation_sent_on ? `sent ${day(o.confirmation_sent_on)}` : o.header ? "not sent" : "—"} />
     </div>
-    <div className="table-wrap"><table className="t">
+    <div className="table-wrap"><CardTable>
       <thead><tr><th>Line</th><th>Product</th><th className="num">Ordered</th><th className="num">Shipped</th><th className="num">Invoiced</th>
         <th className="num">Returned</th><th>Wanted</th><th>Promised</th><th className="num">Price</th><th className="num">Value</th></tr></thead>
       <tbody>{o.lines.map((l) => (
@@ -237,7 +222,7 @@ function OrderDetail({ o, ds, res }: { o: OrderView; ds: Dataset; res: SalesView
           <td className="num">{l.value != null ? exactMoney(l.value, cur) : "—"}</td>
         </tr>))}
       </tbody>
-    </table></div>
+    </CardTable></div>
     <Edits><div className="row wrap" style={{ marginTop: 10 }}>
       {o.header && openLines.length > 0 && <button className="btn sm" onClick={() => setAdding(!adding)} aria-expanded={adding}>Add a line</button>}
       {o.header && o.lines.some((l) => !l.closed) && (cancelling
@@ -306,7 +291,7 @@ function LinesForm({ ds, customer, busy, submit, onSubmit, second }: {
   const cur = ds.settings.currency ?? "INR";
   const set = (i: number, patch: Partial<Line>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   const ok = customer && lines.length > 0 && lines.every((l) => l.product && l.qty > 0 && l.date);
-  const total = lines.reduce((a, l) => a + l.qty * (l.price ?? linePrice(ds, customer, l.product, l.qty).net ?? 0), 0);
+  const total = lines.reduce((a, l) => a + l.qty * (l.price ?? priceLine(ds, customer, l.product, l.qty).net ?? 0), 0);
   // N119: every line checked together before the order is taken, each after the orders already promised and the lines before it
   const [checked, setChecked] = useState<{ key: string; res: PromiseResult } | null>(null);
   const [checking, setChecking] = useState(false);
@@ -340,11 +325,11 @@ function LinesForm({ ds, customer, busy, submit, onSubmit, second }: {
       {c.on_time > 1e-9 ? `${qty(c.on_time)} on time, ` : ""}the rest by {day(last)}</span>{c.reason && <div className="faint small">{c.reason}</div>}{high}</>;
   };
   return <div className="stack">
-    <div className="table-wrap"><table className="t">
+    <div className="table-wrap"><CardTable>
       <thead><tr><th>Line</th><th>Product</th><th className="num">Quantity</th><th>Wanted on</th><th className="num">Price a unit</th><th className="num">Value</th>
         {fresh && <th>Can be promised</th>}<th /></tr></thead>
       <tbody>{lines.map((l, i) => {
-        const pr = linePrice(ds, customer, l.product, l.qty);
+        const pr = priceLine(ds, customer, l.product, l.qty);
         return <tr key={i}>
           <td>{(i + 1) * 10}</td>
           <td><select value={l.product} onChange={(e) => set(i, { product: e.target.value })} aria-label={`Line ${(i + 1) * 10} product`}>
@@ -354,14 +339,14 @@ function LinesForm({ ds, customer, busy, submit, onSubmit, second }: {
           <td className="num"><input type="number" min={0} step="any" style={{ width: 110 }} value={l.price ?? ""} aria-label={`Line ${(i + 1) * 10} price`}
             placeholder={pr.net != null ? `${Math.round(pr.net * 100) / 100}` : "no price"} onChange={(e) => set(i, { price: e.target.value === "" ? null : Number(e.target.value) })} />
             {l.price == null && pr.discount > 1e-9 && pr.list != null && <div className="faint small">{unitMoney(pr.list, cur)} less {pct(pr.discount, 1)}</div>}</td>
-          <td className="num">{exactMoney(l.qty * (l.price ?? pr.net ?? 0), cur)}</td>
+          <td className="num">{(l.price ?? pr.net) != null ? exactMoney(l.qty * (l.price ?? pr.net)!, cur) : "no price"}</td>
           {fresh && <td aria-label={`Line ${(i + 1) * 10} can be promised`}>{fresh[i] ? verdict(fresh[i]) : ""}</td>}
           <td>{lines.length > 1 && <button className="btn sm ghost" aria-label={`Remove line ${(i + 1) * 10}`} onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>✕</button>}</td>
         </tr>;
       })}</tbody>
       <tfoot><tr><td /><td><button className="btn sm ghost" onClick={() => setLines((ls) => [...ls, blank()])}>+ Add a line</button></td><td /><td />
         <td className="num faint">before tax</td><td className="num"><b>{exactMoney(total, cur)}</b></td>{fresh && <td />}<td /></tr></tfoot>
-    </table></div>
+    </CardTable></div>
     {lines.map((l, i) => !(l.qty > 0) && <p key={`q${i}`} className="small field-error" role="alert" style={{ margin: 0 }}>
       Line {(i + 1) * 10}: {Number.isFinite(l.qty) && l.qty < 0 ? "the quantity must be more than zero" : "type the quantity ordered, more than zero"}.</p>)}
     {lines.flatMap((l, i) => l.qty > 0 ? orderWarnings(ds, l, start).map((w) => <p key={`w${i}${w}`} className="small" role="status"
@@ -411,8 +396,7 @@ function NewOrder({ res, ds }: { res: SalesView; ds: Dataset }) {
         onSubmit={(lines) => run("create_order", payload(lines), () => setRef(""))}
         second={{ label: "Make a quotation", onClick: (lines) => run("create_quotation", payload(lines)) }} />
       <p className="faint small">Prices come from the customer's price (and its quantity scale), else the product's, less their discounts; type a price
-        to agree another. <b>Take the order</b> promises every line after the orders already promised and makes any new production it needs
-        firm. <b>Make a quotation</b> promises nothing; it holds for {ds.sales?.quotation_days ?? 30} days. <b>Check what can be promised</b> shows
+        to agree another. <b>Take the order</b> promises every line after the orders already promised. Supply that is only planned still has to be made firm on the plan. <b>Make a quotation</b> promises nothing; it holds for {ds.sales?.quotation_days ?? 30} days. <b>Check what can be promised</b> shows
         every line's date before you take it, each line after the orders already promised and the lines before it; nothing is kept.
         For one product in depth (what production could add, other places to ship from), use <a href={href("promise", "simulate")}>Orders → New order</a>.</p>
     </Panel>
@@ -427,7 +411,7 @@ function Quotes({ res }: { res: SalesView }) {
   if (res.quotations.length === 0) return <Panel><Empty title="No quotations">Make one on <a href={href("selling", "new")}>New order or quotation</a>.</Empty></Panel>;
   return <div className="stack">{banners}
     <Panel flush title="Quotations">
-      <div className="table-wrap"><table className="t">
+      <div className="table-wrap"><CardTable>
         <thead><tr><th>Quotation</th><th>Customer</th><th>Made</th><th>Valid to</th><th className="num">Lines</th><th className="num">Value</th><th>Status</th><th /></tr></thead>
         <tbody>{res.quotations.map((q) => (
           <tr key={q.id}>
@@ -443,7 +427,7 @@ function Quotes({ res }: { res: SalesView }) {
             </span></Edits>}</td>
           </tr>))}
         </tbody>
-      </table></div>
+      </CardTable></div>
     </Panel>
   </div>;
 }
@@ -474,7 +458,7 @@ function Deliveries({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: strin
         onClick={() => run("create_deliveries", { lines: [...chosen].map((order) => ({ order })) }, () => setPick(null))}>
         Make deliveries for {plural(chosen.size, "line")}</button></Edits>}>
       {res.to_deliver.length === 0 ? <p className="faint" style={{ padding: "8px 12px" }}>Nothing is due to ship that is not on a delivery already.</p> :
-        <div className="table-wrap"><table className="t">
+        <div className="table-wrap"><CardTable>
           <thead><tr><th /><th>Order line</th><th>Customer</th><th>Product</th><th className="num">Quantity</th><th className="num">Can be picked</th><th>From</th><th>Ships</th></tr></thead>
           <tbody>{res.to_deliver.map((t) => (
             <tr key={t.order}>
@@ -487,11 +471,11 @@ function Deliveries({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: strin
               <td>{t.ship_from ? <Loc id={t.ship_from} /> : "—"}</td><td>{day(t.ship_date)}</td>
             </tr>))}
           </tbody>
-        </table></div>}
+        </CardTable></div>}
     </Panel>
     <Panel flush title="Deliveries">
       {res.deliveries.length === 0 ? <p className="faint" style={{ padding: "8px 12px" }}>No deliveries yet.</p> :
-        <div className="table-wrap"><table className="t">
+        <div className="table-wrap"><CardTable>
           <thead><tr><th>Delivery</th><th>Customer</th><th>From</th><th>Planned</th><th className="num">Quantity</th><th>Packed</th><th>Status</th></tr></thead>
           <tbody>{res.deliveries.map((d) => (
             <PickRow key={d.id} selected={sel === d.id} onPick={() => go("selling", "deliver", sel === d.id ? undefined : d.id)}>
@@ -501,7 +485,7 @@ function Deliveries({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: strin
                 {d.invoiced && <span className="faint small"> invoiced</span>}</td>
             </PickRow>))}
           </tbody>
-        </table></div>}
+        </CardTable></div>}
     </Panel>
   </div>;
 }
@@ -519,7 +503,7 @@ function DeliveryDetail({ d, ds }: { d: DeliveryView; ds: Dataset }) {
   const shipped = !!rec.issued_on;
   return <Panel title={<>Delivery {d.id} · <Loc id={d.customer} /></>} actions={<button className="btn sm ghost" onClick={() => go("selling", "deliver")}>Close</button>}>
     {banners}
-    <div className="table-wrap"><table className="t">
+    <div className="table-wrap"><CardTable>
       <thead><tr><th>Order line</th><th>Product</th><th className="num">To deliver</th><th className="num">Picked</th>{shipped && <th className="num">Signed for</th>}<th>Batch</th></tr></thead>
       <tbody>{rec.lines.map((l) => (
         <tr key={l.order}>
@@ -530,10 +514,10 @@ function DeliveryDetail({ d, ds }: { d: DeliveryView; ds: Dataset }) {
           {shipped && <td className="num">{rec.pod_on || ro ? qty(l.received ?? l.picked ?? l.qty)
             : <input type="number" min={0} step="any" style={{ width: 90 }} value={received[l.order] ?? l.picked ?? l.qty}
               onChange={(e) => setReceived({ ...received, [l.order]: Number(e.target.value) })} aria-label={`Signed for on ${l.order}`} />}</td>}
-          <td>{l.batch ?? (shipped ? "" : "first expiring")}</td>
+          <td>{l.batch ?? (shipped ? "" : "—")}</td>
         </tr>))}
       </tbody>
-    </table></div>
+    </CardTable></div>
     <Edits><div className="row wrap" style={{ marginTop: 10, gap: 8, alignItems: "flex-end" }}>
       {!shipped && <>
         <button className="btn sm" disabled={busy} onClick={() => run("pick", { id: d.id, lines: rec.lines.map((l) => ({ order: l.order, picked: picked[l.order] ?? l.picked ?? l.qty })) })}>
@@ -574,7 +558,7 @@ function Invoices({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: string 
       <button className="btn sm accent" disabled={busy || res.to_bill.length === 0} onClick={() => run("create_invoices", { date: on })}>
         Invoice {exactMoney(value, res.currency)}</button></span></Edits>}>
       {res.to_bill.length === 0 ? <p className="faint" style={{ padding: "8px 12px" }}>Everything shipped has been invoiced.</p> :
-        <div className="table-wrap"><table className="t">
+        <div className="table-wrap"><CardTable>
           <thead><tr><th>Order line</th><th>Customer</th><th>Product</th><th>Shipped</th><th className="num">Quantity</th><th className="num">Price</th><th className="num">Value</th></tr></thead>
           <tbody>{res.to_bill.map((b) => (
             <tr key={`${b.order}|${b.delivered_on}`}>
@@ -583,11 +567,11 @@ function Invoices({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: string 
               <td className="num">{b.value != null ? exactMoney(b.value, res.currency) : "—"}</td>
             </tr>))}
           </tbody>
-        </table></div>}
+        </CardTable></div>}
     </Panel>
     <Panel flush title="Invoices and credit notes" actions={<label className="row small"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />Show settled</label>}>
       {rows.length === 0 ? <p className="faint" style={{ padding: "8px 12px" }}>{res.invoices.length ? "Everything is settled." : "No invoices yet."}</p> :
-        <div className="table-wrap"><table className="t">
+        <div className="table-wrap"><CardTable>
           <thead><tr><th>Number</th><th>Customer</th><th>Date</th><th>Due</th><th className="num">Total</th><th className="num">Open</th><th>Status</th></tr></thead>
           <tbody>{rows.map((i) => (
             <PickRow key={i.id} selected={sel === i.id} onPick={() => go("selling", "bill", sel === i.id ? undefined : i.id)}>
@@ -599,7 +583,7 @@ function Invoices({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: string 
                 {i.reminder_level > 0 && <div className="faint small">reminder {i.reminder_level} sent {i.reminded_on ? day(i.reminded_on) : ""}</div>}</td>
             </PickRow>))}
           </tbody>
-        </table></div>}
+        </CardTable></div>}
     </Panel>
   </div>;
 }
@@ -623,11 +607,11 @@ function InvoiceDetail({ i, ds, res }: { i: InvoiceView; ds: Dataset; res: Sales
       <StatTile label={credit ? "To pay out" : "Open"} value={exactMoney(i.open, res.currency)} sub={i.status} tone={i.status === "overdue" ? "hl" : undefined} />
       <StatTile label="Due" value={day(i.due_date)} sub={i.discount_until ? `${exactMoney(i.discount_amount, res.currency)} off by ${day(i.discount_until)}` : undefined} />
     </div>
-    <div className="table-wrap"><table className="t">
+    <div className="table-wrap"><CardTable>
       <thead><tr><th>Order line</th><th>Product</th><th className="num">Quantity</th><th className="num">Price</th><th className="num">Amount</th></tr></thead>
       <tbody>{rec.lines.map((l, n) => <tr key={n}><td>{l.order ?? "—"}</td><td><Prod id={l.product} /></td><td className="num">{qty(l.qty)}</td>
         <td className="num">{unitMoney(l.price, res.currency)}</td><td className="num">{exactMoney(l.qty * l.price, res.currency)}</td></tr>)}</tbody>
-    </table></div>
+    </CardTable></div>
     {(rec.payments ?? []).length > 0 && <p className="small">{credit ? "Paid out" : "Payments"}: {(rec.payments ?? []).map((p) =>
       `${exactMoney(p.amount, res.currency)} on ${day(p.date)}${p.discount ? ` (+${exactMoney(p.discount, res.currency)} discount)` : ""}${p.reference ? ` · ${p.reference}` : ""}`).join("; ")}</p>}
     {paymentPending && <Edits><button className="btn accent" disabled={busy} onClick={() => retryPayment(clearPayment)}>Retry payment</button></Edits>}
@@ -671,7 +655,7 @@ function Returns({ res, ds }: { res: SalesView; ds: Dataset }) {
     </Panel>
     <Panel flush title="Returns">
       {res.returns.length === 0 ? <p className="faint" style={{ padding: "8px 12px" }}>No returns.</p> :
-        <div className="table-wrap"><table className="t">
+        <div className="table-wrap"><CardTable>
           <thead><tr><th>Return</th><th>Customer</th><th>Product</th><th className="num">Quantity</th><th className="num">Value</th><th>Status</th><th /></tr></thead>
           <tbody>{res.returns.map((r) => (
             <tr key={r.id}>
@@ -682,7 +666,7 @@ function Returns({ res, ds }: { res: SalesView; ds: Dataset }) {
                 : r.status === "received" ? <button className="btn sm accent" disabled={busy} onClick={() => run("credit_return", { id: r.id })}>Credit it</button> : null}</Edits></td>
             </tr>))}
           </tbody>
-        </table></div>}
+        </CardTable></div>}
     </Panel>
   </div>;
 }
@@ -735,7 +719,7 @@ function Customers({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: string
     {action.banners}
     {due.length > 0 && <Panel flush title="Payment reminders due" actions={<span className="faint small"
       title="Change them in Selling settings below">{days.length ? `Reminders ${days.join(", ")} days after the due date` : "No reminder days set"}</span>}>
-      <div className="table-wrap"><table className="t">
+      <div className="table-wrap"><CardTable>
         <thead><tr><th>Customer</th><th>Reminder</th><th className="num">Overdue</th><th>Invoices</th><th /></tr></thead>
         <tbody>{due.map((c) => {
           const o = openItems(res.invoices, c.customer);
@@ -746,7 +730,7 @@ function Customers({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: string
             <td><CustomerDocButtons customer={c.customer} res={res} ds={ds} reminder={c.reminder_due} action={action} /></td>
           </tr>;
         })}</tbody>
-      </table></div>
+      </CardTable></div>
     </Panel>}
     {open && <Panel title={<>Statement of account: <Loc id={open.customer} /></>} actions={<button className="btn sm ghost" onClick={() => go("selling", "customers")}>Close</button>}>
       {(() => {
@@ -765,7 +749,7 @@ function Customers({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: string
     <a className="btn sm ghost" href={href("data", "customers")}>Edit customer sales data</a>
     <a className="btn sm ghost" href={href("data", "payment_terms")}>Payment terms</a>
     <a className="btn sm ghost" href={href("data", "customer_prices")}>Prices</a></>}>
-    <div className="table-wrap"><table className="t">
+    <div className="table-wrap"><CardTable>
       <thead><tr><th>Customer</th><th>Terms</th><th className="num">Open orders</th><th className="num">Shipped, not invoiced</th><th className="num">Unpaid</th>
         <th className="num">Owes in all</th><th className="num">Credit limit</th><th className="num">Left</th><th className="num">Overdue</th></tr></thead>
       <tbody>{res.customers.map((c) => (
@@ -779,11 +763,11 @@ function Customers({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: string
           <td className="num">{c.overdue > 0 ? <Badge sev="error">{exactMoney(c.overdue, res.currency)}</Badge> : "—"}</td>
         </tr>))}
       </tbody>
-    </table></div>
+    </CardTable></div>
     <p className="faint small" style={{ padding: "0 12px" }}>Amounts include tax. What a customer owes counts their open order lines, goods shipped and not invoiced,
       and unpaid invoices less credit notes not yet paid out. Click a customer for their statement of account.</p>
   </Panel>
-    <details className="panel" style={{ padding: "10px 14px" }}>
+    <details className="panel" style={{ padding: "10px 14px" }} open={sel === "settings"}>
       <summary><b>Selling settings</b> <span className="muted small">default payment terms, tax, credit check, how long quotations hold, what is due to ship, payment reminder days</span></summary>
       <div style={{ marginTop: 10 }}>
         <SchemaForm defName="SalesSettings" value={(ds.sales ?? {}) as unknown as Obj}
