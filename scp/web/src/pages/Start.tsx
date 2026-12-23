@@ -246,6 +246,7 @@ const GROUPS: { ids: Question["id"][]; title: string }[] = [
   { ids: ["rate"], title: "Exchange rates" },
   { ids: ["leadTime"], title: "Supplier lead times" },
   { ids: ["supplier"], title: "Who supplies each product" },
+  { ids: ["serves"], title: "Who serves each customer" },
   { ids: ["transit"], title: "Routes the files don't give" },
   { ids: ["placeType"], title: "Places found in your files" },
 ];

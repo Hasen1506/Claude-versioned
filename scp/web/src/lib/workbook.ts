@@ -184,7 +184,7 @@ export interface FileReading {
 
 export interface Question {
   id: "dates" | "price" | "monthly" | "receiveAt" | "supplier" | "leadTime" | "transit" | "placeType" | "absent" | "start"
-    | "where" | "twice" | "dateIs" | "salesIs" | "share" | "pack" | "rate" | "batch";
+    | "where" | "twice" | "dateIs" | "salesIs" | "share" | "pack" | "rate" | "batch" | "serves";
   subject?: string;                         // the product, supplier, route or place it is about
   ask: string;
   why?: string;
@@ -820,6 +820,50 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     link(from, to, answers.transit?.[route] ?? 2, undefined, into.length ? Math.max(...into.map((x) => x.priority ?? 1)) + 1 : undefined);
     guessed.set(route, { lane: lanes.find((x) => x.origin === from && x.destination === to)!, products: new Set([pid]) });
   };
+  // A customer is served from the warehouses that hold the product, the fullest first and those from where it comes in,
+  // unless another place that holds it gets more of the orders there in time: the plan sends from the first way only.
+  const name$ = (id: string) => locs.find((x) => x.id === id)?.name ?? id;
+  const stockLeft = new Map(ds.location_products!.map((x) => [`${x.location}|${x.product}`, x.on_hand ?? 0]));
+  const daysTo = (a: string, b: string) => lanes.find((l) => l.origin === a && l.destination === b)?.modes[0]?.transit_days ?? answers.transit?.[`${a}>${b}`] ?? 2;
+  /** The orders `at` can serve in time, from what is still there and what `from` can send on, and what that leaves. */
+  const serve = (at: string, from: string | undefined, to: string, pid: string, orders: { qty: number; date: string }[]) => {
+    const left = new Map([at, from ?? at].map((x) => [x, Math.max(0, stockLeft.get(`${x}|${pid}`) ?? 0)]));
+    let onTime = 0;
+    for (const o of orders) {
+      let need = o.qty;
+      for (const x of left.keys()) {
+        const got = addTo(start, (x === at ? 0 : daysTo(x, at)) + daysTo(at, to)) <= o.date ? Math.min(need, left.get(x)!) : 0;
+        need -= got; onTime += got; left.set(x, left.get(x)! - got);
+      }
+    }
+    return { onTime, left };
+  };
+  const ways$ = new Map<string, string[]>(), firstFor = new Map<string, Map<string, string>>(), toAsk = new Map<string, Set<string>>();
+  const ordersOf = new Map([...wanted].map((key) => [key, [] as { qty: number; date: string }[]]));
+  for (const d of [...(ds.demand ?? [])].sort((a, b) => a.date.localeCompare(b.date))) ordersOf.get(`${d.location}|${d.product}`)!.push({ qty: d.qty, date: d.date });
+  for (const key of [...wanted].sort((a, b) => (ordersOf.get(a)![0]?.date ?? "~").localeCompare(ordersOf.get(b)![0]?.date ?? "~"))) {
+    const [to, pid] = [key.slice(0, key.indexOf("|")), key.slice(key.indexOf("|") + 1)], from = comesIn.get(pid), orders = ordersOf.get(key)!;
+    if (locs.find((x) => x.id === to)!.type !== "customer") continue;
+    const held = ds.location_products!.filter((x) => x.product === pid && (x.on_hand ?? 0) > 0).sort((a, b) => (b.on_hand ?? 0) - (a.on_hand ?? 0)).map((x) => locs.find((y) => y.id === x.location)!);
+    const depots = held.filter((x) => x.type === "dc").sort((a, b) => Number(b.id === from) - Number(a.id === from)).map((x) => x.id);
+    const plants = held.filter((x) => x.type === "plant").map((x) => x.id);
+    let first = depots.length ? depots : from ? [from] : plants;
+    const all = [...new Set([...first, ...(from && held.some((x) => x.id === from) ? [from] : []), ...plants])], total = orders.reduce((t, o) => t + o.qty, 0);
+    const can = new Map(all.map((x) => [x, serve(x, from, to, pid, orders)]));
+    if (all.length > 1 && can.get(all[0])!.onTime < total - 1e-9) {
+      const best = all.reduce((a, b) => (can.get(b)!.onTime > can.get(a)!.onTime + 1e-9 ? b : a));
+      first = [best, ...first.filter((x) => x !== best)];
+      const ask$ = toAsk.get(to) ?? new Set<string>();
+      all.forEach((x) => ask$.add(x));
+      toAsk.set(to, ask$);
+    }
+    const chosen = said$("serves", to);
+    if (chosen && locs.some((x) => x.id === chosen)) first = [chosen, ...first.filter((x) => x !== chosen)];
+    ways$.set(key, first);
+    if (!first.length) continue;
+    firstFor.set(to, (firstFor.get(to) ?? new Map<string, string>()).set(pid, first[0]));
+    for (const [x, n] of (can.get(first[0]) ?? serve(first[0], from, to, pid, orders)).left) stockLeft.set(`${x}|${pid}`, n);
+  }
   for (const key of wanted) {
     const [to, pid] = [key.slice(0, key.indexOf("|")), key.slice(key.indexOf("|") + 1)];
     const l = locs.find((x) => x.id === to)!;
@@ -829,27 +873,34 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
       if (from && from !== to && !reached(from, to, pid)) guess$(from, to, pid);
       continue;
     }
-    // a customer is served from the warehouses that hold the product, the fullest first, and those from where it comes in
-    const held = ds.location_products!.filter((x) => x.product === pid && (x.on_hand ?? 0) > 0).sort((a, b) => (b.on_hand ?? 0) - (a.on_hand ?? 0)).map((x) => locs.find((y) => y.id === x.location)!);
-    const depots = held.filter((x) => x.type === "dc").sort((a, b) => Number(b.id === from) - Number(a.id === from)).map((x) => x.id);
-    const first = depots.length ? depots : from ? [from] : held.filter((x) => x.type === "plant").map((x) => x.id);
+    const first = ways$.get(key)!;
     for (const d of first) {
       if (!reached(d, to, pid)) guess$(d, to, pid);
       else for (const g of guessed.values()) if (g.lane.destination === to && reached(d, g.lane.origin, pid)) g.products.add(pid);
-      if (from && from !== d && !reached(from, d, pid) && !depots.includes(from)) guess$(from, d, pid);
+      if (from && from !== d && !reached(from, d, pid) && !(first.includes(from) && locs.find((x) => x.id === from)!.type === "dc")) guess$(from, d, pid);
     }
   }
   // two guessed ways to one customer: each carries what its place can supply, not everything
   for (const to of new Set([...guessed.values()].map((g) => g.lane.destination))) {
-    const ways = [...guessed.values()].filter((g) => g.lane.destination === to);
+    const ways = [...guessed.values()].filter((g) => g.lane.destination === to).sort((a, b) => (a.lane.priority ?? 1) - (b.lane.priority ?? 1));
+    // a way is one of all its products: where they start from different places, each keeps to its own and what comes after
+    for (const [pid, at] of firstFor.get(to) ?? []) {
+      const own = ways.findIndex((g) => g.lane.origin === at);
+      for (const g of ways.slice(0, Math.max(0, own))) g.products.delete(pid);
+    }
     if (locs.find((x) => x.id === to)?.type === "customer" && lanes.filter((x) => x.destination === to).length > 1) for (const g of ways) if (ways.some((o) => o !== g && [...o.products].some((p) => !g.products.has(p)))) g.lane.products = [...g.products].sort();
   }
   const filed = new Set((base.lanes ?? []).map((l) => `${l.origin}>${l.destination}`));
   for (const l of lanes) {
     const route = `${l.origin}>${l.destination}`;
     if (l.id !== `${l.origin}-${l.destination}` || (!answers.replace && filed.has(route)) || readings.some((r) => r.kind === "routes" && r.used)) continue;
-    const nameOf = (id: string) => locs.find((x) => x.id === id)?.name ?? id;
-    questions.push({ id: "transit", subject: route, ask: `How many days from ${nameOf(l.origin)} to ${nameOf(l.destination)}?`, why: "2 days is a guess: the files have no route between them.", value: String(l.modes[0].transit_days) });
+    questions.push({ id: "transit", subject: route, ask: `How many days from ${name$(l.origin)} to ${name$(l.destination)}?`, why: "2 days is a guess: the files have no route between them.", value: String(l.modes[0].transit_days) });
+  }
+  for (const [to, places] of toAsk) {
+    if (![...guessed.values()].some((g) => g.lane.destination === to)) continue;
+    const firsts = new Set(firstFor.get(to)!.values()), each = firsts.size > 1 && !said$("serves", to);
+    questions.push({ id: "serves", subject: to, ask: `Who serves ${name$(to)}?`, why: `The files don't say. ${each ? "Each product comes from the place that gets the most there in time." : `${name$([...firsts][0])} gets the most there in time.`}`, value: each ? "each" : [...firsts][0],
+      choices: [...(firsts.size > 1 || said$("serves", to) === "each" ? [{ value: "each", label: "The place that has each product" }] : []), ...[...new Set([...places, ...firsts])].map((x) => ({ value: x, label: name$(x) }))] });
   }
   for (const id of addedPlaces) {
     const l = locs.find((x) => x.id === id)!;

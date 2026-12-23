@@ -10,7 +10,8 @@ import type { Dataset } from "../scp/web/src/api/types";
 import type { JsonSchema } from "../scp/web/src/api/client";
 import { getExample, getJsonSchema } from "../server/examples.ts";
 import { validateDataset } from "../server/engine/validate.ts";
-import { runPlan } from "../server/engine/core.ts";
+import { computePlanBundle, runPlan } from "../server/engine/core.ts";
+import { runEntry } from "../server/engine/promise/run.ts";
 
 const TODAY = "2026-12-22";
 const csv = (name: string, text: string) => ({ name, grid: parseDelimited(text) });
@@ -219,6 +220,26 @@ test("7: “Total” is no item, whatever else its row says", () => {
   const ds = small();
   assert.deepEqual(upload(ds, "location_products", "Item,Plant,Qty\nFG,Pune,10\nTotal,Pune,10").problems, []);
   assert.equal(ds.location_products!.length, 1);
+});
+
+test("14: a few units in a depot don't make the depot serve an order the factory covers", () => {
+  // TODAY + 3: 500 at the factory are 2 days away, so 100 are on time; from the depot only its own 5 are, the rest needs 2 + 2 days
+  const day = (n: number) => new Date(Date.parse(TODAY) + n * 864e5).toISOString().slice(0, 10);
+  const files = (depot: number, orders = `SO-1,Zenith,MG,${day(3)},100`) => [csv("stock", `Item,Plant,Qty\nMG,Pune Plant,500\nMG,Delhi Depot,${depot}\nTS,Delhi Depot,80`),
+    csv("suppliers", "Supplier,Item,Plant,Lead Time (Days),Price\nSteel Co,MG,Pune Plant,7,Rs 100\nSteel Co,TS,Pune Plant,7,Rs 100"), csv("orders", `SO No,Customer,Item,Delivery Date,Qty\n${orders}`)];
+  const late = (r: ReturnType<typeof start>) => [...computePlanBundle(r.dataset as never).reqCoverage].filter(([id]) => id.startsWith("D:")).map(([, c]) => [c.onTimeQty, c.lateQty]);
+  assert.deepEqual([late(start(files(5))), late(start(files(0))), late(start(files(100)))], [[[100, 0]], [[100, 0]], [[100, 0]]]);
+  assert.equal(runEntry(start(files(5)).dataset as never).kpis.on_time_qty, 100);
+  // who serves the customer is asked where the depot can't cover it, and the answer is used
+  assert.deepEqual(asked(start(files(5)), "serves").map((q) => [q.subject, q.value, q.choices!.map((c) => c.value)]), [["Zenith", "PUNE-PLANT", ["DELHI-DEPOT", "PUNE-PLANT"]]]);
+  assert.equal(asked(start(files(100)), "serves").length, 0);
+  assert.deepEqual(late(start(files(5), { other: { "serves|Zenith": "DELHI-DEPOT" } } as Answers)), [[5, 95]]);
+  // two customers want the depot's 100 on the same day: it has them once, the factory serves the other
+  const two = start(files(100, `SO-1,Zenith,MG,${day(3)},100\nSO-2,Apex,MG,${day(3)},100`));
+  assert.deepEqual(late(two), [[100, 0], [100, 0]]);
+  // each product from its own place: MG from the factory, TS from the depot
+  const both = start(files(5, `SO-1,Zenith,MG,${day(3)},100\nSO-1,Zenith,TS,${day(3)},80`));
+  assert.deepEqual([late(both), asked(both, "serves").map((q) => q.value)], [[[100, 0], [80, 0]], ["each"]]);
 });
 
 test("12: the day an order was placed is not the day it is due", () => {
