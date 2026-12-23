@@ -4,7 +4,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, ValuationRow } from "../api/types";
-import { Badge, Edits, Empty, Panel, StatTile } from "../components/ui";
+import { CardTable, Badge, Edits, Empty, Panel, StatTile } from "../components/ui";
 import { day, exactPrice, money, plural, qty } from "../lib/format";
 import { useLatest } from "../lib/latest";
 import { Msg, useNames } from "../lib/names";
@@ -20,7 +20,7 @@ export function Books({ ds }: { ds: Dataset }) {
   const [tab, setTab] = useState<"stock" | "differences" | "postings">("stock");
   const v = books.value;
   const cur = ds.settings.currency;
-  const control = (ds.execution?.price_control ?? "standard") as Control;
+  const control = (ds.execution?.price_control ?? "moving_average") as Control;
   const setControl = (c: Control) => store.update((d) => { d.execution = { ...(d.execution ?? {}), price_control: c } as Dataset["execution"]; });
   const q = find.trim().toLowerCase();
   const rows = useMemo(() => (v?.rows ?? []).filter((r) => !q || nm.prod(r.product).toLowerCase().includes(q) || nm.loc(r.location).toLowerCase().includes(q)),
@@ -55,21 +55,21 @@ export function Books({ ds }: { ds: Dataset }) {
     {tab === "stock" && <Panel flush title="Stock value by product and place" actions={
       <input className="input" style={{ width: 200 }} placeholder="Find a product or place" aria-label="Find" value={find} onChange={(e) => setFind(e.target.value)} />}>
       {moved.length > 0 && <p className="small" style={{ margin: "8px 12px" }}>{plural(moved.length, "product")} at a moving average {moved.length === 1 ? "stands" : "stand"} away from the standard.</p>}
-      {rows.length ? <div className="table-wrap"><table className="t" aria-label="Stock value">
+      {rows.length ? <div className="table-wrap"><CardTable label="Stock value">
         <thead><tr><th>Product</th><th>Place</th><th>Valued at</th><th className="num">Quantity</th><th className="num">Value</th>
           <th className="num">Price now</th><th className="num">Standard</th><th className="num">Moved by</th></tr></thead>
         <tbody>{rows.map((r) => <Row key={`${r.location}|${r.product}`} r={r} cur={cur} />)}</tbody>
-      </table></div> : <Empty title="No stock">Nothing is kept anywhere on {day(v.as_of)}.</Empty>}
+      </CardTable></div> : <Empty title="No stock">Nothing is kept anywhere on {day(v.as_of)}.</Empty>}
     </Panel>}
     {tab === "differences" && <Panel flush title="Price differences: cost the stock did not take">
-      {v.differences.length ? <div className="table-wrap"><table className="t" aria-label="Price differences">
+      {v.differences.length ? <div className="table-wrap"><CardTable label="Price differences">
         <thead><tr><th>Day</th><th>Product</th><th>Place</th><th>From</th><th className="num">Amount</th><th>Why</th></tr></thead>
         <tbody>{v.differences.map((x, i) => <tr key={i}><td>{day(x.date)}</td><td>{nm.prod(x.product)}</td><td>{nm.loc(x.location)}</td>
           <td>{x.reference ?? "—"}</td><td className="num">{money(x.amount, cur)}</td><td className="small"><Msg text={x.why} /></td></tr>)}</tbody>
-      </table></div> : <Empty title="No price differences">Every receipt and invoice went into stock at the price the books hold.</Empty>}
+      </CardTable></div> : <Empty title="No price differences">Every receipt and invoice went into stock at the price the books hold.</Empty>}
     </Panel>}
     {tab === "postings" && <Panel flush title="Postings that changed the stock value, latest first">
-      {v.entries.length ? <div className="table-wrap"><table className="t" aria-label="Valuation postings">
+      {v.entries.length ? <div className="table-wrap"><CardTable label="Valuation postings">
         <thead><tr><th>Day</th><th>Product</th><th>Place</th><th>What</th><th className="num">Quantity</th><th className="num">Value</th>
           <th className="num">Price before</th><th className="num">Price after</th></tr></thead>
         <tbody>{v.entries.map((e, i) => <tr key={i}><td>{day(e.date)}</td><td>{nm.prod(e.product)}</td><td>{nm.loc(e.location)}</td>
@@ -77,7 +77,7 @@ export function Books({ ds }: { ds: Dataset }) {
           <td className="num">{e.qty ? qty(e.qty) : "—"}</td><td className="num">{money(e.amount, cur)}</td>
           <td className="num">{e.price_before != null ? exactPrice(e.price_before, cur) : "—"}</td>
           <td className="num">{e.price_after != null ? exactPrice(e.price_after, cur) : "—"}</td></tr>)}</tbody>
-      </table></div> : <Empty title="No postings yet">The journal holds no goods movements.</Empty>}
+      </CardTable></div> : <Empty title="No postings yet">The journal holds no goods movements.</Empty>}
     </Panel>}
   </div>;
 }

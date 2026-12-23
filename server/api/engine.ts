@@ -5,9 +5,10 @@ import { buildNetworkView, runLevelPreview, runPlan, runPlanTrace, validateDatas
 import { RULES } from "../engine/validate.ts";
 import { buildVerticalsHub, computeExpiryAndRma, computeSupplierScorecard } from "../engine/verticals.ts";
 import { applySchedule, compareSchedules, releaseForecast, releaseSop, runActuals, runForecast, runInventory, runInventoryPolicy, applyInventoryPolicy, applyPlacement, serviceFrontier, runPromise, runPurchasing, runSales, runSchedule, runSop, runValueAdd } from "../engine/planning.ts";
-import { createOneOffPo, createPurchaseOrders, getProductionUsage, postActual, rollForward } from "../engine/execution.ts";
+import { createOneOffPo, createPurchaseOrders, purchasingAction } from "../engine/buying.ts";
+import { getProductionUsage, postActual, rollForward } from "../engine/execution.ts";
 import { runAccounting, runAsk, runCycleCounts, runFinance, runIntercompany, runOutside, runScenarioProof, runStrategyAdvisor, runTransport, runValuation, runWarehouse } from "../engine/analytics.ts";
-import { exportAccounting, purchasingAction } from "../engine/commercial.ts";
+import { exportAccounting } from "../engine/commercial.ts";
 import { salesAction } from "../engine/selling.ts";
 import { getEngineCacheStats } from "../engine/cache.ts";
 import { solverPool } from "../engine/scalePool.ts";
@@ -21,7 +22,7 @@ import { applyPortalAction, buildPortalView, generateUblOrderXml, type PortalAct
 import type { Dataset } from "../types.ts";
 import { commitPromise, firmOrders, salesOrder, samePlan, type OrderRequest } from "../engine/orders.ts";
 import { Refused } from "../refused.ts";
-import { bodyOf, datasetIn, text } from "./request.ts";
+import { bodyOf, datasetIn, text, who } from "./request.ts";
 
 /** What an engine function says when it won't do something is for the person who asked. A fault in the code is not. */
 function refuse(e: unknown): never {
@@ -164,7 +165,8 @@ export function engineRoutes(): Router {
   });
   r.post("/purchasing/act", (req, res) => {
     const ds = datasetIn(req.body);
-    const out = purchasingAction(ds, bodyOf(req) as unknown as Parameters<typeof purchasingAction>[1]);
+    // whoever is signed in is the one who releases; signed out, nobody is named
+    const out = purchasingAction(ds, { ...bodyOf(req), by: who(req).user?.email ?? "" } as unknown as Parameters<typeof purchasingAction>[1]);
     res.json({ ...out, view: runPurchasing(out.dataset ?? ds) });
   });
   r.post("/orders/firm", (req, res) => { res.json(firmOrders(datasetIn(req.body), bodyOf(req))); });

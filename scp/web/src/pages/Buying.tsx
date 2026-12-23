@@ -1,8 +1,8 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, PoLineInput, PoView, PurchasingView, Requisition, ShortOrder, VendorRow } from "../api/types";
 import {
-  Badge, Edits, Empty, Panel, Provenance, Reading, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term,
+  Badge, CardTable, Edits, Empty, Panel, Provenance, Reading, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term,
   MoreRows, ROW_LIMIT, PickRow } from "../components/ui";
 import { day, hasMoney, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { Loc, Prod, namesOf } from "../lib/names";
@@ -18,7 +18,7 @@ import { LotFields, lotExtra, NO_LOT, ShortOrders, type LotInput } from "./Execu
 import { applyPurchasing, Contracts, Invoices, Owed, Returns, usePoAction } from "./BuyingPay";
 import { PortalTab } from "./BuyingPortal";
 
-type View = "order" | "orders" | "invoices" | "owed" | "returns" | "contracts" | "suppliers" | "scorecard" | "spend" | "portal";
+type View = "order" | "orders" | "invoices" | "owed" | "returns" | "contracts" | "suppliers" | "spend" | "portal";
 type Sev = "error" | "warning" | "info" | "ok";
 
 const STATUS_SEV: Record<string, Sev> = {
@@ -59,7 +59,7 @@ export function Buying({ route }: { route: string[] }) {
   return body(<>
     {stale && <StaleMark what="purchasing view" onRerun={() => store.run("purchasing")} busy={run.running} />}
     <Tabs<View> value={view} onChange={(v) => go("buying", v)} tabs={[
-      { id: "order", label: "To order", count: res.totals.requisitions },
+      { id: "order", label: "To order", count: res.totals.due_now },
       { id: "orders", label: "Purchase orders", count: res.totals.open_orders },
       { id: "invoices", label: "Supplier invoices", count: (res.payables?.invoices.filter((i) => hasMoney(i.open, i.currency)
         && i.status !== "cancelled").length ?? 0) + res.totals.to_invoice },
@@ -67,19 +67,17 @@ export function Buying({ route }: { route: string[] }) {
       { id: "returns", label: "Returns", count: res.payables?.returns.length ?? 0 },
       { id: "contracts", label: "Contracts", count: res.payables?.contracts.length ?? 0 },
       { id: "suppliers", label: "Suppliers", count: res.vendors.length },
-      { id: "scorecard", label: "Quality, CAPA & ESG" },
       { id: "spend", label: "Spend & sourcing", count: res.spend?.single_products || undefined },
       { id: "portal", label: "Supplier portal", count: (ds.shipping_notices ?? []).filter((n) => !n.received_on && !n.cancelled).length || undefined },
     ]} />
     {view === "order" && <ToOrder res={res} ds={ds} />}
     {view === "orders" && <Orders res={res} ds={ds} sel={route[2]} />}
-    {view === "invoices" && res.payables && <Invoices res={res} ds={ds} sel={/^(SI|CM)-/.test(route[2] ?? "") ? route[2] : undefined}
-      po={/^(SI|CM)-/.test(route[2] ?? "") ? undefined : route[2]} key={route[2] ?? ""} />}
+    {view === "invoices" && res.payables && <Invoices res={res} ds={ds} sel={/^(SI|CM|SD|SC)-/.test(route[2] ?? "") ? route[2] : undefined}
+      po={/^(SI|CM|SD|SC)-/.test(route[2] ?? "") ? undefined : route[2]} key={route[2] ?? ""} />}
     {view === "owed" && res.payables && <Owed res={res} ds={ds} />}
     {view === "returns" && res.payables && <Returns res={res} ds={ds} />}
     {view === "contracts" && res.payables && <Contracts res={res} ds={ds} />}
     {view === "suppliers" && <Suppliers res={res} ds={ds} />}
-    {view === "scorecard" && <SupplierScorecardView ds={ds} />}
     {view === "spend" && <Spend res={res} ds={ds} />}
     {view === "portal" && <PortalTab ds={ds} />}
   </>);
@@ -175,14 +173,14 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
         <label className="row small" htmlFor="po-date">Order date <input id="po-date" type="date" className="input" style={{ width: 150 }} value={orderDate}
           min={ds.settings.planning_start} onChange={(e) => setOrderDate(e.target.value || ds.settings.planning_start)} /></label>
         <button className="btn" disabled={!rows.length} onClick={() => download(`to-buy-${ds.settings.planning_start}.csv`, toCsv(buyListRows(ds, rows, res.currency)))}>Export CSV</button>
-        <Edits><button className="btn accent" disabled={busy || !basis || picked.length === 0} onClick={create}>
+        <Edits><button className="btn accent" style={{ marginLeft: "auto" }} disabled={busy || !basis || picked.length === 0} onClick={create}>
           {busy ? "Ordering…" : `Create purchase orders (${picked.length})`}</button></Edits>
       </>}>
         {rows.length === 0 ? <Empty title={res.requisitions.length ? "Nothing due this week" : "Nothing to buy"}>
           {res.requisitions.length ? <>The next purchase is due to be ordered on {day(res.requisitions[0].order_date)}. Tick “Show later ones too” to order ahead.</>
             : <>The supply plan buys nothing in its horizon: stock and open orders cover demand.</>}</Empty> : (
           <div className="table-wrap" style={{ maxHeight: 520 }}>
-            <table className="t cards">
+            <CardTable>
               <thead><tr><th aria-label="Order" /><th>Product</th><th>To</th><th className="num">Qty</th><th>Needed</th><th>Order by</th>
                 <th>Supplier</th><th className="num">Price</th><th className="num">Value</th><th>Arrives</th></tr></thead>
               <tbody>
@@ -217,7 +215,7 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
                   );
                 })}
               </tbody>
-            </table>
+            </CardTable>
             <MoreRows shown={ROW_LIMIT} total={rows.length} what="requisitions"
               how={`${picked.length === rows.length ? "All of them are ticked" : `${picked.length} are ticked`}: find a product, place or supplier to see the rest.`} />
           </div>
@@ -333,7 +331,7 @@ function Orders({ res, ds, sel }: { res: PurchasingView; ds: Dataset; sel?: stri
         <button className="btn sm" disabled={!list.length} onClick={() => download(`purchase-orders-${ds.settings.planning_start}.csv`, toCsv(purchaseOrderRows(ds, list)))}>Export CSV</button></>}>
         {list.length === 0 ? <Empty title="No open purchase orders">Create them from <a href={href("buying")}>To order</a>, or make a one-off with <b>New purchase order</b>.</Empty> : (
           <div className="table-wrap" style={{ maxHeight: 380 }}>
-            <table className="t">
+            <CardTable>
               <thead><tr><th>Order</th><th>Supplier</th><th>To</th><th>Status</th><th className="num">Lines</th><th className="num">Value</th>
                 <th className="num">Still to come</th><th>Next delivery</th><th>Needs</th></tr></thead>
               <tbody>
@@ -352,7 +350,7 @@ function Orders({ res, ds, sel }: { res: PurchasingView; ds: Dataset; sel?: stri
                   );
                 })}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         )}
       </Panel>
@@ -455,7 +453,7 @@ function OrderDetail({ po, ds }: { po: PoView; ds: Dataset }) {
         </div>
       )}
       <div className="table-wrap">
-        <table className="t">
+        <CardTable>
           <thead><tr>{mode && <th aria-label="Include" />}<th>Line</th><th>Product</th><th className="num">Ordered</th>
             <th className="num">Received</th><th className="num">Open</th><th className="num">Price</th><th>Asked for</th><th>Confirmed</th><th>Status</th></tr></thead>
           <tbody>
@@ -515,7 +513,7 @@ function OrderDetail({ po, ds }: { po: PoView; ds: Dataset }) {
               );
             })}
           </tbody>
-        </table>
+        </CardTable>
       </div>
     </Panel>
   );
@@ -523,7 +521,7 @@ function OrderDetail({ po, ds }: { po: PoView; ds: Dataset }) {
 
 const MODE_HINT: Record<Exclude<Mode, null>, string> = {
   confirm: "The date and quantity the supplier promised, or several deliveries. The plan expects each then, and counts no more than confirmed.",
-  receive: "Posts a goods receipt per line. Stock and the order update when the plan moves past this date (Stock & actuals → Start a new week).",
+  receive: "Puts the goods in stock and takes them off the order at once. Tick final when the rest of a short line will not come.",
   change: "A new quantity or date needs a new confirmation from a supplier who confirms; an order that grows above the approval limit needs releasing again.",
   cancel: "Only lines nothing has been received for can be cancelled. The plan buys again what is still needed.",
 };
@@ -561,24 +559,24 @@ function Spend({ res, ds }: { res: PurchasingView; ds: Dataset }) {
   return (
     <div className="stack">
       <div className="grid-auto">
-        <StatTile label="Spend" value={money(v.total, cur)} sub={`${money(v.spent, cur)} spent since ${day(v.since)}, ${money(v.committed, cur)} on order, ${money(v.planned, cur)} planned`} />
+        <StatTile label="Spend" value={money(v.total, cur)} sub={`${money(v.spent, cur)} invoiced since ${day(v.since)}, ${money(v.committed, cur)} on order, ${money(v.planned, cur)} planned`} />
         <StatTile label="Biggest supplier" value={pct(v.top_share, 0)} sub={v.top_supplier ? nm.loc(v.top_supplier) : ""} />
         <StatTile label="Bought from one source" value={`${v.single_products} of ${v.products}`} tone={v.single_products ? "hl" : undefined}
           sub={`${pct(v.single_share, 0)} of the spend`} />
       </div>
-      <Panel flush title="By supplier" actions={<span className="small faint">spent in the last year, on order and planned, at the supplier's price</span>}>
-        <div className="table-wrap"><table className="t" aria-label="Spend by supplier">
-          <thead><tr><th>Supplier</th><th>Class</th><th className="num">Spent</th><th className="num">On order</th><th className="num">Planned</th>
+      <Panel flush title="By supplier" actions={<span className="small faint">invoiced, on order and planned, at the supplier's price</span>}>
+        <div className="table-wrap"><CardTable label="Spend by supplier">
+          <thead><tr><th>Supplier</th><th>Class</th><th className="num">Invoiced</th><th className="num">On order</th><th className="num">Planned</th>
             <th className="num">Share</th><th className="num">Only source for</th><th className="num">On time</th></tr></thead>
           <tbody>{v.suppliers.map((s) => <tr key={s.supplier}>
             <td>{nm.loc(s.supplier)}</td><td><b>{s.abc}</b></td><td className="num">{money(s.spent, cur)}</td><td className="num">{money(s.committed, cur)}</td>
             <td className="num">{money(s.planned, cur)}</td><td className="num">{pct(s.share, 1)}</td>
             <td className="num">{s.sole_for ? `${s.sole_for} of ${s.products}` : <span className="faint">none</span>}</td>
             <td className="num">{s.on_time != null ? pct(s.on_time, 0) : <span className="faint">—</span>}</td></tr>)}</tbody>
-        </table></div>
+        </CardTable></div>
       </Panel>
       <Panel flush title="Sourcing" actions={<span className="small faint">the products with one usable source first</span>}>
-        <div className="table-wrap"><table className="t" aria-label="Sourcing">
+        <div className="table-wrap"><CardTable label="Sourcing">
           <thead><tr><th>Product at a place</th><th>Sources</th><th className="num">Spend</th><th className="num">Lead time</th><th className="num">Its supplier on time</th></tr></thead>
           <tbody>{v.sourcing.map((s) => <tr key={`${s.location}|${s.product}`}>
             <td><Prod id={s.product} /> <span className="faint small"><Loc id={s.location} /></span></td>
@@ -586,7 +584,7 @@ function Spend({ res, ds }: { res: PurchasingView; ds: Dataset }) {
               : `${s.sources}: ${s.suppliers.map((x) => nm.loc(x)).join(", ")}`}</td>
             <td className="num">{money(s.total, cur)}</td><td className="num">{s.lead_time_days != null ? `${qty(s.lead_time_days)} d` : "—"}</td>
             <td className="num">{s.on_time != null ? pct(s.on_time, 0) : <span className="faint">—</span>}</td></tr>)}</tbody>
-        </table></div>
+        </CardTable></div>
         {v.notes.map((n) => <p key={n} className="small faint" style={{ margin: "8px 14px" }}>{n}</p>)}
       </Panel>
     </div>
@@ -602,31 +600,32 @@ function Suppliers({ res, ds }: { res: PurchasingView; ds: Dataset }) {
         <a className="btn sm ghost" href={href("data", "vendors")}>Edit purchasing data</a>
         <a className="btn sm ghost" href={href("data", "purchasing_sources")}>Edit sources and prices</a></>}>
         <div className="table-wrap">
-          <table className="t">
+          <CardTable>
             <thead><tr><th>Supplier</th><th>Buying</th><th className="num">Open lines</th><th className="num">Still to come</th><th className="num">Delivered lines</th>
-              <th className="num">On time</th><th className="num">In full</th><th className="num">Avg late</th><th>Last delivery</th></tr></thead>
+              <th className="num">On time</th><th className="num">In full</th><th className="num">Avg late</th><th className="num">Sent back</th><th>Last delivery</th></tr></thead>
             <tbody>
               {res.vendors.map((v) => (
                 <PickRow key={v.supplier} selected={open === v.supplier} onPick={() => setOpen(open === v.supplier ? null : v.supplier)}>
                   <td><b>{v.name}</b><div className="faint small">{v.supplier}</div></td>
-                  <td>{v.blocked ? <Badge sev="error">blocked</Badge> : <Badge sev="ok">open</Badge>}
+                  <td>{v.blocked ? <Badge sev="error">blocked</Badge> : <Badge sev="ok">active</Badge>}
                     <span className="small"> {v.confirmation_required ? "confirms orders · " : ""}{v.terms || `${v.payment_terms_days} d terms`} · {v.info_records.length} source{v.info_records.length === 1 ? "" : "s"}</span></td>
                   <td className="num">{v.open_lines || ""}</td><td className="num">{v.open_value ? money(v.open_value, res.currency) : ""}</td>
                   <td className="num">{v.closed_lines || ""}</td>
                   <td className="num">{v.on_time != null ? pct(v.on_time, 0) : "—"}</td><td className="num">{v.in_full != null ? pct(v.in_full, 0) : "—"}</td>
                   <td className="num">{v.avg_days_late != null ? `${v.avg_days_late.toFixed(1)} d` : "—"}</td>
+                  <td className="num">{v.received_lines ? <>{v.returned_lines} of {v.received_lines}</> : "—"}</td>
                   <td>{v.last_delivery ? day(v.last_delivery) : "—"}</td>
                 </PickRow>
               ))}
             </tbody>
-          </table>
+          </CardTable>
         </div>
       </Panel>
       {open && <div data-detail><SupplierDetail v={res.vendors.find((x) => x.supplier === open)!} currency={res.currency} ds={ds} /></div>}
-      <Reading formula={<>On time: share of delivered lines fully in by their due date. In full: delivered within the tolerance
-        ({pct(ds.execution?.delivery_tolerance ?? 0.02, 0)}, or the supplier's own). Spread measured (a supplier's sources): the standard
+      <Reading formula={<>On time: share of delivered lines fully in by their due date. In full: share that brought the whole quantity ordered.
+        Sent back: lines with goods returned, of the lines received. Spread measured (a supplier's sources): the standard
         deviation of goods receipt less due date over the last year, from the source's own receipts once it has three, else from all its supplier's.</>}
-        soWhat="The score comes from lines closed by the roll-forward, so it grows as the weeks roll. Safety stock covers the spread planned; planning with the measured one makes it cover what the supplier really does, and a supplier late on average needs a longer lead time instead. Blocking a supplier keeps planning and new orders off it; its open orders are still received." />
+        soWhat="It is measured on order lines that are complete, so it grows as goods come in. Safety stock covers the spread planned; planning with the measured one makes it cover what the supplier really does, and a supplier late on average needs a longer lead time instead. Blocking a supplier keeps planning and new orders off it; its open orders are still received." />
     </div>
   );
 }
@@ -672,7 +671,7 @@ function SupplierDetail({ v, currency, ds }: { v: VendorRow; currency: string; d
       </div>
       {v.info_records.length === 0 ? <Empty title="Sells nothing yet">Add a purchasing source for this supplier.</Empty> : (
         <div className="table-wrap">
-          <table className="t">
+          <CardTable>
             <thead><tr><th>Source</th><th>Product</th><th>To</th><th className="num">Price</th><th>Price scales</th><th className="num">Min</th>
               <th className="num">Lead time</th><th className="num">Spread planned</th><th>Spread measured</th><th>Valid</th><th>Source list</th><th>Scheduling agreement</th></tr></thead>
             <tbody>
@@ -699,7 +698,7 @@ function SupplierDetail({ v, currency, ds }: { v: VendorRow; currency: string; d
                 </tr>
               ))}
             </tbody>
-          </table>
+          </CardTable>
         </div>
       )}
       {banners}
@@ -712,114 +711,6 @@ function SupplierDetail({ v, currency, ds }: { v: VendorRow; currency: string; d
       </div></Edits>}
       <p className="faint small" style={{ marginTop: 8 }}>{currency !== v.currency ? `Values in ${currency}; prices in the source's currency.` : ""}</p>
     </Panel>
-  );
-}
-
-
-/** Phase 9.4: Supplier Quality, OTIF, CAPA & ESG Risk Scorecard */
-function SupplierScorecardView({ ds }: { ds: Dataset }) {
-  const [data, setData] = useState<Awaited<ReturnType<typeof api.supplierScorecard>> | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [tierFilter, setTierFilter] = useState<string>("all");
-
-  useEffect(() => {
-    let live = true;
-    api.supplierScorecard(ds).then(
-      (res) => { if (live) { setData(res); setErr(null); } },
-      (e) => { if (live) setErr(String(e)); },
-    );
-    return () => { live = false; };
-  }, [ds]);
-
-  if (err) return <div className="banner error" role="alert"><Badge sev="error">Scorecard error</Badge>{err}</div>;
-  if (!data) return <Panel><p className="muted small">Scoring suppliers across OTIF, quality PPM, ESG, and single-source risk…</p></Panel>;
-
-  const s = data.summary;
-  const rows = tierFilter === "all" ? data.suppliers : data.suppliers.filter((r) => r.tier === tierFilter);
-  const tierSev = (tier: string): Sev =>
-    tier === "Strategic A" ? "ok" : tier === "Preferred B" ? "info" : tier === "Watchlist C" ? "warning" : "error";
-
-  return (
-    <div className="stack" data-testid="supplier-scorecard">
-      <div className="grid-auto">
-        <StatTile label="Composite score" value={`${s.avg_composite_score}/100`} sub={`across ${plural(s.supplier_count, "supplier")}`} />
-        <StatTile label="Average OTIF" value={pct(s.avg_otif, 1)} sub="on-time & in-full delivery" />
-        <StatTile label="Single-sourced SKUs" value={qty(s.single_sourced_skus)} sub="backup vendor recommended" tone={s.single_sourced_skus > 0 ? "hl" : undefined} />
-        <StatTile label="Open CAPA actions" value={qty(s.open_capa_count)} sub={`${s.watchlist_or_critical} supplier(s) on watchlist`} />
-        <StatTile label="Evaluated spend" value={money(s.total_annualized_spend, data.currency)} sub="active PO & sourcing base" />
-      </div>
-
-      <Panel
-        flush
-        title="Supplier Quality, Delivery & ESG Scorecard"
-        actions={
-          <div className="row wrap" style={{ gap: 6 }}>
-            {(["all", "Strategic A", "Preferred B", "Watchlist C", "Critical D"] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                className={`btn sm ${tierFilter === t ? "primary" : "ghost"}`}
-                onClick={() => setTierFilter(t)}
-              >
-                {t === "all" ? `All (${data.suppliers.length})` : t}
-              </button>
-            ))}
-          </div>
-        }
-      >
-        {rows.length === 0 ? (
-          <Empty title="No suppliers match this tier">Adjust the tier filter or add purchasing sources in Master Data.</Empty>
-        ) : (
-          <div className="table-wrap">
-            <table className="t">
-              <thead>
-                <tr>
-                  <th>Supplier</th>
-                  <th>Tier</th>
-                  <th className="num">Composite</th>
-                  <th className="num">OTIF</th>
-                  <th className="num">Quality</th>
-                  <th className="num">Defect PPM</th>
-                  <th className="num">ESG</th>
-                  <th className="num">Single-Source</th>
-                  <th className="num">Spend</th>
-                  <th>Open CAPA &amp; Risk Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r) => (
-                  <tr key={r.supplier_id}>
-                    <td>
-                      <b>{r.supplier_name}</b>
-                      <div className="faint small">{r.supplier_id} · {r.region} · {r.active_skus} SKUs · {r.avg_lead_time_days}d LT</div>
-                    </td>
-                    <td><Badge sev={tierSev(r.tier)}>{r.tier}</Badge></td>
-                    <td className="num"><b>{r.composite_score}</b>/100</td>
-                    <td className="num">{pct(r.otif_rate, 1)}</td>
-                    <td className="num">{r.quality_score}/100</td>
-                    <td className="num">{r.defect_ppm.toLocaleString("en-US")}</td>
-                    <td className="num">{r.esg_score}/100</td>
-                    <td className="num">{r.single_sourced_skus > 0 ? <Badge sev="warning">{r.single_sourced_skus}</Badge> : <span className="faint">0</span>}</td>
-                    <td className="num">{money(r.total_spend, data.currency)}</td>
-                    <td className="small">
-                      {r.open_capas.length === 0 ? (
-                        <span className="faint">No open CAPAs</span>
-                      ) : (
-                        r.open_capas.map((c, idx) => <div key={idx}>• {c}</div>)
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
-      <Reading
-        formula="Composite = 40% OTIF + 30% Quality Score (from defect PPM & holds) + 15% ESG Score (regional & Scope-3 transit footprint) + 15% Dual-Source Resilience."
-        soWhat="Use this scorecard in quarterly business reviews (QBRs) to qualify second sources on single-sourced SKUs and track 8D CAPA closures."
-      />
-    </div>
   );
 }
 

@@ -8,6 +8,7 @@ import { moneyRounder, readDays } from "./money.ts";
 import { deliveredOn, linesTogether, nextOrder, orderedQty, promisedWords, salesOrder, takeLine } from "./orders.ts";
 import { customerRate, lineRate, priceLine, taxParts, taxSplit } from "./prices.ts";
 import { readyStock } from "./quality.ts";
+import { count, currencyOf, EPS, isDay, nameOf, no, numbered, r6, says, sum, swap, today } from "./say.ts";
 
 type List<K extends keyof Dataset> = NonNullable<Dataset[K]> extends (infer T)[] ? T : never;
 type Demand = List<"demand">;
@@ -18,27 +19,6 @@ type Report = S["SalesReport"];
 export type SalesRequest = Partial<S["SalesActionRequest"]>;
 type LineInput = NonNullable<SalesRequest["lines"]>[number];
 type Done = [Dataset, Partial<Report> & { message: string }];
-
-const EPS = 1e-6;
-const r6 = (n: number) => Math.round(n * 1e6) / 1e6;
-const sum = <T>(v: T[], f: (x: T) => number) => v.reduce((s, x) => s + f(x), 0);
-const no = (message: string): never => { throw new Refused(message, 422); };
-const count = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
-const isDay = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
-const nameOf = (ds: Dataset, id: string) => ds.locations?.find((l) => l.id === id)?.name || ds.products?.find((p) => p.id === id)?.name || id;
-const today = (ds: Dataset) => ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
-const currencyOf = (ds: Dataset) => ds.settings?.currency ?? "INR";
-const says = (ds: Dataset, v: number) => `${currencyOf(ds)} ${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const swap = <T>(items: T[] | undefined, old: T, next: T): T[] => (items ?? []).map((x) => (x === old ? next : x));
-/** The next number of a series (QT-00007), as wide as the last one was. */
-function numbered(ids: Iterable<string>, prefix: string): string {
-  let last = 0, width = 5;
-  for (const id of ids) {
-    const n = new RegExp(`^${prefix}-(\\d+)$`).exec(id)?.[1];
-    if (n && Number(n) >= last) { last = Number(n); width = n.length; }
-  }
-  return `${prefix}-${String(last + 1).padStart(width, "0")}`;
-}
 
 // ------------------------------------------------------------------------------------------------ prices, tax, terms
 /** What an invoice or credit note comes to: tax worked out per rate, and shown in its parts. */

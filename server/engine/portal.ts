@@ -4,7 +4,7 @@
  */
 import { Refused } from "../refused.ts";
 import type { Dataset } from "../types.ts";
-import { confirmLines, receiveLines, type LineInput } from "./commercial.ts";
+import { confirmLines, receiveLines, type LineInput } from "./buying.ts";
 import { addDays } from "./core.ts";
 
 type Receipt = NonNullable<Dataset["receipts"]>[number];

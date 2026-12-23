@@ -1,10 +1,9 @@
 /** Actions posted straight to a company: each carries its own id, so a repeat (a double click, an answer lost on the way)
  *  gives the first answer instead of paying or receiving twice. */
-import { purchasingAction } from "../engine/commercial.ts";
+import { confirmLines, purchasingAction } from "../engine/buying.ts";
 import { salesAction } from "../engine/selling.ts";
 import { postActual } from "../engine/execution.ts";
 import { executeTransportAction } from "../engine/transport.ts";
-import { confirmLines } from "../engine/commercial.ts";
 import { commitPromise } from "../engine/orders.ts";
 import { Refused } from "../refused.ts";
 import type { Dataset, S, User } from "../types.ts";
@@ -17,7 +16,7 @@ interface Command { id: string; base_revision: number; posting_date: string; kin
 export const ENGINE_COMMIT = (process.env.SCP_COMMIT || process.env.RENDER_GIT_COMMIT || "").slice(0, 40);
 
 const HERE: Record<string, string[]> = {
-  sales: ["pay"], purchasing: ["pay_invoice", "enter_invoice", "cancel_invoice"], stock: ["count", "reverse"], transport: ["settle"],
+  sales: ["pay"], purchasing: ["pay_invoice", "enter_invoice", "cancel_invoice", "release_invoice", "reverse_invoice_payment"], stock: ["count", "reverse"], transport: ["settle"],
 };
 function perform(ds: Dataset, k: Command): Outcome {
   if (!HERE[k.kind]?.includes(k.action)) throw new Refused(`This server can't post '${k.action}' (${k.kind.replace(/_/g, " ")}) yet. Nothing was changed.`, 501);

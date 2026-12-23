@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, PayablesView, PoAction, PoActionInput, PoActionResponse, PurchasingView, StockType, SupplierInvoiceView, TransportActionResponse } from "../api/types";
-import { Badge, Edits, Empty, Panel, Reading, StatTile, PickRow } from "../components/ui";
+import { Badge, CardTable, Edits, Empty, Panel, Reading, StatTile, PickRow } from "../components/ui";
 import { day, exactMoney, hasMoney, moneyDigits, qty, unitMoney } from "../lib/format";
 import { Loc, Msg, Prod, namesOf } from "../lib/names";
 import { go, href } from "../lib/router";
@@ -187,7 +187,7 @@ export function Invoices({ res, ds, sel, po }: { res: PurchasingView; ds: Datase
       </>}>
         {waiting.length === 0 ? <Empty title="Nothing waiting for an invoice">Every goods receipt is invoiced. A supplier's credit memo for goods sent back is entered on Returns.</Empty> : (
           <div className="table-wrap" style={{ maxHeight: 360 }}>
-            <table className="t">
+            <CardTable>
               <thead><tr><th aria-label="Invoice" /><th>Order line</th><th>Supplier</th><th>Product</th><th className="num">Received</th>
                 <th className="num">Invoiced</th><th className="num">Billed now</th><th className="num">Order price</th><th className="num">Price billed</th><th>Last in</th></tr></thead>
               <tbody>
@@ -207,14 +207,14 @@ export function Invoices({ res, ds, sel, po }: { res: PurchasingView; ds: Datase
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         )}
       </Panel>
       <Panel flush title="Supplier invoices">
         {pay.invoices.length === 0 ? <Empty title="No supplier invoices yet">Enter one from the goods received above.</Empty> : (
           <div className="table-wrap" style={{ maxHeight: 360 }}>
-            <table className="t">
+            <CardTable>
               <thead><tr><th>Invoice</th><th>Supplier</th><th>Their no.</th><th>Dated</th><th>Due</th><th className="num">Total</th>
                 <th className="num">Open</th><th>Status</th></tr></thead>
               <tbody>
@@ -229,14 +229,14 @@ export function Invoices({ res, ds, sel, po }: { res: PurchasingView; ds: Datase
                   </PickRow>
                 ))}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         )}
       </Panel>
       {cur && <div data-detail><InvoiceDetail key={cur.id} inv={cur} ds={ds} /></div>}
       {domestic ? <p className="small muted">Invoice the unbilled goods already received on the invoice date at the saved purchase order price.</p>
         : <Reading formula={<>Each line is checked when entered: the quantity against what arrived and is not yet invoiced, the price against the order's
-        (more than {Math.round((ds.purchasing?.price_tolerance ?? 0.02) * 1000) / 10} % and {exactMoney(ds.purchasing?.amount_tolerance ?? 1, res.currency)} over blocks it).</>}
+        (more than {Math.round((ds.purchasing?.price_tolerance ?? 0.05) * 1000) / 10} % and {exactMoney(ds.purchasing?.amount_tolerance ?? 0, res.currency)} over blocks it).</>}
         soWhat={<>A quantity block lifts by itself once the goods arrive; a price block waits until someone releases the invoice. {nm.loc(supplier ?? "")
           ? `${nm.loc(supplier!)} is paid on ${vendor?.payment_terms ? "its payment terms" : `${vendor?.payment_terms_days ?? 30} days`}.` : ""}</>} />}
     </div>
@@ -305,7 +305,7 @@ function InvoiceDetail({ inv, ds }: { inv: SupplierInvoiceView; ds: Dataset }) {
         {inv.released_on ? " released." : " the goods have arrived since, so it can be paid."}</p>}
       {banners}
       <div className="table-wrap">
-        <table className="t">
+        <CardTable>
           <thead><tr><th>Order line</th><th>Product</th><th className="num">Qty</th><th className="num">Price</th><th className="num">Order price</th>
             <th className="num">Received</th><th className="num">Invoiced</th><th className="num">Amount</th></tr></thead>
           <tbody>
@@ -320,10 +320,10 @@ function InvoiceDetail({ inv, ds }: { inv: SupplierInvoiceView; ds: Dataset }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </CardTable>
       </div>
       {inv.payments.length > 0 && <ul className="small">{inv.payments.map((p, i) => <li key={i}>
-        {p.reverses ? `Reversal of payment ${p.reverses} · ` : domestic ? `Payment ${i + 1} · ` : ""}
+        {p.reverses ? `Reversal of payment ${p.reverses} · ` : `Payment ${i + 1} · `}
         {exactMoney(p.amount, inv.currency)} on {day(p.date)}{p.discount ? ` (discount ${exactMoney(p.discount, inv.currency)})` : ""}
         {p.reference ? ` · ${p.reference}` : ""}{p.bank_account ? ` · ${p.bank_account}` : ""}{p.reason ? ` · ${p.reason}` : ""}</li>)}</ul>}
       {domestic && !!ds.carrier_bank_accounts?.length && <a href={href("buying", "owed")}>Supplier bank reconciliation</a>}
@@ -348,10 +348,10 @@ function InvoiceDetail({ inv, ds }: { inv: SupplierInvoiceView; ds: Dataset }) {
               : `Pay ${exactMoney(amount === "" ? due : Number(amount), inv.currency)}`}</button>
         {discount > 0 && <span className="small faint">in time for the cash discount of {exactMoney(discount, inv.currency)}</span>}
       </div></Edits>}
-      {domestic && live && active.length > 0 && <Edits><div className="row wrap" style={{ gap: 10 }}>
+      {(!domestic || live) && active.length > 0 && <Edits><div className="row wrap" style={{ gap: 10 }}>
         <label className="row small">Payment to reverse <select className="input" value={reverseNumber} onChange={(e) => setReverseNumber(Number(e.target.value))}>
           <option value={0}>Choose a payment</option>
-          {active.map((number) => <option key={number} value={number}>{number} · {inv.payments[number - 1].reference}</option>)}
+          {active.map((number) => <option key={number} value={number}>{[number, exactMoney(inv.payments[number - 1].amount, inv.currency), inv.payments[number - 1].reference].filter(Boolean).join(" · ")}</option>)}
         </select></label>
         <label className="row small">Reversal date <input className="input" type="date" min={latest} value={reversalDate}
           onChange={(e) => setReverseOn(e.target.value)} /></label>
@@ -411,6 +411,7 @@ function PriceCorrection({ inv, ds }: { inv: SupplierInvoiceView; ds: Dataset })
 // ---- what we owe --------------------------------------------------------------------------------------------
 export function Owed({ res, ds }: { res: PurchasingView; ds: Dataset }) {
   const pay = res.payables!;
+  const companies = new Set(pay.payables.map((r) => r.company)).size;
   return (
     <div className="stack">
       <div className="grid-auto">
@@ -422,13 +423,13 @@ export function Owed({ res, ds }: { res: PurchasingView; ds: Dataset }) {
       <Panel flush title="What we owe suppliers and carriers">
         {pay.payables.length === 0 ? <Empty title="Nothing owed">No open invoices or goods waiting to be invoiced.</Empty> : (
           <div className="table-wrap">
-            <table className="t">
+            <CardTable>
               <thead><tr><th>Payee</th><th>Terms</th><th className="num">Open</th><th className="num">Overdue</th><th className="num">Due in 7 days</th>
                 <th className="num">Blocked</th><th className="num">Received, not invoiced</th><th>Next due</th></tr></thead>
               <tbody>
                 {pay.payables.map((r) => (
                   <tr key={`${r.kind}:${r.company}:${r.supplier}`}>
-                    <td><b>{r.name}</b><div className="faint small">{r.supplier}{r.company ? ` · ${r.company}` : ""}</div></td><td className="small">{r.terms}</td>
+                    <td><b>{r.name}</b><div className="faint small">{r.supplier}{r.company && companies > 1 ? ` · ${r.company}` : ""}</div></td><td className="small">{r.terms}</td>
                     <td className="num">{exactMoney(r.open, res.currency)}</td>
                     <td className="num">{r.overdue ? <b style={{ color: "var(--critical-text)" }}>{exactMoney(r.overdue, res.currency)}</b> : ""}</td>
                     <td className="num">{r.due_soon ? exactMoney(r.due_soon, res.currency) : ""}</td>
@@ -438,17 +439,17 @@ export function Owed({ res, ds }: { res: PurchasingView; ds: Dataset }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         )}
       </Panel>
       {!!pay.carrier_bills?.length && <Panel flush title="Carrier bills">
-        <div className="table-wrap"><table className="t" aria-label="Carrier bills">
+        <div className="table-wrap"><CardTable label="Carrier bills">
           <thead><tr><th>Voucher</th><th>Carrier</th><th>Paying company</th><th>Bill date</th><th>Due</th>
             <th className="num">Billed</th><th className="num">Open</th><th>Status</th><th aria-label="Payment" /></tr></thead>
           <tbody>{pay.carrier_bills.map((bill) => <CarrierBillRow key={`${bill.order}:${bill.voucher}`}
             bill={bill} currency={res.currency} ds={ds} />)}</tbody>
-        </table></div>
+        </CardTable></div>
       </Panel>}
       {pay.carrier_bank && <>
         {moneyDigits(res.currency) === 2 && <CarrierBankWorklist bank={pay.carrier_bank} currency={res.currency} ds={ds} />}
@@ -550,17 +551,17 @@ export function Returns({ res, ds }: { res: PurchasingView; ds: Dataset }) {
       {banners}
       <Panel title="Send goods back to the supplier" actions={<Edits><button className="btn accent" disabled={busy || !order || !(Number(n) > 0)} onClick={send}>Send them back</button></Edits>}>
         {lines.length === 0 ? <Empty title="Nothing received yet">Goods received on a purchase order can be sent back from here.</Empty> : (
-          <div className="row wrap" style={{ gap: 10 }}>
-            <label className="row small">Order line <select className="input" aria-label="Order line sent back" value={order} onChange={(e) => setOrder(e.target.value)}>
+          <div className="row wrap" style={{ gap: 12, alignItems: "flex-end" }}>
+            <label className="field"><span className="label">Order line</span><select className="input" style={{ maxWidth: 340 }} aria-label="Order line sent back" value={order} onChange={(e) => setOrder(e.target.value)}>
               <option value="">Choose…</option>
               {lines.map((l) => <option key={l.id} value={l.id}>{l.id} · {namesOf(ds).prod(l.product)} · {qty(l.received)} received</option>)}
             </select></label>
-            <label className="row small">Quantity <input className="input num" style={{ width: 90 }} type="number" min={0} aria-label="Quantity sent back" value={n}
+            <label className="field"><span className="label">Quantity</span><input className="input num" style={{ width: 90 }} type="number" min={0} aria-label="Quantity sent back" value={n}
               placeholder={sel ? String(sel.received) : ""} onChange={(e) => setN(e.target.value)} /></label>
-            <label className="row small">From <select className="input" aria-label="Stock it leaves" value={where} onChange={(e) => setWhere(e.target.value as StockType)}>
+            <label className="field"><span className="label">From</span><select className="input" aria-label="Stock it leaves" value={where} onChange={(e) => setWhere(e.target.value as StockType)}>
               <option value="blocked">blocked stock</option><option value="quality">quality inspection</option><option value="unrestricted">unrestricted stock</option>
             </select></label>
-            <label className="row small">Why <input className="input" style={{ width: 180 }} aria-label="Why it goes back" value={reason} onChange={(e) => setReason(e.target.value)} /></label>
+            <label className="field"><span className="label">Why</span><input className="input" style={{ width: 180 }} aria-label="Why it goes back" value={reason} onChange={(e) => setReason(e.target.value)} /></label>
             <label className="row small"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> The supplier replaces them</label>
           </div>
         )}
@@ -569,7 +570,7 @@ export function Returns({ res, ds }: { res: PurchasingView; ds: Dataset }) {
       <Panel flush title="Returns">
         {pay.returns.length === 0 ? <Empty title="No returns">Nothing has gone back to a supplier.</Empty> : (
           <div className="table-wrap">
-            <table className="t">
+            <CardTable>
               <thead><tr><th>Return</th><th>Supplier</th><th>Order line</th><th>Product</th><th className="num">Qty</th><th>Sent</th><th>Why</th><th>Status</th><th aria-label="Credit memo" /></tr></thead>
               <tbody>
                 {pay.returns.map((r) => (
@@ -578,14 +579,14 @@ export function Returns({ res, ds }: { res: PurchasingView; ds: Dataset }) {
                     <td className="num">{qty(r.qty)}</td><td>{day(r.date)}</td><td className="small">{r.reason}</td>
                     <td><Badge sev={RET_SEV[r.status]}>{r.status}</Badge>{r.credit_memo && <div className="faint small">{r.credit_memo}</div>}</td>
                     <td>{r.status === "to credit" && <Edits><span className="row" style={{ gap: 6 }}>
-                      <input className="input" style={{ width: 110 }} placeholder="Their credit no." aria-label={`Credit memo number for ${r.id}`}
+                      <input className="input" style={{ width: 150 }} placeholder="Their credit no." aria-label={`Credit memo number for ${r.id}`}
                         value={refs[r.id] ?? ""} onChange={(e) => setRefs({ ...refs, [r.id]: e.target.value })} />
                       <button className="btn sm" disabled={busy} onClick={() => run("enter_invoice", "", { return_id: r.id, reference: refs[r.id] ?? "",
                         date: ds.settings.planning_start })}>Credit memo in</button></span></Edits>}</td>
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         )}
       </Panel>
@@ -602,25 +603,25 @@ export function Contracts({ res }: { res: PurchasingView; ds: Dataset }) {
         {list.length === 0 ? <Empty title="No contracts">A contract fixes a supplier's prices for a period; orders made while it is valid take its price.
           <div style={{ marginTop: 8 }}><a className="btn sm accent" href={href("data", "contracts")}>Add a contract</a></div></Empty> : (
           <div className="table-wrap">
-            <table className="t">
+            <CardTable>
               <thead><tr><th>Contract</th><th>Supplier</th><th>Valid</th><th>Product</th><th className="num">Price</th><th className="num">Agreed</th>
                 <th className="num">Ordered</th><th className="num">Left</th><th>Status</th></tr></thead>
               <tbody>
-                {list.flatMap((k) => k.lines.map((l, i) => (
+                {list.flatMap((k) => k.lines.map((l) => (
                   <tr key={`${k.id}/${l.product}`}>
-                    {i === 0 && <><td rowSpan={k.lines.length}><b>{k.id}</b>{k.supplier_reference && <div className="faint small">their no. {k.supplier_reference}</div>}
+                    <td><b>{k.id}</b>{k.supplier_reference && <div className="faint small">their no. {k.supplier_reference}</div>}
                       {k.attention.map((a) => <div key={a} className="small" style={{ color: "var(--warning-text)" }}>{a}</div>)}</td>
-                      <td rowSpan={k.lines.length}><Loc id={k.supplier} />{k.location && <div className="faint small">to <Loc id={k.location} /></div>}</td>
-                      <td rowSpan={k.lines.length} className="small">{day(k.valid_from)} – {day(k.valid_to)}</td></>}
+                    <td><Loc id={k.supplier} />{k.location && <div className="faint small">to <Loc id={k.location} /></div>}</td>
+                    <td className="small">{day(k.valid_from)} – {day(k.valid_to)}</td>
                     <td><Prod id={l.product} /></td><td className="num">{unitMoney(l.price, k.currency)}</td>
                     <td className="num">{l.target_qty != null ? qty(l.target_qty) : "—"}</td><td className="num">{qty(l.ordered)}</td>
                     <td className="num">{l.left != null ? qty(l.left) : "—"}</td>
-                    {i === 0 && <td rowSpan={k.lines.length}><Badge sev={CON_SEV[k.status]}>{k.status}</Badge>
-                      {k.target_value != null && <div className="faint small">{exactMoney(k.ordered_value, k.currency)} of {exactMoney(k.target_value, k.currency)}</div>}</td>}
+                    <td><Badge sev={CON_SEV[k.status]}>{k.status}</Badge>
+                      {k.target_value != null && <div className="faint small">{exactMoney(k.ordered_value, k.currency)} of {exactMoney(k.target_value, k.currency)}</div>}</td>
                   </tr>
                 )))}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         )}
       </Panel>

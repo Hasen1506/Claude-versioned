@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createPurchaseOrders, purchasingAction } from "./engine/buying.ts";
 import { getExample, listExamples } from "./examples.ts";
 import {
   applyForecastConsumption,
@@ -31,7 +32,6 @@ import {
   runValueAdd,
 } from "./engine/planning.ts";
 import {
-  createPurchaseOrders,
   getProductionUsage,
   postActual,
   rollForward,
@@ -51,7 +51,6 @@ import {
 } from "./engine/analytics.ts";
 import {
   exportAccountingCsv,
-  purchasingAction,
 } from "./engine/commercial.ts";
 import { salesAction } from "./engine/selling.ts";
 import { computeCycleFigures } from "./engine/cycle.ts";
@@ -873,7 +872,7 @@ test("Invariant 15: 3-Way AP invoice verification, customer credit limits, balan
   const lineId = created.report.created[0].lines[0];
 
   let ds = created.dataset!;
-  ds = purchasingAction(ds, { action: "approve", po: poId }).dataset!;
+  assert.equal(created.report.created[0].approved, true, "worth less than the approval limit, so nobody has to release it");
   ds = purchasingAction(ds, { action: "send", po: poId }).dataset!;
   ds = purchasingAction(ds, {
     action: "receive",

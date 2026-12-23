@@ -2,7 +2,7 @@
 import type { Dataset } from "../../server/types.ts";
 import { runPlan } from "../../server/engine/core.ts";
 import { firmOrders } from "../../server/engine/orders.ts";
-import { purchasingAction } from "../../server/engine/commercial.ts";
+import { purchasingAction } from "../../server/engine/buying.ts";
 export const plant = (): Dataset => ({
   settings: { company_name: "Test Plant", planning_start: "2026-01-05", horizon_periods: 8, bucket: "week", currency: "INR" },
   locations: [{ id: "PLANT", name: "Plant", type: "plant" }, { id: "SHOP", name: "Shop", type: "customer" }, { id: "OTHER", name: "Other shop", type: "customer" }, { id: "ACME", name: "Acme", type: "supplier" }, { id: "RIVAL", name: "Rival", type: "supplier" }],
