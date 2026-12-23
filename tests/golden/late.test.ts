@@ -73,3 +73,56 @@ T("LATE-18 a half-finished product gets the line when the order it is for does",
 T("LATE-18-SCHEDULE on Schedule too", { S: "2026-12-28", F: "2026-12-29" }, () => Object.fromEntries(runSchedule(halves()).ops.filter((o) => ["S", "F"].includes(o.product)).map((o) => [o.product, dayOf(o.setup_start)])));
 // Sold as it is, S has the same claim: 800 of S for a customer on Wed 6 Jan are on time as well.
 T("LATE-18-SOLD and what is sold as it is keeps its own place in the queue", { F: 0, S: 0 }, () => { const ds = halves(); ds.demand.push(dem(800, "2027-01-06", { id: "S", product: "S", priority: 1 })); const { F, S } = daysLate(ds); return { F, S }; });
+
+// ---- 3: ten fans for Mon 4 Jan take three bolts each, 17 are in stock and more, ordered today, come on Mon 11 Jan (14 days). 17 bolts make 5 fans
+// (15 bolts) and two bolts wait: 5 fans on Mon 4 Jan, the other 5 the day the bolts come. Never 5.67 and 4.33.
+const bolts = (o: any = {}) => base({ settings: { ...limited, ...o }, products: [...goods("FAN", "KIT"), { id: "BOLT", type: "RM" }], resources: [res()],
+  location_products: [lp({ product: "FAN" }), lp({ product: "KIT" }), lp({ product: "BOLT", on_hand: 17 })], purchasing_sources: [buy({ product: "BOLT", lead_time_days: 14 })],
+  production_sources: [made("FAN", 0.1, { components: [{ product: "BOLT", qty: 3 }] })], demand: [dem(10, "2027-01-04", { id: "A", product: "FAN" })] });
+const both = (ds: any) => { const c = computePlanBundle(ds).reqCoverage.get("D:A")!; return [promise(ds).A, c.onTimeQty, c.lateQty]; };
+T("LATE-03 only whole units are made and promised", [[["2027-01-04", 5], ["2027-01-11", 5]], 5, 5], () => both(bolts()));
+// The same where a fan is a day's work on no particular machine: started Fri 1 Jan for Mon 4 Jan, and on Mon 11 Jan, with the new bolts, for Tue 12 Jan.
+T("LATE-03-DAYS also with a lead time in days", [[["2027-01-04", 5], ["2027-01-12", 5]], 5, 5], () => { const ds = bolts();
+  return both({ ...ds, production_sources: [{ ...ds.production_sources[0], operations: [], fixed_lead_time_workdays: 1 }] }); });
+// A limit of 7.5 a week for one customer lets 7 go, not 7.5; the 2.5 left over with next week's 7.5 are ten, so the other 3 go a week later.
+T("LATE-03-LIMIT nor does a sales limit split a unit", { A: [["2027-01-04", 7], ["2027-01-11", 3]] }, () => {
+  const ds = bolts(); ds.location_products[2].on_hand = 30; ds.location_products[0].on_hand = 10;
+  const week = (id: string, start: string, end: string) => ({ id, product: "FAN", start, end, qty: 7.5, customers: [], fallback: "next_period", carry_forward: true });
+  return promise({ ...ds, allocations: [week("W1", "2027-01-04", "2027-01-11"), week("W2", "2027-01-11", "2027-01-18")] });
+});
+
+// ---- 5: 100 in the depot on Mon 4 Jan, 100 more come on Tue 5 Jan. One customer's forecast is 60 for the week, 10 a day from Monday to
+// Saturday, with priority 5. Another's order is 80 for Monday, priority 6. Monday needs 10 and 80 of the 100; the 10 left over are Tuesday's,
+// and the other 40 of the forecast come out of Tuesday's 100. Nobody is late.
+const depot = (o: any = {}) => base({ settings: { planning_start: "2027-01-04", horizon_days: 28 }, locations: [{ id: "D", type: "dc" }, { id: "SUP", type: "supplier" }, { id: "C1", type: "customer", calendar: "SIX" }, { id: "C2", type: "customer" }],
+  products: goods("FG"), calendars: [{ id: "SIX", workdays: [0, 1, 2, 3, 4, 5] }], location_products: [lp({ location: "D", on_hand: 100 })],
+  lanes: ["C1", "C2"].map((c) => ({ id: "TO-" + c, origin: "D", destination: c, products: ["FG"], modes: [{ mode: "truck", transit_days: 0 }] })),
+  receipts: [{ id: "PO-1", kind: "purchase", location: "D", product: "FG", qty: 100, due_date: "2027-01-05" }],
+  demand: [dem(60, "2027-01-04", { id: "F", location: "C1", kind: "forecast", period_days: 7, priority: 5 }), dem(80, "2027-01-04", { id: "S", location: "C2", priority: 6 })], ...o });
+const lateIn = (ds: any) => { const b = computePlanBundle(ds); if (!b.plan.orders.length) throw new Error("no plan"); return b.requirements.filter((r) => !r.parent_order).map((r) => [r.date, r.qty, b.reqCoverage.get(r.id)!.lateQty]).filter(([, , n]) => (n as number) > 1e-6); };
+T("LATE-05 a week's forecast goes to the depot's customers day by day", [], () => lateIn(depot()));
+// With 70 in the depot: Monday's 10 (priority 5) go first, then 60 of the 80. 20 wait for Tuesday. The rest of the forecast is in time from Tuesday's 100.
+T("LATE-05-SHORT and when there is too little, on each day by priority", [["2027-01-04", 80, 20]], () => lateIn(depot({ location_products: [lp({ location: "D", on_hand: 70 })] })));
+// The same 70 on Mon 28 Dec, and the rest is made where it is kept: 70 at 0.05 h, planned for Fri 1 Jan. Its parts come only on Mon 4 Jan, so it is
+// ready for Tue 5 Jan. That is known only once the parts are looked at, and changes nothing: 10 of Monday's forecast and 60 of the 80 go
+// on Monday, 20 on Tuesday, and Tuesday's forecast is in time with what is made on Monday.
+T("LATE-05-PARTS also when the shortage is in the parts", [["2027-01-04", 80, 20, 1]], () => {
+  const ds = depot({ settings: { planning_start: "2026-12-28", horizon_days: 28 }, locations: [{ id: "D", type: "plant" }, ...depot().locations.slice(1)], products: [...goods("FG"), { id: "PART", type: "RM" }], resources: [res({ location: "D" })],
+    location_products: [lp({ location: "D", on_hand: 70 }), lp({ location: "D", product: "PART" })], receipts: [{ id: "PO-1", kind: "purchase", location: "D", product: "PART", qty: 70, due_date: "2027-01-04", source: "PP" }],
+    purchasing_sources: [buy({ id: "PP", location: "D", product: "PART", lead_time_days: 28 })], production_sources: [made("FG", 0.05, { location: "D", components: [{ product: "PART", qty: 1 }] })] });
+  return lateIn(ds).map((x) => [...x, computePlanBundle(ds).reqCoverage.get("D:S")!.delayDays]);
+});
+// The goods come through a second depot, a day further on: 100 there on Mon 4 Jan for Tue 5 Jan, and 100 on Tue 5 Jan for Wed 6 Jan. The first depot is empty. The 80
+// are wanted on Tue 5 Jan, the forecast from Tue 5 to Sun 10 Jan (its week without Sunday: 5 days of 12). Tuesday takes 80 and 12 of the 100, the rest comes on Wednesday.
+T("LATE-05-TWO also through two depots", [], () => lateIn(depot({ locations: [{ id: "W", type: "dc" }, { id: "D", type: "dc" }, { id: "C1", type: "customer", calendar: "SIX" }, { id: "C2", type: "customer" }],
+  location_products: [lp({ location: "W", on_hand: 100 }), lp({ location: "D" })],
+  lanes: [{ id: "TO-D", origin: "W", destination: "D", products: ["FG"], modes: [{ mode: "truck", transit_days: 1 }] }, ...["C1", "C2"].map((c) => ({ id: "TO-" + c, origin: "D", destination: c, products: ["FG"], modes: [{ mode: "truck", transit_days: 0 }] }))],
+  receipts: [{ id: "PO-1", kind: "purchase", location: "W", product: "FG", qty: 100, due_date: "2027-01-05" }],
+  demand: [dem(60, "2027-01-05", { id: "F", location: "C1", kind: "forecast", period_days: 6, priority: 5 }), dem(80, "2027-01-05", { id: "S", location: "C2", priority: 6 })] })));
+// Picking and loading take a working day, the road a day: for Tue 12 Jan the goods have to be there on Fri 8 Jan, are picked, leave on Mon 11 Jan and arrive on the 12th.
+// They come on Mon 11 Jan, so they leave on Tue 12 and arrive on Wed 13 Jan: 1 day late. The weekend between Friday and Monday is not added again.
+T("LATE-05-TRUCK a late load takes the working days one in time would, not the calendar days", [80, 1], () => {
+  const c = computePlanBundle(depot({ location_products: [lp({ location: "D" })], receipts: [{ id: "PO-1", kind: "purchase", location: "D", product: "FG", qty: 100, due_date: "2027-01-11" }],
+    lanes: [{ id: "TO-C2", origin: "D", destination: "C2", products: ["FG"], transport_planning_workdays: 1, modes: [{ mode: "truck", transit_days: 1 }] }], demand: [dem(80, "2027-01-12", { id: "S", location: "C2" })] })).reqCoverage.get("D:S")!;
+  return [c.lateQty, c.delayDays];
+});

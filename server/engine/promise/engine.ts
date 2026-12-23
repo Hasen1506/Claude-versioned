@@ -429,7 +429,7 @@ export class Promiser {
         .sort((a, b) => a - b);
       if (d.complete_delivery) days = days.filter((k) => hs.available(k) >= qty - EPS).slice(0, 1);
       for (const k of days) {
-        const take = Math.min(qty, hs.available(k));
+        const take = this.takeable(d.product, hs.available(k), qty);
         if (take <= EPS) continue;
         hs.addOut(k, take);
         this.addPromised(sh.node, k, take);
@@ -468,6 +468,12 @@ export class Promiser {
       s.addIn(k, qty, lasts(k));
       sources.push([Math.max(k, 0), "planned", o.id, qty]);
     }
+  }
+
+  /** How much of `want` can be promised out of `there`: something counted in pieces only by the piece. */
+  private takeable(product: string, there: number, want: number): number {
+    if (there >= want - EPS) return want;
+    return this.data.whole(product) ? Math.floor(there + EPS) : there;
   }
 
   ships(d: Order): Ship[] {
@@ -730,7 +736,7 @@ export class Promiser {
         const s = this.seriesFor(sh.node);
         const i = this.shipDay(sh, sub.substitute, d.date);
         if (s.unconditional(i)) continue;
-        const a = Math.min(s.available(i), this.allocCap(allocs, i), want);
+        const a = this.takeable(sub.substitute, Math.min(s.available(i), this.allocCap(allocs, i)), want);
         if (a > EPS) {
           takes.push([sh, i, a]);
           s.addOut(i, a);
@@ -824,7 +830,7 @@ export class Promiser {
       let a = s.available(i);
       if (k === 0 && allocs.length) res.allocation_capped = Math.max(0, Math.min(a, remaining) - cap);
       a = Math.min(a, cap);
-      const take = d.complete_delivery ? (a >= remaining - EPS ? remaining : 0) : Math.min(a, remaining);
+      const take = d.complete_delivery ? (a >= remaining - EPS ? remaining : 0) : this.takeable(d.product, a, remaining);
       if (take > EPS) {
         res.lines.push(this.commitLine(d, sh, i, take, "atp", allocs));
         remaining -= take;
@@ -862,7 +868,7 @@ export class Promiser {
         if (better && cap >= remaining - EPS) {
           for (const act of plan.actions) this.apply(act);
           const method = this.cfg.ctp ? "ctp" : "rlt", day = Math.max(plan.day, i0);
-          const early = day > i0 && !d.complete_delivery ? Math.min(plan.early ?? 0, remaining, this.allocCap(allocs, i0)) : 0;
+          const early = day > i0 && !d.complete_delivery ? this.takeable(d.product, Math.min(plan.early ?? 0, this.allocCap(allocs, i0)), remaining) : 0;
           for (const [on, qty] of [[i0, early], [day, remaining - early]]) {
             if (qty <= EPS) continue;
             s.addIn(on, qty);
@@ -928,7 +934,7 @@ export class Promiser {
         }
         continue;
       }
-      const take = Math.min(a, cap, remaining);
+      const take = this.takeable(d.product, Math.min(a, cap), remaining);
       if (take > EPS) {
         lines.push(this.commitLine(d, sh, i, take, method, allocs));
         remaining -= take;

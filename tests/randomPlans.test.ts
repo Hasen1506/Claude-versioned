@@ -61,6 +61,15 @@ test("RANDOM-HOURS no machine is planned for more hours than it has", () => {
   }
 });
 
+test("RANDOM-WHOLE only whole units are on time, late or promised", () => {
+  const whole = (n: number, what: string) => near(n, Math.round(n), what, 1e-6);
+  for (const [seed, ds] of both(300)) {
+    const b = computePlanBundle(ds);
+    for (const r of b.requirements.filter((r) => r.kind === "sales_order")) whole(b.reqCoverage.get(r.id)!.onTimeQty, `${seed}: ${r.id} on time`);
+    for (const o of runEntry(ds).orders) for (const l of o.lines) whole(l.qty, `${seed}: ${o.order} promised for ${l.date}`);
+  }
+});
+
 test("RANDOM-ROWS the order of the rows changes nothing", () => {
   for (const [seed, ds] of both(300)) {
     const d = dice(seed.length * 1000 + Number(seed.split(" ").pop()));
