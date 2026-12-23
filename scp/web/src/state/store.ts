@@ -112,6 +112,8 @@ export interface SaveState {
 export interface State {
   session: Session | null;
   company: OpenCompany | null;
+  /** Whose kept copy of a company on the server the working copy is (their user id): it stays theirs once opened. */
+  copyOf: string | null;
   save: SaveState;
   dataset: Dataset | null;
   version: WorkingVersion | null;
@@ -167,6 +169,7 @@ const STORAGE_KEY = "scp.dataset.v1";
 const VERSION_KEY = "scp.version.v1";
 const SESSION_KEY = "scp.session.v1";
 const OWNER_KEY = "scp.dataset.of.v1";   // the company the kept data belongs to
+const PERSON_KEY = "scp.dataset.person.v1";   // the person whose kept copy the kept data is
 const COMPANY_KEY = "scp.company.v1";
 const BASE_KEY = "scp.company.base.v2";   // the save the working copy was made from, and its revision: saves send what
                                           // changed since it, and a merge after a conflict needs it
@@ -187,7 +190,7 @@ const emptyRuns = (): State["runs"] => ({ forecast: emptyRun(), inventory: empty
 const localSave = (): SaveState => ({ status: "local", at: null, error: null, conflict: null, newer: null, localError: null, refused: 0 });
 
 let state: State = {
-  session: null, company: null, save: localSave(),
+  session: null, company: null, copyOf: null, save: localSave(),
   dataset: null, version: null, revision: 0, touched: {}, validation: null, schemaErrors: [], network: null, runs: emptyRuns(),
   checking: false, engineError: null, canUndo: false, canRedo: false, undoElsewhere: null, redoElsewhere: null, planning: null, impact: null,
 };
@@ -703,12 +706,17 @@ function markExample(yes: boolean) {
   untouchedExample = yes;
   try { if (yes) localStorage.setItem(EXAMPLE_KEY, "1"); else localStorage.removeItem(EXAMPLE_KEY); } catch { /* kept for this visit only */ }
 }
+/** Notes whose kept copy the working copy is from now on; nobody's when it is anything else. */
+function copyBelongsTo(person: string | null) {
+  try { if (person) localStorage.setItem(PERSON_KEY, person); else localStorage.removeItem(PERSON_KEY); } catch { /* no storage: nothing is kept either */ }
+  return { copyOf: person };
+}
 /** Before another company takes this one's place: what exists only in this browser goes on the shelf, be it a company or
  *  changes the server did not get. */
 function keepReplaced() {
   const c = state.company, changes = !!c && (c.live ? unsaved(state) : isModified(state));
   if (state.dataset && (c ? changes : !untouchedExample)) {
-    void shelve(state.dataset, changes ? state.session?.user.id : undefined).catch(() => set({ save: { ...state.save, localError: "This browser could not keep the company that was open before" } }));
+    void shelve(state.dataset, changes ? state.session?.user.id : state.copyOf ?? undefined).catch(() => set({ save: { ...state.save, localError: "This browser could not keep the company that was open before" } }));
   }
 }
 
@@ -787,8 +795,8 @@ export const store = {
   /** Replace the whole dataset (load example, import file, open a version). Clears history and every
    *  result; `version` names the stored version it came from (none for an example or a file). An example, a file
    *  or a blank company leaves the open server company (the working copy is then this browser's own); a plan
-   *  version of the open company keeps it, but is not its live data. */
-  load(ds: Dataset, version: Omit<WorkingVersion, "savedRevision"> | null = null, example = false) {
+   *  version of the open company keeps it, but is not its live data. `copyOf`: the person whose kept copy it is. */
+  load(ds: Dataset, version: Omit<WorkingVersion, "savedRevision"> | null = null, example = false, copyOf: string | null = null) {
     if (!version) keepReplaced();
     markExample(example);
     loadEpoch++;
@@ -805,6 +813,7 @@ export const store = {
     lastPlanSnapshot = null;
     pendingEditParts = [];
     set({ dataset: ds, version: v, revision: rev, runs: emptyRuns(), validation: null, network: null, company, impact: null,
+      ...copyBelongsTo(company ? null : version ? state.copyOf : copyOf),
       save: company ? { ...state.save, status: "saved", conflict: null, newer: null } : { ...localSave(), localError: state.save.localError } });
     persistCompany();
     scheduleCheck();
@@ -815,16 +824,22 @@ export const store = {
     const was = state.session?.user.id;
     if (state.company && was && was !== session.user.id) store.clear();   // somebody else's company, not this person's
     // the session itself is in the HttpOnly cookie the sign-in set; the store keeps a marker (roadmap D)
+    if (state.copyOf && state.copyOf !== session.user.id) store.clear();   // back on the shelf, for its own person only
     set({ session: { token: cookieSession(), user: session.user } });
     persistSession();
     if (state.company?.live && unsaved(state)) scheduleSave(100);
     scheduleCheck();   // what the server would not check while signed out
   },
 
+  /** The server answered that this sign-in is over. */
+  signInEnded() { if (state.session && !state.session.ended) signInEnded(); },
+
   /** Sign out. The company open from the server is closed on this browser (it stays on the server). */
   async signOut() {
     try { await api.signOut(); } catch { /* signed out here anyway */ }
-    if (state.company) store.clear(false);
+    if (state.company || state.copyOf) store.clear(false);
+    // another window of this browser may have their copy open
+    try { if (state.session && localStorage.getItem(PERSON_KEY) === state.session.user.id) { localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(PERSON_KEY); } } catch { /* nothing kept */ }
     if (state.session) void dropCopiesOf(state.session.user.id).catch(() => undefined);
     set({ session: null });
     persistSession();
@@ -848,7 +863,7 @@ export const store = {
     setBase(ds, m.revision, m.id);
     lastPlanSnapshot = null;
     pendingEditParts = [];
-    set({ dataset: ds, version: null, revision: rev, runs: emptyRuns(), validation: null, network: null, impact: null,
+    set({ dataset: ds, version: null, revision: rev, runs: emptyRuns(), validation: null, network: null, impact: null, ...copyBelongsTo(null),
       company: { id: m.id, name: m.name, role: m.role, revision: m.revision, savedRevision: rev, live: true, ...fromMeta(m) },
       save: { ...localSave(), status: m.role === "viewer" ? "readonly" : "saved", at: null, localError: state.save.localError } });
     persistCompany();
@@ -991,7 +1006,7 @@ export const store = {
     lastPlanSnapshot = null;
     pendingEditParts = [];
     set({ dataset: null, version: null, revision: state.revision + 1, runs: emptyRuns(), validation: null, network: null, impact: null,
-      schemaErrors: [], company: null, save: localSave() });
+      schemaErrors: [], company: null, ...copyBelongsTo(null), save: localSave() });
     persistCompany();
     setBase(null);
   },
@@ -1183,6 +1198,13 @@ export const store = {
         const same = owner === null ? (JSON.parse(raw) as Dataset).settings?.company_name === open.name : owner === ownerOf(open);
         if (!same) raw = null;
       }
+      const person = localStorage.getItem(PERSON_KEY);
+      if (raw && person && person !== state.session?.user.id) {   // somebody's kept copy, and they are not here: back on the shelf
+        void shelve(JSON.parse(raw) as Dataset, person).catch(() => undefined);
+        localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(PERSON_KEY);
+        raw = null;
+      }
       if (!raw && state.session) {
         // not kept in this browser (persist): open the company's latest save from the server
         const c = open;
@@ -1201,7 +1223,7 @@ export const store = {
         const version = v ? { id: v.id, name: v.name, kind: v.kind, status: v.status, sha256: v.sha256,
           savedRevision: v.modified ? -1 : rev } : null;
         restoringSteps = true;
-        set({ dataset: ds, version, revision: rev });
+        set({ dataset: ds, version, revision: rev, copyOf: person });
         // the undo steps kept for exactly this working copy come back with it
         void stepsFor(ds).then((st) => {
           restoringSteps = false;

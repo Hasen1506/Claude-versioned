@@ -419,7 +419,7 @@ export function CompanyList({ onOpened }: { onOpened?: () => void }) {
     setList(null);
     setErr(null);
     if (session) api.companies().then((l) => { if (current) setList(l); })
-      .catch((e) => { if (current) setErr(e instanceof Error ? e.message : String(e)); });
+      .catch((e) => { if (!current) return; if (e instanceof ApiError && e.status === 401) store.signInEnded(); else setErr(e instanceof Error ? e.message : String(e)); });
     return () => { current = false; };
   }, [session, openId]);
   if (!session) return null;
@@ -1014,7 +1014,8 @@ export function Account({ route = [] }: { route?: string[] }) {
         tone: "danger",
       }))) return;
     }
-    const copies = session ? (await shelved(session.user.id).catch(() => [])).filter((x) => x.of) : [];
+    const now = store.get(), opened = session && now.dataset && now.copyOf === session.user.id ? [{ name: now.dataset.settings.company_name }] : [];
+    const copies = session ? [...opened, ...(await shelved(session.user.id).catch(() => [])).filter((x) => x.of)] : [];
     if (copies.length && !(await confirmAction({
       title: "Sign out and remove your copies?",
       message: `This browser keeps ${copies.length === 1 ? "a copy" : "copies"} of ${[...new Set(copies.map((x) => x.name))].join(", ")} with changes of yours that were not saved. Signing out removes ${copies.length === 1 ? "it" : "them"}: to keep ${copies.length === 1 ? "it, open it" : "them, open each one"} from the company menu and download it first.`,

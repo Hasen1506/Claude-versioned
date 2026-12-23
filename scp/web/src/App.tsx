@@ -539,7 +539,7 @@ function TwinSwitcher({ activeCompany }: { activeCompany: string }) {
     try {
       const ds = await unshelve(it.id);
       if (!ds) throw new Error(`${it.name} is no longer kept in this browser.`);
-      store.load(ds);
+      store.load(ds, null, false, it.of ?? null);
       void store.planAll();
       setOpen(false);
     } catch (err) {
