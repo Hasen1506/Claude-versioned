@@ -48,6 +48,17 @@ test("an order a supplier ships for us is sent, dispatched and billed, and touch
   expect((await company(page)).location_products).toEqual(stock);
   await open(page, "selling/bill");
   await expect(page.getByText("TP-00001").first()).toBeVisible();
+  // the lorry never left: the dispatch is taken back, with a reason, and there is nothing to bill any more
+  await open(page, "outside/dropship");
+  await page.getByRole("button", { name: "Reverse dispatch 1 of TP-00001" }).click();
+  await expect(page.getByRole("button", { name: "Reverse it" })).toBeDisabled();
+  await page.getByLabel("Why dispatch 1 of TP-00001 is reversed").fill("the lorry broke down");
+  await page.getByRole("button", { name: "Reverse it" }).click();
+  await says(page, /400 on TP-00001 are to be dispatched again/);
+  await expect(page.getByText(/the lorry broke down/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Dispatched TP-00001" })).toBeVisible();
+  await open(page, "selling/bill");
+  await expect(page.getByText("TP-00001")).toHaveCount(0);
 });
 
 test("goods sent to the group's other company are billed, part paid and then settled", async ({ page }) => {

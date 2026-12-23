@@ -82,3 +82,29 @@ test("a payment taken back leaves the invoice open again", async ({ page }) => {
   await done(page, /reversed/i);
   await expect(page.getByRole("button", { name: /^Pay / })).toBeVisible();
 });
+
+test("a dollar invoice is booked at its own rate and paid at the bank's", async ({ page }) => {
+  await openExample(page, "kitchenware_network", "buying/orders");
+  await page.getByRole("button", { name: "New purchase order" }).click();
+  await page.getByLabel("What to buy").selectOption("PIR-HEATER");
+  await page.getByLabel("Quantity to buy").fill("1000");
+  await page.getByRole("button", { name: "Create the purchase order" }).click();
+  await page.getByRole("button", { name: "Receive goods" }).click();
+  await page.getByRole("button", { name: "Post goods receipt" }).click();
+  await done(page, /received/i);
+  const { qty, price } = await page.evaluate(() => { const d = JSON.parse(localStorage.getItem("scp.dataset.v1") ?? "null"), m = d.movements.at(-1); return { qty: m.qty as number, price: 1.35 }; });
+  await open(page, "buying/invoices/PO-00001");
+  await page.getByLabel("Tax charged").fill("0");
+  await page.getByLabel("Exchange rate of the invoice").fill("85");
+  await page.getByRole("button", { name: /^Enter the invoice/ }).click();
+  await done(page, /SI-00001/);
+  await open(page, "buying/invoices/SI-00001");
+  await expect(page.locator("[data-detail]")).toContainText("Booked at 85 INR to 1 USD");
+  await page.getByLabel("Exchange rate the bank used").fill("86");
+  await page.getByRole("button", { name: /^Pay / }).click();
+  await done(page, /is recorded. It is settled/);
+  await expect(page.locator("[data-detail]")).toContainText("at 86");
+  // one rupee more on every dollar: that is the loss in the books
+  const books = await (await page.request.post("/api/accounting", { data: { dataset: await company(page) } })).json();
+  expect(books.balances.find((b: { account: string }) => b.account === "5250").balance).toBeCloseTo(qty * price, 2);
+});

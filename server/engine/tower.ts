@@ -134,7 +134,7 @@ export function findProblems(ds: Dataset): Problem[] {
   if (ds.supplier_invoices?.length) {
     for (const i of runPurchasing(ds).payables?.invoices ?? []) {
       if (i.status === "cancelled" || i.open <= 0.005 || i.kind === "credit_memo" || i.kind === "subsequent_credit") continue;
-      const about = { order_id: i.id, qty: toCompanyCurrency(ds, i.open, i.currency) };
+      const about = { order_id: i.id, qty: i.open * i.fx_rate };
       if (i.still.length) add("INVOICE_BLOCKED", "warning", `Supplier invoice ${i.id} from ${i.supplier} is blocked for payment: ${i.still.join("; ")}`, { ...about, date: i.date });
       else if (i.due_date < start) add("PAYABLE_OVERDUE", "warning", `Supplier invoice ${i.id} from ${i.supplier} was due ${i.due_date}: ${num(i.open, 2)} ${i.currency} unpaid`, { ...about, date: i.due_date });
     }

@@ -125,7 +125,8 @@ export function Invoices({ res, ds, sel, po }: { res: PurchasingView; ds: Datase
   const [on, setOn] = useState("");
   const [tax, setTax] = useState("");
   const [freight, setFreight] = useState("");
-  const clearInvoice = () => { setPick(null); setEdit({}); setRef(""); setTax(""); setFreight(""); };
+  const [fx, setFx] = useState("");
+  const clearInvoice = () => { setPick(null); setEdit({}); setRef(""); setTax(""); setFreight(""); setFx(""); };
   const { busy, run, banners, invoicePending } = usePoAction(undefined, clearInvoice);
   const line = (o: string) => edit[o] ?? { qty: "", price: "" };
   const net = picked.reduce((a, g) => a + Number(line(g.order).qty || g.qty) * Number(line(g.order).price || g.price || 0), 0)
@@ -142,6 +143,7 @@ export function Invoices({ res, ds, sel, po }: { res: PurchasingView; ds: Datase
   // the invoice is in the supplier's currency: the lines' own when they share one
   const curs = new Set(picked.map((g) => g.currency ?? res.currency));
   const billCur = curs.size === 1 ? [...curs][0] : res.currency;
+  const foreign = billCur !== res.currency;
   const precision = moneyDigits(res.currency);
   const domestic = precision !== 2;
   const postingDate = on || (domestic ? picked.reduce((latest, g) =>
@@ -158,6 +160,7 @@ export function Invoices({ res, ds, sel, po }: { res: PurchasingView; ds: Datase
     : round2(net + (tax === "" ? net * rate : Number(tax)));
   const enter = () => run("enter_invoice", "", {
     supplier, date: postingDate, reference: ref, tax: tax === "" ? null : Number(tax), delivery_costs: Number(freight || 0),
+    ...(foreign && fx !== "" ? { fx_rate: Number(fx) } : {}),
     lines: picked.map((g) => ({ id: g.order, order: g.order, final: false, qty: Number(line(g.order).qty || g.qty),
       price: line(g.order).price === "" ? null : Number(line(g.order).price) })),
   }, clearInvoice);
@@ -179,6 +182,7 @@ export function Invoices({ res, ds, sel, po }: { res: PurchasingView; ds: Datase
         {!domestic && <label className="row small" title="Freight and other delivery costs on the invoice that the order did not plan">Delivery costs <input className="input num"
           style={{ width: 90 }} type="number" min={0} step="any" aria-label="Delivery costs" placeholder="0" value={freight}
           onChange={(e) => setFreight(e.target.value)} /></label>}
+        {foreign && <RateField currency={billCur} home={res.currency} ds={ds} value={fx} onChange={setFx} label="Exchange rate of the invoice" />}
         <label className="row small">Tax <input className="input num" style={{ width: 90 }} type="number" min={0} step="any" aria-label="Tax charged"
           placeholder={String(domestic ? Number(taxMinor) / 10 ** precision : round2(net * rate))} value={tax} onChange={(e) => setTax(e.target.value)} /></label>
         <Edits><button className="btn accent" disabled={busy || invoicePending || !picked.length || suppliers.size !== 1} onClick={enter}
@@ -243,6 +247,16 @@ export function Invoices({ res, ds, sel, po }: { res: PurchasingView; ds: Datase
   );
 }
 
+/** The rate a foreign document is booked at: today's from the settings unless another is typed. */
+function RateField({ currency, home, ds, value, onChange, label }: {
+  currency: string; home: string; ds: Dataset; value: string; onChange: (v: string) => void; label: string;
+}) {
+  const known = ds.settings.fx_rates?.[currency];
+  return <label className="row small" title={`Left empty, it is booked at the rate in the settings${known ? "" : ", and there is none yet"}`}>
+    {home} for 1 {currency} <input className="input num" style={{ width: 90 }} type="number" min={0} step="any" aria-label={label}
+      placeholder={known ? String(known) : "needed"} value={value} onChange={(e) => onChange(e.target.value)} /></label>;
+}
+
 function InvoiceDetail({ inv, ds }: { inv: SupplierInvoiceView; ds: Dataset }) {
   const today = ds.settings.planning_start;
   const [on, setOn] = useState(today);
@@ -276,7 +290,9 @@ function InvoiceDetail({ inv, ds }: { inv: SupplierInvoiceView; ds: Dataset }) {
   const selectedReturnAccount = originalAccount || (returnAccounts.some((row) => row.id === returnAccount) ? returnAccount
     : returnAccounts.length === 1 ? returnAccounts[0].id : "");
   const { busy, run, banners, retryPayment, paymentPending, invoicePending, live } = usePoAction(inv.id);
-  const clearPayment = () => { setAmount(""); setRef(""); };
+  const [fx, setFx] = useState("");
+  const foreign = inv.currency !== ds.settings.currency;
+  const clearPayment = () => { setAmount(""); setRef(""); setFx(""); };
   const pending = busy || paymentPending || invoicePending;
   const blocked = inv.status === "blocked";
   const open = hasMoney(inv.open, inv.currency) && inv.status !== "cancelled";
@@ -297,6 +313,7 @@ function InvoiceDetail({ inv, ds }: { inv: SupplierInvoiceView; ds: Dataset }) {
         {!isCredit(inv.kind) && <span>Due {day(inv.due_date)}</span>}
         {inv.discount_date && <span>{Math.round(inv.discount * 1000) / 10} % off if paid by {day(inv.discount_date)}</span>}
         <span>Net {exactMoney(inv.net, inv.currency)}{inv.delivery_costs ? ` (of which delivery costs ${exactMoney(inv.delivery_costs, inv.currency)})` : ""} · tax {exactMoney(inv.tax, inv.currency)} · total {exactMoney(inv.total, inv.currency)}</span>
+        {foreign && <span>Booked at {inv.fx_rate} {ds.settings.currency} to 1 {inv.currency}: {exactMoney(inv.total * inv.fx_rate, ds.settings.currency)}</span>}
         {inv.released_on && <span>Released {day(inv.released_on)}{inv.released_by ? ` by ${inv.released_by}` : ""}</span>}
       </div>
       {inv.still.length > 0 && <div className="banner warning" style={{ marginBottom: 10 }}><div><b>Blocked for payment:</b>
@@ -324,7 +341,7 @@ function InvoiceDetail({ inv, ds }: { inv: SupplierInvoiceView; ds: Dataset }) {
       </div>
       {inv.payments.length > 0 && <ul className="small">{inv.payments.map((p, i) => <li key={i}>
         {p.reverses ? `Reversal of payment ${p.reverses} · ` : `Payment ${i + 1} · `}
-        {exactMoney(p.amount, inv.currency)} on {day(p.date)}{p.discount ? ` (discount ${exactMoney(p.discount, inv.currency)})` : ""}
+        {exactMoney(p.amount, inv.currency)} on {day(p.date)}{foreign && p.fx_rate ? ` at ${p.fx_rate}` : ""}{p.discount ? ` (discount ${exactMoney(p.discount, inv.currency)})` : ""}
         {p.reference ? ` · ${p.reference}` : ""}{p.bank_account ? ` · ${p.bank_account}` : ""}{p.reason ? ` · ${p.reason}` : ""}</li>)}</ul>}
       {domestic && !!ds.carrier_bank_accounts?.length && <a href={href("buying", "owed")}>Supplier bank reconciliation</a>}
       {paymentPending && <Edits><button className="btn accent" disabled={busy} onClick={() => retryPayment(clearPayment)}>Retry payment</button></Edits>}
@@ -338,12 +355,13 @@ function InvoiceDetail({ inv, ds }: { inv: SupplierInvoiceView; ds: Dataset }) {
           placeholder={String(due)} value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
         <label className="row small">Bank reference <input className="input" style={{ width: 120 }} value={ref} aria-label="Bank reference"
           maxLength={domestic ? 64 : undefined} onChange={(e) => setRef(e.target.value)} /></label>
+        {foreign && <RateField currency={inv.currency} home={ds.settings.currency} ds={ds} value={fx} onChange={setFx} label="Exchange rate the bank used" />}
         {accounts.length > 0 && <label className="row small">Payment bank account <select className="input" value={selectedAccount}
           onChange={(e) => setAccount(e.target.value)}><option value="">Choose an account</option>
           {accounts.map((row) => <option key={row.id}>{row.id}</option>)}</select></label>}
         <button className="btn accent" disabled={pending || (domestic && (!ref.trim() || (!!accounts.length && !selectedAccount)))}
           onClick={() => run("pay_invoice", inv.id, { date: paymentDate, amount: amount === "" ? null : Number(amount), reference: ref,
-            ...(selectedAccount ? { bank_account: selectedAccount } : {}) },
+            ...(foreign && fx !== "" ? { fx_rate: Number(fx) } : {}), ...(selectedAccount ? { bank_account: selectedAccount } : {}) },
             clearPayment)}>{isCredit(inv.kind) ? "Refund received" : domestic ? `Record payment (${exactMoney(amount === "" ? due : Number(amount), inv.currency)})`
               : `Pay ${exactMoney(amount === "" ? due : Number(amount), inv.currency)}`}</button>
         {discount > 0 && <span className="small faint">in time for the cash discount of {exactMoney(discount, inv.currency)}</span>}

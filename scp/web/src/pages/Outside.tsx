@@ -336,6 +336,24 @@ function DispatchActions({ o, step }: { o: ThirdPartyRow; step: Step }) {
   return null;
 }
 
+/** Takes back a dispatch that never left or was entered twice; what is billed already has to be cancelled first. */
+function Dispatches({ o, step }: { o: ThirdPartyRow; step: Step }) {
+  const [undo, setUndo] = useState(0);
+  const [why, setWhy] = useState("");
+  return <ul className="plain faint small">{o.shipments.map((s, i) => <li key={i}>
+    {s.reversed_on ? <><s>{day(s.date)} {qty(s.qty)}</s> reversed {day(s.reversed_on)}: {s.reversal_reason}</>
+      : <>{day(s.date)} {qty(s.qty)}{s.reference ? ` (${s.reference})` : ""}</>}
+    {!s.reversed_on && o.status !== "cancelled" && undo !== i + 1 && <Edits> <button className="btn sm ghost" disabled={step.busy}
+      aria-label={`Reverse dispatch ${i + 1} of ${o.id}`} onClick={() => { setUndo(i + 1); setWhy(""); }}>Reverse</button></Edits>}
+    {undo === i + 1 && !s.reversed_on && <Edits><div className="row wrap" style={{ gap: 4 }}>
+      <input className="input" style={{ width: 150 }} maxLength={200} placeholder="why" aria-label={`Why dispatch ${i + 1} of ${o.id} is reversed`} value={why} autoFocus
+        onChange={(e) => setWhy(e.target.value)} />
+      <button className="btn sm danger" disabled={step.busy || !why.trim()}
+        onClick={() => step.run("reverse_dispatch", { id: o.id, dispatch_number: i + 1, note: why }, () => setUndo(0))}>Reverse it</button>
+      <button className="btn sm ghost" onClick={() => setUndo(0)}>Keep it</button></div></Edits>}
+  </li>)}</ul>;
+}
+
 function DropShip({ ds, v, step }: { ds: Dataset; v: OutsideView; step: Step }) {
   const cur = v.job_work.currency;
   const d = v.drop_ship;
@@ -354,16 +372,16 @@ function DropShip({ ds, v, step }: { ds: Dataset; v: OutsideView; step: Step }) 
     <Panel flush title="Third-party orders, latest first">
       {d.orders.length === 0 ? <Empty title="No third-party orders yet">Take one above.</Empty> :
         <div className="table-wrap"><CardTable label="Third-party orders">
-          <thead><tr><th>Order</th><th>Goods</th><th>Shipped by</th><th>Wanted</th>
+          <thead><tr><th>Order</th><th>Goods</th><th>Wanted</th>
             <th className="num">Sale · purchase</th><th className="num">Margin</th><th>Progress</th><th>Status</th><th><span className="sr">Next</span></th></tr></thead>
           <tbody>{d.orders.map((o) => <tr key={o.id}>
             <td><b>{o.id}</b>{o.customer_ref && <div className="faint small">their {o.customer_ref}</div>}</td>
-            <td>{qty(o.qty)} {o.product_name}<div className="faint small">for {o.customer_name}</div></td><td>{o.supplier_name}</td>
+            <td>{qty(o.qty)} {o.product_name}<div className="faint small">from {o.supplier_name}<br />to {o.customer_name}</div></td>
             <td>{day(o.date)}{o.late && <div><Badge sev="warning">late</Badge></div>}</td>
             <td className="num">{exactMoney(o.price, cur)}<div className="faint small">{exactMoney(o.cost, o.currency)}</div></td>
             <td className="num">{o.margin != null ? exactMoney(o.margin, cur) : "—"}</td>
             <td className="small"><div>{qty(o.shipped)} dispatched</div>{o.shipped > 0 && <div>{qty(o.billed)} billed, {qty(o.supplier_invoiced)} invoiced to us</div>}
-              {o.shipments.length > 0 && <div className="faint small">{o.shipments.map((s) => `${day(s.date)} ${qty(s.qty)}${s.reference ? ` (${s.reference})` : ""}`).join(", ")}</div>}</td>
+              {o.shipments.length > 0 && <Dispatches o={o} step={step} />}</td>
             <td><Badge sev={ORDER[o.status]}>{o.status}</Badge></td>
             <td><DispatchActions o={o} step={step} /></td>
           </tr>)}</tbody>

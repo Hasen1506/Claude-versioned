@@ -1493,6 +1493,9 @@ export interface components {
       "qty": number;
       "reference": string;
       "final": boolean;
+      "fx_rate"?: (number | null);
+      "reversed_on"?: (string | null);
+      "reversal_reason"?: string;
     };
     "DroppedSeries": {
       "location": string;
@@ -3224,7 +3227,7 @@ export interface components {
     };
     "OutsideActionRequest": {
       "dataset": components["schemas"]["Dataset"];
-      "action": ("order" | "send_order" | "dispatch" | "cancel_order" | "send_parts" | "back_processed" | "back_unused" | "write_off" | "cancel_challan");
+      "action": ("order" | "send_order" | "dispatch" | "reverse_dispatch" | "cancel_order" | "send_parts" | "back_processed" | "back_unused" | "write_off" | "cancel_challan");
       "id"?: (string | null);
       "customer"?: (string | null);
       "supplier"?: (string | null);
@@ -3241,6 +3244,7 @@ export interface components {
       "reference"?: string;
       "final"?: boolean;
       "used"?: (Record<string, number> | null);
+      "dispatch_number"?: (number | null);
       "note"?: string;
       "date"?: (string | null);
     };
@@ -3498,6 +3502,7 @@ export interface components {
       "kind"?: ("invoice" | "credit_memo" | "subsequent_debit" | "subsequent_credit");
       "return_id"?: (string | null);
       "delivery_costs"?: number;
+      "fx_rate"?: (number | null);
       "amount"?: (number | null);
       "payment_number"?: (number | null);
       "bank_account"?: (string | null);
@@ -5370,6 +5375,7 @@ export interface components {
       "discount_date": (string | null);
       "discount": number;
       "currency": string;
+      "fx_rate": number;
       "net": number;
       "delivery_costs": number;
       "tax": number;

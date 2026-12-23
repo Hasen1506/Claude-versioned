@@ -6,7 +6,7 @@
  *  - moving average: bought stock comes in at the order's price and leaves at the average; an invoice that differs from
  *    the order moves the average for the part still in stock, the rest is a price difference. */
 import type { Dataset } from "../types.ts";
-import { sellingPriceOf, toCompanyCurrency } from "./core.ts";
+import { bookedRate, sellingPriceOf, toCompanyCurrency } from "./core.ts";
 import { moneyRounder } from "./money.ts";
 import { challansOf, dispatchKey, thirdPartyOf } from "./outsideRecords.ts";
 import { invoiceLines, isCredit } from "./purchases.ts";
@@ -64,7 +64,7 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
   for (const m of moves) { const b = bucket(m.location, m.product); b.qty = r6(b.qty - signedQty(m)); }
   const opening = [...state.values()].map((b) => { b.qty = Math.max(0, b.qty); b.value = round(b.qty * b.price); return { ...b }; });
 
-  const postings: Posting[] = [], done = new Map<string, Posting>(), transit = new Map<string, { qty: number; price: number }>(), received = new Map<string, { qty: number; value: number }>();
+  const postings: Posting[] = [], billedQty = new Map<string, number>(), done = new Map<string, Posting>(), transit = new Map<string, { qty: number; price: number }>(), received = new Map<string, { qty: number; value: number }>();
   const making = new Set([...(ds.receipts ?? []), ...(ds.closed_orders ?? [])].filter((r) => r.kind === "production").map((r) => r.id)), fromCustomer = new Set((ds.returns ?? []).flatMap((r) => r.movements ?? []));
   /** Shipments between places by movement: what they cost the sender, and what one unit was sold on for. */
   const shipped = new Map<string, { cost: number; price: number; basis: string }>(), totals = { intercompany_sales: 0, intercompany_cost: 0 };
@@ -137,14 +137,24 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
     book({ ...at, what, amount: v, rest: [{ account, amount: -v }] }, b);
   };
 
+  /** Received on an order and not billed yet, as posted so far. */
+  const awaiting = new Map<string, number>();
+  let read = 0;
+  const openFor = (order: string) => {
+    for (; read < postings.length; read++) for (const r of postings[read].rest) if (r.account === ACCOUNT.received && postings[read].reference) awaiting.set(postings[read].reference!, (awaiting.get(postings[read].reference!) ?? 0) - r.amount);
+    return { qty: r6((received.get(order)?.qty ?? 0) - (billedQty.get(order) ?? 0)), value: round(awaiting.get(order) ?? 0) };
+  };
+
   /** An invoice clears what is owed for the goods at the order's price; anything else on it changes what they cost. */
   const invoice = (i: NonNullable<Dataset["supplier_invoices"]>[number]) => {
     const cur = i.currency || currency, sign = isCredit(i.kind) ? -1 : 1, counts = i.kind !== "subsequent_debit" && i.kind !== "subsequent_credit", worth = (i.lines ?? []).map((l) => l.qty * l.price), sum = worth.reduce((a, b) => a + b, 0);
-    let freight = round(toCompanyCurrency(ds, i.delivery_costs ?? 0, cur));
+    const rate = bookedRate(ds, { currency: cur, fx_rate: i.fx_rate });
+    let freight = round((i.delivery_costs ?? 0) * rate);
     (i.lines ?? []).forEach((l, n) => {
-      const line = lines.get(l.order), gr = received.get(l.order), billed = round(toCompanyCurrency(ds, worth[n], cur)), costs = n === i.lines.length - 1 ? freight : round(toCompanyCurrency(ds, i.delivery_costs ?? 0, cur) * (sum > 0 ? worth[n] / sum : 1 / i.lines.length));
+      const line = lines.get(l.order), gr = received.get(l.order), billed = round(worth[n] * rate), costs = n === i.lines.length - 1 ? freight : round((i.delivery_costs ?? 0) * rate * (sum > 0 ? worth[n] / sum : 1 / i.lines.length));
       freight = round(freight - costs);
-      const unit = gr && gr.qty > 1e-9 ? gr.value / gr.qty : line?.price ? toCompanyCurrency(ds, line.price, line.currency) : l.qty ? billed / l.qty : 0;
+      const open = openFor(l.order), unit = open.qty * sign > 1e-9 && open.value * sign > 0 ? open.value / open.qty : gr && gr.qty > 1e-9 ? gr.value / gr.qty : line?.price ? toCompanyCurrency(ds, line.price, line.currency) : l.qty ? billed / l.qty : 0;
+      if (counts) billedQty.set(l.order, r6((billedQty.get(l.order) ?? 0) + sign * l.qty));
       const clears = counts ? round(l.qty * unit) : 0, diff = round(sign * (billed + costs - clears)), place = line?.location ?? (ds.movements ?? []).find((m) => m.reference === l.order && m.product === l.product)?.location;
       const base = { date: i.date, doc: i.id, movement: null, location: place ?? "", product: l.product, reference: l.order, qty: 0, reverses: null, what: "invoice" };
       if (!place) { postings.push({ ...base, amount: 0, price_before: 0, price_after: 0, rest: [{ account: ACCOUNT.received, amount: round(sign * clears) }, { account: ACCOUNT.price, amount: diff }] }); return; }
@@ -160,13 +170,21 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
     received.set(order, { qty: r6(gr.qty + l.qty), value: round(gr.value + owed) });
     postings.push({ date, doc, movement: null, location: "", product: l.product, reference: on, qty: l.qty, reverses: null, what, amount: 0, price_before: 0, price_after: 0, rest: [{ account, amount: owed }, { account: ACCOUNT.received, amount: -owed }] });
   };
+  const undo = (date: string, doc: string) => () => {   // a posting without stock taken back, in the same accounts
+    const p = postings.find((x) => x.doc === doc && !x.reverses);
+    if (!p) return;
+    const owed = p.rest.find((r) => r.account === ACCOUNT.received)?.amount ?? 0, gr = received.get(p.reference ?? "") ?? { qty: 0, value: 0 };
+    received.set(p.reference ?? "", { qty: r6(gr.qty - p.qty), value: round(gr.value + owed) });
+    postings.push({ ...p, date, qty: -p.qty, reverses: doc, rest: p.rest.map((r) => ({ ...r, amount: -r.amount })) });
+  };
   const outside = [
     ...challansOf(ds).filter((c) => !c.cancelled && c.charge > 0).flatMap((c) => c.returns!.map((r, n) => ({ r, n })).filter(({ r }) => r.kind === "processed" && r.qty > 0)
       .map(({ r, n }) => ({ date: r.date, rank: 0, run: owe(r.date, `${c.id}#${n + 1}`, c.id, c.order, { product: r.product, qty: r.qty, unit: c.charge }, ACCOUNT.wip, "job charge") }))),
-    ...thirdPartyOf(ds).flatMap((o) => o.shipments!.map((s, n) => ({ date: s.date, rank: 0, run: owe(s.date, dispatchKey(o.id, n), o.id, o.id, { product: o.product, qty: s.qty, unit: toCompanyCurrency(ds, o.cost, o.currency) }, ACCOUNT.sold, "third-party dispatch") }))),
+    ...thirdPartyOf(ds).flatMap((o) => o.shipments!.map((s, n) => ({ date: s.date, rank: 0, run: owe(s.date, dispatchKey(o.id, n), o.id, o.id, { product: o.product, qty: s.qty, unit: o.cost * bookedRate(ds, { currency: o.currency, fx_rate: s.fx_rate }) }, ACCOUNT.sold, "third-party dispatch") }))),
+    ...thirdPartyOf(ds).flatMap((o) => o.shipments!.flatMap((s, n) => (s.reversed_on ? [{ date: s.reversed_on, rank: 2, run: undo(s.reversed_on, dispatchKey(o.id, n)) }] : []))),
   ];
 
   const events: { date: string; rank: number; run: () => void }[] = [...outside, ...moves.map((m) => ({ date: m.date, rank: 0, run: () => move(m) })), ...(ds.supplier_invoices ?? []).filter((i) => !i.cancelled).map((i) => ({ date: i.date, rank: 1, run: () => invoice(i) }))];
   for (const e of events.map((x, n) => ({ ...x, n })).sort((a, b) => a.date.localeCompare(b.date) || a.rank - b.rank || a.n - b.n)) e.run();
-  return { control: fallback, opening, postings, stock: state, shipped, in_transit: round([...transit.values()].reduce((s, t) => s + t.qty * t.price, 0)), intercompany_sales: round(totals.intercompany_sales), intercompany_cost: round(totals.intercompany_cost) };
+  return { control: fallback, opening, postings, stock: state, openFor, shipped, in_transit: round([...transit.values()].reduce((s, t) => s + t.qty * t.price, 0)), intercompany_sales: round(totals.intercompany_sales), intercompany_cost: round(totals.intercompany_cost) };
 }
