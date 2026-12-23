@@ -33,7 +33,7 @@ function start(ds: Dataset, mode: Mode): [PromiseResult, Promiser | null] {
   const stopped = issues.some((i) => i.severity === "error" && i.code !== "NO_SOURCE");
   const res: PromiseResult = {
     ok: false, mode, origin: toIso(data.settings.planning_start), currency: data.settings.currency, orders: [], nodes: [],
-    allocations: [], bop: [], checked: null, checked_lines: [], issues: [...issues],
+    allocations: [], bop: [], checked: null, checked_lines: [], breaks: [], issues: [...issues],
     kpis: { orders: 0, qty: 0, on_time_qty: 0, confirmed_qty: 0, unconfirmed_qty: 0, on_time_orders: 0, value_unconfirmed: 0,
       unpriced_unconfirmed: 0, rlt_lines: 0, ctp_lines: 0, alternative_lines: 0, at_risk_orders: 0 },
   };
@@ -97,10 +97,9 @@ function entry(ds: Dataset, P: Promiser, last: string | null = null): OrderPromi
   const open = orders.filter(([key]) => !out.has(key))
     .map(([key, d]): [Order, string] => [d.order && together.has(d.order) ? { ...d, complete_delivery: true } : d, key])
     .sort(([a, i], [b, j]) => Number(i === last) - Number(j === last) || a.date - b.date || a.priority - b.priority || (i < j ? -1 : 1));
-  const checked = P.checkAll(open);
+  const checked = P.promiseAll(open);
   for (const [i, [d, key]] of open.entries()) {
     const r = value(ds, d, checked[i]);
-    P.asPlanned(d, key, r);
     out.set(key, r);
     if (d.order && together.has(d.order)) {
       const g = groups.get(d.order);
@@ -404,6 +403,24 @@ function safe(ds: Dataset, P: Promiser, lines: Order[], keys: string[]): (S["Saf
   });
 }
 
+/** What was promised and saved that the plan for `then` has too late, more of it than the plan before did (`was`: how much of each). */
+function broken(was: Map<string, number>, then: Dataset): PromiseResult["breaks"] {
+  const [, P] = start(then, "entry");
+  if (!P) return [];
+  const now = entry(then, P);
+  return now.flatMap((o) => {
+    const late = (P.missed.get(o.order) ?? 0) - (was.get(o.order) ?? 0);
+    return o.change === "kept" && late > EPS ? [{ order: o.order, location: o.location, product: o.product, qty: round6(late),
+      date: o.previous.reduce((m, x) => (x.date > m ? x.date : m), ""), reason: o.reason }] : [];
+  });
+}
+/** The same for a change that is already made. */
+export function breaks(ds: Dataset, then: Dataset): PromiseResult["breaks"] {
+  const [, P] = ds.confirmations?.length ? start(ds, "entry") : [null, null];
+  if (P) entry(ds, P);
+  return P ? broken(P.missed, then) : [];
+}
+
 const asOrder = (r: Raw): Order => toOrder({ ...r, kind: "sales_order" });
 
 /** Check the lines of one order before taking it: each after the orders already promised and the lines before it. */
@@ -413,7 +430,22 @@ export function checkLines(ds: Dataset, lines: Raw[]): PromiseResult {
   const orders = entry(ds, P);
   const recs = lines.map(asOrder);
   const keys = recs.map((r, i) => r.id || `LINE ${10 * (i + 1)}`);
-  const out = recs.map((r, i) => value(ds, r, P.check(r, keys[i])));
+  let out = recs.map((r, i) => value(ds, r, P.check(r, keys[i])));
+  if (ds.confirmations?.length) {
+    // the plan with the order in it, promised like this: does it still bring what everybody was promised?
+    const added = lines.map((r, i) => ({ ...r, id: `CHECKED ${i + 1}`, kind: "sales_order", order: null })), own = new Set(added.map((r) => r.id));
+    const taken = { ...ds, demand: [...list(ds.demand), ...added] } as Dataset;
+    const breaking = (o: OrderPromise[]) => broken(P.missed, { ...taken, confirmations: [...list(ds.confirmations),
+      ...confirmationsOf({ ...res, orders: o.map((x, i) => ({ ...x, order: added[i].id })) })] });
+    let all = breaking(out);
+    if (all.length) {
+      // it does not: then the order gets what the plan brings once everybody else has theirs
+      const after = runEntry(taken).orders, later = added.map((r, i) => ({ ...after.find((o) => o.order === r.id)!, order: out[i].order })), then = breaking(later);
+      const units = (b: PromiseResult["breaks"]) => b.reduce((t, x) => t + x.qty, 0);
+      if (units(then) < units(all) - EPS) [out, all] = [later, then];
+    }
+    res.breaks = all.filter((x) => !own.has(x.order));
+  }
   offer(P, recs.map((r, i) => [r, out[i]]));
   finishRun(ds, P, res, orders);
   safe(ds, P, recs, keys).forEach((v, i) => (out[i].safe = v));

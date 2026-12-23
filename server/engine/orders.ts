@@ -11,7 +11,7 @@ import { canonicalPlanInput } from "./plan/input.ts";
 import { scheduleMake } from "./plan/leadtime.ts";
 import { toDay, toIso } from "./plan/time.ts";
 import { runPromise } from "./planning.ts";
-import { promiseInPlace, shipTogether } from "./promise/run.ts";
+import { breaks, promiseInPlace, shipTogether } from "./promise/run.ts";
 
 type Demand = NonNullable<Dataset["demand"]>[number];
 type Promise_ = S["OrderPromise"];
@@ -71,6 +71,13 @@ export const promisedWords = (p: Promise_) => p.status === "on_time" ? "all on t
   : p.lines.length ? `promised ${p.lines.map((l) => `${r3(l.qty)} on ${l.date}`).join(", ")}${p.unconfirmed > EPS ? `; ${r3(p.unconfirmed)} not promised yet` : ""}`
     : `nothing can be promised yet${p.reason ? ` (${p.reason})` : ""}`;
 
+/** Whose saved promise the plan no longer keeps once this is in: said in the same breath, not found out later. */
+export function brokenWords(ds: Dataset, then: Dataset): string {
+  const list = breaks(ds, then);
+  return list.length ? ` This makes ${list.map((b) => `${b.order} late (${r3(b.qty)} of ${nameOf(ds, b.product)} for ${nameOf(ds, b.location)}, promised for ${b.date})`).join(", ")}: ` +
+    "expedite, or tell the customer." : "";
+}
+
 export type OrderChange = Partial<S["SalesOrderChange"]>;
 export interface OrderRequest { action: string; order?: Partial<Demand> | null; id?: string | null; changes?: OrderChange | null; date?: string | null; reason?: string; product?: string | null; qty?: number | null }
 
@@ -93,7 +100,7 @@ export function salesOrder(ds: Dataset, req: OrderRequest): S["SalesOrderRespons
     if (usedIds(ds).has(id)) no(`${id} is an order number already. Leave it empty to get the next one.`);
     const line = { priority: 3, ...o, id, qty: Number(o.qty), kind: "sales_order", ordered_qty: null, period_days: null } as Demand;
     const r = put(ds, line);
-    return done(r.dataset, id, `${id} taken: ${line.qty} ${nameOf(ds, line.product)} for ${nameOf(ds, line.location)}, asked for ${line.date}; ${promisedWords(r.promise)}.${supply(r.promise)}`, r.promise);
+    return done(r.dataset, id, `${id} taken: ${line.qty} ${nameOf(ds, line.product)} for ${nameOf(ds, line.location)}, asked for ${line.date}; ${promisedWords(r.promise)}.${supply(r.promise)}${brokenWords(ds, r.dataset)}`, r.promise);
   }
   if (req.action === "change") {
     const d = open(), c = req.changes ?? {}, ordered = orderedQty(ds, d), sent = deliveredOn(ds, d.id!), line: Demand = { ...d };
@@ -110,7 +117,7 @@ export function salesOrder(ds: Dataset, req: OrderRequest): S["SalesOrderRespons
     if (c.complete_delivery != null) line.complete_delivery = c.complete_delivery;
     if (c.customer_ref != null) line.customer_ref = c.customer_ref;
     const r = promiseChange(ds, d, line);
-    return done(r.dataset, d.id!, `${d.id} changed; ${promisedWords(r.promise)}.${supply(r.promise)}`, r.promise);
+    return done(r.dataset, d.id!, `${d.id} changed; ${promisedWords(r.promise)}.${supply(r.promise)}${brokenWords(ds, r.dataset)}`, r.promise);
   }
   if (req.action === "cancel") {
     const d = open(), ordered = orderedQty(ds, d);
@@ -130,7 +137,7 @@ export function salesOrder(ds: Dataset, req: OrderRequest): S["SalesOrderRespons
     const id = d.order ? nextLine(rest, d.order) : nextOrder({ ...rest, demand: ds.demand });
     const r = put(rest, { id, location: d.location, product, date: d.date, qty: r3(qty), kind: "sales_order", priority: d.priority, complete_delivery: d.complete_delivery,
       price: d.price ?? sellingPriceOf(ds, d.location, d.product), customer_ref: d.customer_ref, order: d.order, discount: d.discount, substitute_for: d.id } as Demand);
-    return done(r.dataset, id, `${id}: ${r3(qty)} ${nameOf(ds, product)} ship in place of ${nameOf(ds, d.product)}; ${promisedWords(r.promise)}. ${whole ? `${d.id} is closed` : `${d.id} keeps ${r3(d.qty - qty)}`}.${supply(r.promise)}`, r.promise);
+    return done(r.dataset, id, `${id}: ${r3(qty)} ${nameOf(ds, product)} ship in place of ${nameOf(ds, d.product)}; ${promisedWords(r.promise)}. ${whole ? `${d.id} is closed` : `${d.id} keeps ${r3(d.qty - qty)}`}.${supply(r.promise)}${brokenWords(ds, r.dataset)}`, r.promise);
   }
   return no(`This server cannot do '${req.action}' with an order. Nothing was changed.`);
 }

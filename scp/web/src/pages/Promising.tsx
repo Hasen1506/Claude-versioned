@@ -9,6 +9,7 @@ import { addDays, day, money, pct, plural, qty, unitMoney } from "../lib/format"
 import { Loc, Prod, namesOf, useNames } from "../lib/names";
 import { checkBlocked, orderProblems, orderWarnings } from "../lib/orderchecks";
 import { highEnd, safeWords } from "../lib/safe";
+import { Breaks } from "../components/Breaks";
 import { go, href } from "../lib/router";
 import { CUSTOMER_GROUPS } from "../../../../server/engine/promise/groups";
 import { enumOptionLabel, SchemaForm, type Obj } from "../schema/SchemaForm";
@@ -642,6 +643,7 @@ function Simulate({ ds, onDone }: { ds: Dataset; onDone: (m: string) => void }) 
         {!c ? <Panel><Empty title="Enter an order and check it">The answer shows what can ship on the date asked, when the rest follows, and — when stock falls short — how
           new supply would get there in time.</Empty></Panel> : <>
           {!fresh && <div className="banner warning"><Badge sev="warning">Changed</Badge>The order changed since it was checked: check it again before taking it.</div>}
+          <Breaks ds={ds} of={out!.breaks} />
           <div className="grid-auto">
             <StatTile label="Answer" value={STATUS[c.status][1]} sub={`${qty(c.on_time)} on ${day(c.requested)}`} tone={c.status === "on_time" ? undefined : "hl"} />
             <StatTile label="Promised" value={qty(c.confirmed)} sub={c.unconfirmed > 1e-6 ? `${qty(c.unconfirmed)} cannot be promised` : "full quantity"} />

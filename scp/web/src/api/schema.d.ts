@@ -3945,6 +3945,7 @@ export interface components {
       "kpis": components["schemas"]["PromiseKpis"];
       "checked": (components["schemas"]["OrderPromise"] | null);
       "checked_lines": (components["schemas"]["OrderPromise"])[];
+      "breaks": ({ "order": string; "location": string; "product": string; "qty": number; "date": string; "reason": string })[];
       "issues": (components["schemas"]["Issue"])[];
     };
     "PromiseSettings": {
@@ -4264,6 +4265,7 @@ export interface components {
       "priority": number;
       "consumed_forecast": number;
       "past_due": boolean;
+      "asked"?: (string | null);
     };
     "Requisition": {
       "id": string;

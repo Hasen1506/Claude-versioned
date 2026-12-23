@@ -5,7 +5,7 @@ import type { Dataset, S, SalesView } from "../types.ts";
 import { addDays, diffDays, sellingPriceOf } from "./core.ts";
 import { issueDelivery, postActual, reversedMoves, shipsFrom } from "./execution.ts";
 import { moneyRounder, readDays } from "./money.ts";
-import { deliveredOn, linesTogether, nextOrder, orderedQty, promisedWords, salesOrder, takeLine } from "./orders.ts";
+import { brokenWords, deliveredOn, linesTogether, nextOrder, orderedQty, promisedWords, salesOrder, takeLine } from "./orders.ts";
 import { customerRate, lineRate, priceLine, taxParts, taxSplit } from "./prices.ts";
 import { readyStock } from "./stocklots.ts";
 import { dispatchKey, standing, thirdPartyOf, toDispatch } from "./outsideRecords.ts";
@@ -181,7 +181,7 @@ function addTo(ds: Dataset, head: List<"sales_orders">, input: LineInput[] | nul
   const each = lines.map((l) => { const p = promises.find((x) => x.order === l.id); return `${l.qty} ${nameOf(ds, l.product)} ${p ? promisedWords(p) : "not promised yet"}`; }).join("; ");
   const planned = promises.some((p) => p.lines.some((x) => x.method !== "atp")) ? " Some of it needs supply that is only planned: make that firm in the plan." : "";
   const unpriced = lines.filter((l) => l.price == null).map((l) => nameOf(ds, l.product));
-  return [next, { documents: [head.id], promises, credit_block: !!why, message: `${count(lines.length, "line")}, ${says(ds, value)}${value ? " with tax" : ""}. ${each}.${together && all.length > 1 ? " They ship together." : ""}${planned}`
+  return [next, { documents: [head.id], promises, credit_block: !!why, message: `${count(lines.length, "line")}, ${says(ds, value)}${value ? " with tax" : ""}. ${each}.${together && all.length > 1 ? " They ship together." : ""}${planned}${brokenWords(ds, next)}`
     + (unpriced.length ? ` No price is known for ${unpriced.join(", ")}: enter one before you invoice.` : "")
     + (why ? ` Held for delivery: ${why}. Release it when payment is in or the limit is raised.` : "") }];
 }

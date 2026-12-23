@@ -79,7 +79,7 @@ export function buildOrderSpecs(
     pegsFrom.get(p.supply_id)!.push(p);
   }
   const planned = new Map(plan.orders.map((o) => [o.id, o])), firm = new Map(data.receipts.map((r) => [r.id, r]));
-  type Wait = Omit<Want, "byHr"> & { on: Day; allDay: boolean };
+  type Wait = Omit<Want, "byHr"> & { on: Day; allDay: boolean; past?: boolean }; // past: its date was gone when the plan began
   const waits = new Map<string, Wait[]>();
   /** What `id` draws on the day `drawn`: the day it is drawn when `id` is to be there on `on`, as much later or sooner as its
    *  start would be. */
@@ -136,7 +136,7 @@ export function buildOrderSpecs(
       const r = reqById.get(p.requirement_id);
       if (!r) continue;
       if (r.kind === "forecast" || r.kind === "sales_order") {
-        out.push({ on: toDay(r.date), allDay: true, qty: p.qty, priority: r.priority, leaf: `${id}\u0001${r.id}`, units: p.qty });
+        out.push({ on: toDay(r.date), allDay: true, past: r.past_due, qty: p.qty, priority: r.priority, leaf: `${id}\u0001${r.id}`, units: p.qty });
       } else if (r.parent_order && !seen.has(r.id)) {
         seen.add(r.id);
         out.push(...shareOf(r, id));
@@ -144,9 +144,9 @@ export function buildOrderSpecs(
     }
     return out.sort((a, b) => a.on - b.on || Number(a.allDay) - Number(b.allDay) || a.priority - b.priority);
   };
-  const wantsOf = (id: string, location: string, product: string): Want[] => waitsOf(id).map(({ on, allDay, ...w }) => {
+  const wantsOf = (id: string, location: string, product: string): Want[] => waitsOf(id).map(({ on, allDay, past, ...w }) => {
     const off = grBefore(data, location, product, on); // off the line in time to be received and checked
-    return { ...w, byHr: Math.max(0, off - toDay(origin)) * 24 + (allDay && off === on ? 24 : dayStart) };
+    return { ...w, byHr: past ? 0 : Math.max(0, off - toDay(origin)) * 24 + (allDay && off === on ? 24 : dayStart) };
   });
   // What each order draws, with the stock, purchase or order the plan sets aside for it, so nothing is counted on twice.
   const partsOf = new Map<string, typeof requirements>();

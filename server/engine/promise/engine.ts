@@ -9,7 +9,7 @@
 //   - an order asked for before today is never "on time": it is promised from today and marked late;
 //   - a node with no way to be supplied has no replenishment lead time: only stock and firm receipts are promised;
 //   - a machine that is down today pushes the replenishment lead time to the day it is back;
-//   - a planned order with an uncovered input reserves no stock: it confirms nothing, so it must not block any either.
+//   - the part of a planned order with an uncovered input reserves no stock: it confirms nothing, so it must not block any either.
 import type { Dataset, S } from "../../types.ts";
 import { sellingPriceOf } from "../core.ts";
 import { nodeKey, nodeLoc, nodeProd, type Data, type Node } from "../plan/model.ts";
@@ -369,12 +369,15 @@ export class Promiser {
       const parent = this.ordersById.get(rq.parent_order ?? "");
       if (parent) {
         // symmetric scope: a planned order that adds no receipt here (not counted, or uncovered) reserves nothing either
-        if (!this.cfg.include_planned_orders || parent.delay_days < 0) continue;
+        if (!this.cfg.include_planned_orders) continue;
         // the customer demand itself: promised by this check, not reserved
         if (rq.kind === "transfer" && this.data.locationType(parent.location) === "customer") continue;
       }
-      for (const { day: on, qty: q, until } of this.planned.uses(rq.id)) {
-        const d = this.clamp(this.day(on));
+      let open = parent && parent.delay_days < 0 ? (rq.qty * this.readyOf(parent).reduce((sum, x) => sum + x[1], 0)) / parent.qty : Infinity;
+      for (const { day: on, qty, until } of this.planned.uses(rq.id)) {
+        const d = this.clamp(this.day(on)), q = Math.min(qty, open);
+        if (q <= EPS) break;
+        open -= q;
         s.addOut(d, q, until - on);
         other[d] += q;
       }
@@ -465,10 +468,12 @@ export class Promiser {
   }
 
   /** A planned receipt counts on the dates the plan projects it, not the date it was wanted: each part of an order is
-   *  there when it is finished, and what waits for components only when they come. One with an uncovered input (delay -1) confirms nothing. */
+   *  there when it is finished, and what waits for components only when they come. The part with an uncovered input confirms nothing. */
+  private readyOf(o: Planned): [Day, number][] {
+    return this.planned.ready.get(o.id)?.map(([on, q]): [Day, number] => [on, q]) ?? (o.delay_days < 0 ? [] : [[toDay(o.available_date), o.qty]]);
+  }
   private addPlanned(s: AtpSeries, o: Planned, sources: Source[], lasts: (k: number) => number | null = () => null): void {
-    if (o.delay_days < 0) return;
-    for (const [date, qty] of this.planned.ready.get(o.id) ?? [[toDay(o.available_date), o.qty]]) {
+    for (const [date, qty] of this.readyOf(o)) {
       const k = this.day(date);
       this.addLots(s, k, qty, o.id, lasts);
       sources.push([Math.max(k, 0), "planned", o.id, qty]);
@@ -651,16 +656,13 @@ export class Promiser {
   private planFor(d: Order, key: string, lines: { ship_from: string }[]): [Day, number][] | null {
     const first = this.ships(d)[0], got = this.planned.used(`D:${key}`);
     if (!first || !this.requirementIds.has(`D:${key}`) || lines.some((x) => x.ship_from !== nodeLoc(first.node))) return null;
-    return got.sort((a, b) => a[0] - b[0]);
+    return got.map(([on, q]): [Day, number] => [on, q]).sort((a, b) => a[0] - b[0]);
   }
 
-  /** An order is promised no earlier than the plan delivers it: what the plan has go to somebody else first is not free. */
-  asPlanned(d: Order, key: string, r: OrderPromise): void {
-    const got = this.planFor(d, key, r.lines), sh = this.ships(d)[0];
-    if (!got || !sh) return;
-    const left = got.map(([day, q]): [Day, number] => [day, q]), lines: ScheduleLine[] = [];
-    let waits = 0;
-    for (const x of [...r.lines].sort((a, b) => a.date.localeCompare(b.date))) {
+  /** Lines worked out without the plan are no earlier than it delivers: `left` is what it brings that no line has yet. */
+  private asPlanned(d: Order, lines: ScheduleLine[], left: [Day, number][]): ScheduleLine[] {
+    const sh = this.ships(d)[0], out: ScheduleLine[] = [];
+    for (const x of [...lines].sort((a, b) => a.date.localeCompare(b.date))) {
       let need = x.qty;
       const parts = new Map<Day, number>();
       while (need > EPS && left.length) {
@@ -674,30 +676,109 @@ export class Promiser {
         parts.clear();
         parts.set(last, all);
       }
-      for (const [on, q] of parts) {
-        if (on <= toDay(x.date)) lines.push({ ...x, qty: q });
-        else {
-          lines.push(this.moved(d, sh, x, on, q));
-          waits += q;
-        }
-      }
-      if (need > EPS) lines.push({ ...x, qty: need }); // the plan ends before it comes
+      for (const [on, q] of parts) out.push(on <= toDay(x.date) ? { ...x, qty: q } : this.moved(d, sh, x, on, q));
+      if (need > EPS) out.push({ ...x, qty: need }); // the plan ends before it comes
     }
-    if (waits <= EPS) return;
-    r.lines = lines;
-    r.reason ||= `What is needed sooner goes first: the plan has ${num(round6(waits))} of it only by ${lines.reduce((m, x) => (x.date > m ? x.date : m), "")}`;
-    finish(r);
+    return out;
+  }
+
+  /** What can be had at the order's first place for the delivery on `on`: a line, taken from the supply, of at most `qty`
+   *  (`all`: of nothing less). */
+  private lineOn(d: Order, on: Day, qty: number, all = false): ScheduleLine | null {
+    const sh = this.ships(d)[0], day = this.shipDay(sh, d.product, on), [gi, delivery] = this.outbound(sh, d.product, day), when = Math.max(delivery, on);
+    const s = this.seriesFor(sh.node), keep = this.keepOf({ ship_from: nodeLoc(sh.node), ship_date: this.iso(day), date: toIso(when) }, d.product), allocs = this.allocations(d);
+    if (delivery > on || s.unconditional(day)) return null;
+    const q = this.takeable(d.product, Math.min(s.available(day, keep), this.allocCap(allocs, day)), qty);
+    if (q <= EPS || (all && q < qty - EPS)) return null;
+    s.addOut(day, q, keep);
+    this.addPromised(sh.node, day, q);
+    this.useAlloc(allocs, day, q);
+    return this.line(sh, day, when, q, "atp", gi, d.date);
+  }
+
+  /** Promise the orders the plan was made for, each what the plan brings it first; only then is it seen who can have more, or
+   *  have it sooner, of what goes to no order: goods meant for a forecast, a reserve, or another place's stock. */
+  promiseAll(orders: [Order, string][]): OrderPromise[] {
+    const all = orders.map(([d, key]) => {
+      const res = blank(key, d), ships = this.ships(d), left = (ships.length ? this.planFor(d, key, []) : null) ?? [];
+      const plan = left.map(([on, q]): [Day, number] => [on, q]);
+      let rest = this.fromHeld(d, key, ships, d.qty, res);
+      const held = [...res.lines];
+      this.takeOff(left, d.qty - rest); // what is held for the order is part of what the plan brings it
+      if (d.complete_delivery && left.length) left.splice(0, left.length, [left.at(-1)![0], left.reduce((s, x) => s + x[1], 0)]);
+      let over = 0;
+      left.forEach(([on, q], i) => { // of something counted in pieces, a piece is there once all of it is
+        const there = Math.min(rest, q + over), want = i === left.length - 1 ? there : this.takeable(d.product, there, Infinity);
+        over += q - want;
+        const x = want > EPS && !(d.complete_delivery && want < rest - EPS) ? this.lineOn(d, Math.max(on, d.date), want, d.complete_delivery) : null;
+        if (!x) return;
+        const same = res.lines.find((l) => !held.includes(l) && l.date === x.date && l.ship_date === x.ship_date && l.goods_issue === x.goods_issue);
+        if (same) same.qty = round6(same.qty + x.qty); // one delivery, whichever batches it is made up of
+        else res.lines.push(x);
+        rest -= x.qty;
+      });
+      return { d, res, rest, plan, held };
+    });
+    return all.map((o) => {
+      this.sooner(o.d, o.res, o.rest, o.plan, o.held);
+      finish(o.res);
+      this.whyLate(o.d, o.res);
+      o.res.why = this.explain(o.d, o.res);
+      return o.res;
+    });
+  }
+
+  /** Take `qty` off the front of what the plan brings. */
+  private takeOff(plan: [Day, number][], qty: number): void {
+    while (qty > EPS && plan.length) {
+      const q = Math.min(qty, plan[0][1]);
+      qty -= q;
+      if ((plan[0][1] -= q) <= EPS) plan.shift();
+    }
+  }
+
+  /** What the plan brings an order late is asked for again on the date wanted, then on each day up to the plan's; what the
+   *  plan doesn't bring at all is asked for as for any order. */
+  private sooner(d: Order, res: OrderPromise, rest: number, plan: [Day, number][], held: ScheduleLine[]): void {
+    const late = res.lines.filter((x) => !x.on_time && !held.includes(x));
+    for (const x of late) this.release(d, x);
+    res.lines = res.lines.filter((x) => !late.includes(x));
+    let open = this.onDate(d, res, rest + late.reduce((s, x) => s + x.qty, 0));
+    if (open === null) return;
+    const upTo = Math.max(...late.map((x) => toDay(x.date))), until = this.rejectUntil(this.allocations(d), this.shipDay(this.ships(d)[0], d.product, d.date));
+    for (let on = d.date + 1; on <= upTo && open > EPS && (until === null || on < until); on++) {
+      const x = this.lineOn(d, on, open, d.complete_delivery);
+      if (!x) continue;
+      res.lines.push(x);
+      open -= x.qty;
+    }
+    if (open <= EPS) return;
+    const before = [...res.lines];
+    this.takeOff(plan, before.reduce((s, x) => s + x.qty, 0));
+    this.afterDate(d, res, open);
+    res.lines = [...before, ...this.asPlanned(d, res.lines.filter((x) => !before.includes(x)), plan)];
+  }
+
+  private whyLate(d: Order, res: OrderPromise): void {
+    if (res.reason || res.status !== "late" || !res.lines.length) return;
+    this.leadTimeReason(d, res);
+    const sh = this.ships(d)[0], late = res.lines.filter((x) => !x.on_time);
+    res.reason ||= this.expiredReason(d, sh, this.shipDay(sh, d.product, d.date), res);
+    if (this.requirementIds.has(`D:${res.order}`)) res.reason ||= `The plan has ${num(round6(late.reduce((s, x) => s + x.qty, 0)))} of it after ${toIso(d.date)}, the last on ` +
+      late.reduce((m, x) => (x.date > m ? x.date : m), "");
   }
 
   /** Whether the plan still brings what was promised when it was promised; null when the plan can't say. Counts only what
    *  the plan has by the day asked as on time. */
+  missed = new Map<string, number>(); // how much of each saved promise the plan has too late
   keeps(d: Order, key: string, r: OrderPromise): boolean | null {
     const got = this.planFor(d, key, r.lines);
     if (!got) return null;
     const by = (day: Day) => got.reduce((s, [on, q]) => s + (on <= day ? q : 0), 0);
     let cum = 0;
-    const kept = [...r.lines].sort((a, b) => a.date.localeCompare(b.date)).every((x) => by(toDay(x.date)) >= (cum += x.qty) - 1e-6);
-    if (kept) return true;
+    const short = Math.max(0, ...[...r.lines].sort((a, b) => a.date.localeCompare(b.date)).map((x) => (cum += x.qty) - by(toDay(x.date))));
+    if (short <= 1e-6) return true;
+    this.missed.set(key, short);
     r.on_time = Math.min(r.on_time, by(d.date));
     if (r.status === "on_time" && r.on_time < r.qty - EPS) r.status = "late";
     const last = got.at(-1)?.[0];
@@ -788,18 +869,11 @@ export class Promiser {
   // ---- the check ------------------------------------------------------------
   /** Promise `d` and commit the schedule lines, with the chain behind the latest confirmed date. */
   check(d: Order, key: string): OrderPromise {
-    return this.checkAll([[d, key]])[0];
-  }
-
-  /** Promise orders that stand together: what each can have on the date it asked for first, in the order given, and only
-   *  then what comes late. An order that has to wait never takes the goods that make a later one good on time. */
-  checkAll(orders: [Order, string][]): OrderPromise[] {
-    const begun = orders.map(([d, key]) => this.onDate(d, key));
-    return orders.map(([d], i) => {
-      const res = this.afterDate(d, ...begun[i]);
-      res.why = this.explain(d, res);
-      return res;
-    });
+    const res = blank(key, d), ships = this.ships(d);
+    const rest = this.onDate(d, res, this.fromHeld(d, key, ships, d.qty, res));
+    if (rest !== null) this.afterDate(d, res, rest);
+    res.why = this.explain(d, res);
+    return res;
   }
 
   /** Reconfirm only prior Fill quantities on their source, on the same date or later. */
@@ -915,16 +989,12 @@ export class Promiser {
   }
 
   /** What the order can have on the date asked, and how much is left to promise later (null: nothing more to do). */
-  private onDate(d: Order, key: string): [OrderPromise, number | null] {
-    const q = d.qty;
-    const res = blank(key, d);
-    res.value = d.qty * (sellingPriceOf(this.ds, d.location, d.product, d.price ?? null) ?? 0);
+  private onDate(d: Order, res: OrderPromise, q: number): number | null {
     const ships = this.ships(d);
     if (!ships.length) res.reason = `No stocking location ships ${d.product} to ${d.location}: add a lane that carries it`;
-    if (!ships.length || q <= EPS) return [finish(res), null];
+    if (!ships.length || q <= EPS) return this.done(res);
     const allocs = this.allocations(d);
-    let remaining = this.fromHeld(d, key, ships, q, res);
-    if (remaining <= EPS) return [this.leadTimeReason(d, finish(res)), null];
+    let remaining = q;
     // 1) on time: the first location, then alternatives (alternative-based confirmation)
     for (let k = 0; k < ships.length; k++) {
       const sh = ships[k];
@@ -940,14 +1010,18 @@ export class Promiser {
         res.lines.push(this.commitLine(d, sh, i, take, "atp", allocs));
         remaining -= take;
       }
-      if (remaining <= EPS) return [this.leadTimeReason(d, finish(res)), null];
+      if (remaining <= EPS) return this.done(this.leadTimeReason(d, finish(res)));
     }
-    return [res, remaining];
+    return remaining;
+  }
+
+  private done(res: OrderPromise): null {
+    finish(res);
+    return null;
   }
 
   /** 2) The rest from the first location: later ATP dates, else CTP, else beyond RLT. */
-  private afterDate(d: Order, res: OrderPromise, remaining: number | null): OrderPromise {
-    if (remaining === null) return res;
+  private afterDate(d: Order, res: OrderPromise, remaining: number): OrderPromise {
     const allocs = this.allocations(d), sh = this.ships(d)[0];
     const s = this.seriesFor(sh.node);
     const i0 = this.shipDay(sh, d.product, d.date);

@@ -23,3 +23,9 @@ export const lateOnPromise = (ds: any): number => runEntry(ds).orders.reduce((t,
 }, 0);
 /** Every customer order: what the plan has there on time, and the day the last of it comes. */
 export const answers = (ds: any): Record<string, [onTime: number, last: string]> => { const b = computePlanBundle(ds); return Object.fromEntries(b.requirements.filter(isDemand).map((r) => { const c = b.reqCoverage.get(r.id)!; return [r.id.replace(/^D:/, ""), [Math.round(c.onTimeQty * 1000) / 1000, c.availDate]]; })); };
+/** Every customer order: what Promise dates says comes when. */
+export const promises = (ds: any): Record<string, [date: string, qty: number][]> => Object.fromEntries(runEntry(ds).orders.map((o) => {
+  const on = new Map<string, number>();
+  for (const l of o.lines) on.set(l.date, (on.get(l.date) ?? 0) + l.qty);
+  return [o.order, [...on].sort((a, b) => a[0].localeCompare(b[0]))];
+}));
