@@ -2271,7 +2271,7 @@ class Planner {
     const handOut = (id: string, prof: Chunk[]) => {
       const queue = prof.map((c): Chunk => [c[0], c[1]]);
       const takers = (this.pegsOfSupply.get(id) ?? []).map((p, i) => ({ p, i, r: this.reqById.get(p.requirement_id)! })).sort((x, y) => x.r.date - y.r.date || x.i - y.i);
-      for (const { p, r } of takers) {
+      for (const { p } of takers) {
         let need = p.qty;
         const got: Chunk[] = [];
         while (need > 1e-9 && queue.length) {
