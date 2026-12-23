@@ -18,6 +18,7 @@ import type {
 } from "./types";
 import type { components } from "./schema";
 import type { BatchView } from "../../../../server/engine/batchTypes";
+import type { Stamp } from "../../../../server/engine/posted";
 import type { OrdersAheadConfig, OrdersAheadResult } from "../../../../server/engine/ordersAheadTypes";
 import type { PriceTestAsk, PriceTestResult } from "../../../../server/engine/priceTestTypes";
 import type { RiskConfig, RiskResult } from "../../../../server/engine/riskTypes";
@@ -356,6 +357,8 @@ export const api = {
   level: (ds: Dataset) => planPost<LevelPreview>("/api/capacity/level", ds),
   actuals: (dataset: Dataset, asOf?: string) =>
     withDataset<ActualsView>("/api/actuals", dataset, { as_of: asOf ?? null }),
+  /** What papers saved without their own exchange rate stand at now, for when a rate changes. */
+  keepPast: (ds: Dataset) => planPost<{ stamps: Stamp[] }>("/api/accounting/keep-past", ds),
   roll: (dataset: Dataset, asOf: string) =>
     write<RollResponse>("/api/actuals/roll", dataset, { as_of: asOf }),
   /** Post what happened: ship a transfer, receive an order (a production order issues its parts), or count stock. */

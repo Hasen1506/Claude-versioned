@@ -16,7 +16,8 @@ import type { ItemResult } from "./incoming.ts";
 import { merge, type MergeReport } from "./merge.ts";
 import type { Mapping } from "./reading.ts";
 import { paymentProblem } from "../engine/buying.ts";
-import { postedProblem } from "../engine/posted.ts";
+import { keepPast } from "../engine/keepPast.ts";
+import { keepGiven, postedProblem, pastMoves, withStamps } from "../engine/posted.ts";
 import { releaseProblem } from "../engine/purchases.ts";
 import { refusal, stampCounts, stampEntrants, stampReleases } from "./controls.ts";
 import { applyHeld, changedRecords, fieldChanges, labelOf, outOfScope, same, splitMaster, summarise, type Doc, type FieldChange, type Held, type ListChange } from "./rights.ts";
@@ -252,6 +253,7 @@ export function commitCompanyDataset(c: Company, actor: Actor, dataset: Dataset,
   }
   const before = c.dataset as unknown as Doc;
   let after = actor.via === "member" ? stampEntrants(before, dataset as unknown as Doc, actor.email) : dataset as unknown as Doc;
+  if (o.action !== "restored") after = keepGiven(before as unknown as Dataset, after as unknown as Dataset) as unknown as Doc;
   if (actor.via !== "supplier") after = stampReleases(before, after, actor.via === "key" ? `${actor.name} (key)` : actor.email);
   if (actor.via !== "supplier") after = stampCounts(before, after, actor.id);
   let changed = changedRecords(before, after);
@@ -285,6 +287,12 @@ export function commitCompanyDataset(c: Company, actor: Actor, dataset: Dataset,
     ({ applied: after, held } = splitMaster(before, after, changed));
     if (held.length) changed = changedRecords(before, after);
   }
+  // a new rate or cost: what was saved without its own keeps the one it had (after the checks: nobody's entry, only what it stood at)
+  const stamps = o.action !== "restored" && changed.length && pastMoves(before as unknown as Dataset, after as unknown as Dataset) ? keepPast(before as unknown as Dataset) : [];
+  if (stamps.length) {
+    after = withStamps(after as unknown as Dataset, stamps) as unknown as Doc;
+    changed = changedRecords(before, after);
+  }
   const { summary, lists } = summarise(changed);
   const at = nowIso();
   const next: Company = { ...c, seq: { ...c.seq }, held: [...c.held], saves: { ...c.saves } };
@@ -314,7 +322,7 @@ export function commitCompanyDataset(c: Company, actor: Actor, dataset: Dataset,
   for (const rev of dropped) files.remove(`${dir(c.id)}/rev/${rev}.json.gz`);
   for (const l of listeners) l(c, actor, changed.length ? summary : `waiting for approval: ${request!.summary}`);
   return {
-    saved: changed.length > 0, own, held: request, dataset: request ? c.dataset : null,
+    saved: changed.length > 0, own, held: request, dataset: request || stamps.length ? c.dataset : null,
     summary: [changed.length && summary, request && `waiting for approval: ${request.summary}`].filter(Boolean).join("; "),
   };
 }

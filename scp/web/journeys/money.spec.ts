@@ -62,3 +62,20 @@ test("a supplier's new date tried in a scenario is published to the shared compa
   await page.getByRole("button", { name: "Approve and publish" }).click();
   await expect.poll(async () => (await (await request.get(`/api/companies/${made.id}`, { headers: { "X-SCP-Session": "cookie" } })).json()).dataset.receipts[0].confirmed_date, { timeout: 15_000 }).toBe("2026-01-20");
 });
+
+test("a new dollar rate, in a company kept in this browser, leaves an older dollar invoice at what it stood at", async ({ page }) => {
+  // 20 castings at 3 USD, billed when a dollar was 87 and saved without that rate: it keeps 87 when the dollar goes to 99.6.
+  await openExample(page, "single_product_plant", "home");
+  await page.evaluate(() => {
+    const ds = JSON.parse(localStorage.getItem("scp.dataset.v1")!);
+    ds.settings.fx_rates = { USD: 87 };
+    ds.supplier_invoices = [{ id: "SI-OLD", kind: "invoice", supplier: ds.locations.find((l: { type: string }) => l.type === "supplier")?.id ?? "SUP", date: ds.settings.planning_start, due_date: "2027-02-01", currency: "USD", tax: 0, lines: [{ order: "PO-OLD", product: ds.products[0].id, qty: 20, price: 3 }], payments: [] }];
+    localStorage.setItem("scp.dataset.v1", JSON.stringify(ds));
+  });
+  await page.goto("/#/setup/company");
+  await page.reload();
+  await settled(page);
+  await page.getByLabel(/ per USD$/).fill("99.6");
+  await page.getByRole("button", { name: "Save", exact: true }).first().click();
+  await expect.poll(async () => { const d = await kept(page); return [d.settings.fx_rates.USD, d.supplier_invoices[0].fx_rate]; }).toEqual([99.6, 87]);
+});

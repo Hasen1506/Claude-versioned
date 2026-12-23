@@ -54,3 +54,49 @@ export function postedProblem(before: Dataset, after: Dataset): string | null {
   }
   return null;
 }
+
+/** Something a paper is given later because it was saved without it (keepPast.ts). */
+export interface Stamp { list: "supplier_invoices" | "third_party_orders" | "movements"; id: string; set: Record<string, unknown> }
+
+/** The exchange rates and costs that a paper saved without its own is read at. */
+const LEANS: [string, string[]][] = [["products", ["id", "standard_cost"]], ["location_products", ["location", "product", "unit_cost"]], ["purchasing_sources", ["id", "price", "currency"]]];
+
+/** Does a rate or a cost move while there are papers saved without their own? They are then given it first (keepPast.ts). */
+export function pastMoves(before: Dataset, after: Dataset): boolean {
+  const a = before as unknown as Record<string, Rec[] | undefined>, b = after as unknown as Record<string, Rec[] | undefined>, moves = a.movements ?? [];
+  const bare = (a.supplier_invoices ?? []).some((i) => i.currency && !i.fx_rate) || (a.third_party_orders ?? []).some((o) => o.currency && !((o.shipments as Rec[] | undefined)?.every((s) => s.fx_rate)))
+    || moves.some((m) => !m.standard_price && m.type !== "status") || (moves.length > 0 && !moves.some((m) => m.opening_standards));
+  if (!bare) return false;
+  if (flat(before.settings?.fx_rates) !== flat(after.settings?.fx_rates)) return true;
+  const of = (rows: Rec[] | undefined, fields: string[]) => (rows ?? []).map((r) => fields.map((f) => r[f] ?? "").join("\u0001")).join("\n");
+  return LEANS.some(([list, fields]) => a[list] !== b[list] && of(a[list], fields) !== of(b[list], fields));
+}
+
+/** The company with the stamps on its papers; what a paper already says of itself stays. */
+export function withStamps(ds: Dataset, stamps: Stamp[]): Dataset {
+  const next = { ...ds } as unknown as Record<string, Rec[] | undefined>;
+  for (const list of new Set(stamps.map((s) => s.list))) {
+    const mine = new Map(stamps.filter((s) => s.list === list).map((s) => [s.id, s.set]));
+    next[list] = next[list]?.map((r) => {
+      const set = mine.get(String(r.id)), given = set?.shipments as Rec[] | undefined, own = r.shipments as Rec[] | undefined;
+      if (given && own) return { ...r, shipments: own.map((s, n) => (empty(s.fx_rate) && given[n] ? { ...s, fx_rate: given[n].fx_rate } : s)) };
+      const add = Object.entries(set ?? {}).filter(([k]) => empty(r[k]));
+      return add.length ? { ...r, ...Object.fromEntries(add) } : r;
+    });
+  }
+  return next as unknown as Dataset;
+}
+
+/** `after` with what a posted paper was given and the copy it was made from had not got yet. */
+export function keepGiven(before: Dataset, after: Dataset): Dataset {
+  const was = before as unknown as Record<string, Rec[] | undefined>, next = { ...after } as unknown as Record<string, Rec[] | undefined>;
+  for (const [list, kind] of Object.entries(POSTED)) {
+    if (!kind.once.length || !Array.isArray(was[list]) || !Array.isArray(next[list]) || was[list] === next[list]) continue;
+    const old = new Map(was[list]!.map((r) => [kind.id(r), r]));
+    next[list] = next[list]!.map((r) => {
+      const o = old.get(kind.id(r)), lost = o ? kind.once.filter((f) => !empty(o[f]) && empty(r[f])) : [];
+      return lost.length && kind.id(r) ? { ...r, ...Object.fromEntries(lost.map((f) => [f, o![f]])) } : r;
+    });
+  }
+  return next as unknown as Dataset;
+}

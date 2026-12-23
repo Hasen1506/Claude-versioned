@@ -9,7 +9,7 @@ import { api, ApiError, COOKIE_SESSION, cookieSession, SchemaRejected, setAuth, 
 import { collab } from "../lib/realtime";
 import { makePatch, patchIsSmall, type Patch } from "../lib/patch";
 import { leavingScreen } from "../lib/router";
-import { postedProblem } from "../../../../server/engine/posted";
+import { postedProblem, pastMoves, withStamps } from "../../../../server/engine/posted";
 import { keepSteps, stepsFor } from "./undoStore";
 import { dropCopiesOf, shelve } from "./shelf";
 import { capturePlanMetrics, computeImpactDelta, type ImpactDelta, type PlanMetricsSnapshot } from "../lib/impact";
@@ -708,6 +708,23 @@ function keepReplaced() {
   }
 }
 
+/** A new exchange rate or cost: papers saved without their own keep what they stood at until now. The server does it when it
+ *  saves a live company; for one kept in this browser it is asked what those rates were. */
+function keepRates(before: Dataset, next: Dataset) {
+  if (state.company?.live || !pastMoves(before, next)) return;
+  const context = store.captureContext();
+  const ask = () => {
+    void api.keepPast(before).then(({ stamps }) => {
+      if (!stamps.length || !state.dataset || !store.currentContext(context)) return;
+      const kept = withStamps(state.dataset, stamps);
+      persist(kept);
+      advance(kept);
+      scheduleCheck();
+    }, (e) => { if (!(e instanceof SchemaRejected) && store.currentContext(context)) setTimeout(ask, RETRY_DELAY); });
+  };
+  ask();
+}
+
 function commit(next: Dataset): boolean {
   if (refused()) return false;
   markExample(false);
@@ -718,6 +735,7 @@ function commit(next: Dataset): boolean {
   futureWhere.length = 0;
   persist(next);
   if (state.version) persistVersion(state.version, true);
+  keepRates(past[past.length - 1], next);
   advance(next);
   persistCompany();
   scheduleCheck();
