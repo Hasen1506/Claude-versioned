@@ -16,6 +16,7 @@ import type { ItemResult } from "./incoming.ts";
 import { merge, type MergeReport } from "./merge.ts";
 import type { Mapping } from "./reading.ts";
 import { paymentProblem } from "../engine/buying.ts";
+import { postedProblem } from "../engine/posted.ts";
 import { releaseProblem } from "../engine/purchases.ts";
 import { refusal, stampCounts, stampEntrants, stampReleases } from "./controls.ts";
 import { applyHeld, changedRecords, fieldChanges, labelOf, outOfScope, same, splitMaster, summarise, type Doc, type FieldChange, type Held, type ListChange } from "./rights.ts";
@@ -275,6 +276,9 @@ export function commitCompanyDataset(c: Company, actor: Actor, dataset: Dataset,
   if (unreleased) throw new Refused(unreleased, 403);
   const unpayable = paymentProblem(before as unknown as Dataset, after as unknown as Dataset, actor.role === "owner" && actor.via === "member");
   if (unpayable) throw new Refused(unpayable, 422);
+  // an owner putting an earlier revision back is the one way posted documents go, and the history says so
+  const rewritten = o.action === "restored" ? null : postedProblem(before as unknown as Dataset, after as unknown as Dataset);
+  if (rewritten) throw new Refused(rewritten, 422);
 
   let held: Held = [];
   if (c.approval && !o.approved && actor.via !== "supplier") {

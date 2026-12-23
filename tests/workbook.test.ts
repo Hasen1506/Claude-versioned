@@ -10,6 +10,7 @@ import { broughtForward } from "../scp/web/src/lib/sampleDates";
 import { validateDataset } from "../server/engine/validate.ts";
 import { releaseForecast } from "../server/engine/forecast.ts";
 import { runPlan } from "../server/engine/core.ts";
+import { runPromise } from "../server/engine/planning.ts";
 import type { Dataset } from "../scp/web/src/api/types";
 
 const NAMES = ["stock", "products", "suppliers", "open_orders", "sales_history"];
@@ -126,4 +127,23 @@ test("month columns, customer orders, parts and machines are read from one workb
 test("the sample files stay about now: their dates move on by whole months", () => {
   assert.deepEqual(broughtForward([["31/12/2026", "15/12/2026", "MG-750"]], "2027-02-03"), [["28/02/2027", "15/02/2027", "MG-750"]]);
   assert.deepEqual(broughtForward([["15/12/2026"]], TODAY), [["15/12/2026"]]);
+});
+
+test("a customer is offered the stock in the warehouse without a routes file", () => {
+  // 100 at the depot, 40 ordered: all 40 are there. The files name no route, so the days are asked for.
+  const r = readWorkbook([
+    csv("Stock", "SKU,Location,On hand\nFG1,Pune Plant,0\nFG1,North Depot,100\nFG2,Pune Plant,30\nFG2,North Depot,0"),
+    csv("Suppliers", "Supplier,SKU,Lead time days,Price\nAcme,FG1,7,10\nAcme,FG2,7,10"),
+    csv("Sales orders", "Order No,Customer,SKU,Requested Date,Qty\nSO1,Zenith Stores,FG1,2027-01-10,40\nSO2,Zenith Stores,FG2,2027-01-10,30"),
+  ], blank(), { replace: true, receiveAt: "PUNE-PLANT" }, TODAY), ds = r.dataset;
+  const at = (id: string) => ds.locations!.find((l) => l.id === id)?.type;
+  assert.deepEqual([at("NORTH-DEPOT"), at("ZENITH-STORES")], ["dc", "customer"]);
+  const kept = runPromise(ds as never, "entry").orders.map((o) => [o.product, o.confirmed, o.on_time, o.lines.map((l) => l.ship_from)]);
+  assert.deepEqual(kept[0], ["FG1", 40, 40, ["NORTH-DEPOT"]]);
+  assert.deepEqual(kept[1].slice(0, 3), ["FG2", 30, 30]);
+  assert.equal(runPlan(ds as never).kpis.on_time_fill_rate, 1);
+  assert.ok(r.questions.some((q) => q.id === "transit" && q.subject === "NORTH-DEPOT>ZENITH-STORES"));
+  // next week a third product lies in the depot and is ordered too: the same route takes it
+  const next = readWorkbook([csv("Stock", "SKU,Location,On hand\nFG3,North Depot,60"), csv("Sales orders", "Order No,Customer,SKU,Requested Date,Qty\nSO3,Zenith Stores,FG3,2027-01-10,60")], ds, {}, TODAY).dataset;
+  assert.equal(runPromise(next as never, "entry").orders.find((o) => o.product === "FG3")!.on_time, 60);
 });

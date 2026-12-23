@@ -13,6 +13,7 @@ import { Loc, Msg, Prod, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
 import { isStale, store, usePlanTrace, useStore } from "../state/store";
 import { enumOptionLabel } from "../schema/SchemaForm";
+import { coveredOnTime } from "../lib/covered";
 import { firmCandidates } from "../lib/firm";
 import { Firming } from "./Firming";
 
@@ -41,7 +42,7 @@ export function Plan({ route }: { route: string[] }) {
         still missing becomes a new order, dated back by its lead time (<Term t="MRP" /> for making and buying, <Term t="DRP" /> for moving).
         {ds?.settings.capacity_constrained ? "Orders are held to the machines' hours, and what is needed first gets them first." : "The plan does not hold orders back when a machine is full: it shows the overload."} Use the <a href={href("sop")}>capacity plan</a> to
         spread load between weeks and the <a href={href("schedule")}>shop-floor schedule</a> to put orders in sequence.</>}
-      answer={plan && <>{pct(plan.kpis.on_time_fill_rate)} of demand is covered on time, with {qty((plan.kpis.orders_make ?? 0) + (plan.kpis.orders_buy ?? 0) + (plan.kpis.orders_transfer ?? 0))} orders
+      answer={plan && <>{coveredOnTime(plan.kpis) === null ? "There is no demand to cover yet. The plan has " : <>{pct(plan.kpis.on_time_fill_rate)} of demand is covered on time, with </>}{qty((plan.kpis.orders_make ?? 0) + (plan.kpis.orders_buy ?? 0) + (plan.kpis.orders_transfer ?? 0))} orders
         to make, buy and move costing {money(plan.kpis.total_cost, plan.currency)} over {plural(plan.buckets.length, "week")}.
         {plan.planned_again != null && <span className="again"> {againWords(plan.planned_again, plan.nodes.length)}</span>}</>}
       right={<>
@@ -127,9 +128,9 @@ function Overview({ plan, ds }: { plan: PlanResult; ds: Dataset }) {
         >
           <StatTile
             label="Demand on time"
-            value={pct(k.on_time_fill_rate)}
-            sub={`${qty(k.on_time_qty)} of ${qty(k.independent_demand)} units →`}
-            tone={(k.on_time_fill_rate ?? 1) < 0.95 ? "hl" : undefined}
+            value={coveredOnTime(k) === null ? "—" : pct(k.on_time_fill_rate)}
+            sub={coveredOnTime(k) === null ? "No demand yet →" : `${qty(k.on_time_qty)} of ${qty(k.independent_demand)} units →`}
+            tone={(coveredOnTime(k) ?? 1) < 0.95 ? "hl" : undefined}
           />
         </a>
         <a className="stat-tile-link" href={href("plan", "orders")} title="See all planned orders">

@@ -6,6 +6,9 @@ type Cell = string | number | null;
 const namer = (rows: { id: string; name?: string }[] | undefined) => { const m = new Map((rows ?? []).map((x) => [x.id, x.name || x.id])); return (id?: string | null) => (id ? m.get(id) ?? id : ""); };
 const n2 = (v: number) => Math.round(v * 100) / 100;
 
+/** The day the next purchase has to be ordered: the earliest of the list, whatever its order. */
+export const nextOrderDate = (rows: Pick<Requisition, "order_date">[]): string => rows.reduce((d, r) => (!d || r.order_date < d ? r.order_date : d), "");
+
 export function buyListRows(ds: Dataset, rows: Requisition[], currency: string): Cell[][] {
   const p = namer(ds.products), l = namer(ds.locations), uom = new Map((ds.products ?? []).map((x) => [x.id, x.base_uom ?? ""]));
   return [["Order by", "Supplier", "Supplier name", "Product", "Product name", "Deliver to", "Quantity", "Unit", "Needed on", "Price", "Price currency", `Value (${currency})`, "Late to order", "For demand", "For safety stock", "For order size"],

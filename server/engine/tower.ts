@@ -8,6 +8,7 @@ import { costToServe } from "./ledger.ts";
 import { runPromise, runPurchasing } from "./planning.ts";
 import { sellingPrice } from "./promise/engine.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
+import { overtimeExtra } from "./plan/costing.ts";
 import { grBefore, resourceCalendar } from "./plan/leadtime.ts";
 import { nodeKey, type Data, type PurchasingSource } from "./plan/model.ts";
 import { dayCapacity, hoursBetween, overtimeBetween, toDay, toIso, weekday } from "./plan/time.ts";
@@ -256,8 +257,9 @@ const live = (w: WorkItem) => w.status === "open" || w.status === "acknowledged"
 // every line once (`WorkItem.adds`).
 const ORDER_LATE = new Set(["PROMISE_LATE", "PROMISE_AT_RISK", "ORDER_OVERDUE"]);
 const LATE_DEMAND = new Set(["DEMAND_AT_RISK", "STOCKOUT", ...ORDER_LATE]);
-/** The plan already counts on these being acted on, so what they feed is late only if nobody acts. */
-const COUNTED_ON = new Set(["RESCHEDULE_IN", "RECEIPT_OVERDUE"]);
+/** The plan counts an overdue receipt as arriving today, so what it feeds is late only if nobody chases it. An order that
+ *  is wanted sooner stays on its own date in the plan: what it makes late is late there already. */
+const COUNTED_ON = new Set(["RECEIPT_OVERDUE"]);
 type Amounts = Map<string, number>;
 const byDemand = new WeakMap<WorkItem, Amounts>();
 const totalOf = (m: Amounts | undefined) => [...(m?.values() ?? [])].reduce((a, b) => a + b, 0);
@@ -418,14 +420,14 @@ function price(ds: Dataset, bundle: ReturnType<typeof computePlanBundle>, items:
       waiting(follow.feeds(w.order_id ?? ""), (n) => `feeds ${short(n)} of customer demand`, "it feeds no customer demand in the horizon");
     } else if (OVER_CAPACITY.has(w.code)) {
       const r = data.resourceById.get(w.resource ?? "");
-      const hour = r ? r.overtime_cost_per_hour || r.cost_per_hour : 0;
+      const hour = r ? (r.overtime_cost_per_hour ? overtimeExtra(r) : r.cost_per_hour) : 0;
       const label = (ds.resources ?? []).find((x) => x.id === w.resource)?.name || w.resource;
       if (r && hour && qty) {
         amount = qty * hour;
-        basis = `${num(qty, 1)} h over × ${num(hour, 2)} ${cur}/h ${r.overtime_cost_per_hour ? "overtime" : "machine cost"}`;
+        basis = `${num(qty, 1)} h over × ${num(hour, 2)} ${cur}/h ${r.overtime_cost_per_hour ? "on top of a normal hour" : "machine cost"}`;
         simple("overtime", `Add ${num(qty, 1)} h of overtime on ${label}`, "#/capacity", cent(amount));
       } else {
-        basis = r ? "no hourly cost on this machine" : "no machine cost known";
+        basis = r?.overtime_cost_per_hour ? "overtime costs no more than a normal hour here" : r ? "no hourly cost on this machine" : "no machine cost known";
         if (r) simple("overtime", "Add overtime or move load", "#/capacity");
         else simple("review", w.code === "SUPPLIER_CAPACITY" ? "Share the volume with another supplier" : "Look at the plan for this lane", "#/plan");
       }

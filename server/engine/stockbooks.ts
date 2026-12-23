@@ -4,7 +4,11 @@
  *
  *  - standard price: stock stands at the planned unit value; what was paid above or below it is a price difference.
  *  - moving average: bought stock comes in at the order's price and leaves at the average; an invoice that differs from
- *    the order moves the average for the part still in stock, the rest is a price difference. */
+ *    the order moves the average for the part still in stock, the rest is a price difference.
+ *
+ *  What is posted stays at the value it had that day: a movement carries the standard of its day (`standard_price`), and
+ *  the opening stock its value when the books began (`opening_standards`). A price or a rate changed later is no part of
+ *  the past; under standard price the stock is revalued on the day of the change. */
 import type { Dataset } from "../types.ts";
 import { bookedRate, sellingPriceOf, toCompanyCurrency } from "./core.ts";
 import { moneyRounder } from "./money.ts";
@@ -20,6 +24,18 @@ export interface Bucket { location: string; product: string; qty: number; value:
 export interface Posting {
   date: string; doc: string; movement: Movement | null; what: string; location: string; product: string; reference: string | null; qty: number; amount: number; price_before: number; price_after: number;
   rest: { account: string; amount: number }[]; reverses: string | null; why?: string;
+}
+const REVALUED = "revaluation";
+/** What the stock was worth when the books began, by place and product, as far as postings have kept it. */
+export function openingStandards(ds: Dataset): Map<string, number> {
+  const out = new Map<string, number>(), first = new Map<string, number>();
+  for (const m of ds.movements ?? []) {
+    for (const [location, by] of Object.entries(m.opening_standards ?? {})) for (const [product, v] of Object.entries(by)) if (!out.has(`${location}\u0001${product}`)) out.set(`${location}\u0001${product}`, v);
+    const k = `${m.location}\u0001${m.product}`;
+    if ((m.standard_price ?? 0) > 0 && !first.has(k)) first.set(k, m.standard_price!);
+  }
+  for (const [k, v] of first) if (!out.has(k)) out.set(k, v);
+  return out;
 }
 export const ACCOUNT = { stock: "1400", transit: "1410", wip: "1450", received: "2110", opening: "3100", sold: "5100", scrap: "5200", count: "5210", price: "5220", own: "5240" } as const;
 
@@ -47,12 +63,12 @@ export const defaultControl = (ds: Dataset): Control => ((ds.execution?.price_co
 /** Every posting, and where it left the stock. `books`: each company of a group on its own, or the group as one. */
 export function stockLedger(ds: Dataset, books: "entity" | "group") {
   const currency = currencyOf(ds), round = moneyRounder(currency), fallback = defaultControl(ds), state = new Map<string, Bucket>(), lines = invoiceLines(ds);
-  const worth = unitValues(ds);
+  const worth = unitValues(ds), kept = openingStandards(ds);
   const bucket = (location: string, product: string): Bucket => {
     const k = `${location}\u0001${product}`;
     let b = state.get(k);
     if (!b) {
-      const own = ((ds.products ?? []).find((x) => x.id === product) as { price_control?: string } | undefined)?.price_control, standard = worth(location, product).value;
+      const own = ((ds.products ?? []).find((x) => x.id === product) as { price_control?: string } | undefined)?.price_control, standard = kept.get(k) ?? worth(location, product).value;
       const qty = (ds.location_products ?? []).find((x) => x.location === location && x.product === product)?.on_hand ?? 0;
       state.set(k, b = { location, product, qty, value: 0, price: standard, standard, control: own === "standard" || own === "moving_average" ? own : fallback, changes: 0 });
     }
@@ -101,7 +117,8 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
       const sent = shipped.get(first.doc), way = first.rest.find((r) => r.account === ACCOUNT.transit);
       if (way && ref) onTheWay(ref, first.qty > 0 ? first.qty : -Math.abs(first.qty), Math.abs(way.amount / first.qty));
       if (sent) { totals.intercompany_sales -= Math.abs(qty) * sent.price; totals.intercompany_cost -= Math.abs(qty) * sent.cost; shipped.delete(first.doc); }
-      return book({ ...at, what: "reversal", reverses: first.doc, amount: -first.amount, rest: first.rest.map((r) => ({ ...r, amount: -r.amount })), why: first.why }, b);
+      const back = b.control === "standard" ? round(qty * b.standard) : -first.amount, gone = round(-first.amount - back);   // the standard may have moved since
+      return book({ ...at, what: "reversal", reverses: first.doc, amount: back, rest: [...first.rest.map((r) => ({ ...r, amount: -r.amount })), { account: ACCOUNT.price, amount: gone }], why: first.why }, b);
     }
     const out = round(-Math.abs(qty) * b.price);
     if (m.type === "receipt" && ref && transit.has(ref)) {
@@ -111,7 +128,7 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
       return book({ ...at, what: "transfer in", amount: value, rest: [{ account: ACCOUNT.transit, amount: -worth }, { account: ACCOUNT.price, amount: round(worth - value) }], why: "Transferred at a value other than the standard" }, b);
     }
     if (m.type === "receipt" && ref && making.has(ref)) {
-      const v = round(qty * (m.unit_cost || b.standard));
+      const v = round(qty * (m.unit_cost || (b.control === "standard" ? b.standard : m.standard_price || b.standard)));
       return book({ ...at, what: "production receipt", amount: v, rest: [{ account: ACCOUNT.wip, amount: -v }] }, b);
     }
     if (m.type === "receipt" && fromCustomer.has(m.id)) { const v = round(qty * b.price); return book({ ...at, what: "returned by a customer", amount: v, rest: [{ account: ACCOUNT.sold, amount: -v }] }, b); }
@@ -184,7 +201,32 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
     ...thirdPartyOf(ds).flatMap((o) => o.shipments!.flatMap((s, n) => (s.reversed_on ? [{ date: s.reversed_on, rank: 2, run: undo(s.reversed_on, dispatchKey(o.id, n)) }] : []))),
   ];
 
-  const events: { date: string; rank: number; run: () => void }[] = [...outside, ...moves.map((m) => ({ date: m.date, rank: 0, run: () => move(m) })), ...(ds.supplier_invoices ?? []).filter((i) => !i.cancelled).map((i) => ({ date: i.date, rank: 1, run: () => invoice(i) }))];
+  /** Under standard price the stock follows the standard from the day the books first show the new one, or from today. */
+  const revalue = (location: string, product: string, date: string, standard: number) => () => {
+    const b = bucket(location, product), was = b.standard, amount = round(b.qty * standard - b.value);
+    b.standard = standard;
+    if (b.control === "standard") b.price = standard;
+    if (b.control !== "standard" || Math.abs(standard - was) < 1e-9 || !amount) return;
+    b.changes += 1;
+    b.value = round(b.value + amount);
+    postings.push({ date, doc: `REVAL ${date} ${location} ${product}`, movement: null, what: REVALUED, location, product, reference: null, qty: 0, amount, price_before: round4(was), price_after: round4(standard), rest: [{ account: ACCOUNT.price, amount: -amount }], reverses: null, why: `The standard changed from ${round(was)} to ${round(standard)}` });
+  };
+  const standards = new Map<string, { value: number; date: string }>(), revaluations: { date: string; rank: number; run: () => void }[] = [];
+  let last = ds.settings?.planning_start ?? "";
+  for (const m of moves) {
+    const k = `${m.location}\u0001${m.product}`, value = m.standard_price ?? 0, b = state.get(k)!;
+    if (m.date > last) last = m.date;
+    if (value <= 0) continue;
+    const now = standards.get(k) ?? { value: b.standard, date: "" }, date = m.date > now.date ? m.date : now.date;
+    if (Math.abs(value - now.value) > 1e-9) revaluations.push({ date, rank: -1, run: revalue(m.location, m.product, date, value) });
+    standards.set(k, { value, date });
+  }
+  for (const b of state.values()) {
+    const today = worth(b.location, b.product).value, now = standards.get(`${b.location}\u0001${b.product}`)?.value ?? b.standard;
+    if (today > 0 && Math.abs(today - now) > 1e-9) revaluations.push({ date: last, rank: 3, run: revalue(b.location, b.product, last, today) });
+  }
+
+  const events: { date: string; rank: number; run: () => void }[] = [...outside, ...revaluations, ...moves.map((m) => ({ date: m.date, rank: 0, run: () => move(m) })), ...(ds.supplier_invoices ?? []).filter((i) => !i.cancelled).map((i) => ({ date: i.date, rank: 1, run: () => invoice(i) }))];
   for (const e of events.map((x, n) => ({ ...x, n })).sort((a, b) => a.date.localeCompare(b.date) || a.rank - b.rank || a.n - b.n)) e.run();
   return { control: fallback, opening, postings, stock: state, openFor, shipped, in_transit: round([...transit.values()].reduce((s, t) => s + t.qty * t.price, 0)), intercompany_sales: round(totals.intercompany_sales), intercompany_cost: round(totals.intercompany_cost) };
 }

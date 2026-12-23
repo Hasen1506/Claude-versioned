@@ -26,8 +26,10 @@ test("a purchase goes from the plan to a paid invoice, and goods sent back to a 
   await page.getByRole("button", { name: "Save confirmation" }).click();
   await done(page, /confirm/i);
   await page.getByRole("button", { name: "Receive goods" }).click();
+  await page.getByLabel("Delivery note").fill("DN-4471");
   await page.getByRole("button", { name: "Post goods receipt" }).click();
   await done(page, /received/i);
+  expect(JSON.stringify((await company(page)).movements.at(-1))).toContain("DN-4471");
   const line = (await company(page)).movements.at(-1), stock = async () => (await company(page)).location_products.find((x: { location: string; product: string }) => x.location === line.location && x.product === line.product).on_hand as number;
   const full = await stock();
 

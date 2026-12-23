@@ -71,14 +71,17 @@ type Receipt = NonNullable<Dataset["receipts"]>[number];
 const plain = (r: Receipt) => canonical({ ...r, confirmed_date: undefined, confirmed_qty: undefined, confirmations: undefined });
 const said = (r: Receipt) => ({ date: r.confirmed_date ?? r.due_date, qty: r.confirmed_qty ?? r.ordered_qty ?? r.qty, parts: r.confirmations ?? [] });
 
+/** What a company says: a list with nothing in it is the same as no list, which is how the page writes an older company. */
+const facts = (ds: Dataset) => canonical(Object.fromEntries(Object.entries({ ...ds, schema_version: undefined }).filter(([, v]) => !(Array.isArray(v) && !v.length))));
+
 function prepare(c: Company, actor: Actor, id: string, reviewed: string | null): { released: Dataset; preview: S["PublicationPreview"] } {
   const space = companySpace(c, actor), scenario = getVersion(space, id), base = baseOf(space, id);
   if (!reviewed) throw new Refused("Open the scenario and review it before publishing.", 428);
   if (scenario.meta.sha256 !== reviewed) throw new Refused("The scenario has changed. Open it and review it again.", 412);
   if (scenario.meta.kind !== "scenario" || scenario.meta.status !== "active" || base.meta.status !== "active") throw new Refused("The scenario and the base plan it started from must both be active. Start a new scenario from the company's plan.", 409);
   const live = c.dataset, wanted = scenario.dataset;
-  if (canonical(live) !== canonical(base.dataset)) throw new Refused("The company has changed since this scenario started. Start a new one from the company's plan as it is now.", 409);
-  if (canonical({ ...wanted, receipts: [], confirmations: [] }) !== canonical({ ...live, receipts: [], confirmations: [] })) throw new Refused("Only suppliers' confirmations of purchase orders can be published. This scenario changes other data too.", 409);
+  if (facts(live) !== facts(base.dataset)) throw new Refused("The company has changed since this scenario started. Start a new one from the company's plan as it is now.", 409);
+  if (facts({ ...wanted, receipts: [], confirmations: [] }) !== facts({ ...live, receipts: [], confirmations: [] })) throw new Refused("Only suppliers' confirmations of purchase orders can be published. This scenario changes other data too.", 409);
   const was = live.receipts ?? [], now = wanted.receipts ?? [];
   if (was.length !== now.length || was.some((r, i) => r.id !== now[i].id)) throw new Refused("Publishing can't add or remove open orders.", 409);
   let changed = live;

@@ -44,6 +44,11 @@ import type {
   WhatIfResult,
 } from "../types.ts";
 import { unitValueOf } from "./unitvalue.ts";
+import { transferOrigin } from "./execution.ts";
+import { orderCost } from "./plan/costing.ts";
+import { canonicalPlanInput } from "./plan/input.ts";
+import { scheduleMake, scheduleTransfer } from "./plan/leadtime.ts";
+import { toIso } from "./plan/time.ts";
 import { chipLabel } from "./changeLabel.ts";
 import { money, nameOf, no, r6 } from "./say.ts";
 
@@ -318,17 +323,26 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
       addCashFlow("supplier_invoices", si.due_date, isCredit ? -amt : amt, true);
     }
   }
-  // Outflows: open scheduled purchase receipts lagged by supplier payment terms
-  for (const rec of ds.receipts ?? []) {
-    if (rec.kind !== "purchase" || (rec.qty ?? 0) <= 0) continue;
-    const src = (ds.purchasing_sources ?? []).find(
-      (p) => (p.id === rec.source || p.supplier === rec.source) && p.product === rec.product && p.location === rec.location,
-    );
-    const price = rec.price ?? src?.price ?? unitValueOf(ds, rec.location, rec.product).value;
-    const amt = toCompanyCurrency(ds, (rec.confirmed_qty ?? rec.qty) * price, src?.currency);
-    const supId = src?.supplier ?? rec.source ?? "";
-    const payDate = addDays(rec.confirmed_date || rec.due_date, vendorTermsDays(supId));
-    addCashFlow("purchase_orders", payDate, amt, true);
+  // Outflows: firm orders cost what they cost as planned ones, so making an order firm never moves the cash. One that
+  // started before the plan's first day has been paid for.
+  const data = canonicalPlanInput(ds);
+  for (const rec of data.receipts) {
+    const raw = (ds.receipts ?? []).find((r) => r.id === rec.id), qty = rec.confirmed_qty ?? rec.qty, about = { product: rec.product, qty, on: rec.start_date ?? rec.due_date };
+    if (qty <= 0) continue;
+    const spend = (o: Parameters<typeof orderCost>[1]) => Object.values(orderCost(data, o).costs).reduce((a, b) => a + b, 0);
+    if (rec.kind === "purchase") {
+      const src = data.purchasingSourceById.get(rec.source ?? "") ?? data.purchasing_sources.find((p) => p.supplier === rec.source && p.product === rec.product && p.location === rec.location);
+      const amount = src ? spend({ ...about, kind: "buy", source: src.id, price: raw?.price })
+        : qty * (raw?.price != null ? toCompanyCurrency(ds, raw.price, (ds.vendors ?? []).find((v) => v.supplier === rec.source)?.currency) : unitValueOf(ds, rec.location, rec.product).value);
+      addCashFlow("purchase_orders", addDays(raw?.confirmed_date || raw!.due_date, vendorTermsDays(src?.supplier ?? rec.source ?? "")), amount, true);
+      continue;
+    }
+    const make = rec.kind === "production" ? data.productionSourceById.get(rec.source ?? "") ?? data.production_sources.find((p) => p.product === rec.product && p.location === rec.location) : null;
+    const lane = rec.kind === "transfer" ? data.laneById.get(rec.source ?? "") ?? data.lanes.find((l) => l.destination === rec.location && l.origin === transferOrigin(ds, raw!)) : null;
+    if (!make && !lane) continue;
+    const start = rec.start_date ?? (make ? scheduleMake(data, make, qty, { available: rec.due_date }) : scheduleTransfer(data, lane!.id, rec.product, { available: rec.due_date })).start_date;
+    if (toIso(start) < cashStart) continue;
+    addCashFlow(make ? "production" : "transfers", toIso(start), spend({ ...about, kind: make ? "make" : "transfer", source: (make ?? lane)!.id, steps: rec.step_resources }), true);
   }
   // Outflows: planned orders (buy lagged by supplier terms; make & transfer on start_date)
   for (const o of plan.orders) {
@@ -600,6 +614,10 @@ export function applyWhatIfChips(base: Dataset, chips: unknown[]): Dataset {
   return copy;
 }
 
+/** What one point of on-time service costs, or saves when it is given up. Paying more for less, or less for more, has no
+ *  such price: null. */
+const costPerPoint = (cost: number, points: number): number | null => (Math.abs(points) > 0.05 && cost * points > 0 ? Math.round(cost / points) : null);
+
 function evaluateScenarioRow(
   ds: Dataset,
   label: string,
@@ -677,9 +695,7 @@ function evaluateScenarioRow(
       late_units_delta: lateDelta,
       sales_delta: salesDelta,
       cost_per_service_point:
-        costDelta !== null && serviceDelta !== null && Math.abs(serviceDelta) > 0.0005
-          ? Math.round(costDelta / (serviceDelta * 100))
-          : null,
+        costDelta !== null && serviceDelta !== null ? costPerPoint(costDelta, serviceDelta * 100) : null,
       verdict,
       note: over ? `${nameOf(ds, over.resource)} would have to work ${Math.round(k.max_utilization * 100)}% of its hours in the busiest week. On-time service here assumes it can; turn on "Plan within machine hours" on Load levelling to see what really fits.` : "",
     },
@@ -763,9 +779,7 @@ export function runWhatIfSweep(
     const cur = rawPoints[i];
     const dSvc = (cur.service - prev.service) * 100;
     const dCost = cur.total_cost - prev.total_cost;
-    if (Math.abs(dSvc) > 0.05) {
-      cur.step_cost_per_point = Math.round(dCost / dSvc);
-    }
+    cur.step_cost_per_point = costPerPoint(dCost, dSvc);
   }
 
   // Mark Pareto frontier (no other point has strictly higher service at <= cost, or strictly lower cost at >= service)
@@ -835,6 +849,8 @@ export function runCompare(a: Dataset, b: Dataset, labelA: string, labelB: strin
   };
 }
 
+const NO_DEMAND = "There is no demand to cover yet: add customer orders or a forecast.";
+
 export function runAsk(ds: Dataset, question: string): AskAnswer {
   const bundle = computePlanBundle(ds);
   const plan = bundle.plan;
@@ -897,7 +913,7 @@ export function runAsk(ds: Dataset, question: string): AskAnswer {
       .sort((a, b) => (bundle.reqCoverage.get(b.id)?.delayDays ?? 0) - (bundle.reqCoverage.get(a.id)?.delayDays ?? 0));
     if (lateReqs.length === 0) {
       findings.push({
-        text: `All ${k.independent_demand} units of net independent demand are covered on time (${Math.round(k.on_time_fill_rate * 100)}% fill rate).`,
+        text: k.independent_demand > 0 ? `All ${k.independent_demand} units of net independent demand are covered on time (${Math.round(k.on_time_fill_rate * 100)}% fill rate).` : NO_DEMAND,
         cites: [],
         chain: [],
       });
@@ -959,7 +975,7 @@ export function runAsk(ds: Dataset, question: string): AskAnswer {
     });
   } else {
     findings.push({
-      text: `The plan covers ${Math.round(k.on_time_fill_rate * 100)}% of ${k.independent_demand} units on time (${tower.money_at_risk.toLocaleString()} ${plan.currency} at risk) with ${k.orders_make} make, ${k.orders_buy} buy, and ${k.orders_transfer} transfer orders.`,
+      text: k.independent_demand <= 0 ? NO_DEMAND : `The plan covers ${Math.round(k.on_time_fill_rate * 100)}% of ${k.independent_demand} units on time (${tower.money_at_risk.toLocaleString()} ${plan.currency} at risk) with ${k.orders_make} make, ${k.orders_buy} buy, and ${k.orders_transfer} transfer orders.`,
       cites: [],
       chain: [],
     });
@@ -1150,8 +1166,8 @@ export function runValuation(ds: Dataset, books: "entity" | "group" = "entity"):
   return runValuationEngine(ds, books);
 }
 
-export function runAccounting(ds: Dataset): AccountingView {
-  return buildAccountingView(ds);
+export function runAccounting(ds: Dataset, from?: string, to?: string): AccountingView {
+  return buildAccountingView(ds, from, to);
 }
 
 export function runIntercompany(ds: Dataset): IntercompanyView {

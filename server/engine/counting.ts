@@ -5,7 +5,7 @@ import { addDays, computePlanBundle, diffDays } from "./core.ts";
 import { reversedMoves } from "./execution.ts";
 import { attachQmLotInPlace } from "./quality.ts";
 import { count as n_, nameOf, numbered } from "./say.ts";
-import { lotsAt, notCounted, pieceFields, PostingRefused, putIn, r3, record, receivedBatch, takeOut, type Kind, type Piece } from "./stocklots.ts";
+import { notAhead, lotsAt, notCounted, pieceFields, PostingRefused, putIn, r3, record, receivedBatch, takeOut, type Kind, type Piece } from "./stocklots.ts";
 import { unitValues } from "./unitvalue.ts";
 
 type Sheet = S["InventoryDoc"];
@@ -39,6 +39,7 @@ function adjust(ds: Dataset, at: { location: string; product: string; date: stri
 export function countStock(ds: Dataset, entries: Entry[], o: { date: string; by: string | null; sheet: boolean; note: string }): Done {
   const counted = entries.filter((e) => e.qty !== null && e.qty !== undefined);
   if (!counted.length) throw new PostingRefused("Enter what was counted: a place, a product and how many are there.");
+  notAhead(ds, o.date);
   const doc = o.sheet ? nextSheet(ds) : null, movements: string[] = [], items: Item[] = [];
   let off = 0;
   for (const e of counted) {
@@ -120,6 +121,7 @@ export function countDocument(ds: Dataset, action: string, q: Request, day: stri
   }
   const missing = items.filter((i) => i.counted === null || i.counted === undefined);
   if (missing.length && !q.uncounted_zero) throw new PostingRefused(`${d.id}: ${n_(missing.length, "line")} not counted yet. Enter 0 where nothing was found.`);
+  notAhead(ds, q.date ?? d.counted_on ?? d.date);
   const date = q.date ?? d.counted_on ?? d.date, movements: string[] = [], reason = (q.review_reason ?? "").trim();
   let off = 0;
   // what is missing is posted before what was found, so goods booked under another batch or kind settle each other

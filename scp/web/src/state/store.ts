@@ -9,6 +9,7 @@ import { api, ApiError, COOKIE_SESSION, cookieSession, SchemaRejected, setAuth, 
 import { collab } from "../lib/realtime";
 import { makePatch, patchIsSmall, type Patch } from "../lib/patch";
 import { leavingScreen } from "../lib/router";
+import { postedProblem } from "../../../../server/engine/posted";
 import { keepSteps, stepsFor } from "./undoStore";
 import { shelve } from "./shelf";
 import { capturePlanMetrics, computeImpactDelta, type ImpactDelta, type PlanMetricsSnapshot } from "../lib/impact";
@@ -96,6 +97,8 @@ export interface SaveState {
   localError: string | null;
   /** A viewer tried to change something (time of the last try, to show the notice). */
   refused: number;
+  /** Why the last edit was not taken, when it is not for being a viewer: posted documents stay as they are. */
+  refusedWhy?: string | null;
   /** A colleague's save was merged in on its own (nothing both changed): what the merge did, in plain words. */
   merged?: string | null;
   /** The latest change was not saved: it waits for a second person. */
@@ -651,8 +654,14 @@ function advance(next: Dataset) {
 /** A viewer of a server company cannot change it: nothing is changed, and the page says why. */
 function refused(): boolean {
   if (canEdit(state.company)) return false;
-  set({ save: { ...state.save, refused: Date.now() } });
+  set({ save: { ...state.save, refused: Date.now(), refusedWhy: null } });
   return true;
+}
+/** An edit by hand that would delete or rewrite what is posted is not taken, and the page says why. */
+function rewrites(next: Dataset): boolean {
+  const why = postedProblem(state.dataset!, next);
+  if (why) set({ save: { ...state.save, refused: Date.now(), refusedWhy: why } });
+  return !!why;
 }
 
 /** An example nobody has touched is the one thing that may be replaced without keeping it. */
@@ -670,8 +679,8 @@ function keepReplaced() {
   }
 }
 
-function commit(next: Dataset) {
-  if (refused()) return;
+function commit(next: Dataset): boolean {
+  if (refused()) return false;
   markExample(false);
   past.push(state.dataset!);
   pastWhere.push(screen());
@@ -684,6 +693,7 @@ function commit(next: Dataset) {
   persistCompany();
   scheduleCheck();
   scheduleSave();
+  return true;
 }
 
 export const store = {
@@ -915,9 +925,9 @@ export const store = {
     setBase(null);
   },
 
-  /** Apply an edit to a deep copy of the dataset. */
-  update(mutate: (draft: Dataset) => void) {
-    if (!state.dataset) return;
+  /** Apply an edit to a deep copy of the dataset. False: it was not taken, and the banner says why. */
+  update(mutate: (draft: Dataset) => void): boolean {
+    if (!state.dataset) return false;
     // the edit gets a copy of each part it reads or writes, the rest stays shared: a large company's two years of
     // sales history are not copied, nor compared, for a change to one product (Phase S)
     const base = state.dataset as unknown as Record<string, unknown>;
@@ -942,8 +952,9 @@ export const store = {
       if (k in base && k in next && JSON.stringify(next[k]) === JSON.stringify(base[k])) next[k] = base[k];
       else changed = true;
     }
-    if (!changed) return;
-    commit(next as unknown as Dataset);
+    if (!changed) return true;
+    if (rewrites(next as unknown as Dataset)) return false;
+    return commit(next as unknown as Dataset);
   },
 
   /** Replace the dataset with an engine-produced version (e.g. a released forecast), undoable. */
@@ -957,6 +968,8 @@ export const store = {
 
   undo() {
     if (!state.dataset || !past.length || !sameScreen(pastWhere[pastWhere.length - 1]) || refused()) return;
+    // on the server a posting is in everybody's books: it is cancelled or reversed, not undone
+    if (state.company?.live && rewrites(past[past.length - 1])) return;
     const prev = past.pop()!;
     futureWhere.push(pastWhere.pop() ?? "");
     future.push(state.dataset);

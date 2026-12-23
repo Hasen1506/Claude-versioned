@@ -2,7 +2,9 @@
 import { useEffect, useState } from "react";
 import type { Dataset, FinanceResult, PlanResult, PromiseResult, TowerResult } from "../api/types";
 import type { NavGroup } from "./nav";
-import { safeDiv, safePct } from "./safeMath";
+import { coveredOnTime } from "./covered";
+import { earnings } from "./earnings";
+import { safeDiv } from "./safeMath";
 import { COLLECTIONS } from "../model/collections";
 
 export type WorkspaceMode = "msme" | "executive" | "guided" | "expert";
@@ -119,6 +121,8 @@ export interface ExecutiveActionItem {
 
 export interface ExecutiveDigest {
   otif: number | null;
+  /** The plan is made, and there is nothing to deliver in it. */
+  noDemand: boolean;
   lateOrders: number;
   totalOrders: number;
   inventoryValue: number | null;
@@ -142,7 +146,7 @@ export function buildExecutiveDigest(
   const locMap = new Map((ds.locations ?? []).map((l) => [l.id, l.name || l.id]));
   const prodMap = new Map((ds.products ?? []).map((p) => [p.id, p.name || p.id]));
 
-  const otif = plan?.ok ? safePct(plan.kpis.on_time_fill_rate, 1, 0, true) : null;
+  const otif = plan?.ok ? coveredOnTime(plan.kpis) : null, noDemand = !!plan?.ok && plan.kpis.independent_demand <= 1e-6;
 
   // Customer orders and those that miss their date, as Promise dates counts them: one count on every page.
   const promised = promise?.ok ? promise.kpis : null;
@@ -157,19 +161,11 @@ export function buildExecutiveDigest(
         ? plan.kpis.inventory_value_avg
         : null;
 
-  const revenue =
-    finance?.ok && (finance.serve?.length ?? 0) > 0
-      ? finance.serve.reduce((acc, r) => acc + (r.revenue ?? 0), 0)
-      : null;
-  const servedCost =
-    finance?.ok && (finance.serve?.length ?? 0) > 0
-      ? finance.serve.reduce((acc, r) => acc + (r.plan_cost ?? r.total_cost ?? 0), 0)
-      : null;
-  const totalCost = servedCost ?? (plan?.ok ? plan.kpis.total_cost : null);
-  const marginPct =
-    revenue !== null && revenue > 0 && totalCost !== null
-      ? safeDiv(revenue - totalCost, revenue, 0)
-      : null;
+  // Revenue, cost and margin as Home and Money show them: what is delivered at its selling price, less what serving it costs.
+  const earned = finance?.ok && (finance.serve?.length ?? 0) > 0 ? earnings(finance.serve) : null;
+  const revenue = earned?.revenue ?? null;
+  const totalCost = earned ? earned.revenue - earned.margin : null;
+  const marginPct = earned && earned.revenue > 0 ? earned.margin / earned.revenue : null;
 
   const dioKpi = tower?.ok ? tower.kpis.find((k) => k.id === "dio" || k.name.toLowerCase().includes("days of inventory")) : null;
   const workingCapitalDays = dioKpi?.value ?? null;
@@ -240,6 +236,7 @@ export function buildExecutiveDigest(
 
   return {
     otif,
+    noDemand,
     lateOrders,
     totalOrders,
     inventoryValue,

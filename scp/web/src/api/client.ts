@@ -621,7 +621,7 @@ export const api = {
     }),
   previewPublication: (company: string, id: string, sha256: string) =>
     call<PublicationPreview>(`${co(company)}/scenarios/${encodeURIComponent(id)}/publication-preview`, {
-      method: "POST", headers: { "If-Match": JSON.stringify(sha256) },
+      headers: { "If-Match": JSON.stringify(sha256) },
     }),
   publishScenario: (company: string, id: string, sha256: string, preview: PublicationPreview) =>
     call<CompanyCommandResult>(`${co(company)}/scenarios/${encodeURIComponent(id)}/publish`, {

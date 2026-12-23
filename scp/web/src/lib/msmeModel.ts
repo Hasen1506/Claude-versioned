@@ -2,6 +2,7 @@
  * Pure MSME "Business OS" Digest & Document Helpers (Section 1 & Section 2).
  * Decoupled from React UI so every calculation is deterministic and unit-tested.
  */
+import { coveredOnTime } from "./covered";
 import type {
   Dataset,
   TowerResult,
@@ -40,7 +41,7 @@ export interface MsmeMakeItem {
 
 export interface MsmeBillingItem {
   id: string;
-  kind: "to_ship" | "to_invoice" | "overdue" | "unpaid";
+  kind: "to_ship" | "to_invoice" | "overdue" | "unpaid" | "to_pay_out";
   customerId: string;
   customerName: string;
   summary: string;
@@ -173,6 +174,19 @@ export function buildMsmeDigest(
 
     for (const inv of sales.invoices) {
       if (inv.status === "cancelled" || inv.open <= 0.01) continue;
+      if (inv.kind === "credit_note") {   // we owe the customer: nothing to collect
+        billingQueue.push({
+          id: inv.id,
+          kind: "to_pay_out",
+          customerId: inv.customer,
+          customerName: locMap.get(inv.customer) || inv.customer,
+          summary: `Credit note ${inv.id}: you owe this to the customer`,
+          amount: Math.round(-inv.open * 100) / 100,
+          dueDate: inv.due_date,
+          urgent: false,
+        });
+        continue;
+      }
       cashReceivable += inv.open;
       const isOverdue = inv.status === "overdue" || inv.due_date < start;
       if (isOverdue) cashOverdue += inv.open;
@@ -225,7 +239,8 @@ export function buildMsmeDigest(
   const excess = tower?.kpis?.find((k) => k.id === "excess_obsolete");
   const excessStock: MsmeExcessItem[] = (excess?.breakdown ?? []).map((r) => ({ label: r.label, value: r.value ?? 0 })).filter((r) => r.value > 0);
 
-  const ordersOnTimePct = plan?.ok ? plan.kpis.on_time_fill_rate === null || plan.kpis.on_time_fill_rate === undefined ? null : Math.round(plan.kpis.on_time_fill_rate * 1000) / 10 : null;
+  const covered = plan?.ok ? coveredOnTime(plan.kpis) : null;
+  const ordersOnTimePct = covered === null ? null : Math.round(covered * 1000) / 10;
   return {
     currency,
     companyName,

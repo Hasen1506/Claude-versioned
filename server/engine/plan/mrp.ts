@@ -17,7 +17,7 @@ import { cmp, group, nodeKey, nodeLoc, nodeProd, type Data, type LocationProduct
 import { buildGraph, rankOfProducts, type NetworkGraph, type SupplyOption } from "./network.ts";
 import { Buckets, dayCapacity, hoursBetween, NoWorkingTime, overtimeBetween, toIso, type Day } from "./time.ts";
 import { batchMultiple, componentDates, finishedOn, grAfter, grBefore, leadTimeStdDays, locationCalendar, nominalLeadTimeDays, planningMode, resourceCalendar,
-  runHours, schedule, scheduleMake, supplierLane, type OpWindow, type Schedule } from "./leadtime.ts";
+  runHours, schedule, scheduleMake, type OpWindow, type Schedule } from "./leadtime.ts";
 import { applyModifiers, baseLot, dynamicPeriods } from "./lotsize.ts";
 import { coOutput, entering, needQty, needs, startedFactor } from "./structure.ts";
 import * as costing from "./costing.ts";
@@ -1456,7 +1456,7 @@ class Planner {
     this.cost(order, opt, qty);
     const overtime = Object.entries(order.overtime_hours);
     if (overtime.length) {
-      const cost = sum(overtime, ([r, h]) => h * ds.resourceById.get(r)!.overtime_cost_per_hour);
+      const cost = sum(overtime, ([r, h]) => h * costing.overtimeExtra(ds.resourceById.get(r)));
       order.costs.overtime = cost;
       order.total_cost += cost;
       order.unit_cost = qty > 0 ? order.total_cost / qty : 0;
@@ -1797,46 +1797,16 @@ class Planner {
   }
 
   private cost(order: Order, opt: SupplyOption, qty: number): void {
-    const ds = this.ds;
-    const k = this.kpi;
-    if (opt.kind === "buy") {
-      const pu = ds.purchasingSourceById.get(opt.source_id)!;
-      // a contract valid on the order day prices it, else the source's price (scale)
-      const deal = costing.contractPrice(ds, pu.supplier, pu.location, pu.product, order.start_date, ds.priceCurrency(pu));
-      let base = deal ?? pu.price;
-      if (deal === null) for (const s of pu.price_scales) if (qty + 1e-9 >= s.from_qty) base = s.price;
-      const price = base * costing.fx(ds, ds.priceCurrency(pu)) * (1 + pu.duty_rate);
-      const lane = supplierLane(ds, pu.supplier, pu.location, pu.product);
-      let freight = 0;
-      if (lane) {
-        const mode = planningMode(lane);
-        order.shipments = costing.shipmentsNeeded(ds, mode, pu.product, qty);
-        freight = qty * costing.freightPerUnit(ds, mode, pu.product) + order.shipments * mode.cost_per_shipment;
-      }
-      const hand = qty * costing.handling(ds, pu.location);
-      k.purchase_cost += qty * price;
-      k.transport_cost += freight;
-      k.ordering_cost += pu.ordering_cost;
-      k.handling_cost += hand;
-      order.total_cost = qty * price + freight + pu.ordering_cost + hand;
-      order.costs = { purchase: qty * price, transport: freight, ordering: pu.ordering_cost, handling: hand };
-    } else if (opt.kind === "make") {
-      const [conv, setup] = costing.productionOrderCost(ds, opt.source_id, qty, order.step_resources);
-      k.production_cost += conv;
-      k.setup_cost += setup;
-      order.total_cost = conv + setup;
-      order.costs = { production: conv, setup };
-    } else {
-      const ln = ds.laneById.get(opt.source_id)!;
-      const mode = planningMode(ln);
-      order.shipments = costing.shipmentsNeeded(ds, mode, order.product, qty);
-      const freight = qty * costing.freightPerUnit(ds, mode, order.product) + order.shipments * mode.cost_per_shipment;
-      const hand = this.isCustomer(nodeKey(ln.destination, order.product)) ? 0 : qty * costing.handling(ds, ln.destination);
-      k.transport_cost += freight;
-      k.handling_cost += hand;
-      order.total_cost = freight + hand;
-      order.costs = { transport: freight, handling: hand };
-    }
+    const k = this.kpi, { costs, shipments } = costing.orderCost(this.ds, { kind: opt.kind, source: opt.source_id, product: order.product, qty, on: order.start_date, steps: order.step_resources });
+    k.purchase_cost += costs.purchase ?? 0;
+    k.transport_cost += costs.transport ?? 0;
+    k.ordering_cost += costs.ordering ?? 0;
+    k.handling_cost += costs.handling ?? 0;
+    k.production_cost += costs.production ?? 0;
+    k.setup_cost += costs.setup ?? 0;
+    if (shipments !== null) order.shipments = shipments;
+    order.costs = costs;
+    order.total_cost = sum(Object.values(costs), (x) => x);
     order.unit_cost = qty > 0 ? order.total_cost / qty : 0;
   }
 
