@@ -276,7 +276,7 @@ export const STRATEGY_BEHAVIOR: Record<string, StrategyBehaviorSpec> = {
     soRole: "Each Sales Order creates an individual customer-order segment (individual stock & pegged production order).",
     consumptionRule: "None — 100% driven by confirmed Customer Requirements.",
     safetyStockGuidance: "Usually 0 FG Safety Stock (customized/order-specific). Hold Safety Stock on shared raw materials/components instead.",
-    mrpNetting: "MRP plans strictly per individual Sales Order segment (individual stock cannot be cross-shipped).",
+    mrpNetting: "Each sales order is planned on its own: stock held for one order never serves another. Free stock, such as what a full batch left over, is used first.",
   },
   ATO: {
     code: "ATO",

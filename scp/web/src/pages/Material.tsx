@@ -550,7 +550,7 @@ function SafetyStockEditor({
       ? prodRec.price
       : Math.round(effectiveUnitCost * 1.38 * 100) / 100;
   const defaultCu = ss?.underage_cost ?? Math.max(1, Math.round((sellPrice - effectiveUnitCost) * 100) / 100);
-  const annualHold = lp?.holding_rate ?? (ds.settings?.wacc ?? 0.12) + (ds.settings?.holding_spread ?? 0.06);
+  const annualHold = lp?.holding_rate ?? (ds.settings?.wacc ?? 0.12) + (ds.settings?.holding_spread ?? 0.08);
   const cycleHold = effectiveUnitCost * annualHold * ((leadTimeDays + (ss?.review_period_days ?? 7)) / 365);
   const defaultCo =
     ss?.overage_cost ??

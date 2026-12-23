@@ -98,7 +98,7 @@ export function generateScaleDataset(skuCount = 1000): Dataset {
       id: rmId,
       name: `Raw Component ${r}`,
       family: "Raw Materials",
-      uom: "ea",
+      base_uom: "EA",
       unit_value: 4 + r,
       selling_price: 0,
       weight_kg: 0.2,
@@ -119,7 +119,7 @@ export function generateScaleDataset(skuCount = 1000): Dataset {
       location: "PLT-MAIN",
       product: rmId,
       lead_time_days: 5,
-      unit_cost: 4 + r,
+      price: 4 + r,
       moq: 100,
     } as never);
   }
@@ -134,7 +134,7 @@ export function generateScaleDataset(skuCount = 1000): Dataset {
       id: sku,
       name: `Enterprise Product ${i}`,
       family: fam,
-      uom: "ea",
+      base_uom: "EA",
       unit_value: 25 + (i % 50),
       selling_price: 55 + (i % 80),
       weight_kg: 1.2,
@@ -202,8 +202,8 @@ export function generateScaleDataset(skuCount = 1000): Dataset {
     purchasing_sources,
     production_sources,
     lanes: [
-      { id: "LN-N", origin: "PLT-MAIN", destination: "DC-NORTH", modes: [{ mode: "truck_ftl", transit_days: 2, unit_cost: 1.2 }] } as never,
-      { id: "LN-S", origin: "PLT-MAIN", destination: "DC-SOUTH", modes: [{ mode: "truck_ftl", transit_days: 2, unit_cost: 1.4 }] } as never,
+      { id: "LN-N", origin: "PLT-MAIN", destination: "DC-NORTH", modes: [{ mode: "truck_ftl", transit_days: 2, cost_per_unit: 1.2 }] } as never,
+      { id: "LN-S", origin: "PLT-MAIN", destination: "DC-SOUTH", modes: [{ mode: "truck_ftl", transit_days: 2, cost_per_unit: 1.4 }] } as never,
     ],
     demand,
   });

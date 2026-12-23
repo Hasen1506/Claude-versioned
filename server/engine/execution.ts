@@ -23,23 +23,48 @@ function nextMovementId(ds: Dataset): string {
   return `MOV-${String(seq).padStart(5, "0")}`;
 }
 
-function adjustStock(ds: Dataset, location: string, product: string, delta: number): { before: number; after: number } {
-  if (!ds.location_products) ds.location_products = [];
-  let lp = ds.location_products.find((x) => x.location === location && x.product === product);
+/** A posting that cannot be carried out; nothing of it is kept. */
+export class PostingRefused extends Error {}
+
+const r3 = (x: number) => Math.round(x * 1000) / 1000;
+
+function adjustStock(ds: Dataset, location: string, product: string, delta: number): void {
+  const rows = (ds.location_products ??= []);
+  let lp = rows.find((x) => x.location === location && x.product === product);
   if (!lp) {
-    lp = {
-      location,
-      product,
-      on_hand: 0,
-      role: "stocking",
-      strategy: "MTS_CONSUME",
-    } as unknown as NonNullable<Dataset["location_products"]>[number];
-    ds.location_products.push(lp);
+    lp = { location, product, on_hand: 0 } as unknown as (typeof rows)[number];
+    rows.push(lp);
   }
   const before = lp.on_hand ?? 0;
-  const after = Math.max(0, Math.round((before + delta) * 1000) / 1000);
-  lp.on_hand = after;
-  return { before, after };
+  const after = r3(before + delta);
+  if (delta < 0 && after < -1e-6) {
+    throw new PostingRefused(`Only ${before} of ${product} ${before === 1 ? "is" : "are"} in stock at ${location}, and this needs ${r3(-delta)}. Nothing was posted: receive or count the stock first, or enter less.`);
+  }
+  lp.on_hand = Math.max(0, after);
+}
+
+type OpenReceipt = NonNullable<Dataset["receipts"]>[number];
+type Moves = NonNullable<Dataset["movements"]>;
+
+/** Where a transfer leaves from: its reservation at the origin, else its lane, else the place it names. */
+export function transferOrigin(ds: Dataset, rec: OpenReceipt): string | null {
+  const held = (rec.reservations ?? []).find((v) => v.product === rec.product && v.location !== rec.location)?.location;
+  const named = (rec as { origin?: string | null }).origin;   // older files name the place itself
+  const from = held ?? named ?? (ds.lanes ?? []).find((l) => l.id === rec.source)?.origin ?? rec.source ?? null;
+  return (ds.locations ?? []).some((l) => l.id === from) ? from : null;
+}
+
+/** Units of an order moved so far in one direction, reversals taken off. */
+export function movedOn(ds: Dataset, order: string, type: Moves[number]["type"], location: string, product: string): number {
+  const back = new Set((ds.movements ?? []).map((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1]).filter(Boolean));
+  return r3((ds.movements ?? []).filter((m) => m.reference === order && m.type === type && m.location === location
+    && m.product === product && !back.has(m.id)).reduce((s, m) => s + m.qty, 0));
+}
+
+/** Goods an open order has now drawn no longer wait for it in stock (a negative quantity puts them back). */
+function drawReservation(rec: OpenReceipt, location: string, product: string, qty: number): void {
+  const v = (rec.reservations ?? []).find((x) => x.location === location && x.product === product);
+  if (v) v.qty = Math.max(0, r3(v.qty - qty));
 }
 
 export function getProductionUsage(
@@ -70,7 +95,7 @@ export function getProductionUsage(
   return out;
 }
 
-export function postActual(
+function post(
   ds: Dataset,
   req: {
     action: string;
@@ -144,6 +169,17 @@ export function postActual(
     // Increase finished/purchased stock
     adjustStock(next, rec.location, rec.product, rQty);
     pushMov("receipt", rec.location, rec.product, rQty, rec.id);
+    let note = "";
+    const from = rec.kind === "transfer" ? transferOrigin(next, rec) : null;
+    if (from) {
+      const missing = r3(movedOn(next, rec.id, "receipt", rec.location, rec.product) - movedOn(next, rec.id, "transfer_out", from, rec.product));
+      if (missing > 1e-6) {
+        adjustStock(next, from, rec.product, -missing);
+        pushMov("transfer_out", from, rec.product, missing, rec.id, "Shipped on arrival (no dispatch was posted)");
+        drawReservation(rec, from, rec.product, missing);
+        note = ` ${missing} taken out of ${from}, which had not shipped them yet.`;
+      }
+    }
 
     // QM integration (S/4HANA Phase 7 §10.3): if product requires inspection on receipt, spawn an open QM lot
     const prodRec = (next.products ?? []).find((p) => p.id === rec.product);
@@ -172,6 +208,14 @@ export function postActual(
         if (u.qty <= 0) continue;
         adjustStock(next, u.location, u.product, -u.qty);
         pushMov("issue", u.location, u.product, u.qty, rec.id, "BOM backflush");
+        drawReservation(rec, u.location, u.product, u.qty);
+      }
+      const made = (next.production_sources ?? []).find((p) => p.id === rec.source);
+      for (const co of made?.co_products ?? []) {
+        const n = r3((co.qty * rQty) / (made?.output_qty || 1));
+        if (n <= 0) continue;
+        adjustStock(next, rec.location, co.product, n);
+        pushMov("receipt", rec.location, co.product, n, rec.id, `Co-product of ${rec.product}`);
       }
     }
 
@@ -190,9 +234,11 @@ export function postActual(
         due_date: rec.due_date,
         last_delivery: postDate,
         closed_on: postDate,
-      } as NonNullable<Dataset["closed_orders"]>[number]);
+        source_order: { ...rec, qty: remaining },
+      } as unknown as NonNullable<Dataset["closed_orders"]>[number]);
       next.receipts.splice(recIdx, 1);
     } else {
+      rec.ordered_qty ??= rec.qty;
       rec.qty = remaining;
     }
 
@@ -201,7 +247,7 @@ export function postActual(
       patch: null,
       report: {
         ok: true,
-        message: `Received ${rQty} of ${rec.product} at ${rec.location} (${createdMovIds.length} movement(s))${spawnedLotId ? ` · Held in QM Lot ${spawnedLotId}` : ""}.`,
+        message: `Received ${rQty} of ${rec.product} at ${rec.location} (${createdMovIds.length} movement(s))${spawnedLotId ? ` · Held in QM Lot ${spawnedLotId}` : ""}.${note}`,
         movements: createdMovIds,
         doc: null,
         id: rec.id,
@@ -296,6 +342,8 @@ export function postActual(
       };
     }
 
+    const earlier = r3((next.movements ?? []).filter((m) => m.type === "sale" && m.reference === dem.id && m.product === dem.product
+      && !(next.movements ?? []).some((x) => x.note === `Reversal of ${m.id}`)).reduce((t, m) => t + m.qty, 0));
     adjustStock(next, shipFrom, dem.product, -shipQty);
     pushMov("sale", shipFrom, dem.product, shipQty, dem.id, `Delivered to ${dem.location}`);
 
@@ -322,12 +370,13 @@ export function postActual(
         location: dem.location,
         product: dem.product,
         counterparty: dem.location,
-        ordered_qty: dem.qty,
-        delivered_qty: shipQty,
+        ordered_qty: r3(dem.qty + earlier),
+        delivered_qty: r3(shipQty + earlier),
         due_date: dem.date,
         last_delivery: postDate,
         closed_on: postDate,
-      } as NonNullable<Dataset["closed_orders"]>[number]);
+        source_order: { ...dem, qty: rem },
+      } as unknown as NonNullable<Dataset["closed_orders"]>[number]);
       next.demand.splice(demIdx, 1);
     } else {
       dem.qty = rem;
@@ -357,18 +406,18 @@ export function postActual(
         report: { ok: false, message: `Transfer order '${req.order}' not found.`, movements: [], doc: null, id: req.order, sent: [], short_orders: [] },
       };
     }
-    const rawShip = req.qty != null ? Number(req.qty) : Number(rec.qty);
-    if (!Number.isFinite(rawShip) || rawShip <= 0) {
-      return {
-        dataset: null,
-        patch: null,
-        report: { ok: false, message: "Transfer dispatch quantity must be a finite positive number.", movements: [], doc: null, id: rec.id, sent: [], short_orders: [] },
-      };
-    }
-    const sQty = Math.round(rawShip * 1000) / 1000;
-    const fromLoc = req.ship_from || rec.source || rec.location;
+    const refuse = (message: string) => { throw new PostingRefused(message); };
+    const fromLoc = req.ship_from || transferOrigin(next, rec);
+    if (!fromLoc) return refuse(`${rec.id} has no place it leaves from. Give it a lane first.`);
+    const ordered = rec.ordered_qty ?? rec.qty;
+    const left = r3(ordered - movedOn(next, rec.id, "transfer_out", fromLoc, rec.product));
+    if (left <= 1e-6) return refuse(`Everything on ${rec.id} has already left ${fromLoc}.`);
+    const sQty = r3(req.qty != null ? Number(req.qty) : left);
+    if (!Number.isFinite(sQty) || sQty <= 0) return refuse("Enter how many are shipped, above zero.");
+    if (sQty > left + 1e-6) return refuse(`Only ${left} on ${rec.id} are still to ship.`);
     adjustStock(next, fromLoc, rec.product, -sQty);
-    pushMov("transfer_out" as NonNullable<Dataset["movements"]>[number]["type"], fromLoc, rec.product, sQty, rec.id);
+    drawReservation(rec, fromLoc, rec.product, sQty);
+    pushMov("transfer_out", fromLoc, rec.product, sQty, rec.id);
     return {
       dataset: next,
       patch: null,
@@ -437,6 +486,7 @@ export function postActual(
         : 1;
     adjustStock(next, orig.location, orig.product, sign * orig.qty);
     pushMov("adjustment", orig.location, orig.product, sign * orig.qty, orig.reference ?? null, `Reversal of ${orig.id}`);
+    reopen(next, orig);
     return {
       dataset: next,
       patch: null,
@@ -445,10 +495,63 @@ export function postActual(
   }
 
   return {
-    dataset: next,
+    dataset: null,
     patch: null,
-    report: { ok: true, message: `Action '${action}' recorded.`, movements: createdMovIds, doc: null, id: req.order ?? null, sent: [], short_orders: [] },
+    report: { ok: false, message: `This server cannot do '${action}' yet. Nothing was changed.`, movements: [], doc: null, id: null, sent: [], short_orders: [] },
   };
+}
+
+/** A reversed receipt, delivery or issue leaves that much open on its order again; an order it had closed comes back. */
+function reopen(ds: Dataset, m: Moves[number]): void {
+  const sale = m.type === "sale";
+  if (!m.reference || !(sale || m.type === "receipt" || m.type === "issue" || m.type === "transfer_out")) return;
+  const list = (sale ? (ds.demand ??= []) : (ds.receipts ??= [])) as (OpenReceipt & { id?: string | null })[];
+  const main = (o: { product: string; location: string }) => o.product === m.product && (sale || o.location === m.location);
+  let order = list.find((o) => o.id === m.reference);
+  if (!order && (sale || m.type === "receipt")) {
+    const at = (ds.closed_orders ?? []).findIndex((c) => c.id === m.reference && c.source_order && main(c));
+    if (at < 0) return;
+    order = ds.closed_orders!.splice(at, 1)[0].source_order as unknown as OpenReceipt;
+    list.push(order);
+  }
+  if (!order) return;
+  if ((sale || m.type === "receipt") && main(order)) order.qty = r3(order.qty + m.qty);
+  else if (!sale && m.type !== "receipt") drawReservation(order, m.location, m.product, -m.qty);
+  if (sale) {
+    const row = (ds.history ?? []).filter((h) => h.from_journal && h.product === m.product && h.date === m.date && h.qty === m.qty).pop();
+    if (row) ds.history!.splice(ds.history!.indexOf(row), 1);
+  }
+}
+
+/** Post what happened in the warehouse or on the line. What cannot be true (more taken than is there) is refused whole. */
+export function postActual(ds: Dataset, req: Parameters<typeof post>[1]): S["PoActionResponse"] {
+  try {
+    return post(ds, req);
+  } catch (e) {
+    if (!(e instanceof PostingRefused)) throw e;
+    return { dataset: null, patch: null, report: { ok: false, message: e.message, movements: [], doc: null, id: req.order ?? null, sent: [], short_orders: [] } };
+  }
+}
+
+/** The goods issue of a delivery: every line posted from its place, all or nothing. */
+export function issueDelivery(ds: Dataset, id: string, date: string): S["PoActionResponse"] {
+  const failed = (message: string) => ({ dataset: null, patch: null, report: { ok: false, message, movements: [], doc: null, id, sent: [], short_orders: [] } });
+  const d = (ds.deliveries ?? []).find((x) => x.id === id);
+  if (!d) return failed(`Delivery ${id} not found.`);
+  if (d.issued_on) return failed(`Delivery ${id} left on ${d.issued_on}.`);
+  let next = ds;
+  const movements: string[] = [];
+  for (const l of d.lines) {
+    const qty = l.picked ?? l.qty;
+    if (qty <= 0) continue;
+    const r = postActual(next, { action: "deliver", order: l.order, qty, ship_from: d.ship_from, date });
+    if (!r.report.ok || !r.dataset) return failed(`${id}, order ${l.order}: ${r.report.message}`);
+    next = r.dataset;
+    movements.push(...r.report.movements);
+  }
+  if (!movements.length) return failed(`Nothing on ${id} was picked.`);
+  Object.assign(next.deliveries!.find((x) => x.id === id)!, { issued_on: date, movements });
+  return { dataset: next, patch: null, report: { ok: true, message: `Delivery ${id} left ${d.ship_from}.`, movements, doc: null, id, sent: [], short_orders: [] } };
 }
 
 export function rollForward(ds: Dataset, asOf: string): S["RollResponse"] {

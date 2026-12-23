@@ -10,7 +10,6 @@ import type {
   AccountingView,
   Dataset,
   PlanResult,
-  PolicyView,
   PurchasingView,
   S,
   SalesView,
@@ -36,6 +35,16 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+/** Rounds money to the smallest unit of its currency: 2 decimals for the rupee, 3 for the Kuwaiti dinar, none for the yen. */
+export function moneyRounder(currency: string): (n: number) => number {
+  let digits = 2;
+  try {
+    digits = new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  } catch { /* not an ISO code: two decimals */ }
+  const f = 10 ** digits;
+  return (n) => Math.round((n + Math.sign(n) * Number.EPSILON) * f) / f;
+}
+
 function nextSeqId(existing: Iterable<string>, prefix: string, pad = 4): string {
   const set = new Set(existing);
   let seq = set.size + 1;
@@ -59,6 +68,7 @@ export function buildPayablesAndSpend(
 ): { payables: S["PayablesView"]; spend: S["SpendView"]; blockedCount: number; payablesOverdue: number; toInvoiceCount: number } {
   const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
   const currency = ds.settings?.currency ?? "INR";
+  const round2 = moneyRounder(currency);
   const priceTolPct = ds.purchasing?.price_tolerance ?? 0.05;
   const qtyTolPct = 0.02;
 
@@ -164,7 +174,7 @@ export function buildPayablesAndSpend(
     const openRaw = Math.max(0, round2(totalRaw - settledRaw));
     const openComp = toCompanyCurrency(ds, openRaw, cur);
     const isCredit = si.kind === "credit_memo" || si.kind === "subsequent_credit";
-
+    
     const blocks: string[] = [];
     const still: string[] = [];
     const lineViews: S["InvoiceLineView"][] = [];
@@ -226,7 +236,10 @@ export function buildPayablesAndSpend(
               ? "released"
               : "to pay";
 
-    if (!si.cancelled && !isCredit && openRaw > 0.01) {
+    if (!si.cancelled && isCredit && openRaw > 0.01) {
+      openApValue -= openComp;
+      ensurePayable(si.supplier).open -= openComp;
+    } else if (!si.cancelled && openRaw > 0.01) {
       openApValue += openComp;
       const pRow = ensurePayable(si.supplier);
       pRow.open += openComp;
@@ -300,7 +313,7 @@ export function buildPayablesAndSpend(
   const locName = new Map((ds.locations ?? []).map((l) => [l.id, l.name || l.id]));
   const vendorBySup = new Map((ds.vendors ?? []).map((v) => [v.supplier, v]));
   const payableRows: S["PayableRow"][] = [...payableAcc.entries()]
-    .filter(([, p]) => p.open > 0.01 || p.notInvoiced > 0.01)
+    .filter(([, p]) => Math.abs(p.open) > 0.01 || p.notInvoiced > 0.01)
     .map(([sup, p]) => {
       const v = vendorBySup.get(sup);
       return {
@@ -357,13 +370,14 @@ export function buildPayablesAndSpend(
   // Spent: invoiced or closed purchases
   for (const inv of invoiceViews) {
     if (inv.status === "cancelled") continue;
-    const compVal = toCompanyCurrency(ds, inv.net, inv.currency);
+    const sign = inv.kind === "credit_memo" || inv.kind === "subsequent_credit" ? -1 : 1; // a credit lowers what was spent
+    const compVal = sign * toCompanyCurrency(ds, inv.net, inv.currency);
     const sRec = ensureSup(inv.supplier);
     sRec.spent += compVal;
     for (const ln of inv.lines) {
       sRec.products.add(ln.product);
       const info = poLineInfo.get(ln.order);
-      if (info) ensurePS(info.location, ln.product).spent += toCompanyCurrency(ds, ln.amount, inv.currency);
+      if (info) ensurePS(info.location, ln.product).spent += sign * toCompanyCurrency(ds, ln.amount, inv.currency);
     }
   }
   // Committed: open PO lines
@@ -642,7 +656,11 @@ export function purchasingAction(
     const total = net + (inv.delivery_costs ?? 0) + (inv.tax ?? 0);
     const paid = (inv.payments ?? []).reduce((s, p) => s + p.amount + p.discount, 0);
     const due = Math.max(0, round2(total - paid));
-    const payAmt = req.amount != null && req.amount > 0 ? Math.min(due, req.amount) : due;
+    const payAmt = req.amount ?? due;
+    const refused = inv.cancelled ? `${inv.id} is cancelled.` : due <= 0 ? `${inv.id} is already paid.`
+      : !(Number.isFinite(payAmt) && payAmt > 0) ? "Enter an amount above zero."
+      : payAmt > due + 0.005 ? `${inv.id} has ${due} left to pay. Enter that or less.` : null;
+    if (refused) return { dataset: null, patch: null, report: { ok: false, message: refused, movements: [], doc: null, id: poId || null, sent: [], short_orders: [] } };
     if (!inv.payments) inv.payments = [];
     inv.payments.push({
       date: start,
@@ -656,10 +674,11 @@ export function purchasingAction(
 
   if (action === "cancel_invoice") {
     const inv = next.supplier_invoices.find((i) => i.id === poId);
-    if (inv) {
-      inv.cancelled = true;
-      inv.cancelled_on = start;
-    }
+    const refused = !inv ? `There is no supplier invoice '${poId}'.` : inv.cancelled ? `${inv.id} is already cancelled.`
+      : (inv.payments ?? []).length ? `${inv.id} has a payment on it, so it cannot be cancelled.` : null;
+    if (refused || !inv) return { dataset: null, patch: null, report: { ok: false, message: refused ?? "", movements: [], doc: null, id: poId || null, sent: [], short_orders: [] } };
+    inv.cancelled = true;
+    inv.cancelled_on = start;
     return { dataset: next, patch: null, report: { ok: true, message: `Cancelled supplier invoice ${poId}.`, movements: [], doc: poId, id: poId, sent: [], short_orders: [] } };
   }
 
@@ -669,7 +688,7 @@ export function purchasingAction(
     return { dataset: next, patch: null, report: { ok: true, message: `Cancelled purchase order ${poId}.`, movements: [], doc: null, id: poId, sent: [], short_orders: [] } };
   }
 
-  return { dataset: next, patch: null, report: { ok: true, message: `Action '${action}' processed.`, movements: [], doc: null, id: poId || null, sent: [], short_orders: [] } };
+  return { dataset: null, patch: null, report: { ok: false, message: `This server cannot do '${action}' yet. Nothing was changed.`, movements: [], doc: null, id: poId || null, sent: [], short_orders: [] } };
 }
 
 // ===========================================================================
@@ -679,6 +698,7 @@ export function purchasingAction(
 export function buildSalesView(ds: Dataset): SalesView {
   const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
   const currency = ds.settings?.currency ?? "INR";
+  const round2 = moneyRounder(currency);
   const custMetaById = new Map((ds.customers ?? []).map((c) => [c.customer, c]));
   const confByOrder = new Map<string, NonNullable<Dataset["confirmations"]>[number]>();
   for (const c of ds.confirmations ?? []) {
@@ -1127,7 +1147,11 @@ export function salesAction(
     const net = inv.lines.reduce((s, l) => s + l.qty * l.price * (1 + (l.tax_rate ?? inv.tax_rate ?? 0)), 0);
     const paid = (inv.payments ?? []).reduce((s, p) => s + p.amount + p.discount, 0);
     const due = Math.max(0, round2(net - paid));
-    const payAmt = req.amount != null && req.amount > 0 ? Math.min(due, req.amount) : due;
+    const payAmt = req.amount ?? due;
+    const refused = inv.cancelled ? `${inv.id} is cancelled.` : due <= 0 ? `${inv.id} is already paid.`
+      : !(Number.isFinite(payAmt) && payAmt > 0) ? "Enter an amount above zero."
+      : payAmt > due + 0.005 ? `${inv.id} has ${due} left to pay. Enter that or less.` : null;
+    if (refused) return { dataset: null, patch: null, report: { ok: false, message: refused, documents: [], movements: [], promises: [], firmed: [], credit_block: false } };
     if (!inv.payments) inv.payments = [];
     inv.payments.push({
       date: start,
@@ -1144,7 +1168,10 @@ export function salesAction(
 
   if (action === "cancel_invoice" && req.id) {
     const inv = next.invoices.find((i) => i.id === req.id);
-    if (inv) inv.cancelled = true;
+    const refused = !inv ? `There is no invoice '${req.id}'.` : inv.cancelled ? `${inv.id} is already cancelled.`
+      : (inv.payments ?? []).length ? `${inv.id} has a payment on it, so it cannot be cancelled.` : null;
+    if (refused || !inv) return { dataset: null, patch: null, report: { ok: false, message: refused ?? "", documents: [], movements: [], promises: [], firmed: [], credit_block: false } };
+    inv.cancelled = true;
     return { dataset: next, patch: null, report: { ok: true, message: `Cancelled invoice ${req.id}.`, documents: [req.id], movements: [], promises: [], firmed: [], credit_block: false } };
   }
 
@@ -1153,83 +1180,7 @@ export function salesAction(
     return { dataset: next, patch: null, report: { ok: true, message: `Cancelled sales order ${req.id}.`, documents: [req.id], movements: [], promises: [], firmed: [], credit_block: false } };
   }
 
-  return {
-    dataset: next,
-    patch: null,
-    report: { ok: true, message: `Sales action '${action}' recorded.`, documents: [], movements: [], promises: [], firmed: [], credit_block: false },
-  };
-}
-
-// ===========================================================================
-// 3. Inventory Policy Apply (/api/inventory/policy/apply)
-// ===========================================================================
-
-export function applyInventoryPolicy(
-  ds: Dataset,
-  policyView: PolicyView,
-  req: Partial<S["PolicyApplyRequest"]>,
-): S["PolicyApplyResponse"] {
-  const next = JSON.parse(JSON.stringify(ds)) as Dataset;
-  const keySet = new Set(req.keys ?? []);
-  const rowByKey = new Map(policyView.rows.map((r) => [`${r.location}|${r.product}`, r]));
-
-  let updated = 0;
-  for (const lp of next.location_products ?? []) {
-    const k = `${lp.location}|${lp.product}`;
-    if (keySet.size > 0 && !keySet.has(k)) continue;
-    const polRow = rowByKey.get(k);
-
-    if (req.method) {
-      const cur = (lp.safety_stock ?? { method: "none" }) as Record<string, unknown>;
-      if (req.method === "none") {
-        lp.safety_stock = { method: "none" } as typeof lp.safety_stock;
-      } else if (req.method === "fixed") {
-        lp.safety_stock = {
-          method: "fixed",
-          qty: req.qty ?? polRow?.safety_stock ?? (cur.qty as number | undefined) ?? 0,
-        } as typeof lp.safety_stock;
-      } else if (req.method === "days_of_supply") {
-        lp.safety_stock = {
-          method: "days_of_supply",
-          days: req.days ?? (cur.days as number | undefined) ?? 7,
-        } as typeof lp.safety_stock;
-      } else if (req.method === "service_level" || req.method === "fill_rate") {
-        const sl =
-          req.service_level === "suggested"
-            ? (polRow?.suggested ?? 0.95)
-            : typeof req.service_level === "number"
-              ? req.service_level
-              : (polRow?.suggested ?? 0.95);
-        lp.safety_stock = {
-          method: req.method,
-          service_level: sl,
-          review_period_days: req.review_period_days ?? (cur.review_period_days as number | undefined) ?? 0,
-          distribution: req.distribution ?? (cur.distribution as string | undefined) ?? "normal",
-        } as typeof lp.safety_stock;
-      }
-    } else if (req.service_level !== undefined && req.service_level !== null) {
-      const sl = req.service_level === "suggested" ? (polRow?.suggested ?? 0.95) : req.service_level;
-      lp.safety_stock = {
-        ...(lp.safety_stock ?? {}),
-        method: "service_level",
-        service_level: sl,
-      } as typeof lp.safety_stock;
-    }
-
-    if (req.rule === "reorder_point" || req.rule === "mrp") {
-      lp.mrp_type = req.rule === "reorder_point" ? "reorder_point" : "deterministic";
-    }
-    if (req.reorder_point === "suggested" && polRow && polRow.suggested_reorder_point != null) {
-      lp.reorder_point = polRow.suggested_reorder_point;
-    }
-    updated += 1;
-  }
-
-  return {
-    dataset: next,
-    patch: null,
-    message: `Applied inventory policy to ${updated} location-product item(s).`,
-  };
+  return { dataset: null, patch: null, report: { ok: false, message: `This server cannot do '${action}' yet. Nothing was changed.`, documents: [], movements: [], promises: [], firmed: [], credit_block: false } };
 }
 
 // ===========================================================================
@@ -1241,6 +1192,7 @@ const CHART_OF_ACCOUNTS: S["AccountRow"][] = [
   { code: "1200", name: "Accounts Receivable", group: "Current assets", nature: "asset", ledger: "party" },
   { code: "1250", name: "Input Tax Credit", group: "Current assets", nature: "asset", ledger: "general" },
   { code: "1400", name: "Inventory", group: "Current assets", nature: "asset", ledger: "general" },
+  { code: "1410", name: "Goods in transit", group: "Current assets", nature: "asset", ledger: "general" },
   { code: "1450", name: "Production WIP", group: "Current assets", nature: "asset", ledger: "general" },
   { code: "2100", name: "Accounts Payable", group: "Current liabilities", nature: "liability", ledger: "party" },
   { code: "2110", name: "GR/IR Clearing", group: "Current liabilities", nature: "liability", ledger: "general" },
@@ -1256,6 +1208,7 @@ const CHART_OF_ACCOUNTS: S["AccountRow"][] = [
 export function buildAccountingView(ds: Dataset): AccountingView {
   const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
   const currency = ds.settings?.currency ?? "INR";
+  const round2 = moneyRounder(currency);
   const company = ds.settings?.company_name ?? "Company";
   const locName = new Map((ds.locations ?? []).map((l) => [l.id, l.name || l.id]));
   const acctByCode = new Map(CHART_OF_ACCOUNTS.map((a) => [a.code, a]));
@@ -1301,8 +1254,15 @@ export function buildAccountingView(ds: Dataset): AccountingView {
   // 1. Opening inventory voucher
   const openLines: S["JournalLine"][] = [];
   let openTotal = 0;
+  // stock now, less every movement since: what there was before the first of them
+  const since = new Map<string, number>();
+  for (const m of ds.movements ?? []) {
+    const out = m.type === "issue" || m.type === "sale" || m.type === "transfer_out" || m.type === "scrap";
+    const k = `${m.location}|${m.product}`;
+    since.set(k, (since.get(k) ?? 0) + (out ? -Math.abs(m.qty) : m.qty));
+  }
   for (const lp of ds.location_products ?? []) {
-    const qty = lp.on_hand ?? 0;
+    const qty = (lp.on_hand ?? 0) - (since.get(`${lp.location}|${lp.product}`) ?? 0);
     if (qty <= 0) continue;
     const val = round2(qty * unitValueOf(ds, lp.location, lp.product).value);
     if (val > 0) {
@@ -1320,20 +1280,40 @@ export function buildAccountingView(ds: Dataset): AccountingView {
   const grPriceByOrderProd = new Map<string, { location: string; qty: number; value: number; control: string }>();
   const qtyByLocProd = new Map<string, number>();
   for (const lp of ds.location_products ?? []) {
-    qtyByLocProd.set(`${lp.location}|${lp.product}`, Math.max(0, lp.on_hand ?? 0));
+    const k = `${lp.location}|${lp.product}`;
+    qtyByLocProd.set(k, Math.max(0, (lp.on_hand ?? 0) - (since.get(k) ?? 0)));
   }
   const prodOrderIds = new Set([
     ...(ds.receipts ?? []).filter((r) => r.kind === "production").map((r) => r.id),
     ...(ds.closed_orders ?? []).filter((c) => c.kind === "production").map((c) => c.id),
   ]);
 
+  const transfers = new Set((ds.movements ?? []).filter((m) => m.type === "transfer_out").map((m) => m.reference));
   for (const m of ds.movements ?? []) {
+    // a reversal is the first posting turned round, in the same accounts
+    const undone = /^Reversal of (.+)$/.exec(m.note ?? "")?.[1];
+    const first = undone && vouchers.find((v) => v.document === undone);
+    if (first) {
+      const k = `${m.location}|${m.product}`;
+      qtyByLocProd.set(k, Math.max(0, (qtyByLocProd.get(k) ?? 0) + m.qty));
+      addVoucher(m.date, first.type, m.id, `Reversal of ${first.narration}`, first.lines.map((l) => ({ ...l, debit: l.credit, credit: l.debit })));
+      continue;
+    }
     const unitVal = m.standard_price ?? unitValueOf(ds, m.location, m.product).value;
     const amt = round2(Math.abs(m.qty) * unitVal);
     if (amt <= 0.005) continue;
     const ref = m.reference ?? "";
 
-    if (m.type === "receipt") {
+    if (m.type === "transfer_out" || (m.type === "receipt" && ref && transfers.has(ref))) {
+      const k = `${m.location}|${m.product}`;
+      const arrives = m.type === "receipt";
+      qtyByLocProd.set(k, Math.max(0, (qtyByLocProd.get(k) ?? 0) + (arrives ? 1 : -1) * Math.abs(m.qty)));
+      const at = { location: m.location, product: m.product };
+      addVoucher(m.date, "stock_transfer", m.id, `${m.qty} ${m.product} ${arrives ? "arrived at" : "left"} ${m.location}`, [
+        makeLine("1400", arrives ? amt : 0, arrives ? 0 : amt, at),
+        makeLine("1410", arrives ? 0 : amt, arrives ? amt : 0, at),
+      ]);
+    } else if (m.type === "receipt") {
       const isProd = Boolean(ref && prodOrderIds.has(ref));
       const creditAcct = isProd ? "1450" : "2110";
       const recObj = m as unknown as Record<string, unknown>;
@@ -1722,7 +1702,8 @@ export function exportGstr1Csv(ds: Dataset, start?: string, end?: string): S["Ac
   const rows = [
     "gstin,customer_name,invoice_no,invoice_date,invoice_type,place_of_supply,tax_split,taxable_value,cgst,sgst,igst,invoice_total,status",
   ];
-  const invs = (ds.invoices ?? []).filter((inv) => (!start || inv.date >= start) && (!end || inv.date <= end));
+  // a cancelled invoice was never a supply: it must not be reported as one
+  const invs = (ds.invoices ?? []).filter((inv) => !inv.cancelled && (!start || inv.date >= start) && (!end || inv.date <= end));
   for (const inv of invs) {
     const loc = locMap.get(inv.customer);
     const custPlace = (loc?.region || "").trim().toLowerCase()

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { ItemRecord, ItemRecords } from "./engine/tower.ts";
 import type {
   AuthConfig,
   CompanyDoc,
@@ -194,21 +195,12 @@ interface StoredVersion {
   log: VersionDoc["log"];
 }
 
-export interface WorkItemHistoryEntry {
-  at: string;
-  by: string;
-  owner?: string;
-  status?: "open" | "acknowledged" | "resolved";
-  note?: string;
-}
-
 const usersByEmail = new Map<string, StoredUser>();
 const sessions = new Map<string, { email: string; csrf: string; expiresAt: string }>();
 const companies = new Map<string, StoredCompany>();
 const versions = new Map<string, StoredVersion>();
 const cycles = new Map<string, Cycle>();
-const workItemOverrides = new Map<string, { owner?: string; status?: "open" | "acknowledged" | "resolved"; note?: string }>();
-const workItemHistory = new Map<string, WorkItemHistoryEntry[]>();
+const towerItems = new Map<string, ItemRecords>();
 
 export function defaultReminderSettings(): StoredReminderSettings {
   return {
@@ -246,8 +238,7 @@ function serializeState() {
     ]),
     versions: [...versions.entries()],
     cycles: [...cycles.entries()],
-    workItemOverrides: [...workItemOverrides.entries()],
-    workItemHistory: [...workItemHistory.entries()],
+    towerItems: [...towerItems].map(([scope, items]) => [scope, [...items]]),
   };
 }
 
@@ -288,8 +279,7 @@ export function hydrateStateFromDisk(customPath?: string): boolean {
       ][];
       versions?: [string, StoredVersion][];
       cycles?: [string, Cycle][];
-      workItemOverrides?: [string, { owner?: string; status?: "open" | "acknowledged" | "resolved"; note?: string }][];
-      workItemHistory?: [string, WorkItemHistoryEntry[]][];
+      towerItems?: [string, [string, ItemRecord][]][];
     };
     usersByEmail.clear();
     for (const [k, v] of raw.users ?? []) usersByEmail.set(k, v);
@@ -339,10 +329,8 @@ export function hydrateStateFromDisk(customPath?: string): boolean {
     for (const [k, v] of raw.versions ?? []) versions.set(k, v);
     cycles.clear();
     for (const [k, v] of raw.cycles ?? []) cycles.set(k, v);
-    workItemOverrides.clear();
-    for (const [k, v] of raw.workItemOverrides ?? []) workItemOverrides.set(k, v);
-    workItemHistory.clear();
-    for (const [k, v] of raw.workItemHistory ?? []) workItemHistory.set(k, v);
+    towerItems.clear();
+    for (const [scope, items] of raw.towerItems ?? []) towerItems.set(scope, new Map(items));
     return true;
   } catch {
     return false;
@@ -977,33 +965,14 @@ export function promoteVersion(id: string): VersionMeta | null {
   return base;
 }
 
-export function getWorkItemOverride(id: string) {
-  return workItemOverrides.get(id);
+/** The control tower's problem list of one company or one browser. */
+export function towerRecords(scope: string): ItemRecords {
+  let r = towerItems.get(scope);
+  if (!r) towerItems.set(scope, (r = new Map()));
+  return r;
 }
-
-export function getWorkItemHistory(id: string): WorkItemHistoryEntry[] {
-  return workItemHistory.get(id) ?? [];
-}
-
-export function setWorkItemOverride(
-  id: string,
-  patch: { owner?: string; status?: "open" | "acknowledged" | "resolved"; note?: string },
-  actor = "Planner",
-) {
-  const prev = workItemOverrides.get(id) ?? {};
-  const next = { ...prev, ...patch };
-  workItemOverrides.set(id, next);
-  const hist = workItemHistory.get(id) ?? [];
-  hist.unshift({
-    at: new Date().toISOString(),
-    by: actor,
-    owner: patch.owner,
-    status: patch.status,
-    note: patch.note,
-  });
-  workItemHistory.set(id, hist);
+export function saveTowerRecords(): void {
   persistStateNow();
-  return next;
 }
 
 const CYCLE_STEPS: { step: string; label: string }[] = [

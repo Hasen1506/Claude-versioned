@@ -1311,32 +1311,7 @@ table.t tr.group-start td { border-top: 1px solid var(--border-strong); }
 .sop-alert-title { font-size: 13px; color: var(--text); }
 .sop-alert-metric { padding: 1px 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); }
 
-/* Control Tower 30-Day Historical Trend Chart & 7-Day Sparkline Indicators */
-.tower-trend-wrap { display: flex; flex-direction: column; gap: 10px; }
-.tower-trend-meta {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 8px; padding: 8px 10px; border: 1px solid var(--border); background: var(--surface-2);
-}
-.tower-trend-stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.tower-trend-stat strong { font-size: 13.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tower-trend-svg { width: 100%; height: auto; max-height: 220px; display: block; overflow: visible; }
-.tower-axis-txt { font: 500 10.5px var(--mono); fill: var(--text-3); }
-.tower-target-txt { font: 600 10px var(--mono); fill: var(--ink); }
-
-.kpi-spark-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  margin: 2px 0 4px; width: 100%;
-}
 .kpi-spark-svg { flex: none; display: block; overflow: visible; }
-.kpi-spark-pill {
-  display: inline-flex; align-items: center; gap: 3px;
-  font: 600 10.5px/1.2 var(--font); padding: 2px 5px;
-  border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2);
-  white-space: nowrap;
-}
-.kpi-spark-pill.dir-toward { color: var(--good-text); background: var(--good-soft); border-color: var(--good); }
-.kpi-spark-pill.dir-away { color: var(--critical-text); background: var(--critical-soft); border-color: var(--critical); }
-.kpi-spark-pill.dir-flat { color: var(--text-2); background: var(--surface-2); }
 
 /* Demand Inline Sales History Upload + Data Cleaning & Imputation Bar */
 .demand-data-bar {
@@ -1390,10 +1365,7 @@ table.t tr.group-start td { border-top: 1px solid var(--border-strong); }
   width: 100%; accent-color: var(--ink); cursor: pointer;
 }
 
-/* Phase 2: Self-Healing Playbooks & Universal Multi-Sheet ERP Onboarding */
-.playbook-rec-row td {
-  background: var(--ok-soft, #eef7f0);
-}
+/* Universal Multi-Sheet ERP Onboarding */
 .erp-dropzone {
   padding: 16px 18px;
   border: 1.5px dashed var(--border-strong, var(--border));
@@ -2117,17 +2089,6 @@ table.t tr.group-start td { border-top: 1px solid var(--border-strong); }
 .wms-swatch.sw-full { background: var(--critical-soft); border-color: var(--critical); }
 
 /* Phase 7.3: TMS Carrier & Scope-3 CO2 Comparison Bars */
-.tms-bar-track {
-  width: 84px;
-  height: 7px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  overflow: hidden;
-}
-.tms-bar-fill { height: 100%; }
-.tms-bar-fill.cost { background: var(--series-1); }
-.tms-bar-fill.co2 { background: var(--good); }
-.tms-bar-fill.co2-high { background: var(--critical); }
 
 /* Phase 7.3: Inventory Service-Level vs Working-Capital Efficient Frontier */
 .frontier-grid {

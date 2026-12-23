@@ -9,35 +9,22 @@ import { runForecast } from "../server/engine/forecast";
 import { generateScaleDataset, solverPool } from "../server/engine/scalePool";
 import { createHttpServer } from "../server";
 
-test("Phase 8.1: Incremental Dependency-DAG cache keeps forecast & plan hot when unrelated domains change", () => {
+test("the engine cache answers again for the same content and recalculates after any edit", () => {
   clearEngineCache();
   const base = getExample("pharma_cold_chain")!;
-
-  const fc1 = runForecast(base);
-  assert.equal(fc1.ok, true);
-  const plan1 = runPlan(base);
-  assert.equal(plan1.ok, true);
-  const before = getEngineCacheStats();
-
-  // Mutate ONLY warehouse bins & carriers (unrelated to forecast and plan DAG dependencies)
-  const mutated = structuredClone(base);
-  mutated.bins = [...(mutated.bins ?? []), { id: "NEW-BIN-99", location: "DC-NJ-COLD", storage_type: "COLD-2-8", walk: 99, max_qty: 200 } as never];
-  mutated.carriers = [...(mutated.carriers ?? []), { id: "CAR-NEW", name: "Express Cold", rates: [] } as never];
-
-  // Re-run forecast & plan on mutated clone — both must HIT the DAG slice cache!
-  const fc2 = runForecast(mutated);
-  const plan2 = runPlan(mutated);
-  assert.equal(fc2.ok, true);
-  assert.equal(plan2.ok, true);
-
-  const after = getEngineCacheStats();
-  assert.ok(after.hits > before.hits, `Expected DAG cache hit increase (before=${before.hits}, after=${after.hits})`);
-  assert.ok(after.dag_bypasses >= 2, `Expected >=2 DAG bypasses, got ${after.dag_bypasses}`);
-  // Verify warehouse namespace DOES miss when bins changed
-  let whCalls = 0;
-  memoizeEngine("warehouse", base, "DC-NJ-COLD", () => ++whCalls);
-  memoizeEngine("warehouse", mutated, "DC-NJ-COLD", () => ++whCalls);
-  assert.equal(whCalls, 2, "Warehouse cache must invalidate when bins change");
+  let calls = 0;
+  const run = (ds: typeof base) => memoizeEngine("probe", ds, "", () => ({ n: ++calls }));
+  assert.equal(run(base).n, 1);
+  assert.equal(run(structuredClone(base)).n, 1); // same content, another object
+  run(base).n = 99; // a caller's edit of an answer stays with the caller
+  assert.equal(run(base).n, 1);
+  base.demand![0].qty += 1; // edited in place
+  assert.equal(run(base).n, 2);
+  (base as { promising?: object }).promising = { ctp: false }; // a field no list of dependencies would name
+  assert.equal(run(base).n, 3);
+  assert.equal(getEngineCacheStats().hits, 3);
+  assert.equal(runForecast(base).ok, true);
+  assert.equal(runPlan(base).ok, true);
 });
 
 test("Phase 8.1: Enterprise 1,000-SKU scale benchmark solves cleanly via AsyncSolverPool", async () => {

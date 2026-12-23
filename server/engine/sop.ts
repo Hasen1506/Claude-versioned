@@ -7,19 +7,23 @@
  * extracting exact Simplex dual shadow prices, demand marginal costs, and RHS validity ranges.
  */
 import {
-  addDays,
   buildBuckets,
   carryingRate,
   computePlanBundle,
   diffDays,
-  resourceHoursPerDay,
   sellingPriceOf,
-  toCompanyCurrency,
   unitValueOf,
   validateDataset,
 } from "./core.ts";
 import { LinearProgram } from "./lp.ts";
 import { memoizeEngine } from "./cache.ts";
+import { canonicalPlanInput } from "./plan/input.ts";
+import { nodeKey, nodeLoc, nodeProd } from "./plan/model.ts";
+import { buildGraph } from "./plan/network.ts";
+import { conversionUnitCost, freightPerUnit, landedUnitCost, setupCost, handling } from "./plan/costing.ts";
+import { nominalLeadTimeDays, planningMode, resourceCalendar } from "./plan/leadtime.ts";
+import { entering, needs } from "./plan/structure.ts";
+import { hoursBetween, overtimeBetween, toDay } from "./plan/time.ts";
 import type { Dataset, SopResult } from "../types.ts";
 
 function bucketOffset(leadDays: number, meanBucketDays: number): number {
@@ -44,28 +48,6 @@ function isDateWindowValid(
 
 function cleanZero(v: number): number {
   return Math.abs(v) < 1e-6 ? 0 : Math.round(v * 1000) / 1000;
-}
-
-function bucketWorkingDays(bStart: string, bEnd: string, weekdays?: number[]): number {
-  const days = Math.max(1, diffDays(bStart, bEnd) + 1);
-  if (!weekdays || weekdays.length === 0) {
-    // Default Mon-Fri (5/7)
-    let count = 0;
-    for (let i = 0; i < days; i++) {
-      const iso = addDays(bStart, i);
-      const dow = (new Date(iso + "T00:00:00Z").getUTCDay() + 6) % 7; // Mon=0..Sun=6
-      if (dow < 5) count += 1;
-    }
-    return Math.max(1, count);
-  }
-  const set = new Set(weekdays);
-  let count = 0;
-  for (let i = 0; i < days; i++) {
-    const iso = addDays(bStart, i);
-    const dow = (new Date(iso + "T00:00:00Z").getUTCDay() + 6) % 7;
-    if (set.has(dow)) count += 1;
-  }
-  return count;
 }
 
 export function runSop(ds: Dataset): SopResult {
@@ -144,15 +126,22 @@ function runSopUncached(ds: Dataset): SopResult {
   };
 
   const bundle = computePlanBundle(ds);
+  // the same recipe, lead time, cost and calendar rules the supply plan uses
+  const data = canonicalPlanInput(ds);
+  const graph = buildGraph(data);
+  const leadOf = (kind: string, sourceId: string, nk: string): number => {
+    const opt = (graph.options.get(nk) ?? []).find((o) => o.kind === kind && o.source_id === sourceId);
+    return (opt && nominalLeadTimeDays(data, opt)) ?? 0;
+  };
   const locById = new Map((ds.locations ?? []).map((l) => [l.id, l]));
   const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
-  const lpByKey = new Map((ds.location_products ?? []).map((lp) => [`${lp.location}|${lp.product}`, lp]));
-  const planNodeByKey = new Map(bundle.plan.nodes.map((n) => [`${n.location}|${n.product}`, n]));
+  const lpByKey = new Map((ds.location_products ?? []).map((lp) => [nodeKey(lp.location, lp.product), lp]));
+  const planNodeByKey = new Map(bundle.plan.nodes.map((n) => [nodeKey(n.location, n.product), n]));
 
   // Collect complete set of network nodes (location|product)
   const nodeKeySet = new Set<string>();
   const addNodeKey = (loc: string, prod: string) => {
-    if (loc && prod) nodeKeySet.add(`${loc}|${prod}`);
+    if (loc && prod) nodeKeySet.add(nodeKey(loc, prod));
   };
   for (const np of bundle.plan.nodes) addNodeKey(np.location, np.product);
   for (const lpItem of ds.location_products ?? []) addNodeKey(lpItem.location, lpItem.product);
@@ -167,7 +156,7 @@ function runSopUncached(ds: Dataset): SopResult {
   for (const ln of ds.lanes ?? []) {
     const prods = ln.products && ln.products.length > 0 ? ln.products : allProdIds;
     for (const prodId of prods) {
-      if (nodeKeySet.has(`${ln.origin}|${prodId}`) || nodeKeySet.has(`${ln.destination}|${prodId}`)) {
+      if (nodeKeySet.has(nodeKey(ln.origin, prodId)) || nodeKeySet.has(nodeKey(ln.destination, prodId))) {
         addNodeKey(ln.origin, prodId);
         addNodeKey(ln.destination, prodId);
       }
@@ -182,7 +171,7 @@ function runSopUncached(ds: Dataset): SopResult {
   const ssTarget = new Map<string, number>();
 
   for (const nk of nodeKeys) {
-    const [locId, prodId] = nk.split("|");
+    const [locId, prodId] = [nodeLoc(nk), nodeProd(nk)];
     const loc = locById.get(locId);
     const lpRec = lpByKey.get(nk);
     const planNode = planNodeByKey.get(nk);
@@ -202,7 +191,7 @@ function runSopUncached(ds: Dataset): SopResult {
 
   for (const r of bundle.requirements) {
     if ((r.kind !== "sales_order" && r.kind !== "forecast") || r.qty <= 0) continue;
-    const nk = `${r.location}|${r.product}`;
+    const nk = nodeKey(r.location, r.product);
     if (!nodeKeySet.has(nk)) continue;
     const t = bucketIdxFor(r.date);
     if (!demMap.has(nk)) {
@@ -225,7 +214,7 @@ function runSopUncached(ds: Dataset): SopResult {
   const unpricedProds = new Set<string>();
   const priceOfNode = new Map<string, number>();
   for (const nk of demandNodes) {
-    const [locId, prodId] = nk.split("|");
+    const [locId, prodId] = [nodeLoc(nk), nodeProd(nk)];
     const p = sellingPriceOf(ds, locId, prodId);
     if (p !== null) {
       pricedSet.add(nk);
@@ -335,11 +324,11 @@ function runSopUncached(ds: Dataset): SopResult {
   const setupBinCols: number[] = [];
   const moqBinCols: number[] = [];
   const ftlTruckCols: number[] = [];
-  const totalHorizonDemand = Math.max(
-    1000,
-    [...demMap.values()].reduce((acc, arr) => acc + arr.reduce((a, b) => a + b, 0), 0),
-  );
-  const bigM = totalHorizonDemand * 2;
+  // the most of a product a fixed-size order could bring: twice what the plan needs of it anywhere
+  const needOf = new Map<string, number>();
+  for (const r of bundle.requirements) needOf.set(r.product, (needOf.get(r.product) ?? 0) + r.qty);
+  const mostNeeded = Math.max(1, ...needOf.values());
+  const limitFor = (product: string, lot: number) => 2 * Math.max(1, demFactor) * (needOf.get(product) || mostNeeded) + lot;
   const modeCo2Default = (modeName?: string): number => {
     const m = String(modeName ?? "road").toLowerCase();
     if (m.includes("air") || m.includes("express")) return 0.85;
@@ -350,20 +339,23 @@ function runSopUncached(ds: Dataset): SopResult {
 
   // 1. Production sources (make)
   for (const ps of ds.production_sources ?? []) {
-    const nk = `${ps.location}|${ps.product}`;
-    if (!nodeKeySet.has(nk)) continue;
-    const lt = ps.fixed_lead_time_workdays ?? 1;
-    const off = bucketOffset(lt, meanBd);
-    const outQty = Math.max(1e-6, ps.output_qty ?? 1);
-    const uc = ps.conversion_cost_per_unit ?? 0;
-    const psAny = ps as Record<string, unknown>;
-    const minLot = Math.max(0, Number(psAny.min_lot ?? psAny.min_lot_qty ?? 0));
-    const setupFixedCost = Math.max(0, Number(psAny.setup_cost ?? 250));
-    let opRunHrsPerUnit = 0;
-    for (const op of ps.operations ?? []) {
-      opRunHrsPerUnit += (op.run_hours_per_unit ?? 0) / outQty;
-    }
-    const makeCo2PerUnit = Math.max(0.05, opRunHrsPerUnit * 0.45);
+    const nk = nodeKey(ps.location, ps.product);
+    const src = data.productionSourceById.get(ps.id);
+    if (!nodeKeySet.has(nk) || !src) continue;
+    const off = bucketOffset(leadOf("make", ps.id, nk), meanBd);
+    const uc = conversionUnitCost(data, ps.id);
+    const minLot = src.min_lot;
+    const setupFixedCost = setupCost(data, ps.id);
+    const enter = entering(src);
+    // hours per good unit: more units enter a step than leave it good
+    const loads = src.operations.filter((op) => !op.subcontract).flatMap((op) => {
+      const f = enter.get(op.seq)!;
+      const out: [string, number][] = [];
+      if (op.resource) out.push([op.resource, f * (op.run_hours_per_unit + (op.batch_qty ? op.batch_hours / op.batch_qty : 0))]);
+      if (op.labor_resource) out.push([op.labor_resource, f * op.labor_hours_per_unit]);
+      return out;
+    });
+    const makeCo2PerUnit = Math.max(0.05, loads.reduce((t, [, h]) => t + h, 0) * 0.45);
     const cols: (number | null)[] = [];
     for (let t = 0; t < T; t++) {
       const t0 = t - off;
@@ -376,25 +368,15 @@ function runSopUncached(ds: Dataset): SopResult {
       co2Coefs.set(j, makeCo2PerUnit);
       cols.push(j);
       addFlowCoef(arrivals, nk, t, j, 1.0);
-      for (const c of ps.components ?? []) {
-        if (!isDateWindowValid(c.valid_from, c.valid_to, buckets[t0].start, buckets[t0].end)) continue;
-        const perUnit = (c.qty / outQty) / Math.max(0.05, 1 - (c.scrap ?? 0));
-        addFlowCoef(departs, `${ps.location}|${c.product}`, t0, j, perUnit);
-      }
-      for (const op of ps.operations ?? []) {
-        if (op.resource && (op.run_hours_per_unit ?? 0) > 0) {
-          addCapCoef(resLoad, op.resource, t0, j, (op.run_hours_per_unit ?? 0) / outQty);
-        }
-        if (op.labor_resource && (op.labor_hours_per_unit ?? 0) > 0) {
-          addCapCoef(resLoad, op.labor_resource, t0, j, (op.labor_hours_per_unit ?? 0) / outQty);
-        }
-      }
+      for (const co of src.co_products) addFlowCoef(arrivals, nodeKey(ps.location, co.product), t, j, co.qty / src.output_qty);
+      for (const n of needs(data, src, toDay(buckets[t0].end))) addFlowCoef(departs, nodeKey(n.location || ps.location, n.product), t0, j, n.per_unit);
+      for (const [rid, h] of loads) if (h > 0) addCapCoef(resLoad, rid, t0, j, h);
       if (milpEnabled && enforceSetup) {
         const y = lp.binary(`ymake|${ps.id}|${t}`, setupFixedCost);
         setupBinCols.push(y);
         costMeta.set(y, { bucket: t, kind: "production", unitCost: setupFixedCost });
         // make <= bigM * y  =>  make - bigM * y <= 0
-        lp.row(`ymake_hi|${ps.id}|${t}`, { [j]: 1, [y]: -bigM }, -Infinity, 0);
+        lp.row(`ymake_hi|${ps.id}|${t}`, { [j]: 1, [y]: -limitFor(ps.product, minLot) }, -Infinity, 0);
         if (minLot > 0) {
           // make >= minLot * y  =>  make - minLot * y >= 0
           lp.row(`ymake_lo|${ps.id}|${t}`, { [j]: 1, [y]: -minLot }, 0, Infinity);
@@ -419,14 +401,13 @@ function runSopUncached(ds: Dataset): SopResult {
   // 2. Purchasing sources (buy)
   for (const pu of ds.purchasing_sources ?? []) {
     if (pu.blocked) continue;
-    const nk = `${pu.location}|${pu.product}`;
-    if (!nodeKeySet.has(nk)) continue;
-    const lt = pu.lead_time_days ?? 7;
-    const off = bucketOffset(lt, meanBd);
-    const uc = toCompanyCurrency(ds, pu.price ?? 0, pu.currency);
-    const puAny = pu as Record<string, unknown>;
-    const moq = Math.max(0, Number(puAny.moq ?? puAny.min_order_qty ?? 0));
-    const poFixedCost = Math.max(0, Number(puAny.order_cost ?? 75));
+    const nk = nodeKey(pu.location, pu.product);
+    const src = data.purchasingSourceById.get(pu.id);
+    if (!nodeKeySet.has(nk) || !src) continue;
+    const off = bucketOffset(leadOf("buy", pu.id, nk), meanBd);
+    const uc = landedUnitCost(data, pu.id);
+    const moq = src.moq;
+    const poFixedCost = src.ordering_cost;
     const cols: (number | null)[] = [];
     for (let t = 0; t < T; t++) {
       const t0 = t - off;
@@ -446,7 +427,7 @@ function runSopUncached(ds: Dataset): SopResult {
         const y = lp.binary(`ybuy|${pu.id}|${t}`, poFixedCost);
         moqBinCols.push(y);
         costMeta.set(y, { bucket: t, kind: "purchase", unitCost: poFixedCost });
-        lp.row(`ybuy_hi|${pu.id}|${t}`, { [j]: 1, [y]: -bigM }, -Infinity, 0);
+        lp.row(`ybuy_hi|${pu.id}|${t}`, { [j]: 1, [y]: -limitFor(pu.product, moq) }, -Infinity, 0);
         lp.row(`ybuy_lo|${pu.id}|${t}`, { [j]: 1, [y]: -moq }, 0, Infinity);
       }
     }
@@ -468,20 +449,25 @@ function runSopUncached(ds: Dataset): SopResult {
   // 3. Transfer lanes (ship)
   const laneShipCols = new Map<string, Map<number, number>[]>();
   for (const ln of ds.lanes ?? []) {
-    const modeObj = ln.modes?.find((m) => m.default) ?? ln.modes?.[0];
+    const src = data.laneById.get(ln.id);
+    const modeObj = src?.modes.length ? planningMode(src) : null;
     if (!modeObj) continue;
     const prods = ln.products && ln.products.length > 0 ? ln.products : allProdIds;
-    const lt = modeObj.transit_days ?? 1;
-    const off = bucketOffset(lt, meanBd);
-    const baseFreight = modeObj.cost_per_unit ?? 0;
-    const modeAny = modeObj as Record<string, unknown>;
+    const modeAny = modeObj as unknown as Record<string, unknown>;
     const laneCo2 = Number(modeAny.co2_per_unit ?? 0) > 0 ? Number(modeAny.co2_per_unit) : modeCo2Default(modeObj.mode);
 
     for (const prodId of prods) {
-      const destNk = `${ln.destination}|${prodId}`;
-      const origNk = `${ln.origin}|${prodId}`;
+      const destNk = nodeKey(ln.destination, prodId);
+      const origNk = nodeKey(ln.origin, prodId);
       if (!nodeKeySet.has(destNk) || !nodeKeySet.has(origNk)) continue;
-      const uc = baseFreight;
+      const off = bucketOffset(leadOf("transfer", ln.id, destNk), meanBd);
+      const p = data.productById.get(prodId);
+      // the share of a vehicle one unit takes; whole vehicles are counted only when they are switched on
+      const share = Math.max(modeObj.vehicle_capacity_kg ? (p?.weight_kg ?? 0) / modeObj.vehicle_capacity_kg : 0,
+        modeObj.vehicle_capacity_m3 ? (p?.volume_m3 ?? 0) / modeObj.vehicle_capacity_m3 : 0);
+      const whole = milpEnabled && enforceFtl && share > 0;
+      const uc = freightPerUnit(data, modeObj, prodId) + (whole ? 0 : share * modeObj.cost_per_shipment)
+        + (isCust.get(destNk) ? 0 : handling(data, ln.destination));
       const cols: (number | null)[] = [];
       for (let t = 0; t < T; t++) {
         const t0 = t - off;
@@ -495,7 +481,7 @@ function runSopUncached(ds: Dataset): SopResult {
         cols.push(j);
         addFlowCoef(arrivals, destNk, t, j, 1.0);
         addFlowCoef(departs, origNk, t0, j, 1.0);
-        addCapCoef(laneShipCols, ln.id, t, j, 1.0);
+        if (whole) addCapCoef(laneShipCols, ln.id, t, j, share);
         if (modeObj.capacity_units_per_week && modeObj.capacity_units_per_week > 0) {
           addCapCoef(laneLoad, ln.id, t0, j, 1.0);
         }
@@ -518,20 +504,15 @@ function runSopUncached(ds: Dataset): SopResult {
 
   // Integer Full-Truckload (FTL) trip dispatches per lane & bucket when MILP FTL is enabled
   if (milpEnabled && enforceFtl) {
-    const laneLookup = new Map((ds.lanes ?? []).map((l) => [l.id, l]));
     for (const [lid, perT] of laneShipCols.entries()) {
-      const ln = laneLookup.get(lid);
-      const modeObj = ln?.modes?.find((m) => m.default) ?? ln?.modes?.[0];
-      const modeAny = (modeObj ?? {}) as Record<string, unknown>;
-      const truckCap = Math.max(50, Number(modeAny.truck_capacity_units ?? 500));
-      const fixedTripCost = Math.max(50, Number(modeAny.fixed_cost ?? 150));
+      const fixedTripCost = planningMode(data.laneById.get(lid)!).cost_per_shipment;
       for (let t = 0; t < T; t++) {
         if (perT[t].size === 0) continue;
         const trCol = lp.integer(`trucks|${lid}|${t}`, fixedTripCost, 0, 10000);
         ftlTruckCols.push(trCol);
         costMeta.set(trCol, { bucket: t, kind: "transport", unitCost: fixedTripCost });
         const coef = new Map(perT[t]);
-        coef.set(trCol, -truckCap);
+        coef.set(trCol, -1);
         lp.row(`ftl|${lid}|${t}`, coef, -Infinity, 0);
       }
     }
@@ -540,11 +521,20 @@ function runSopUncached(ds: Dataset): SopResult {
   // Firm receipts (past-due land in bucket 0)
   const firmMap = new Map<string, number[]>();
   for (const r of ds.receipts ?? []) {
-    const nk = `${r.location}|${r.product}`;
+    const nk = nodeKey(r.location, r.product);
     if (!nodeKeySet.has(nk) || (r.qty ?? 0) <= 0) continue;
-    const t = bucketIdxFor(r.confirmed_date || r.due_date);
+    const when = r.confirmed_date || r.due_date;
+    if (when > buckets[T - 1].end) continue;
+    const t = bucketIdxFor(when);
     if (!firmMap.has(nk)) firmMap.set(nk, new Array(T).fill(0));
     firmMap.get(nk)![t] += r.qty;
+  }
+  // parts and goods that firm orders still draw from stock are not free for anything else
+  for (const r of bundle.requirements) {
+    const nk = nodeKey(r.location, r.product);
+    if (!r.id.startsWith("RV:") || !nodeKeySet.has(nk)) continue;
+    if (!firmMap.has(nk)) firmMap.set(nk, new Array(T).fill(0));
+    firmMap.get(nk)![bucketIdxFor(r.date)] -= r.qty;
   }
 
   // ---- Constraints ----
@@ -621,11 +611,10 @@ function runSopUncached(ds: Dataset): SopResult {
   const resCapRows = new Map<string, (number | null)[]>();
 
   for (const r of ds.resources ?? []) {
-    const baseHrsPerDay = resourceHoursPerDay(r);
-    const otHrsPerDay = r.overtime_hours_per_day ?? 0;
+    const res = data.resourceById.get(r.id)!;
+    const cal = resourceCalendar(data, r.id);
     const extraPerWeek = addHrsMap[r.id] ?? 0;
     const otRate = r.overtime_cost_per_hour ?? 0;
-    const shiftsWeekdays = r.shifts?.[0]?.weekdays;
 
     const regArr: number[] = [];
     const otLimArr: number[] = [];
@@ -633,17 +622,9 @@ function runSopUncached(ds: Dataset): SopResult {
     const capRowArr: (number | null)[] = [];
 
     for (let t = 0; t < T; t++) {
-      const wDays = bucketWorkingDays(buckets[t].start, buckets[t].end, shiftsWeekdays ?? undefined);
-      // Account for capacity_changes (e.g. machine down or extra shift) in this bucket
-      let effectiveUnits = r.units ?? 1;
-      for (const ch of r.capacity_changes ?? []) {
-        if (isDateWindowValid(ch.valid_from, ch.valid_to, buckets[t].start, buckets[t].end) && ch.units != null) {
-          effectiveUnits = ch.units;
-        }
-      }
-      const unitRatio = (r.units ?? 1) > 0 ? effectiveUnits / (r.units ?? 1) : 1;
-      const regCap = Math.max(0, wDays * baseHrsPerDay * unitRatio * capFactor + extraPerWeek * (buckets[t].days / 7));
-      const otLim = allowOt ? Math.max(0, wDays * otHrsPerDay * unitRatio * capFactor) : 0;
+      const [from, until] = [toDay(buckets[t].start), toDay(buckets[t].end) + 1];
+      const regCap = Math.max(0, hoursBetween(res, cal, from, until) * capFactor + extraPerWeek * (buckets[t].days / 7));
+      const otLim = allowOt ? overtimeBetween(res, cal, from, until) * capFactor : 0;
       regArr.push(Math.round(regCap * 100) / 100);
       otLimArr.push(Math.round(otLim * 100) / 100);
 
@@ -728,7 +709,7 @@ function runSopUncached(ds: Dataset): SopResult {
     if (loc.storage_capacity_m3 == null || loc.storage_capacity_m3 <= 0) continue;
     const hereNodes = nodeKeys.filter((nk) => nk.startsWith(`${loc.id}|`) && !isCust.get(nk));
     const vols = hereNodes
-      .map((nk) => ({ nk, v: prodById.get(nk.split("|")[1])?.volume_m3 ?? 0 }))
+      .map((nk) => ({ nk, v: prodById.get(nodeProd(nk))?.volume_m3 ?? 0 }))
       .filter((x) => x.v > 0);
     if (vols.length === 0) continue;
     for (let t = 0; t < T; t++) {
@@ -798,7 +779,7 @@ function runSopUncached(ds: Dataset): SopResult {
 
   // ---- Assemble Demand Lines with exact marginal costs (LP duals!) ----
   const demandLines: SopResult["demand"] = demandNodes.map((nk) => {
-    const [location, product] = nk.split("|");
+    const [location, product] = [nodeLoc(nk), nodeProd(nk)];
     const dem = demMap.get(nk)!;
     const sCols = salesCols.get(nk)!;
     const bCols = backCols.get(nk)!;
@@ -837,7 +818,7 @@ function runSopUncached(ds: Dataset): SopResult {
 
   const flowsOut: SopResult["flows"] = flowDefs.map(({ flow, cols }) => {
     const qtyArr = cols.map((j) => cleanZero(xv(j)));
-    const destNk = `${flow.location}|${flow.product}`;
+    const destNk = nodeKey(flow.location, flow.product);
     for (let t = 0; t < T; t++) {
       const q = qtyArr[t];
       if (q <= 1e-6) continue;
@@ -846,7 +827,7 @@ function runSopUncached(ds: Dataset): SopResult {
       else if (flow.kind === "transfer") {
         ensureZeroArr(trInByNode, destNk)[t] += q;
         if (flow.origin && t - flow.lead_buckets >= 0) {
-          ensureZeroArr(trOutByNode, `${flow.origin}|${flow.product}`)[t - flow.lead_buckets] += q;
+          ensureZeroArr(trOutByNode, nodeKey(flow.origin, flow.product))[t - flow.lead_buckets] += q;
         }
       }
     }
@@ -854,7 +835,7 @@ function runSopUncached(ds: Dataset): SopResult {
   });
 
   const supplyLines: SopResult["supply"] = nodeKeys.map((nk) => {
-    const [location, product] = nk.split("|");
+    const [location, product] = [nodeLoc(nk), nodeProd(nk)];
     const inv = invCols.get(nk)!.map((j) => cleanZero(xv(j)));
     const gCols = gapCols.get(nk);
     const trOut = trOutByNode.get(nk) ?? new Array(T).fill(0);
@@ -1161,12 +1142,12 @@ export function releaseSop(ds: Dataset) {
   const next = JSON.parse(JSON.stringify(ds)) as Dataset;
   const start = res.buckets[0].start;
   const end = res.buckets[res.buckets.length - 1].end;
-  const lineByKey = new Map(res.demand.map((d) => [`${d.location}|${d.product}`, d]));
+  const lineByKey = new Map(res.demand.map((d) => [nodeKey(d.location, d.product), d]));
 
   const kept: NonNullable<Dataset["demand"]> = [];
   let replaced = 0;
   for (const d of next.demand ?? []) {
-    const key = `${d.location}|${d.product}`;
+    const key = nodeKey(d.location, d.product);
     if (d.kind === "forecast" && lineByKey.has(key) && d.date >= start && d.date <= end) {
       replaced += 1;
       continue;

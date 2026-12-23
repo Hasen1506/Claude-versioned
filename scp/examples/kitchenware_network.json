@@ -1099,7 +1099,7 @@
    "email": "export@example.com",
    "currency": "USD",
    "payment_terms_days": 60,
-   "incoterms": "FOB Shenzhen",
+   "incoterms": "FOB",
    "confirmation_required": true,
    "confirmation_days": 3,
    "over_delivery_tolerance": 0.05

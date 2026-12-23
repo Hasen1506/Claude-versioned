@@ -20,7 +20,9 @@ import {
   runActuals,
   runForecast,
   runInventory,
+  applyInventoryPolicy,
   runInventoryPolicy,
+  commitPromises,
   runPromise,
   runPurchasing,
   runSales,
@@ -48,24 +50,24 @@ import {
   runWhatIfSweep,
 } from "./engine/analytics.ts";
 import {
-  applyInventoryPolicy,
   exportAccountingCsv,
   purchasingAction,
   salesAction,
 } from "./engine/commercial.ts";
 import { computeCycleFigures } from "./engine/cycle.ts";
+import { addDays } from "./engine/core.ts";
+import { changeItem } from "./engine/tower.ts";
 import {
   branchVersion,
   createCycle,
   dropCycle,
-  getWorkItemHistory,
   hydrateStateFromDisk,
   listVersions,
   persistStateNow,
   reopenCycleStep,
   saveBaseVersion,
   setCycleStepOwner,
-  setWorkItemOverride,
+  towerRecords,
   signCycleStep,
 } from "./state.ts";
 import type { Dataset } from "./types.ts";
@@ -235,7 +237,8 @@ test("Invariant 4: Cumulative look-ahead ATP prevents double-promising and BOP h
   assert.equal(entryVip.confirmed, 20);
 
   // BOP mode: SO-VIP (priority 1) wins 80, SO-LOW (priority 5) loses down to 20
-  const bop = runPromise(ds, "bop");
+  const [confirmed] = commitPromises(ds, "entry"); // the planner saves what order entry gave, then reruns
+  const bop = runPromise(confirmed, "bop");
   assert.equal(bop.kpis.confirmed_qty, 100);
   const bopVip = bop.orders.find((o) => o.order === "SO-VIP")!;
   const bopLow = bop.orders.find((o) => o.order === "SO-LOW")!;
@@ -263,7 +266,7 @@ test("Invariant 5: Graves-Willems GSM MEIO obeys net-replenishment conservation 
     if (n.role === "stocking") {
       assert.equal(
         n.meio_net_days,
-        n.meio_inbound_days + n.lead_time_days - n.meio_service_days,
+        n.meio_inbound_days + Math.ceil(n.lead_time_days - 1e-9) - n.meio_service_days, // service times are whole days
         `GSM tau conservation failed on ${n.location}|${n.product}`,
       );
       assert.ok(n.meio_net_days >= 0);
@@ -1084,7 +1087,7 @@ test("Invariant 16: PP/DS tooling exclusivity, labour pool utilization & finite-
   );
 });
 
-test("Invariant 17: Dynamic DDMRP ADU blending from actual movements & Inventory Policy Apply", () => {
+test("Invariant 17: DDMRP average daily use follows the planned need & Inventory Policy Apply", () => {
   const ds = JSON.parse(JSON.stringify(getExample("kitchenware_network"))) as Dataset;
   const start = ds.settings!.planning_start;
   const invBefore = runInventory(ds);
@@ -1092,32 +1095,20 @@ test("Invariant 17: Dynamic DDMRP ADU blending from actual movements & Inventory
   const target = invBefore.ddmrp[0];
   const baseAdu = target.adu;
 
-  // Inject actual goods-issue movements at 4x the forward daily rate
-  const surgeQty = Math.max(50, Math.round(baseAdu * 40));
-  ds.movements = [
-    ...(ds.movements ?? []),
-    {
-      id: "MOV-ADU-1",
-      date: start,
-      type: "sale",
-      location: target.location,
-      product: target.product,
-      qty: -surgeQty,
-      reference: "SO-SURGE",
-      note: "High actual consumption",
-    } as NonNullable<Dataset["movements"]>[number],
-  ];
-  const invAfter = runInventory(ds);
-  const afterRow = invAfter.ddmrp.find((d) => d.location === target.location && d.product === target.product)!;
-  assert.ok(
-    afterRow.adu > baseAdu,
-    `DDMRP ADU must blend actual goods issues: before=${baseAdu}, after=${afterRow.adu}`,
-  );
+  // The buffer is sized on the need the plan foresees, so one large past sale leaves it alone and doubled demand doubles it
+  const sold = structuredClone(ds);
+  sold.movements = [...(sold.movements ?? []), { id: "MOV-ADU-1", date: start, type: "sale", location: target.location,
+    product: target.product, qty: Math.round(baseAdu * 40), reference: "SO-SURGE" } as NonNullable<Dataset["movements"]>[number]];
+  const doubled = structuredClone(ds);
+  for (const d of doubled.demand ?? []) d.qty *= 2;
+  const aduOf = (d: Dataset) => runInventory(d).ddmrp.find((r) => r.location === target.location && r.product === target.product)!.adu;
+  assert.equal(aduOf(sold), baseAdu);
+  assert.ok(Math.abs(aduOf(doubled) / baseAdu - 2) < 0.02, `doubled demand gave ${aduOf(doubled)} against ${baseAdu}`);
 
   // Apply inventory policy suggestions to target node
   const pol = runInventoryPolicy(ds);
   const key = `${target.location}|${target.product}`;
-  const applied = applyInventoryPolicy(ds, pol, {
+  const applied = applyInventoryPolicy(ds, {
     keys: [key],
     method: "service_level",
     service_level: "suggested",
@@ -1142,9 +1133,11 @@ test("Invariant 18: Persistent disk state round-trip & Control Tower work-item a
     const branch = branchVersion(base.id, "Persist Upside Branch", "What-if branch")!;
     assert.ok(branch && branch.parent_id === base.id);
 
-    const wiId = `WI-AUDIT-${Date.now()}`;
-    setWorkItemOverride(wiId, { owner: "Priya Sharma", note: "Investigating press bottleneck" }, "Planner");
-    setWorkItemOverride(wiId, { status: "acknowledged", note: "Approved overtime" }, "Planner");
+    const records = towerRecords("company:test");
+    const late = { ...ds, receipts: [{ id: "PO-1", kind: "purchase", location: ds.locations![0].id, product: ds.products![0].id, qty: 5, due_date: addDays(ds.settings.planning_start, -3) }] } as typeof ds;
+    const item = runTower(late, { records }).worklist.find((w) => w.code === "RECEIPT_OVERDUE")!;
+    changeItem(records.get(item.id)!, { owner: "Priya Sharma" }, "Planner");
+    changeItem(records.get(item.id)!, { status: "acknowledged", note: "Approved overtime" }, "Planner");
     persistStateNow(tmpFile);
 
     assert.equal(fs.existsSync(tmpFile), true, "State snapshot file must be written to disk");
@@ -1155,10 +1148,13 @@ test("Invariant 18: Persistent disk state round-trip & Control Tower work-item a
     assert.ok(versions.some((v) => v.id === base.id), "Base version must survive disk round-trip");
     assert.ok(versions.some((v) => v.id === branch.id), "Branched scenario must survive disk round-trip");
 
-    const history = getWorkItemHistory(wiId);
-    assert.equal(history.length, 2, "Control Tower work-item audit trail must persist 2 history entries");
-    assert.equal(history[0].status, "acknowledged");
-    assert.equal(history[1].owner, "Priya Sharma");
+    const kept = towerRecords("company:test").get(item.id)!;
+    assert.deepEqual(kept.log.map((l) => l.action), ["opened", "assigned", "acknowledged", "note"]);
+    assert.equal(kept.owner, "Priya Sharma");
+    const again = runTower(late, { records: towerRecords("company:test") }).worklist.find((w) => w.id === item.id)!;
+    assert.equal(again.owner, "Priya Sharma");
+    assert.equal(again.status, "acknowledged");
+    assert.equal(towerRecords("company:other").size, 0, "another company has its own list");
   } finally {
     if (prevEnv === undefined) delete process.env.SCP_STATE_FILE;
     else process.env.SCP_STATE_FILE = prevEnv;

@@ -52,7 +52,6 @@ interface DemandSensingResult {
     delta_pct: number;
     surging_series: number;
     softening_series: number;
-    estimated_wape_gain_pp: number;
   };
   weekly_totals: SensedBucket[];
   series: SensedSeriesRow[];
@@ -67,8 +66,8 @@ interface SkuElasticityRow {
   unit_cost: number;
   baseline_qty: number;
   price_elasticity: number;
-  r_squared: number;
-  estimation_method: "ols_log_log" | "category_prior";
+  r_squared: number | null;
+  estimation_method: "ols_log_log" | "assumed";
   cross_effect_type: "promo_target" | "cannibalized" | "halo" | "neutral";
   cross_effect_rate: number;
   simulated_qty: number;
@@ -104,7 +103,8 @@ interface CausalIntelligenceResult {
   external_driver: {
     name: string;
     beta_elasticity: number;
-    r_squared: number;
+    r_squared: number | null;
+    fitted: boolean;
     shock_pct: number;
     estimated_volume_impact_pct: number;
   };
@@ -138,7 +138,6 @@ interface HierarchicalForecastResult {
     base_total: number;
     bottom_up_total: number;
     mint_total: number;
-    estimated_wape_reduction_pp: number;
   };
   nodes: HierarchyNodeRow[];
 }
@@ -409,8 +408,8 @@ function SensingWorkbench({ ds }: { ds: Dataset }) {
               sub="hard floor enforced"
             />
             <StatTile
-              label="Est. short-term WAPE gain"
-              value={`−${data.totals.estimated_wape_gain_pp.toFixed(1)} pp`}
+              label="Series moving"
+              value={data.totals.surging_series + data.totals.softening_series}
               sub={`${data.totals.surging_series} surge · ${data.totals.softening_series} softening`}
             />
           </div>
@@ -765,8 +764,10 @@ function CausalWorkbench({ ds }: { ds: Dataset }) {
           <div className="row wrap" style={{ gap: 10, marginTop: 10, alignItems: "center" }}>
             <Badge sev="info">External driver: {data.external_driver.name}</Badge>
             <span className="faint small">
-              Fitted β = <b>{data.external_driver.beta_elasticity.toFixed(2)}</b> · R² ={" "}
-              <b>{data.external_driver.r_squared.toFixed(2)}</b> · Volume impact:{" "}
+              {data.external_driver.fitted
+                ? <>Fitted β = <b>{data.external_driver.beta_elasticity.toFixed(2)}</b> · R² = <b>{data.external_driver.r_squared?.toFixed(2)}</b></>
+                : <>Assumed β = <b>{data.external_driver.beta_elasticity.toFixed(2)}</b> (give an index series to fit it)</>}
+              {" "}· Volume impact:{" "}
               <b>{signedPct(data.external_driver.estimated_volume_impact_pct)}</b>
             </span>
           </div>
@@ -833,11 +834,11 @@ function CausalWorkbench({ ds }: { ds: Dataset }) {
                       <td className="num">{money(s.base_price, cur)}</td>
                       <td className="num">
                         <b>{s.price_elasticity.toFixed(2)}</b>
-                        <span className="faint small"> (R² {s.r_squared.toFixed(2)})</span>
+                        {s.r_squared !== null && <span className="faint small"> (R² {s.r_squared.toFixed(2)})</span>}
                       </td>
                       <td>
                         <Badge sev={s.estimation_method === "ols_log_log" ? "ok" : "info"}>
-                          {s.estimation_method === "ols_log_log" ? "OLS log-log" : "Category prior"}
+                          {s.estimation_method === "ols_log_log" ? "OLS log-log" : "Assumed, not fitted"}
                         </Badge>
                       </td>
                       <td>
@@ -996,9 +997,9 @@ function HierarchyWorkbench({ ds }: { ds: Dataset }) {
               sub={data.max_coherence_error < 1e-6 ? "Exact parent = Σ(children)" : "Check tolerance"}
             />
             <StatTile
-              label="Est. WAPE reduction"
-              value={`−${data.summary.estimated_wape_reduction_pp.toFixed(1)} pp`}
-              sub={`shift ${pct(data.reconciliation_shift_pct / 100, 1)} vs BU`}
+              label="Change from bottom-up"
+              value={pct(data.reconciliation_shift_pct / 100, 1)}
+              sub="total after reconciling"
             />
           </div>
 

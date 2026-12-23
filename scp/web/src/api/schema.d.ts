@@ -1709,6 +1709,26 @@ export interface components {
       "due_date": string;
       "reservations": number;
     };
+    "FixOption": {
+      "kind": string;
+      "edits": (components["schemas"]["FixEdit"])[];
+      "risk_before": number;
+      "risk_after": number;
+      "item_after": number;
+      "on_time_before": number;
+      "on_time_after": number;
+      "cost_change": number;
+      "cleared": number;
+      "opened": number;
+      "note": string;
+    };
+    "FixComparison": {
+      "currency": string;
+      "money_at_risk": number;
+      "on_time": number;
+      "open": number;
+      "problems": ({ "item": components["schemas"]["WorkItem"]; "options": (components["schemas"]["FixOption"])[] })[];
+    };
     "FixEdit": {
       "collection": string;
       "id": string;
@@ -2455,6 +2475,8 @@ export interface components {
       "cost_per_kg": number;
       "cost_per_m3": number;
       "cost_per_shipment": number;
+      "fixed_cost"?: number;
+      "co2_kg_per_unit"?: number;
       "vehicle_capacity_kg"?: (number | null);
       "vehicle_capacity_m3"?: (number | null);
       "capacity_units_per_week"?: (number | null);
@@ -3394,6 +3416,8 @@ export interface components {
       "location": string;
       "product": string;
       "qty": number;
+      /** Units to start so that `qty` good ones come out after scrap. */
+      "start_qty": number;
       "source_id": string;
       "origin": (string | null);
       "need_date": string;
@@ -4163,6 +4187,8 @@ export interface components {
       "replaced": number;
       "cv_suggestions": (components["schemas"]["CvSuggestion"])[];
       "dropped": (components["schemas"]["DroppedSeries"])[];
+      /** Forecasts typed by a planner inside the forecast window that the release replaced. */
+      "typed_replaced": { location: string; product: string; records: number; qty: number }[];
       "made_to_order": (components["schemas"]["DroppedSeries"])[];
     };
     "ReleaseStatement": {
@@ -4839,6 +4865,8 @@ export interface components {
       "lifts": Record<string, number>;
       "sigma_one_step": (number | null);
       "demand_cv_weekly": (number | null);
+      /** What the forecast took the history to mean, in plain words. */
+      "basis": string;
       "notes": (string)[];
       "feature_importance"?: { feature: string; label: string; importance: number }[];
       "ml_summary"?: { best_ml_model: string | null; best_ml_label: string | null; best_ml_wape: number | null; best_stat_model: string | null; best_stat_label: string | null; best_stat_wape: number | null; ml_lift_pts: number | null; stack_weights: { model: string; label: string; weight: number }[] };
@@ -6027,6 +6055,7 @@ export interface components {
       "reopened": number;
       "note": string;
       "money_at_risk": number;
+      "adds": number;
       "money_basis": string;
       "customer": (string | null);
       "action": (components["schemas"]["InboxAction"] | null);

@@ -99,6 +99,9 @@ export class LinearProgram {
   upper: number[] = [];
   varKind: VarKind[] = [];
   rows: LpRowDef[] = [];
+  mipGap = 0.01; // how far from the best possible an integer answer may stop
+  timeLimit = 15; // seconds
+  wantDuals = true; // shadow prices of an integer problem cost a second solve
 
   var(name: string, cost = 0, lo = 0, hi = Infinity, kind: VarKind = "continuous"): number {
     const idx = this.colName.length;
@@ -181,7 +184,7 @@ export class LinearProgram {
     const rowMap = new Map<string, { idx: number; sign: 1 | -1 }>();
     for (let i = 0; i < this.rows.length; i++) {
       const r = this.rows[i];
-      if (r.coefs.size === 0) continue;
+      if (r.coefs.size === 0) continue; // checked in solveOnce: nothing on the left is 0
       const ov = rhsOverrides?.get(i);
       const lo = ov ? ov.lo : r.lo;
       const hi = ov ? ov.hi : r.hi;
@@ -273,11 +276,18 @@ export class LinearProgram {
       return { status: "optimal", objective: 0, x: [], activity: new Array(m).fill(0), dual: new Array(m).fill(0) };
     }
 
+    // a row nothing can fill still has to hold: 0 >= 10 has no solution
+    const impossible = this.rows.some((r, i) => {
+      const { lo, hi } = rhsOverrides?.get(i) ?? r;
+      return r.coefs.size === 0 && (lo > 1e-9 || hi < -1e-9);
+    });
+    if (impossible) return { status: "infeasible", objective: 0, x: new Array(n).fill(0), activity: new Array(m).fill(0), dual: new Array(m).fill(0) };
+
     const { text, rowMap } = this.toCplexLp(rhsOverrides, relaxIntegrality);
     const solveOpts: Record<string, unknown> = { output_flag: false, presolve: "on" };
     if (this.isMip && !relaxIntegrality) {
-      solveOpts.time_limit = 15.0;
-      solveOpts.mip_rel_gap = 0.01;
+      solveOpts.time_limit = this.timeLimit;
+      solveOpts.mip_rel_gap = this.mipGap;
     }
     const raw = highsInstance.solve(text, solveOpts);
     const status = String(raw.Status || "error").toLowerCase();
@@ -325,7 +335,7 @@ export class LinearProgram {
     const rhsDown: (number | null)[] = new Array(m).fill(null);
 
     // If MIP solved cleanly, pull duals from the continuous relaxation so shadow prices remain informative.
-    if (mip && base.status === "optimal") {
+    if (mip && this.wantDuals && base.status === "optimal") {
       const rel = this.solveOnce(undefined, true);
       if (rel.status === "optimal") {
         for (let i = 0; i < m; i++) base.dual[i] = rel.dual[i];
@@ -348,7 +358,10 @@ export class LinearProgram {
 
         const dualMatches = (newHi: number): boolean => {
           const ov = new Map<number, { lo: number; hi: number }>();
-          ov.set(idx, { lo: row.lo, hi: Math.max(0, newHi) });
+          // an equation moves as a whole; only the upper side of a range does
+          // at exactly 0 every price fits, so the range is tried a hair above it
+          const hi = Math.max(b0 * 1e-4, newHi);
+          ov.set(idx, { lo: Math.abs(row.hi - row.lo) < 1e-9 ? hi : row.lo, hi });
           const probe = this.solveOnce(ov);
           return probe.status === "optimal" && Math.abs(probe.dual[idx] - d0) <= tol;
         };
