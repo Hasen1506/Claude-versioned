@@ -28,3 +28,24 @@ T("CAP-04 the machine list shows the hours the plan uses", [8, 8], () => {
   // the week of Mon 11 Jan has five working days
   return [col.get(machine as any), (runPlan(ds) as any).resources[0].buckets[1].capacity_hours / 5];
 });
+
+// Two products on one 8 h machine, an hour a unit, start Mon 4 Jan. A1: 80 units for Mon 18 Jan. B1: 8 units for Mon 11 Jan.
+// The machine has ten days, 80 h, before the 18th and 88 h are asked for, so one of them is late.
+// B1 is needed first: it takes Fri 8 Jan and is there on Mon 11. A1 then has 72 h before the 18th and needs one more day,
+// Mon 18: it is there on Tue 19, a day late. (Handed out by name, A1 took all ten days and B1 came on the 19th, 8 days late.)
+const two = (o: any = {}) => base({ settings: { capacity_constrained: true }, products: ["A1", "B1"].map((id) => ({ id, type: "FG" })),
+  location_products: ["A1", "B1"].map((product) => lp({ product })), resources: [res()],
+  production_sources: ["A1", "B1"].map((product) => route({ id: "MK-" + product, product })),
+  demand: [dem(80, "2027-01-18", { product: "A1" }), dem(8, "2027-01-11", { product: "B1" })], ...o });
+const ready = (ds: any) => ["A1", "B1"].map((id) => (runPlan(ds) as any).orders.find((o: any) => o.product === id && o.kind === "make").available_date);
+T("CAP-05 machine hours go to what is needed first, not to the first name", ["2027-01-19", "2027-01-11"], () => ready(two()));
+// The same, but B1 is sold at DC, one day away, on Tue 12 Jan: it leaves P on Mon 11, so it is needed there the same day as before.
+T("CAP-06 a product sold through a warehouse has the same claim on the machine", ["2027-01-19", "2027-01-11"], () => ready(two({
+  location_products: [lp({ product: "A1" }), lp({ product: "B1" }), lp({ product: "B1", location: "DC" })],
+  lanes: [{ id: "P-DC", origin: "P", destination: "DC", products: null, modes: [{ mode: "truck_ftl", transit_days: 1, cost_per_unit: 1, default: true }] }],
+  demand: [dem(80, "2027-01-18", { product: "A1" }), dem(8, "2027-01-12", { product: "B1", location: "DC" })] })));
+// Both are wanted today, Mon 4 Jan: 40 units of A1 as reserve, 8 of B1 for a customer. The customer's go first: made on Mon 4,
+// there on Tue 5. The reserve takes Tue 5, Wed 6, Thu 7, Fri 8 and Mon 11: there on Tue 12.
+T("CAP-07 on the same day an order goes before reserve stock", ["2027-01-12", "2027-01-05"], () => ready(two({
+  location_products: [lp({ product: "A1", safety_stock: { method: "fixed", qty: 40 } }), lp({ product: "B1" })],
+  demand: [dem(8, "2027-01-04", { product: "B1" })] })));

@@ -298,3 +298,32 @@ test("STOCK-23 goods a customer sends back keep the batch and the date they were
   assert.equal(two.report.ok, false);
   assert.match(two.report.message, /batches B2, B1\. Say which/);
 });
+
+// Kumar is a day's drive from the plant here, nothing more can be made, and only stock is promised.
+const shelf = (demand: unknown[], o: Record<string, unknown> = {}) => cellar({ demand, production_sources: [], lanes: [{ id: "PK", origin: "P", destination: "K", modes: [{ mode: "road", transit_days: 1 }] }], promising: { ctp: false, confirm_beyond_rlt: false }, ...o });
+const promised = (ds: Dataset) => runPromise(ds).orders.map((r) => [r.order, r.confirmed]);
+
+test("STOCK-24 a promise does not count on a batch that has expired by the day it ships", () => {
+  // Delivered Monday the 12th it ships Friday the 9th: 10 + 20 of B2 + 30 of B1 = 60 are all still good.
+  assert.deepEqual(promised(shelf([sold("SO1", 60, "2026-01-12")])), [["SO1", 60]]);
+  // Delivered Friday the 16th it ships on the 15th, and B2 went off after the 12th: 10 + 30 = 40.
+  const late = runPromise(shelf([sold("SO1", 60, "2026-01-16")])).orders[0];
+  assert.deepEqual([late.confirmed, late.unconfirmed], [40, 20]);
+  assert.match(late.reason, /20 of the stock at P are past the expiry date by 2026-01-15/);
+  // SO1 ships 25 on the 9th: the 10 without a batch and 15 of B2. The last 5 of B2 go off, so SO2 gets B1's 30, not 35.
+  assert.deepEqual(promised(shelf([sold("SO1", 25, "2026-01-12"), sold("SO2", 35, "2026-01-16")])), [["SO1", 25], ["SO2", 30]]);
+});
+
+test("STOCK-25 what expires soon can still be promised for a day before that, without touching a later promise", () => {
+  // Without the undated 10 there are 20 of B2 and 30 of B1. SO1 takes B1 on the 15th. SO2 ships on the 9th: B2's 20 are free, no more.
+  const ds = shelf([sold("SO1", 30, "2026-01-16"), sold("SO2", 30, "2026-01-12")]);
+  ds.movements = ds.movements!.slice(1); ds.location_products = ds.location_products.map((r) => (r.product === "CHEESE" && r.location === "P" ? { ...r, on_hand: 50 } : r));
+  const [one, two] = runPromise(ds).orders;
+  assert.deepEqual([one.confirmed, two.confirmed, two.unconfirmed], [30, 20, 10]);
+});
+
+test("STOCK-26 a delivery on its way keeps as long as the product does, from the day it arrives", () => {
+  // 100 milk (keeps 10 days) arrive on Tuesday the 6th: good until the 16th. Asked for at the plant on the 16th: 100. On the 19th: nothing.
+  const milk = (date: string) => shelf([{ id: "M1", kind: "sales_order", location: "P", product: "MILK", qty: 100, date }], { purchasing_sources: [], receipts: [{ id: "R1", kind: "purchase", location: "P", product: "MILK", qty: 100, due_date: "2026-01-06", source: "S" }] });
+  assert.deepEqual([promised(milk("2026-01-16")), promised(milk("2026-01-19"))], [[["M1", 100]], [["M1", 0]]]);
+});
