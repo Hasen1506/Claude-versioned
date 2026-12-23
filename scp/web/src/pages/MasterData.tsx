@@ -13,6 +13,7 @@ import { checkTitle } from "../lib/checks";
 import { closestFromTarget } from "../lib/domGuards";
 import { Msg, namesOf } from "../lib/names";
 import { go, href } from "../lib/router";
+import { Waiting } from "../components/SaveStatus";
 import { download, toCsv } from "../lib/tabular";
 import { defaults, EntityAutocomplete, enumOptionLabel, humanize, SchemaForm, unwrap, useSchema, type FieldErrors } from "../schema/SchemaForm";
 import { store, useStore, NO_ISSUES } from "../state/store";
@@ -1336,6 +1337,7 @@ function Editor({
 
   return (
     <div className="md-drawer-inner">
+      <Waiting />
       <div className="md-drawer-head">
         <div className="stack" style={{ gap: 2, minWidth: 0 }}>
           <div className="small faint">{def.label}</div>

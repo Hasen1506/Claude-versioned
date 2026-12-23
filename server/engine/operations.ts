@@ -1158,6 +1158,10 @@ export function executeOutsideAction(ds: Dataset, action: string, input: Record<
       ? (input.parts as { product: string; qty: number; capital_goods?: boolean }[])
       : getOutsideParts(next, orderId).map((p) => ({ product: p.product, qty: p.qty, capital_goods: false }));
     const loc = order?.location ?? (next.locations ?? []).find((l) => l.type === "plant")?.id ?? "";
+    for (const p of rawParts) {
+      const have = (next.location_products ?? []).find((x) => x.location === loc && x.product === p.product)?.on_hand ?? 0;
+      if (p.qty > have + 1e-6) throw new Error(`Only ${have} of ${p.product} ${have === 1 ? "is" : "are"} in stock at ${loc}, and this sends ${p.qty}. Nothing was sent: count the stock first, or send less.`);
+    }
     challans.push({
       id,
       order: orderId,

@@ -701,7 +701,11 @@ export function createPurchaseOrders(
     const supplier = src?.supplier || req.supplier;
     const currency = src?.currency || req.currency || next.settings?.currency || "INR";
     const price = src?.price ?? req.price;
-    const qty = Math.max(0, ln.qty ?? req.qty);
+    const qty = ln.qty ?? req.qty;
+    if (!(qty > 0)) {
+      skipped[req.id] = "The quantity must be more than 0.";
+      continue;
+    }
     const key = `${supplier}|${req.location}|${currency}`;
     if (!groups.has(key)) groups.set(key, { supplier, location: req.location, currency, items: [] });
     groups.get(key)!.items.push({

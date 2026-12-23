@@ -69,12 +69,7 @@ import {
 } from "./engine/operations.ts";
 import { executeTransportAction } from "./engine/transport.ts";
 import { clearEngineCache, getEngineCacheStats } from "./engine/cache.ts";
-import {
-  branchVersion,
-  promoteVersion,
-  saveBaseVersion,
-  updateScenarioVersion,
-} from "./state.ts";
+import { branch, promote, saveBase, updateScenario, type Space } from "./company/workspace.ts";
 import type { Dataset } from "./types.ts";
 
 process.env.SCP_DISABLE_PERSIST = "1";
@@ -290,11 +285,12 @@ test("Company 2 [chennai_port_pumps]: Monsoon Port Shock -> ATP/BOP -> Tower Fix
   assert.equal(wi.scenarios.length, 3, "C2-20: What-If evaluates base + 2 scenarios side by side");
   const sweep = runWhatIfSweep(base, { kind: "demand_pct" }, [0, 15, 30, 50]);
   assert.equal(sweep.points.length, 4, "C2-21: What-If sensitivity sweep evaluates all 4 points");
-  const vBase = saveBaseVersion(base, "C2 Base", "Monsoon baseline");
-  const vBranch = branchVersion(vBase.id, "C2 Mitigation", "Expedite scenario");
+  const space: Space = { dir: "companies/co-c2", canWrite: true, owner: true, who: "Planner" };
+  const vBase = saveBase(space, base, "C2 Base", "Monsoon baseline");
+  const vBranch = branch(space, vBase.id, "C2 Mitigation", "Expedite scenario");
   assert.ok(vBranch, "C2-22: Scenario version branched from base");
-  updateScenarioVersion(vBranch!.id, shocked);
-  const promoted = promoteVersion(vBranch!.id);
+  const changed = updateScenario(space, vBranch.id, shocked, vBranch.sha256);
+  const promoted = promote(space, vBranch.id, changed.sha256);
   assert.ok(promoted && promoted.kind === "base" && promoted.status === "active", "C2-23: Branched scenario promotes to new active base version");
   assert.ok(Array.isArray(baseFin.capacity), "C2-24: Finance CAPEX NPV/IRR capacity analysis computed");
 });

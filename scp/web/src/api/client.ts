@@ -430,8 +430,10 @@ export const api = {
     write<PortalActionResponse>("/api/portal/act", dataset, { action, ...extra }),
   /** A purchase order as a UBL 2.1 Order, as text. */
   orderXml: async (ds: Dataset, po: string): Promise<string> => {
+    const who = authOf(), xsrf = who.token && !isBearer(who.token) ? await csrfToken() : null;
     const res = await fetch(`${API_ORIGIN}/api/portal/order-xml`, {
-      method: "POST", credentials: CREDENTIALS, headers: { "Content-Type": "application/json", "X-Browser-Key": BROWSER_KEY },
+      method: "POST", credentials: CREDENTIALS, headers: { "Content-Type": "application/json", "X-Browser-Key": BROWSER_KEY,
+        ...(isBearer(who.token) ? { Authorization: `Bearer ${who.token}` } : {}), ...(xsrf ? { "X-CSRF-Token": xsrf } : {}) },
       body: JSON.stringify({ dataset: clean(ds), po }),
     });
     if (!res.ok) throw new ApiError(((await res.json().catch(() => ({}))) as { detail?: string }).detail || `HTTP ${res.status}`, res.status, {});

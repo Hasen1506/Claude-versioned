@@ -6,11 +6,11 @@
 // schedule reads (its settings and the changeover matrix), which leave the other results fresh.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, ApiError, COOKIE_SESSION, cookieSession, SchemaRejected, setAuth, setDataRef, setPlanningView, setWriteGuard, type DataRef } from "../api/client";
+import { collab } from "../lib/realtime";
 import { makePatch, patchIsSmall, type Patch } from "../lib/patch";
 import { leavingScreen } from "../lib/router";
 import { keepSteps, stepsFor } from "./undoStore";
 import { capturePlanMetrics, computeImpactDelta, type ImpactDelta, type PlanMetricsSnapshot } from "../lib/impact";
-import { collab } from "../lib/realtime";
 import type { CompanyCommand, CompanyDoc, CompanyMeta, PlanTrace, User, ActualsView, PurchasingView, SalesView, Dataset, FinanceResult, TowerResult, ForecastResult, InventoryResult, NetworkView, PlanResult, PromiseResult, ScheduleResult, SopResult, SchemaError, ValidationResult } from "../api/types";
 
 export interface RunResults {
@@ -97,6 +97,8 @@ export interface SaveState {
   refused: number;
   /** A colleague's save was merged in on its own (nothing both changed): what the merge did, in plain words. */
   merged?: string | null;
+  /** The latest change was not saved: it waits for a second person. */
+  waiting?: string | null;
 }
 
 export interface State {
@@ -156,6 +158,7 @@ const RUNNERS: { [K in RunKey]: (ds: Dataset) => Promise<RunResults[K]> } = {
 const STORAGE_KEY = "scp.dataset.v1";
 const VERSION_KEY = "scp.version.v1";
 const SESSION_KEY = "scp.session.v1";
+const OWNER_KEY = "scp.dataset.of.v1";   // the company the kept data belongs to
 const COMPANY_KEY = "scp.company.v1";
 const BASE_KEY = "scp.company.base.v2";   // the save the working copy was made from, and its revision: saves send what
                                           // changed since it, and a merge after a conflict needs it
@@ -290,18 +293,23 @@ function setRun<K extends RunKey>(key: K, patch: Partial<Run<RunResults[K]>>) {
   set({ runs: { ...state.runs, [key]: { ...state.runs[key], ...patch } } });
 }
 
-function persist(ds: Dataset | null, live = !!state.company?.live) {
+/** Whose data the working copy is: a company's, a stored version of it, or this browser's own (""). */
+const ownerOf = (c: Pick<OpenCompany, "id" | "live"> | null) => (c ? `${c.id}${c.live ? "" : "/version"}` : "");
+/** The load the kept copy belongs to: after a failed write, a copy of anything else is removed, not left to be
+ *  opened under this company's name (DI-02). */
+let keptEpoch = -1;
+function persist(ds: Dataset | null, owner = ownerOf(state.company)) {
+  const live = !!owner && !owner.endsWith("/version");
   try {
-    if (ds && live && rowsOf(ds) > LOCAL_ROWS) {
-      // the server keeps it; a reload opens it from there (restore)
-      localStorage.removeItem(STORAGE_KEY);
-      if (state.save.localError) set({ save: { ...state.save, localError: null } });
-      return;
+    if (!ds || (live && rowsOf(ds) > LOCAL_ROWS)) localStorage.removeItem(STORAGE_KEY);   // the server keeps a large one; a reload opens it from there (restore)
+    else {
+      localStorage.setItem(OWNER_KEY, owner);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(ds));
     }
-    if (ds) localStorage.setItem(STORAGE_KEY, JSON.stringify(ds));
-    else localStorage.removeItem(STORAGE_KEY);
+    keptEpoch = loadEpoch;
     if (state.save.localError) set({ save: { ...state.save, localError: null } });
   } catch (e) {
+    if (live || keptEpoch !== loadEpoch) { try { localStorage.removeItem(STORAGE_KEY); } catch { /* no storage at all */ } }
     // storage unavailable (private mode, quota): the app still works in memory, but say so: a company that exists
     // only in this browser is lost on closing it. On the server the company is safe; the local copy is a cache.
     const full = e instanceof DOMException && (e.name === "QuotaExceededError" || e.code === 22);
@@ -311,14 +319,16 @@ function persist(ds: Dataset | null, live = !!state.company?.live) {
   }
 }
 
+/** Which company is open: this window's own, so that two windows on two companies each come back to theirs. */
 function persistCompany() {
-  try {
-    const c = state.company;
-    if (c) localStorage.setItem(COMPANY_KEY, JSON.stringify({ ...c, dirty: c.savedRevision !== state.revision }));
-    else localStorage.removeItem(COMPANY_KEY);
-  } catch {
-    /* ignore */
+  const c = state.company, v = c && JSON.stringify({ ...c, dirty: c.savedRevision !== state.revision });
+  for (const store of [() => sessionStorage, () => localStorage]) {
+    try { if (v) store().setItem(COMPANY_KEY, v); else store().removeItem(COMPANY_KEY); } catch { /* ignore */ }
   }
+}
+function keptCompany(): (OpenCompany & { dirty?: boolean }) | null {
+  const raw = sessionStorage.getItem(COMPANY_KEY) ?? localStorage.getItem(COMPANY_KEY);
+  return raw ? JSON.parse(raw) as OpenCompany & { dirty?: boolean } : null;
 }
 
 function persistSession() {
@@ -339,12 +349,12 @@ setWriteGuard(() => state.company && state.company.role === "viewer"
  *  since it (N64), and merging after a conflict needs it. */
 let baseDoc: Dataset | null = null;
 let baseRev = -1;
-function setBase(ds: Dataset | null, rev = -1) {
+function setBase(ds: Dataset | null, rev = -1, company = state.company?.id) {
   baseDoc = ds;
   baseRev = ds ? rev : -1;
   try {
     if (ds && rowsOf(ds) > LOCAL_ROWS) localStorage.removeItem(BASE_KEY);   // kept in memory only (see persist)
-    else if (ds) localStorage.setItem(BASE_KEY, JSON.stringify({ revision: baseRev, dataset: ds }));
+    else if (ds) localStorage.setItem(BASE_KEY, JSON.stringify({ company: company ?? "", revision: baseRev, dataset: ds }));
     else localStorage.removeItem(BASE_KEY);
   } catch {
     /* the next save then sends the whole company, and merging asks the server for the base */
@@ -425,9 +435,9 @@ async function saveNow(note = ""): Promise<void> {
       if (epoch !== loadEpoch || !store.currentContext(context) || state.company?.id !== c.id) return;
       if (r.held && r.dataset) {
         // master data waits for approval: the server kept the rest; carry on from what it saved
-        if (state.revision === rev) adopt(r.dataset as unknown as Dataset, r.meta, heldNote(r.held.summary));
+        if (state.revision === rev) adopt(r.dataset as unknown as Dataset, r.meta, null, heldNote(r.held.summary));
         else { setBase(r.dataset as unknown as Dataset, r.meta.revision); set({ company: { ...state.company, revision: r.meta.revision, ...fromMeta(r.meta) },
-          save: { ...state.save, status: "saved", at: now(), merged: heldNote(r.held.summary) } }); }
+          save: { ...state.save, status: "saved", at: now(), waiting: heldNote(r.held.summary) } }); }
         return;
       }
       // Posting-time metadata can be filled by the server when old company data
@@ -439,7 +449,7 @@ async function saveNow(note = ""): Promise<void> {
       }
       setBase((r.dataset as unknown as Dataset | null) ?? ds, r.meta.revision);
       set({ company: { ...state.company, revision: r.meta.revision, name: r.meta.name, role: r.meta.role, savedRevision: rev, ...fromMeta(r.meta) },
-        save: { ...state.save, status: "saved", at: now(), error: null, newer: null } });
+        save: { ...state.save, status: "saved", at: now(), error: null, newer: null, waiting: null } });
       persistCompany();
     } catch (e) {
       if (epoch !== loadEpoch || !store.currentContext(context) || state.company?.id !== c.id) return;
@@ -497,7 +507,7 @@ async function mergeQuietly(c: OpenCompany, ds: Dataset, rev: number): Promise<b
       : [`${r.merged_with || "Someone"} saved while you were working; both sets of changes are kept (${rep.summary}).`,
         rep.renumbered.length ? `Renumbered: ${rep.renumbered.join(", ")}.` : ""].filter(Boolean).join(" ");
     // undo would bring back a copy without the colleague's changes, and autosave would then undo them on the server
-    adopt(r.dataset as unknown as Dataset, r.meta, r.held ? `${note} ${heldNote(r.held.summary)}` : note);
+    adopt(r.dataset as unknown as Dataset, r.meta, note, r.held ? heldNote(r.held.summary) : null);
     return true;
   } catch {
     return false;
@@ -506,19 +516,19 @@ async function mergeQuietly(c: OpenCompany, ds: Dataset, rev: number): Promise<b
 
 /** Take the company as the server saved it as the working copy (it differs from what was sent: a merge, or master
  *  data held for approval), with a note for the planner. Undo is cleared: it would bring back a copy without it. */
-function adopt(ds: Dataset, meta: CompanyMeta, note: string | null) {
+function adopt(ds: Dataset, meta: CompanyMeta, note: string | null, waiting: string | null = null) {
   past.length = 0;
   future.length = 0;
   setBase(ds, meta.revision);
   persist(ds);
   advance(ds);
   set({ company: { ...state.company!, revision: meta.revision, savedRevision: state.revision, ...fromMeta(meta) },
-    save: { ...state.save, status: "saved", at: now(), error: null, conflict: null, newer: null, merged: note } });
+    save: { ...state.save, status: "saved", at: now(), error: null, conflict: null, newer: null, merged: note, waiting } });
   persistCompany();
   scheduleCheck();
 }
 
-const heldNote = (summary: string) => `Your master data change (${summary}) waits for a second person's approval (History → Waiting for approval); until then the company keeps what it had.`;
+const heldNote = (summary: string) => `Your change (${summary}) waits for a second person's approval. Until then the company keeps what it had.`;
 
 /** Merge on the server: the working copy as what changed since `base` (the save it was made from) when the server
  *  keeps that save, else whole with its base. */
@@ -564,6 +574,7 @@ async function checkNewer() {
     /* offline: the next save says so */
   }
 }
+collab.onSaved(() => { void checkNewer(); });
 if (typeof window !== "undefined") setInterval(() => { void checkNewer(); }, CHECK_EVERY);
 // coming back to the tab (after sending a supplier their link, say): look at once rather than at the next minute
 if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => { if (!document.hidden) void checkNewer(); });
@@ -703,7 +714,7 @@ export const store = {
     loadEpoch++;
     past.length = 0;
     future.length = 0;
-    persist(ds);
+    persist(ds, state.company && version ? ownerOf({ id: state.company.id, live: false }) : "");
     const rev = state.revision + 1;
     const v = version ? { ...version, savedRevision: rev } : null;
     persistVersion(v, false);
@@ -742,13 +753,13 @@ export const store = {
     past.length = 0;
     future.length = 0;
     const ds = doc.dataset as unknown as Dataset;
-    persist(ds, true);
+    persist(ds, doc.meta.id);
     persistVersion(null, false);
     const rev = state.revision + 1;
     setAside = new Map();
     clearTimeout(saveTimer);
     const m = doc.meta;
-    setBase(ds, m.revision);
+    setBase(ds, m.revision, m.id);
     lastPlanSnapshot = null;
     pendingEditParts = [];
     set({ dataset: ds, version: null, revision: rev, runs: emptyRuns(), validation: null, network: null, impact: null,
@@ -774,7 +785,7 @@ export const store = {
   },
 
   /** The planner has read what an automatic merge did. */
-  clearMerged() { if (state.save.merged) set({ save: { ...state.save, merged: null } }); },
+  clearMerged() { if (state.save.merged || state.save.waiting) set({ save: { ...state.save, merged: null, waiting: null } }); },
 
   /** Save now (and wait): before signing out, or when the planner asks. */
   saveNow: (note = "") => saveNow(note),
@@ -910,10 +921,6 @@ export const store = {
     }
     if (!changed) return;
     commit(next as unknown as Dataset);
-    const touchedNames = [...parts].filter((k) => next[k] !== base[k]).slice(0, 3);
-    if (touchedNames.length) {
-      collab.broadcastEdit(`Updated ${touchedNames.map((k) => k.replace(/_/g, " ")).join(", ")}`, state.revision);
-    }
   },
 
   /** Replace the dataset with an engine-produced version (e.g. a released forecast), undoable. */
@@ -1061,15 +1068,21 @@ export const store = {
       /* ignore */
     }
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      let raw = localStorage.getItem(STORAGE_KEY);
+      const open = state.session ? keptCompany() : null;
+      if (raw && open?.live) {
+        // the kept data is another company's (this one did not fit, or another window opened a second company)
+        const owner = localStorage.getItem(OWNER_KEY);
+        const same = owner === null ? (JSON.parse(raw) as Dataset).settings?.company_name === open.name : owner === ownerOf(open);
+        if (!same) raw = null;
+      }
       if (!raw && state.session) {
-        // a company too large to keep in this browser (persist): open its latest save from the server
-        const cr = localStorage.getItem(COMPANY_KEY);
-        const c = cr ? (JSON.parse(cr) as OpenCompany) : null;
+        // not kept in this browser (persist): open the company's latest save from the server
+        const c = open;
         const context = store.captureContext();
         if (c?.live) void api.company(c.id).then((doc) => { if (store.currentContext(context, true) && !state.dataset) store.openCompany(doc, context); }, (e) => {
           // deleted, or no longer this person's: forget it (the company list offers the others); offline: open by hand
-          if (store.currentContext(context) && e instanceof ApiError && (e.status === 403 || e.status === 404)) { try { localStorage.removeItem(COMPANY_KEY); } catch { /* ignore */ } }
+          if (store.currentContext(context) && e instanceof ApiError && (e.status === 403 || e.status === 404)) { try { sessionStorage.removeItem(COMPANY_KEY); localStorage.removeItem(COMPANY_KEY); } catch { /* ignore */ } }
         });
       }
       if (raw) {
@@ -1096,12 +1109,12 @@ export const store = {
           } catch { /* unreadable: the steps count as any screen's */ }
           set({});
         });
-        const cr = localStorage.getItem(COMPANY_KEY);
-        const c = cr && state.session ? (JSON.parse(cr) as OpenCompany & { dirty?: boolean }) : null;
+        const c = open;
         if (c) {
           try {
             const br = localStorage.getItem(BASE_KEY);
-            const b = br ? (JSON.parse(br) as { revision: number; dataset: Dataset }) : null;
+            const kept = br ? (JSON.parse(br) as { company?: string; revision: number; dataset: Dataset }) : null;
+            const b = kept?.company === c.id ? kept : null;   // another company's save would turn edits into its data
             baseDoc = b?.dataset ?? null;
             baseRev = b?.revision ?? -1;
           } catch { baseDoc = null; baseRev = -1; }

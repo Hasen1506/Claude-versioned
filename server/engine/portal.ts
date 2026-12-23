@@ -1,449 +1,283 @@
 /**
- * Phase 4.1 — Supplier Collaboration Portal & UBL 2.1 XML Dispatch Engine
- *   - Portal views & actions (respond / split delivery / dispatch ASN / receive ASN / cancel ASN)
- *   - Peppol BIS / UBL 2.1 Order XML generation & UBL OrderResponse / DespatchAdvice XML ingestion
- *   - Token-authenticated supplier portal links persisted in company state
+ * What a supplier sees and may do: the open lines of the purchase orders sent to them, their confirmation of each line,
+ * and their shipping notices. Every action applies all its lines or none. Links and tokens: `company/supplier.ts`.
  */
-import crypto from "node:crypto";
-import { addDays } from "./core.ts";
-import {
-  commitCompanyDataset,
-  getAllCompanies,
-  getCompanyRecord,
-  persistStateNow,
-  type StoredCompany,
-  type StoredPortalLink,
-} from "../state.ts";
+import { Refused } from "../refused.ts";
 import type { Dataset } from "../types.ts";
+import { confirmLines, receiveLines, type LineInput } from "./commercial.ts";
+import { addDays } from "./core.ts";
 
-function escXml(v: unknown): string {
-  return String(v ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
+type Receipt = NonNullable<Dataset["receipts"]>[number];
+type Notice = NonNullable<Dataset["shipping_notices"]>[number];
+type Part = { date: string; qty: number };
+const EPS = 1e-6;
+const r3 = (n: number) => Math.round(n * 1000) / 1000;
+const refuse = (message: string): never => { throw new Refused(message, 422); };
+const isDay = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
+const escXml = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+const nameOf = (ds: Dataset, id: string) => ds.locations?.find((l) => l.id === id)?.name || ds.products?.find((p) => p.id === id)?.name || id;
+const targetOf = (r: Receipt) => r.ordered_qty ?? r.qty;
+const gotOf = (r: Receipt) => Math.max(0, targetOf(r) - r.qty);
+
+function supplierOf(ds: Dataset, r: Receipt): string {
+  return (ds.purchase_orders ?? []).find((p) => p.id === r.po)?.supplier
+    ?? (ds.purchasing_sources ?? []).find((s) => s.id === r.source)?.supplier ?? "";
 }
 
-function hashSecret(secret: string): string {
-  return crypto.createHash("sha256").update(secret).digest("hex");
+/** The open lines of the orders sent to a supplier. An order not sent yet is not theirs to see. */
+function linesOf(ds: Dataset, supplier: string): Receipt[] {
+  const sent = new Set((ds.purchase_orders ?? []).filter((p) => p.supplier === supplier && p.sent_on).map((p) => p.id));
+  return (ds.receipts ?? []).filter((r) => r.kind === "purchase" && r.po && sent.has(r.po));
 }
-
-function receiptSupplierOf(ds: Dataset, rec: NonNullable<Dataset["receipts"]>[number]): string {
-  if (rec.po) {
-    const po = (ds.purchase_orders ?? []).find((p) => p.id === rec.po);
-    if (po?.supplier) return po.supplier;
-  }
-  if (rec.source) {
-    const src = (ds.purchasing_sources ?? []).find((s) => s.id === rec.source);
-    if (src?.supplier) return src.supplier;
-    if ((ds.locations ?? []).some((l) => l.id === rec.source && l.type === "supplier")) return rec.source;
-  }
-  return "";
-}
+const comingNotices = (ds: Dataset) => (ds.shipping_notices ?? []).filter((n) => !n.received_on && !n.cancelled);
+const onTheWay = (ds: Dataset, line: string): Part[] => comingNotices(ds).flatMap((n) => n.lines.filter((l) => l.order === line).map((l) => ({ date: n.arrives_on, qty: l.qty })));
+const sum = (parts: Part[]) => parts.reduce((t, p) => t + p.qty, 0);
 
 export interface PortalLine {
-  order: string;
-  po: string;
-  product: string;
-  product_name: string;
-  their_part: string;
-  unit: string;
-  ordered: number;
-  received: number;
-  on_the_way: number;
-  open: number;
-  price: number | null;
-  due_date: string;
-  confirmed_date: string | null;
-  confirmed_qty: number | null;
-  confirmations: { date: string; qty: number }[];
-  deliver_to: string;
-  deliver_to_name: string;
-  status: string;
+  order: string; po: string; product: string; product_name: string; their_part: string; unit: string;
+  ordered: number; received: number; on_the_way: number; open: number; price: number | null; due_date: string;
+  confirmed_date: string | null; confirmed_qty: number | null; confirmations: Part[]; deliver_to: string; deliver_to_name: string; status: string;
 }
-
 export interface PortalNotice {
-  id: string;
-  reference: string;
-  shipped_on: string;
-  arrives_on: string;
-  lines: { order: string; qty: number; batch?: string | null; expires_on?: string | null }[];
-  status: string;
+  id: string; reference: string; shipped_on: string; arrives_on: string; status: string;
+  lines: { order: string; product: string; qty: number; batch: string | null; expires_on: string | null }[];
 }
-
 export interface PortalView {
-  company: string;
-  supplier: string;
-  supplier_name: string;
-  as_of: string;
-  currency: string;
-  lines: PortalLine[];
-  notices: PortalNotice[];
+  company: string; supplier: string; supplier_name: string; as_of: string; currency: string; lines: PortalLine[]; notices: PortalNotice[];
 }
-
-export interface SupplierView extends PortalView {
-  link: string;
-  expires_at: string;
-}
+export interface SupplierView extends PortalView { link: string; expires_at: string }
 
 export function buildPortalView(ds: Dataset, supplier: string, asOf?: string | null): PortalView {
-  const locById = new Map((ds.locations ?? []).map((l) => [l.id, l]));
-  const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
-  const poById = new Map((ds.purchase_orders ?? []).map((p) => [p.id, p]));
-  const srcById = new Map((ds.purchasing_sources ?? []).map((s) => [s.id, s]));
-
-  const supLoc = locById.get(supplier);
-  const asOfDate = asOf || ds.settings?.planning_start || new Date().toISOString().slice(0, 10);
-
-  const noticesRaw = (ds.shipping_notices ?? []).filter((n) => n.supplier === supplier);
-  const onWayByOrder = new Map<string, number>();
-  for (const n of noticesRaw) {
-    if (n.cancelled || n.received_on) continue;
-    for (const ln of n.lines ?? []) {
-      onWayByOrder.set(ln.order, (onWayByOrder.get(ln.order) ?? 0) + Math.max(0, ln.qty ?? 0));
-    }
-  }
-
-  const lines: PortalLine[] = [];
-  for (const r of ds.receipts ?? []) {
-    if (r.kind !== "purchase") continue;
-    const po = r.po ? poById.get(r.po) : undefined;
-    const src = r.source ? srcById.get(r.source) : undefined;
-    const recSupplier = po?.supplier ?? src?.supplier ?? "";
-    if (recSupplier !== supplier) continue;
-    if (po && po.approved === false) continue;
-
-    const ordered = r.ordered_qty ?? r.qty ?? 0;
-    const open = Math.max(0, r.qty ?? 0);
-    const received = Math.max(0, ordered - open);
-    const onTheWay = onWayByOrder.get(r.id) ?? 0;
-    const prod = prodById.get(r.product);
-    const dest = locById.get(r.location);
-    const confs = (r.confirmations ?? []).map((c) => ({ date: c.date, qty: c.qty }));
-    const changed =
-      (r.confirmed_date != null && r.confirmed_date !== r.due_date) ||
-      (r.confirmed_qty != null && Math.abs(r.confirmed_qty - ordered) > 1e-6) ||
-      confs.length > 1;
-
-    let status = "to confirm";
-    if (onTheWay > 1e-9) status = "on the way";
-    else if (changed) status = "changed";
-    else if (r.confirmed_date || confs.length > 0) status = "confirmed";
-
-    lines.push({
-      order: r.id,
-      po: r.po || r.id,
-      product: r.product,
-      product_name: prod?.name || r.product,
-      their_part: (src as { supplier_part?: string } | undefined)?.supplier_part || "",
-      unit: prod?.base_uom || "EA",
-      ordered,
-      received,
-      on_the_way: onTheWay,
-      open,
-      price: r.price ?? null,
-      due_date: r.due_date,
-      confirmed_date: r.confirmed_date ?? null,
-      confirmed_qty: r.confirmed_qty ?? null,
-      confirmations: confs,
-      deliver_to: r.location,
-      deliver_to_name: dest?.name || r.location,
-      status,
-    });
-  }
-
-  const notices: PortalNotice[] = noticesRaw.map((n) => ({
-    id: n.id,
-    reference: n.reference || "",
-    shipped_on: n.shipped_on,
-    arrives_on: n.arrives_on,
-    lines: (n.lines ?? []).map((l) => ({
-      order: l.order,
-      qty: l.qty,
-      batch: l.batch ?? null,
-      expires_on: l.expires_on ?? null,
-    })),
-    status: n.cancelled ? "cancelled" : n.received_on ? "received" : "on the way",
-  }));
-
+  const lines = linesOf(ds, supplier).map((r): PortalLine => {
+    const way = sum(onTheWay(ds, r.id)), ordered = targetOf(r);
+    const confirmed = r.confirmed_date != null || r.confirmed_qty != null;
+    const changed = confirmed && ((r.confirmed_date ?? r.due_date) !== r.due_date || Math.abs((r.confirmed_qty ?? ordered) - ordered) > EPS || (r.confirmations ?? []).length > 1);
+    const product = ds.products?.find((p) => p.id === r.product);
+    return {
+      order: r.id, po: r.po!, product: r.product, product_name: product?.name || r.product,
+      their_part: ds.purchasing_sources?.find((s) => s.id === r.source)?.vendor_material ?? "", unit: product?.base_uom || "EA",
+      ordered, received: r3(gotOf(r)), on_the_way: r3(way), open: r.qty, price: r.price ?? null, due_date: r.due_date,
+      confirmed_date: r.confirmed_date ?? null, confirmed_qty: r.confirmed_qty ?? null, confirmations: (r.confirmations ?? []).map(({ date, qty }) => ({ date, qty })),
+      deliver_to: r.location, deliver_to_name: nameOf(ds, r.location),
+      status: way >= r.qty - EPS ? "on the way" : !confirmed ? "to confirm" : changed ? "changed" : "confirmed",
+    };
+  }).sort((a, b) => a.due_date.localeCompare(b.due_date) || a.order.localeCompare(b.order));
   return {
-    company: ds.settings?.company_name || "Company",
-    supplier,
-    supplier_name: supLoc?.name || supplier,
-    as_of: asOfDate,
-    currency: ds.settings?.currency || "USD",
-    lines,
-    notices,
+    company: ds.settings?.company_name || "Company", supplier, supplier_name: nameOf(ds, supplier), as_of: asOf || ds.settings.planning_start,
+    currency: ds.settings?.currency || "USD", lines,
+    notices: (ds.shipping_notices ?? []).filter((n) => n.supplier === supplier).map((n) => ({
+      id: n.id, reference: n.reference ?? "", shipped_on: n.shipped_on, arrives_on: n.arrives_on, status: n.cancelled ? "cancelled" : n.received_on ? "received" : "on the way",
+      lines: n.lines.map((l) => ({ order: l.order, product: l.product ?? "", qty: l.qty, batch: l.batch ?? null, expires_on: l.expires_on ?? null })),
+    })).reverse(),
   };
+}
+
+/** The deliveries still expected on a line, as confirmed: what was received counts against the earliest. */
+function expectedParts(r: Receipt): Part[] {
+  const said = r.confirmations?.length ? r.confirmations : [{ date: r.confirmed_date ?? r.due_date, qty: r.confirmed_qty ?? targetOf(r) }];
+  let got = gotOf(r);
+  return [...said].sort((a, b) => a.date.localeCompare(b.date)).map((p) => {
+    const take = Math.min(got, p.qty);
+    got -= take;
+    return { date: p.date, qty: p.qty - take };
+  }).filter((p) => p.qty > EPS);
+}
+
+/** The line's confirmation once goods are on their way: each notice arrives on its own date and the rest keeps the date
+ *  confirmed for it. A new notice takes from the earliest delivery still expected; a cancelled one goes back to the last. */
+function reconfirm(r: Receipt, coming: Part[], o: { added?: Part; freed?: Part }) {
+  let parts = expectedParts(r);
+  if (o.freed) {
+    const at = parts.find((p) => p.date === o.freed!.date), back = Math.min(at?.qty ?? 0, o.freed.qty);
+    if (at) at.qty -= back;
+    parts = parts.filter((p) => p.qty > EPS);
+    if (back > EPS) parts.push({ date: [r.due_date, ...parts.map((p) => p.date)].sort().at(-1)!, qty: back });
+  }
+  const pool = parts.map((p) => ({ ...p })), all = o.added ? [...coming, o.added] : coming;
+  for (const n of all) {
+    let left = n.qty;
+    const first = (p: Part) => (n !== o.added && p.date === n.date ? "" : p.date);
+    for (const p of pool.sort((a, b) => first(a).localeCompare(first(b)))) { const take = Math.min(left, p.qty); p.qty -= take; left -= take; }
+  }
+  const byDay = new Map<string, number>();
+  for (const p of [...all, ...pool]) if (p.qty > EPS) byDay.set(p.date, (byDay.get(p.date) ?? 0) + p.qty);
+  const out = [...byDay].sort(([a], [b]) => a.localeCompare(b)).map(([date, qty]) => ({ date, qty: r3(qty) }));
+  if (!out.length) return;
+  out[0].qty = r3(out[0].qty + gotOf(r));
+  r.confirmed_date = out.at(-1)!.date;
+  r.confirmed_qty = r3(Math.max(r.confirmed_qty ?? 0, sum(out)));
+  r.confirmations = out.length > 1 ? out : [];
 }
 
 export interface PortalActionBody {
   action: "respond" | "dispatch" | "receive_notice" | "cancel_notice" | "message";
-  supplier?: string;
-  reference?: string;
-  lines?: {
-    order: string;
-    qty?: number | null;
-    date?: string | null;
-    parts?: { date: string; qty: number }[];
-    batch?: string | null;
-    expires_on?: string | null;
-  }[];
-  shipped_on?: string | null;
-  arrives_on?: string | null;
-  notice?: string | null;
-  date?: string | null;
-  xml?: string | null;
-  source?: "portal" | "message" | "entered";
+  supplier?: string; reference?: string; lines?: LineInput[] | null; shipped_on?: string | null; arrives_on?: string | null;
+  notice?: string | null; date?: string | null; xml?: string | null; source?: "portal" | "message" | "entered"; note?: string;
+}
+export interface PortalOutcome { dataset: Dataset; patch: null; message: string; id: string | null }
+
+function respond(ds: Dataset, supplier: string, lines: LineInput[], reference: string): PortalOutcome {
+  if (!lines.length) refuse("Say which order lines you confirm.");
+  const own = new Map(linesOf(ds, supplier).map((r) => [r.id, r]));
+  const groups = new Map<string, LineInput[]>();
+  for (const l of lines) {
+    const r = own.get(String(l.order ?? "")) ?? refuse(`${l.order || "A line with no number"} is not an open line of an order sent to ${nameOf(ds, supplier)}.`);
+    groups.set(r.po!, [...(groups.get(r.po!) ?? []), { ...l, id: r.id }]);
+  }
+  const said: string[] = [];
+  for (const [po, ls] of groups) { const r = confirmLines(ds, po, ls, reference); ds = r.dataset; said.push(r.message); }
+  return { dataset: ds, patch: null, message: said.join(" "), id: reference || null };
 }
 
-function extractXmlTags(xml: string, tag: string): string[] {
-  const re = new RegExp(`<(?:[a-zA-Z0-9_-]+:)?${tag}\\b[^>]*>([\\s\\S]*?)<\\/(?:[a-zA-Z0-9_-]+:)?${tag}>`, "gi");
-  const out: string[] = [];
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(xml))) out.push(m[1].trim());
-  return out;
+function dispatch(input: Dataset, supplier: string, b: PortalActionBody): PortalOutcome {
+  const wanted = b.lines ?? [];
+  if (!wanted.length) refuse("Say what is on the way.");
+  const ds = structuredClone(input), own = new Map(linesOf(ds, supplier).map((r) => [r.id, r]));
+  const shipped = b.shipped_on || ds.settings.planning_start;
+  if (!isDay(shipped) || (b.arrives_on && !isDay(b.arrives_on))) refuse("A date is written 2026-01-31.");
+  if (b.arrives_on && b.arrives_on < shipped) refuse("Goods can't arrive before they leave.");
+  const over = ds.vendors?.find((v) => v.supplier === supplier)?.over_delivery_tolerance ?? 0;
+  const seen = new Set<string>(), lines: Notice["lines"] = [], arrivals: string[] = [];
+  for (const l of wanted) {
+    const r = own.get(String(l.order ?? "")) ?? refuse(`${l.order || "A line with no number"} is not an open line of an order sent to ${nameOf(ds, supplier)}.`);
+    if (seen.has(r.id)) refuse(`${r.id} is on the notice twice.`);
+    seen.add(r.id);
+    const coming = onTheWay(ds, r.id), way = sum(coming), left = r3((r.confirmed_qty ?? targetOf(r)) - gotOf(r) - way);
+    const qty = l.qty == null ? left : Number(l.qty);
+    if (!Number.isFinite(qty) || qty <= EPS) refuse(l.qty == null ? `${r.id}: nothing is left to send.` : `${r.id}: the quantity sent must be above zero.`);
+    const total = r3(gotOf(r) + way + qty);
+    if (total > targetOf(r) * (1 + over) + EPS) refuse(`${r.id}: ${qty} more makes ${total} of the ${targetOf(r)} ordered, more than the order allows.`);
+    if (l.expires_on && !isDay(l.expires_on)) refuse(`${r.id}: the expiry date is written 2026-01-31.`);
+    const modes = ds.lanes?.find((x) => x.origin === supplier && x.destination === r.location && (!x.products?.length || x.products.includes(r.product)))?.modes ?? [];
+    const transit = (modes.find((m) => m.default) ?? modes[0])?.transit_days ?? 0;
+    const arrives = b.arrives_on || addDays(shipped, Math.ceil(transit));
+    arrivals.push(arrives);
+    lines.push({ order: r.id, product: r.product, qty: r3(qty), batch: l.batch || null, expires_on: l.expires_on || null } as Notice["lines"][number]);
+    reconfirm(r, coming, { added: { date: arrives, qty } });
+  }
+  const id = `ASN-${String(Math.max(0, ...(ds.shipping_notices ?? []).map((n) => Number(/^ASN-(\d+)$/.exec(n.id)?.[1] ?? 0))) + 1).padStart(5, "0")}`;
+  const arrives_on = arrivals.sort().at(-1)!;
+  ds.shipping_notices = [...(ds.shipping_notices ?? []), { id, supplier, reference: String(b.reference ?? "").slice(0, 64), shipped_on: shipped, arrives_on, lines, source: b.source ?? "entered", received_on: null, cancelled: false, note: String(b.note ?? "").slice(0, 400) }];
+  return { dataset: ds, patch: null, id, message: `${id}: ${lines.map((l) => `${l.qty} ${nameOf(ds, l.product ?? "")} (${l.order})`).slice(0, 4).join(", ")}${lines.length > 4 ? ` and ${lines.length - 4} more` : ""} left on ${shipped}, arriving ${arrives_on}. The plan counts on that date.` };
 }
 
-export function applyPortalAction(
-  dsInput: Dataset,
-  body: PortalActionBody,
-): { dataset: Dataset; patch: Record<string, unknown> | null; message: string; id: string | null } {
-  const ds = JSON.parse(JSON.stringify(dsInput)) as Dataset;
-  ds.receipts = ds.receipts ?? [];
-  ds.shipping_notices = ds.shipping_notices ?? [];
-  const today = ds.settings?.planning_start || new Date().toISOString().slice(0, 10);
+function openNotice(ds: Dataset, id: string | null | undefined): Notice {
+  const n = ds.shipping_notices?.find((x) => x.id === id) ?? refuse(`There is no shipping notice ${id ?? ""}.`);
+  if (n.cancelled || n.received_on) refuse(`${n.id} is ${n.cancelled ? "cancelled" : "received"} already.`);
+  return n;
+}
 
-  if (body.action === "message") {
-    const xml = (body.xml || "").trim();
-    if (!xml) throw new Error("Provide a UBL 2.1 OrderResponse or DespatchAdvice XML message.");
-    const isDespatch = /DespatchAdvice/i.test(xml);
-    const ref = extractXmlTags(xml, "ID")[0] || `UBL-${Date.now().toString(36).toUpperCase()}`;
-    const lineIds = extractXmlTags(xml, "LineID");
-    const qtys = extractXmlTags(xml, "DeliveredQuantity").length
-      ? extractXmlTags(xml, "DeliveredQuantity")
-      : extractXmlTags(xml, "Quantity");
-    const dates = extractXmlTags(xml, "ActualDeliveryDate").length
-      ? extractXmlTags(xml, "ActualDeliveryDate")
-      : extractXmlTags(xml, "EndDate").length
-        ? extractXmlTags(xml, "EndDate")
-        : extractXmlTags(xml, "IssueDate");
-
-    if (!lineIds.length) {
-      throw new Error("UBL XML must include at least one <cbc:LineID> referencing an open order line.");
-    }
-
-    if (isDespatch) {
-      const dispatchLines = lineIds.map((order, i) => ({
-        order,
-        qty: qtys[i] ? Number(qtys[i]) : null,
-      }));
-      return applyPortalAction(ds, {
-        action: "dispatch",
-        supplier: body.supplier,
-        reference: ref,
-        shipped_on: dates[0] || today,
-        arrives_on: dates[1] || addDays(dates[0] || today, 5),
-        lines: dispatchLines,
-        source: "message",
-      });
-    } else {
-      const respLines = lineIds.map((order, i) => ({
-        order,
-        qty: qtys[i] ? Number(qtys[i]) : undefined,
-        date: dates[i] || dates[0] || undefined,
-      }));
-      return applyPortalAction(ds, {
-        action: "respond",
-        supplier: body.supplier,
-        reference: ref,
-        lines: respLines,
-        source: "message",
-      });
-    }
+function receiveNotice(ds: Dataset, b: PortalActionBody): PortalOutcome {
+  const n = openNotice(ds, b.notice), day = b.date || ds.settings.planning_start;
+  if (!isDay(day)) refuse("A date is written 2026-01-31.");
+  const came = new Map((b.lines ?? []).map((l) => [String(l.order ?? ""), l.qty]));
+  for (const o of came.keys()) if (!n.lines.some((l) => l.order === o)) refuse(`${o} is not on ${n.id}.`);
+  const groups = new Map<string, LineInput[]>();
+  for (const l of n.lines) {
+    const r = ds.receipts?.find((x) => x.id === l.order) ?? refuse(`${l.order} is no longer open. Receive the rest on Buying.`);
+    const qty = came.get(l.order) ?? l.qty;
+    if (qty > EPS) groups.set(r.po ?? r.id, [...(groups.get(r.po ?? r.id) ?? []), { id: r.id, qty, batch: l.batch, expires_on: l.expires_on }]);
   }
+  if (!groups.size) refuse(`Nothing on ${n.id} came. Cancel it instead.`);
+  let next = ds;
+  const said: string[] = [];
+  for (const [po, ls] of groups) { const r = receiveLines(next, po, ls, day); next = r.dataset; said.push(r.message); }
+  next = { ...next, shipping_notices: next.shipping_notices!.map((x) => (x.id === n.id ? { ...x, received_on: day } : x)) };
+  return { dataset: next, patch: null, id: n.id, message: `${n.id} received on ${day}. ${said.join(" ")}` };
+}
 
-  if (body.action === "respond") {
-    const items = body.lines ?? [];
-    if (!items.length) throw new Error("Select at least one order line to confirm.");
-    const expectedSupplier = (body.supplier || "").trim();
-    let updated = 0;
-    for (const item of items) {
-      const rec = ds.receipts.find((r) => r.id === item.order && r.kind === "purchase");
-      if (!rec) continue;
-      if (expectedSupplier) {
-        const ownerSup = receiptSupplierOf(ds, rec);
-        if (ownerSup !== expectedSupplier) {
-          throw new Error(`Order line '${item.order}' does not belong to supplier '${expectedSupplier}'.`);
-        }
-      }
-      if (item.parts && item.parts.length > 0) {
-        const cleanParts = item.parts
-          .filter((p) => p.date && Number.isFinite(Number(p.qty)) && Number(p.qty) > 0)
-          .sort((a, b) => a.date.localeCompare(b.date));
-        if (cleanParts.length) {
-          rec.confirmations = cleanParts.map((p) => ({ date: p.date, qty: Number(p.qty) }));
-          rec.confirmed_date = cleanParts[cleanParts.length - 1].date;
-          rec.confirmed_qty = cleanParts.reduce((s, p) => s + Number(p.qty), 0);
-        }
-      } else {
-        if (item.qty != null && (!Number.isFinite(Number(item.qty)) || Number(item.qty) < 0)) {
-          throw new Error("Confirmed quantity must be a finite non-negative number.");
-        }
-        rec.confirmed_date = item.date || rec.due_date;
-        rec.confirmed_qty = item.qty != null ? Number(item.qty) : (rec.ordered_qty ?? rec.qty);
-        rec.confirmations = [{ date: rec.confirmed_date, qty: rec.confirmed_qty }];
-      }
-      if (rec.po) {
-        const po = (ds.purchase_orders ?? []).find((p) => p.id === rec.po);
-        if (po) {
-          if (body.reference) po.vendor_reference = body.reference;
-          if (!po.sent_on) po.sent_on = today;
-        }
-      }
-      updated++;
-    }
-    if (!updated) throw new Error("No matching purchase order lines found to confirm.");
-    return {
-      dataset: ds,
-      patch: null,
-      message: `Confirmed ${updated} order line${updated === 1 ? "" : "s"}${body.reference ? ` (ref ${body.reference})` : ""}.`,
-      id: body.reference || null,
-    };
+function cancelNotice(input: Dataset, b: PortalActionBody): PortalOutcome {
+  const ds = structuredClone(input), n = openNotice(ds, b.notice);
+  n.cancelled = true;
+  for (const l of n.lines) {
+    const r = ds.receipts?.find((x) => x.id === l.order);
+    if (r) reconfirm(r, onTheWay(ds, r.id), { freed: { date: n.arrives_on, qty: l.qty } });
   }
+  return { dataset: ds, patch: null, id: n.id, message: `${n.id} cancelled. Its goods are expected again on the last date confirmed for each line.` };
+}
 
-  if (body.action === "dispatch") {
-    const items = body.lines ?? [];
-    if (!items.length) throw new Error("Select at least one order line to dispatch.");
-    const expectedSupplier = (body.supplier || "").trim();
-    const shippedOn = body.shipped_on || today;
-    const firstRec = ds.receipts.find((r) => r.id === items[0].order);
-    const po = firstRec?.po ? (ds.purchase_orders ?? []).find((p) => p.id === firstRec.po) : undefined;
-    const src = firstRec?.source ? (ds.purchasing_sources ?? []).find((s) => s.id === firstRec.source) : undefined;
-    const supplier = expectedSupplier || po?.supplier || src?.supplier || "SUPPLIER";
-    const transitDays = Math.max(1, Math.min(30, src?.lead_time_days ?? 5));
-    const arrivesOn = body.arrives_on || addDays(shippedOn, transitDays);
+// ---------------------------------------------------------------- UBL 2.1 messages
+interface Element { name: string; text: string; children: Element[] }
+/** The elements of a message, names without their prefix. Messages come from outside: no document type, a size limit. */
+function readXml(xml: string): Element {
+  if (xml.length > 2_000_000) refuse("The message is larger than 2 MB.");
+  if (/<!DOCTYPE|<!ENTITY/i.test(xml)) refuse("The message has a document type declaration, which is not read.");
+  const plain = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+  const root: Element = { name: "", text: "", children: [] }, open = [root];
+  const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[([\s\S]*?)\]\]>|<(\/?)(?:[\w.-]+:)?([\w.-]+)[^<>]*?(\/?)>|([^<]+)/g;
+  for (const m of xml.matchAll(token)) {
+    const at = open.at(-1)!;
+    if (m[1] !== undefined) at.text += m[1];
+    else if (m[5] !== undefined) at.text += plain(m[5]);
+    else if (m[2]) { if (open.length < 2 || open.pop()!.name !== m[3]) refuse("The message is not well-formed XML."); }
+    else if (m[3]) { const e = { name: m[3], text: "", children: [] }; at.children.push(e); if (!m[4]) open.push(e); }
+  }
+  if (open.length !== 1 || root.children.length !== 1) refuse("The message is not well-formed XML.");
+  return root.children[0];
+}
+const all = (e: Element | undefined, path: string): Element[] => path.split("/").reduce<Element[]>((at, name) => at.flatMap((x) => x.children.filter((c) => c.name === name)), e ? [e] : []);
+const textAt = (e: Element | undefined, ...paths: string[]) => paths.map((p) => all(e, p)[0]?.text.trim()).find(Boolean) ?? "";
+const qtyAt = (s: string, line: string) => (s === "" ? null : Number.isFinite(Number(s)) && Number(s) >= 0 ? Number(s) : refuse(`${line}: “${s}” is not a quantity.`));
+const dayAt = (s: string, line: string) => (s === "" ? null : isDay(s) ? s : refuse(`${line}: “${s}” is not a date.`));
 
-    const noticeLines = items
-      .map((ln) => {
-        const rec = (ds.receipts ?? []).find((r) => r.id === ln.order && r.kind === "purchase");
-        if (expectedSupplier) {
-          if (!rec || receiptSupplierOf(ds, rec) !== expectedSupplier) {
-            throw new Error(`Order line '${ln.order}' does not belong to supplier '${expectedSupplier}'.`);
-          }
-        }
-        if (ln.qty != null && (!Number.isFinite(Number(ln.qty)) || Number(ln.qty) <= 0)) {
-          throw new Error("Dispatch quantity must be a finite positive number.");
-        }
-        const q = ln.qty != null ? Number(ln.qty) : (rec?.qty ?? 0);
-        return {
-          order: ln.order,
-          product: rec?.product ?? "",
-          qty: q,
-          batch: ln.batch ?? null,
-          expires_on: ln.expires_on ?? null,
-        };
-      })
-      .filter((l) => l.qty > 0);
-
-    if (!noticeLines.length) throw new Error("Enter a positive quantity to dispatch.");
-
-    const existingNums = ds.shipping_notices.map((n) => {
-      const m = n.id.match(/(\d+)$/);
-      return m ? Number(m[1]) : 0;
+/** An OrderResponse (each line accepted, changed or rejected) or a DespatchAdvice, taken as the portal would. */
+function message(ds: Dataset, b: PortalActionBody): PortalOutcome {
+  const root = readXml((b.xml ?? "").trim() || refuse("Paste the OrderResponse or DespatchAdvice."));
+  const reference = textAt(root, "ID");
+  const ownerOf = (line: string) => { const r = ds.receipts?.find((x) => x.id === line); return r ? supplierOf(ds, r) : ""; };
+  if (root.name === "OrderResponse") {
+    const lines = all(root, "OrderLine").map((o): LineInput => {
+      const item = all(o, "LineItem")[0], order = textAt(o, "OrderLineReference/LineID") || textAt(item, "ID");
+      if (textAt(item, "LineStatusCode") === "7") return { order, qty: 0 };
+      return { order, qty: qtyAt(textAt(item, "Quantity"), order), date: dayAt(textAt(item, "Delivery/PromisedDeliveryPeriod/EndDate", "Delivery/ActualDeliveryDate"), order) };
     });
-    const nextNum = Math.max(0, ...existingNums) + 1;
-    const asnId = `ASN-${String(nextNum).padStart(4, "0")}`;
-
-    ds.shipping_notices.push({
-      id: asnId,
-      supplier,
-      reference: body.reference || "",
-      shipped_on: shippedOn,
-      arrives_on: arrivesOn,
-      lines: noticeLines,
-      source: body.source || "portal",
-      received_on: null,
-      cancelled: false,
-      note: "",
+    const po = textAt(root, "OrderReference/ID");
+    if (!lines.length) {
+      const code = textAt(root, "OrderResponseCode");
+      if (code && code !== "RE" && code !== "AP") refuse(`The response changes order ${po} but names no lines.`);
+      for (const r of ds.receipts ?? []) if (r.po && r.po === po) lines.push(code === "RE" ? { order: r.id, qty: 0 } : { order: r.id });
+    }
+    if (!lines.length) refuse(`The response is for order ${po || "(none)"}, which has no open lines here.`);
+    return respond(ds, b.supplier || ownerOf(String(lines[0].order)), lines, reference);
+  }
+  if (root.name === "DespatchAdvice") {
+    const lines = all(root, "DespatchLine").map((l): LineInput => {
+      const order = textAt(l, "OrderLineReference/LineID"), lot = all(l, "Item/ItemInstance/LotIdentification")[0];
+      return { order, qty: qtyAt(textAt(l, "DeliveredQuantity"), order), batch: textAt(lot, "LotNumberID") || null, expires_on: dayAt(textAt(lot, "ExpiryDate"), order) };
     });
-
-    // Update confirmed arrival date on touched receipts so planning reflects the ASN ETA immediately
-    for (const nl of noticeLines) {
-      const rec = ds.receipts.find((r) => r.id === nl.order);
-      if (rec) rec.confirmed_date = arrivesOn;
-    }
-
-    return {
-      dataset: ds,
-      patch: null,
-      message: `Dispatch advice ${asnId} created for ${noticeLines.length} line${noticeLines.length === 1 ? "" : "s"}, arriving ${arrivesOn}.`,
-      id: asnId,
-    };
+    if (!lines.length) refuse("The despatch advice has no lines.");
+    return dispatch(ds, b.supplier || ownerOf(String(lines[0].order)), { action: "dispatch", lines, reference, source: "message", note: textAt(root, "Note"),
+      shipped_on: dayAt(textAt(root, "Shipment/Delivery/Despatch/ActualDespatchDate", "IssueDate"), "Despatch"),
+      arrives_on: dayAt(textAt(root, "Shipment/Delivery/EstimatedDeliveryPeriod/EndDate", "Shipment/Delivery/RequestedDeliveryPeriod/EndDate"), "Arrival") });
   }
+  return refuse(`The message is a ${root.name}, not an OrderResponse or a DespatchAdvice.`);
+}
 
-  if (body.action === "receive_notice") {
-    const noticeId = body.notice;
-    const notice = ds.shipping_notices.find((n) => n.id === noticeId);
-    if (!notice) throw new Error(`Shipping notice '${noticeId}' not found.`);
-    if (notice.cancelled) throw new Error(`Shipping notice '${noticeId}' is cancelled.`);
-    if (notice.received_on) throw new Error(`Shipping notice '${noticeId}' was already received.`);
-
-    const recvDate = body.date || today;
-    notice.received_on = recvDate;
-    ds.location_products = ds.location_products ?? [];
-
-    for (const ln of notice.lines) {
-      const rec = ds.receipts.find((r) => r.id === ln.order);
-      if (!rec) continue;
-      if (rec.ordered_qty == null) rec.ordered_qty = rec.qty;
-      const take = Math.min(rec.qty, ln.qty);
-      rec.qty = Math.max(0, Math.round((rec.qty - take) * 1000) / 1000);
-      const lp = ds.location_products.find((x) => x.location === rec.location && x.product === rec.product);
-      if (lp) lp.on_hand = Math.round(((lp.on_hand ?? 0) + ln.qty) * 1000) / 1000;
-    }
-
-    return {
-      dataset: ds,
-      patch: null,
-      message: `Received goods against ${notice.id} on ${recvDate}.`,
-      id: notice.id,
-    };
+export function applyPortalAction(ds: Dataset, b: PortalActionBody): PortalOutcome {
+  const supplier = String(b.supplier ?? "").trim();
+  switch (b.action) {
+    case "respond": return respond(ds, supplier || refuse("Say which supplier answers."), b.lines ?? [], String(b.reference ?? "").slice(0, 64));
+    case "dispatch": return dispatch(ds, supplier || refuse("Say which supplier ships."), b);
+    case "receive_notice": return receiveNotice(ds, b);
+    case "cancel_notice": return cancelNotice(ds, b);
+    case "message": return message(ds, b);
+    default: return refuse(`This server cannot do '${String(b.action)}'. Nothing was changed.`);
   }
-
-  if (body.action === "cancel_notice") {
-    const notice = ds.shipping_notices.find((n) => n.id === body.notice);
-    if (!notice) throw new Error(`Shipping notice '${body.notice}' not found.`);
-    notice.cancelled = true;
-    return {
-      dataset: ds,
-      patch: null,
-      message: `Cancelled dispatch advice ${notice.id}.`,
-      id: notice.id,
-    };
-  }
-
-  throw new Error(`Unsupported portal action '${String(body.action)}'.`);
 }
 
 export function generateUblOrderXml(ds: Dataset, poId: string, expectedSupplier?: string): string {
   const po = (ds.purchase_orders ?? []).find((p) => p.id === poId);
   const lines = (ds.receipts ?? []).filter((r) => r.kind === "purchase" && (r.po === poId || r.id === poId));
-  if (!po && !lines.length) throw new Error(`Purchase order '${poId}' not found.`);
+  if (!po && !lines.length) throw new Refused(`There is no purchase order ${poId}.`, 404);
   if (expectedSupplier) {
-    const poMatches = po ? po.supplier === expectedSupplier : true;
-    const linesMatch = lines.every((r) => receiptSupplierOf(ds, r) === expectedSupplier);
-    if (!poMatches || !linesMatch || (!po && lines.length === 0)) {
-      throw new Error(`Purchase order '${poId}' not found for supplier.`);
-    }
+    if (!po || po.supplier !== expectedSupplier || !po.sent_on) throw new Refused(`There is no purchase order ${poId}.`, 404);
   }
 
   const locById = new Map((ds.locations ?? []).map((l) => [l.id, l]));
   const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
   const cur = ds.settings?.currency || "USD";
   const issueDate = po?.order_date || ds.settings?.planning_start || new Date().toISOString().slice(0, 10);
-  const supId = po?.supplier || (lines[0] ? receiptSupplierOf(ds, lines[0]) : "") || "SUPPLIER";
+  const supId = po?.supplier || (lines[0] ? supplierOf(ds, lines[0]) : "") || "SUPPLIER";
   const supName = locById.get(supId)?.name || supId;
   const buyerName = ds.settings?.company_name || "Buyer Company";
 
@@ -503,126 +337,4 @@ export function generateUblOrderXml(ds: Dataset, poId: string, expectedSupplier?
 ${lineXml}
 </Order>
 `;
-}
-
-// ---------------------------------------------------------------------------
-// Token-backed Portal Links on Stored Companies
-// ---------------------------------------------------------------------------
-function toPublicPortalLink(l: StoredPortalLink, token: string | null = null) {
-  const expired = Date.parse(l.expires_at) < Date.now();
-  return {
-    id: l.id,
-    supplier: l.supplier,
-    supplier_name: l.supplier_name,
-    prefix: l.prefix,
-    created_by: l.created_by,
-    created_at: l.created_at,
-    expires_at: l.expires_at,
-    last_used: l.last_used,
-    uses: l.uses,
-    revoked_at: l.revoked_at,
-    status: l.revoked_at ? "revoked" : expired ? "expired" : "live",
-    token,
-  };
-}
-
-export function listPortalLinks(cid: string) {
-  const c = getCompanyRecord(cid);
-  if (!c) return null;
-  return c.portalLinks.map((l) => toPublicPortalLink(l, null));
-}
-
-export function createPortalLink(cid: string, supplier: string, createdBy: string, days = 90) {
-  const c = getCompanyRecord(cid);
-  if (!c) return null;
-  const supLoc = (c.dataset.locations ?? []).find((l) => l.id === supplier);
-  const rawToken = `scp_pt_${crypto.randomBytes(20).toString("hex")}`;
-  const now = new Date();
-  const exp = new Date(now.getTime() + Math.max(1, Math.min(365, days)) * 86_400_000);
-  const link: StoredPortalLink = {
-    id: `pl-${crypto.randomBytes(5).toString("hex")}`,
-    company_id: cid,
-    supplier,
-    supplier_name: supLoc?.name || supplier,
-    prefix: rawToken.slice(0, 12),
-    token_hash: hashSecret(rawToken),
-    created_by: createdBy,
-    created_at: now.toISOString(),
-    expires_at: exp.toISOString(),
-    last_used: null,
-    uses: 0,
-    revoked_at: null,
-  };
-  c.portalLinks.unshift(link);
-  persistStateNow();
-  return toPublicPortalLink(link, rawToken);
-}
-
-export function revokePortalLink(cid: string, lid: string) {
-  const c = getCompanyRecord(cid);
-  if (!c) return null;
-  const link = c.portalLinks.find((l) => l.id === lid);
-  if (link && !link.revoked_at) {
-    link.revoked_at = new Date().toISOString();
-    persistStateNow();
-  }
-  return c.portalLinks.map((l) => toPublicPortalLink(l, null));
-}
-
-export function resolvePortalToken(token: string): { company: StoredCompany; link: StoredPortalLink } | null {
-  if (!token) return null;
-  const h = hashSecret(token.trim());
-  for (const c of getAllCompanies()) {
-    const link = c.portalLinks.find((l) => l.token_hash === h);
-    if (!link) continue;
-    if (link.revoked_at) return null;
-    if (Date.parse(link.expires_at) < Date.now()) return null;
-    return { company: c, link };
-  }
-  return null;
-}
-
-export function getSupplierPortalViewByToken(token: string): SupplierView | null {
-  const found = resolvePortalToken(token);
-  if (!found) return null;
-  found.link.last_used = new Date().toISOString();
-  found.link.uses += 1;
-  persistStateNow();
-  const base = buildPortalView(found.company.dataset, found.link.supplier);
-  return {
-    ...base,
-    link: found.link.id,
-    expires_at: found.link.expires_at,
-  };
-}
-
-export function actSupplierPortalByToken(
-  token: string,
-  action: "respond" | "dispatch" | "message",
-  payload: Omit<PortalActionBody, "action" | "supplier">,
-) {
-  const found = resolvePortalToken(token);
-  if (!found) return null;
-  const res = applyPortalAction(found.company.dataset, {
-    ...payload,
-    action,
-    supplier: found.link.supplier,
-    source: action === "message" ? "message" : "portal",
-  });
-  commitCompanyDataset(
-    found.company,
-    res.dataset,
-    `${found.link.supplier_name} (portal)`,
-    `portal:${action}`,
-    res.message,
-  );
-  found.link.last_used = new Date().toISOString();
-  found.link.uses += 1;
-  persistStateNow();
-  const view: SupplierView = {
-    ...buildPortalView(found.company.dataset, found.link.supplier),
-    link: found.link.id,
-    expires_at: found.link.expires_at,
-  };
-  return { message: res.message, id: res.id, view };
 }

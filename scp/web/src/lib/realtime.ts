@@ -1,10 +1,9 @@
 /**
- * Phase 8.2: Browser WebSocket Client for Live Planner Presence & Collaborative Broadcasts.
- *
- * Connects to `/ws/collab` on the same origin, joins the active company/dataset room,
- * tracks active peers across tabs/sessions, and handles automatic reconnection safely.
+ * Who else has the open company in front of them, and word from the server when one of them saves. Only a company on
+ * the server has this channel; an example or a company kept in this browser is nobody else's business.
  */
 import { useEffect, useState } from "react";
+import { CLIENT_ID } from "../api/client";
 
 export interface PeerInfo {
   clientId: string;
@@ -14,37 +13,19 @@ export interface PeerInfo {
   room: string;
 }
 
-export interface RemoteNotice {
-  id: string;
-  byName: string;
-  summary: string;
-  at: string;
-}
-
 type Listener = () => void;
 
 class RealtimeCollabClient {
   private ws: WebSocket | null = null;
   private room: string | null = null;
-  private name = "Planner";
   private page = "home";
   private reconnectTimer: number | null = null;
   private backoffMs = 1000;
-  private readonly clientId: string;
+  private readonly clientId = CLIENT_ID;
   private peers: PeerInfo[] = [];
-  private notice: RemoteNotice | null = null;
+  private saved: Listener = () => {};
   private connected = false;
   private listeners = new Set<Listener>();
-
-  constructor() {
-    const existing = typeof sessionStorage !== "undefined" ? sessionStorage.getItem("scp_collab_id") : null;
-    this.clientId = existing || `pl-${Math.random().toString(36).slice(2, 9)}`;
-    try {
-      sessionStorage.setItem("scp_collab_id", this.clientId);
-    } catch {
-      /* ignore storage restrictions */
-    }
-  }
 
   subscribe(fn: Listener): () => void {
     this.listeners.add(fn);
@@ -60,25 +41,21 @@ class RealtimeCollabClient {
       clientId: this.clientId,
       connected: this.connected,
       peers: this.peers,
-      notice: this.notice,
       room: this.room,
     };
   }
 
-  dismissNotice(): void {
-    this.notice = null;
-    this.emit();
-  }
+  /** What to do when the server says somebody else saved the open company. */
+  onSaved(fn: Listener): void { this.saved = fn; }
 
-  connect(room: string, name: string, page: string): void {
+  connect(room: string, page: string): void {
     const changedRoom = this.room !== room;
     this.room = room;
-    this.name = name || "Planner";
     this.page = page || "home";
 
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       if (changedRoom) {
-        this.send({ type: "join", room: this.room, clientId: this.clientId, name: this.name, page: this.page });
+        this.send({ type: "join", room: this.room, clientId: this.clientId, page: this.page });
       } else {
         this.send({ type: "cursor:page", page: this.page });
       }
@@ -113,17 +90,6 @@ class RealtimeCollabClient {
     this.send({ type: "cursor:page", page });
   }
 
-  broadcastEdit(summary: string, rev?: number | null): void {
-    if (!this.room) return;
-    this.send({
-      type: "dataset:updated",
-      eventId: `${this.clientId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      byName: this.name,
-      summary,
-      rev: rev ?? null,
-    });
-  }
-
   private send(payload: unknown): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(payload));
@@ -141,7 +107,7 @@ class RealtimeCollabClient {
         this.connected = true;
         this.backoffMs = 1000;
         if (this.room) {
-          this.send({ type: "join", room: this.room, clientId: this.clientId, name: this.name, page: this.page });
+          this.send({ type: "join", room: this.room, clientId: this.clientId, page: this.page });
         }
         this.emit();
       };
@@ -151,14 +117,8 @@ class RealtimeCollabClient {
           if (msg.type === "presence:state" && Array.isArray(msg.peers)) {
             this.peers = msg.peers as PeerInfo[];
             this.emit();
-          } else if (msg.type === "dataset:updated" || msg.type === "plan:rippled") {
-            this.notice = {
-              id: String(msg.eventId ?? Date.now()),
-              byName: String(msg.byName ?? "Colleague"),
-              summary: String(msg.summary ?? "Updated the plan"),
-              at: String(msg.at ?? new Date().toISOString()),
-            };
-            this.emit();
+          } else if (msg.type === "dataset:updated") {
+            this.saved();
           }
         } catch {
           /* ignore malformed frame */

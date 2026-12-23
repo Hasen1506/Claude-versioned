@@ -6,7 +6,8 @@ import { describe, it } from "node:test";
 import { createConfirmController } from "../scp/web/src/lib/confirmController.ts";
 import { closestFromTarget, isEditableTarget, pageDocumentTitle, pageLabelFor } from "../scp/web/src/lib/domGuards.ts";
 import { sanitizeCsvCell, toCsv } from "../scp/web/src/lib/tabular.ts";
-import { createApp, generateRecoveryCodes, generateTotpSecret } from "../server.ts";
+import { createApp } from "../server.ts";
+import { newTotpSecret } from "../server/totp.ts";
 
 describe("Audit Hardening: Iframe-Safe ConfirmDialog Controller", () => {
   it("resolves queued confirmations strictly in FIFO order", async () => {
@@ -58,20 +59,12 @@ describe("Audit Hardening: CSV Formula Injection Protection", () => {
 
 describe("Audit Hardening: Cryptographic TOTP & Recovery Codes", () => {
   it("generates unique RFC 4648 Base32 TOTP secrets (never hardcoded)", () => {
-    const s1 = generateTotpSecret(32);
-    const s2 = generateTotpSecret(32);
+    const s1 = newTotpSecret();
+    const s2 = newTotpSecret();
     assert.match(s1, /^[A-Z2-7]{32}$/);
     assert.match(s2, /^[A-Z2-7]{32}$/);
     assert.notEqual(s1, "JBSWY3DPEHPK3PXP");
     assert.notEqual(s1, s2);
-  });
-
-  it("generates unique formatted recovery codes", () => {
-    const c1 = generateRecoveryCodes(6);
-    const c2 = generateRecoveryCodes(6);
-    assert.equal(c1.length, 6);
-    for (const code of c1) assert.match(code, /^SAP67-\d{4}-\d{4}$/);
-    assert.notDeepEqual(c1, c2);
   });
 });
 
@@ -102,7 +95,7 @@ describe("Audit Hardening: Express Security Headers & Company Access Control", (
       });
       assert.equal(badJsonRes.status, 400);
       const badJsonBody = (await badJsonRes.json()) as { detail?: string };
-      assert.equal(badJsonBody.detail, "Invalid request payload.");
+      assert.equal(badJsonBody.detail, "The request could not be read.");
 
       // 3. Cross-user company IDOR protection on /keys, /portal-links, /imports, /mail
       const ownerSign = await fetch(`${base}/api/auth/signup`, {
@@ -111,12 +104,12 @@ describe("Audit Hardening: Express Security Headers & Company Access Control", (
         body: JSON.stringify({ email: `owner-${Date.now()}@example.com`, name: "Owner", password: "StrongPassword123!" }),
       });
       assert.equal(ownerSign.status, 200);
-      const ownerCookie = ownerSign.headers.get("set-cookie")?.split(";")[0] ?? "";
+      const ownerToken = `Bearer ${((await ownerSign.json()) as { token: string }).token}`;
 
       const coRes = await fetch(`${base}/api/companies`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Cookie: ownerCookie },
-        body: JSON.stringify({ dataset: { settings: { company_name: "Secret Corp" } } }),
+        headers: { "Content-Type": "application/json", Authorization: ownerToken },
+        body: JSON.stringify({ dataset: { settings: { company_name: "Secret Corp", planning_start: "2026-01-05" }, locations: [], products: [] } }),
       });
       assert.equal(coRes.status, 200);
       const co = (await coRes.json()) as { id: string };
@@ -127,18 +120,18 @@ describe("Audit Hardening: Express Security Headers & Company Access Control", (
         body: JSON.stringify({ email: `intruder-${Date.now()}@example.com`, name: "Intruder", password: "StrongPassword123!" }),
       });
       assert.equal(intruderSign.status, 200);
-      const intruderCookie = intruderSign.headers.get("set-cookie")?.split(";")[0] ?? "";
+      const intruderToken = `Bearer ${((await intruderSign.json()) as { token: string }).token}`;
 
       for (const ep of ["keys", "portal-links", "imports", "mail"]) {
         const res = await fetch(`${base}/api/companies/${co.id}/${ep}`, {
-          headers: { Cookie: intruderCookie },
+          headers: { Authorization: intruderToken },
         });
         assert.equal(res.status, 404, `Expected 404 for non-member on /${ep}, got ${res.status}`);
       }
 
       // Owner can still access their own company's keys
       const ownerKeysRes = await fetch(`${base}/api/companies/${co.id}/keys`, {
-        headers: { Cookie: ownerCookie },
+        headers: { Authorization: ownerToken },
       });
       assert.equal(ownerKeysRes.status, 200);
     } finally {

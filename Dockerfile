@@ -9,13 +9,14 @@ COPY . .
 RUN npm run build:web
 
 FROM node:22.23.4-bookworm-slim
-ENV NODE_ENV=production PORT=3000 SCP_STATE_FILE=/data/state.json SCP_REQUIRE_SIGNIN=1 SCP_SIGNUP=invite
+ENV NODE_ENV=production PORT=3000 SCP_DATA_DIR=/data SCP_STATE_FILE=/data/state.json SCP_REQUIRE_SIGNIN=1 SCP_SIGNUP=invite
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY scp/web/package.json scp/web/
 RUN npm ci --omit=dev --no-audit --no-fund --workspaces=false --include-workspace-root && npm cache clean --force
 COPY server.ts ./
 COPY server ./server
+COPY scp/web/src/lib/patch.ts ./scp/web/src/lib/patch.ts
 COPY scp/examples ./scp/examples
 COPY --from=build /app/scp/web/dist ./scp/web/dist
 RUN mkdir -p /data && chown node /data

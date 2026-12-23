@@ -147,17 +147,12 @@ export function App() {
   // the S&OP cycle moved out of the capacity plan's tabs (N351): its old link opens it where it is now
   const page = route[0] === "sop" && route[1] === "cycle" ? "cycle" : route[0] || "home";
   const companyId = useStore((s) => s.company?.id);
-  const userName = useStore((s) => s.session?.user.name);
-  const collabState = useRealtimePresence();
+  const signedIn = useStore((s) => !!s.session);
   useEffect(() => { if (ds) markVisited(page); }, [page, ds]);
   useEffect(() => {
-    if (supplier || !ds) {
-      collab.disconnect();
-      return;
-    }
-    const room = companyId ? `co:${companyId}` : `ds:${(ds.settings.company_name || "local").slice(0, 48)}`;
-    collab.connect(room, userName || "Planner", page);
-  }, [supplier, ds?.settings.company_name, companyId, userName]);
+    if (supplier || !companyId || !signedIn) collab.disconnect();
+    else collab.connect(`co:${companyId}`, page);
+  }, [supplier, companyId, signedIn]);
   useEffect(() => {
     if (!supplier && ds) collab.updatePage(page);
   }, [supplier, ds, page]);
@@ -293,13 +288,6 @@ export function App() {
         {ds && wsMode !== "msme" && wsMode !== "executive" && <FlowRibbon page={page} profile={profile} />}
         {item?.tabs && wsMode !== "msme" && wsMode !== "executive" && <SectionTabs item={item} page={page} />}
         <SaveBanner />
-        {collabState.notice && (
-          <div className="banner info" role="status" data-testid="collab-notice">
-            <span><b>{collabState.notice.byName}</b>: {collabState.notice.summary}</span>
-            <span className="spacer" />
-            <button className="btn sm ghost" onClick={() => collab.dismissNotice()} aria-label="Dismiss update notice">✕</button>
-          </div>
-        )}
         {ds && <ImpactStrip />}
         <PageErrorBoundary resetKey={route.join("/")}>
         <Suspense fallback={<div className="content"><p className="muted" aria-live="polite">Opening the page…</p></div>}>

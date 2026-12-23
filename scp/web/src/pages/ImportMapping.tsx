@@ -1,7 +1,7 @@
 // The connector framework's screens (ENTERPRISE_PLAN 3.1): which column or field of the other system fills each
 // field here, how a web API gives its pages, and a dry run that shows what would become of each line before anything
 // is saved.
-import type { AppSettings, FieldMap, Mapping, MessageRow, Paging, Tried } from "../api/types";
+import type { AppSettings, FieldMap, Mapping, MessageRow, Tried } from "../api/types";
 import { Badge, type Severity } from "../components/ui";
 
 /** One field of the mapping as typed: codes and numbers stay text until the import is saved or tried. */
@@ -107,26 +107,6 @@ export function MappingEditor({ kind, fields, json, items, each, rows, columns, 
       characters a code cannot have become hyphens). {kind.startsWith("send:") && "Sending, each code here goes as the first name translated to it."}</span>}
     <span className="faint small">Codes are translated one by one (<code>*</code> for any other){!app && <>; dates use <code>%d</code> day, <code>%m</code> or <code>%b</code> month,
       <code>%Y</code> year</>}. A field left out is not changed.</span>
-  </div>;
-}
-
-export function PagingFields({ value, onChange }: { value: Paging; onChange: (p: Paging) => void }) {
-  const set = (p: Partial<Paging>) => onChange({ ...value, ...p });
-  return <div className="qrow" role="group" aria-label="Pages">
-    <label className="qf"><span className="qf-l">Pages</span>
-      <select className="select" value={value.mode ?? "next"} onChange={(ev) => set({ mode: ev.target.value as Paging["mode"] })} aria-label="Pages come">
-        <option value="next">each answer names the next page</option><option value="page">numbered pages</option>
-        <option value="link">the Link header names the next page</option></select></label>
-    {value.mode !== "link" ? <label className="qf"><span className="qf-l">{value.mode === "page" ? "More pages flag" : "Next page at"}</span>
-      <input className="input mono" value={value.next ?? ""} onChange={(ev) => set({ next: ev.target.value })} aria-label="Next page path"
-        placeholder={value.mode === "page" ? "page_context.has_more_page" : "links.next"} />
-      <span className="qf-h">{value.mode === "page" ? "empty: until a page has no records" : "the path in the answer to the next page's address"}</span></label>
-      : <span className="qf-h" style={{ alignSelf: "center" }}>as Shopify's REST API and GitHub's do: <code>{'<…?page_info=…>; rel="next"'}</code></span>}
-    {value.mode === "page" && <label className="qf"><span className="qf-l">Page parameter</span>
-      <input className="input mono" value={value.param ?? "page"} onChange={(ev) => set({ param: ev.target.value })} aria-label="Page parameter" /></label>}
-    <label className="qf"><span className="qf-l">At most</span>
-      <input className="input num" type="number" min={1} max={500} value={value.max_pages ?? 50} onChange={(ev) => set({ max_pages: Number(ev.target.value) || 50 })} aria-label="Most pages" style={{ width: 90 }} />
-      <span className="qf-h">pages; more is a failure, never half an answer</span></label>
   </div>;
 }
 
