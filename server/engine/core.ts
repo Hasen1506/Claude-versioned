@@ -70,6 +70,12 @@ export function toCompanyCurrency(ds: Dataset, amount: number, currency: string 
   return amount * fxRateOf(ds, currency);
 }
 
+/** The rate a document was booked at. One kept before rates were recorded, or in the company's own currency, takes today's. */
+export function bookedRate(ds: Dataset, doc: { currency?: string | null; fx_rate?: number | null }): number {
+  const own = !doc.currency || doc.currency.toUpperCase() === (ds.settings?.currency ?? "INR").toUpperCase();
+  return !own && doc.fx_rate && doc.fx_rate > 0 ? doc.fx_rate : fxRateOf(ds, doc.currency);
+}
+
 /** What one unit sells for: the order's own price, else the customer's, else the product's, less the customer's
  *  discounts (null = no price). */
 export function sellingPriceOf(ds: Dataset, location: string, product: string, orderPrice: number | null = null): number | null {

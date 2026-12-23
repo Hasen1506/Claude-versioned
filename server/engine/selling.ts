@@ -8,7 +8,7 @@ import { moneyRounder, readDays } from "./money.ts";
 import { deliveredOn, linesTogether, nextOrder, orderedQty, promisedWords, salesOrder, takeLine } from "./orders.ts";
 import { customerRate, lineRate, priceLine, taxParts, taxSplit } from "./prices.ts";
 import { readyStock } from "./stocklots.ts";
-import { dispatchKey, thirdPartyOf, toDispatch } from "./outsideRecords.ts";
+import { dispatchKey, standing, thirdPartyOf, toDispatch } from "./outsideRecords.ts";
 import { count, currencyOf, EPS, isDay, nameOf, no, numbered, r6, says, sum, swap, today } from "./say.ts";
 
 type List<K extends keyof Dataset> = NonNullable<Dataset[K]> extends (infer T)[] ? T : never;
@@ -78,7 +78,7 @@ export function toBill(ds: Dataset): SalesView["to_bill"] {
     const key = `${m.date}\u0001${m.reference}`, g = groups.get(key), qty = r6((g?.qty ?? 0) + m.qty), price = netPrice(ds, d);
     groups.set(key, { order: m.reference!, customer: d.location, product: d.product, qty, price, value: price === null ? null : round(qty * price), delivered_on: m.date, movements: [...(g?.movements ?? []), m.id] });
   }
-  for (const o of thirdPartyOf(ds)) o.shipments!.forEach((x, n) => {   // sent to the customer by the supplier
+  for (const o of thirdPartyOf(ds)) standing(o).forEach(({ n, ...x }) => {   // sent to the customer by the supplier
     const key = dispatchKey(o.id, n);
     if (!done.has(key)) groups.set(`${x.date}\u0001${key}`, { order: o.id, customer: o.customer, product: o.product, qty: x.qty, price: o.price, value: round(x.qty * o.price), delivered_on: x.date, movements: [key] });
   });

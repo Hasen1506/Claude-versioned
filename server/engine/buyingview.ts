@@ -2,7 +2,7 @@
  *  they deliver, invoices and what is owed, contracts, returns and where the money goes. */
 import type { Dataset, PlanResult, PurchasingView, S } from "../types.ts";
 import { invoiceBlocks, toInvoice } from "./buying.ts";
-import { addDays, diffDays, runPlan, toCompanyCurrency } from "./core.ts";
+import { addDays, bookedRate, diffDays, runPlan, toCompanyCurrency } from "./core.ts";
 import { moneyRounder } from "./money.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
 import { scheduleBuy } from "./plan/leadtime.ts";
@@ -129,7 +129,7 @@ function invoiceRows(ds: Dataset): S["SupplierInvoiceView"][] {
     const cur = i.currency || currencyOf(ds), t = supplierInvoiceTotals(i, cur), round = moneyRounder(cur), now = invoiceBlocks(ds, i, billable), released = !!(i.released_on || i.released_by), still = released ? [] : now, credit = isCredit(i.kind);
     const stood = (i.blocks ?? []).filter((b) => !now.some((x) => x.split(":")[0] === b.split(":")[0]));
     const status: S["SupplierInvoiceView"]["status"] = i.cancelled ? "cancelled" : credit ? (t.open > 0 ? "credit open" : "credited") : t.open <= 0 ? "paid" : still.length ? "blocked" : released ? "released" : "to pay";
-    return { id: i.id, kind: i.kind, supplier: i.supplier, reference: i.reference ?? "", date: i.date, due_date: i.due_date, discount_date: i.discount_date ?? null, discount: i.discount ?? 0, currency: cur, net: t.net, delivery_costs: round(i.delivery_costs ?? 0), tax: t.tax, total: t.total,
+    return { id: i.id, kind: i.kind, supplier: i.supplier, reference: i.reference ?? "", date: i.date, due_date: i.due_date, discount_date: i.discount_date ?? null, discount: i.discount ?? 0, currency: cur, fx_rate: bookedRate(ds, { currency: cur, fx_rate: i.fx_rate }), net: t.net, delivery_costs: round(i.delivery_costs ?? 0), tax: t.tax, total: t.total,
       settled: t.settled, open: t.open, status, blocks: [...now, ...stood], still, released_by: i.released_by ?? "", released_on: i.released_on ?? null, days_overdue: !credit && t.open > 0 ? Math.max(0, diffDays(i.due_date, day)) : 0,
       lines: (i.lines ?? []).map((l) => ({ order: l.order, product: l.product, qty: l.qty, price: l.price, amount: round(l.qty * l.price), order_price: billable.get(l.order)?.price ?? null, received: billable.get(l.order)?.received ?? 0, invoiced: net.get(l.order) ?? 0 })),
       payments: i.payments ?? [], return_id: i.return_id ?? null, note: i.note ?? "" };
@@ -164,7 +164,7 @@ function payablesOf(ds: Dataset, lines: Map<string, PurchaseLine>): S["PayablesV
   };
   for (const i of invoices) {
     if (i.status === "cancelled" || i.open <= 0) continue;
-    const r = at(i.supplier), v = toCompanyCurrency(ds, i.open, i.currency);
+    const r = at(i.supplier), v = i.open * i.fx_rate;
     if (isCredit(i.kind)) { r.open -= v; continue; }
     r.open += v;
     if (i.status === "blocked") { r.blocked += v; continue; }
@@ -187,7 +187,7 @@ function spendOf(ds: Dataset, plan: PlanResult, lines: Map<string, PurchaseLine>
     s[kind] += v; s.products.add(product); who.set(supplier, s);
     if (location) { p[kind] += v; what.set(key, p); }
   };
-  for (const i of invoices) if (i.status !== "cancelled") for (const l of i.lines) add("spent", i.supplier, lines.get(l.order)?.location, l.product, (isCredit(i.kind) ? -1 : 1) * toCompanyCurrency(ds, l.amount, i.currency));
+  for (const i of invoices) if (i.status !== "cancelled") for (const l of i.lines) add("spent", i.supplier, lines.get(l.order)?.location, l.product, (isCredit(i.kind) ? -1 : 1) * l.amount * i.fx_rate);
   for (const l of lines.values()) if (!l.closed && l.open > EPS && l.supplier) add("committed", l.supplier, l.location, l.product, toCompanyCurrency(ds, l.open * (l.price ?? 0), l.currency));
   for (const o of plan.orders) { const s = o.kind === "buy" ? (ds.purchasing_sources ?? []).find((x) => x.id === o.source_id)?.supplier ?? o.origin : null; if (s) add("planned", s, o.location, o.product, o.total_cost); }
 

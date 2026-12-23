@@ -955,7 +955,7 @@ function outsideRules(ix: Index, add: Add, ref: Ref, place: Place): void {
     place(t.customer, ["customer"], "third_party_order", t.id, "customer", "a third-party order is for a customer");
     place(t.supplier, ["supplier"], "third_party_order", t.id, "supplier", "a supplier ships a third-party order");
     ref("product", t.product, "third_party_order", t.id, "product");
-    const shipped: number = t.shipped ?? list(t.shipments).reduce((a, x) => a + (x.qty ?? 0), 0);
+    const shipped: number = t.shipped ?? list(t.shipments).reduce((a, x) => a + (x.reversed_on ? 0 : x.qty ?? 0), 0);
     if (shipped > t.qty * (1 + (ix.vendors.get(t.supplier)?.over_delivery_tolerance ?? 0)) + EPS) {
       add("OUTSIDE_MISFIT", "third_party_order", t.id, `${num(shipped)} dispatched on an order for ${num(t.qty)}`, "Put the dispatches right", "shipments");
     }

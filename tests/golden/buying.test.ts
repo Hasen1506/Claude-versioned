@@ -267,3 +267,54 @@ test("BUY-18 what the plan wants bought is ordered at the plan's date, and the p
   assert.equal(runPlan(made.dataset!).orders.filter((o) => o.kind === "buy").length, 0);
   assert.match(createPurchaseOrders(ds, [{ requisition_id: "GONE" }], START).report.skipped.GONE, /not in the current plan/);
 });
+
+// Sunrise asks 5 euros for A from here on, and a euro is worth 90 rupees when the goods come in, 92 on the invoice's day.
+const euros = (rate: number, ds = shop()) => { Object.assign(ds.purchasing_sources![0], { currency: "EUR", price: 5, price_scales: [] }); ds.settings.fx_rates = { EUR: rate }; return ds; };
+const euro = (ds: Dataset, rate: number): Dataset => ({ ...ds, settings: { ...ds.settings, fx_rates: { EUR: rate } } });
+
+test("BUY-19 a foreign invoice is booked at its own day's rate, and a later rate moves nothing in the books", () => {
+  // 50 A at 5 EUR came in at 90: 50 x 5 x 90 = 22,500, on top of 100 at 40 = 4,000. Not billed yet, so owed as that.
+  const got = receive(order(euros(90)), 50);
+  near(account(got, "1400"), 26500); near(account(got, "2110"), -22500);
+  const later = euro(got, 92);
+  near(account(later, "2110"), -22500); booksAgree(later);
+  // Billed at 92: 250 EUR = 23,000, so the goods cost 500 more. Tax 10 % = 25 EUR = 2,300. Owed 275 EUR x 92 = 25,300.
+  const billed = bill(later, 50, undefined, "2026-01-13"), books = (ds: Dataset) => ["1400", "1250", "2110", "2100", "1100", "5250"].map((a) => account(ds, a));
+  assert.deepEqual(books(billed), [27000, 2300, 0, -25300, 0, 0]);
+  assert.deepEqual([runPurchasing(billed).payables!.open_value, runPurchasing(billed).payables!.invoices[0].fx_rate], [25300, 92]);
+  // The euro goes to 100: what is booked stays booked.
+  const moved = euro(billed, 100);
+  assert.deepEqual(books(moved), [27000, 2300, 0, -25300, 0, 0]);
+  assert.equal(runPurchasing(moved).payables!.open_value, 25300);
+  booksAgree(moved);
+});
+
+test("BUY-20 what the rate does between the invoice and the payment is an exchange loss or gain", () => {
+  const billed = bill(euro(receive(order(euros(90)), 50), 92), 50, undefined, "2026-01-13"), id = billed.supplier_invoices![0].id;
+  // Paid on 30 January at 95, after the discount ran out: 275 x 95 = 26,125 leave the bank for a debt of 25,300. Loss 825.
+  const paid = must(euro(billed, 95), "pay_invoice", { po: id, date: "2026-01-30" });
+  assert.deepEqual([account(paid, "1100"), account(paid, "2100"), account(paid, "5250")], [-26125, 0, 825]);
+  booksAgree(euro(paid, 120));
+  // Paid on 20 January at 94, 2 % off: 269.50 EUR x 94 = 25,333. The 5.50 EUR kept back were owed at 92: 506. Loss 269.50 x 2 = 539.
+  const early = must(billed, "pay_invoice", { po: id, date: "2026-01-20", fx_rate: 94 });
+  assert.deepEqual([account(early, "1100"), account(early, "2100"), account(early, "5230"), account(early, "5250")], [-25333, 0, -506, 539]);
+  // The bank took 91: 275 x 1 less than owed, a gain. The payment taken back takes the gain back, at that same rate.
+  const gain = must(billed, "pay_invoice", { po: id, date: "2026-01-30", fx_rate: 91 });
+  assert.equal(account(gain, "5250"), -275);
+  const undone = must(euro(gain, 97), "reverse_invoice_payment", { po: id, date: "2026-02-02", note: "wrong account" });
+  assert.deepEqual([account(undone, "1100"), account(undone, "2100"), account(undone, "5250")], [0, -25300, 0]);
+});
+
+test("BUY-21 deliveries at two rates stay owed at their own; a rate must be known, and our own currency has none", () => {
+  // 30 A in at 90 and billed at 90: 13,500 cleared. 20 more in at 100: 20 x 5 x 100 = 10,000 wait for a bill.
+  let ds = bill(receive(order(euros(90)), 30), 30, undefined, "2026-01-13");
+  ds = receive(euro(ds, 100), 20, "2026-01-14");
+  near(account(ds, "2110"), -10000); booksAgree(ds);
+  // Billed at 100 it clears to nothing.
+  near(account(bill(ds, 20, undefined, "2026-01-15"), "2110"), 0);
+  const unknown = receive(order(euros(90)), 50); unknown.settings.fx_rates = {};
+  refused(unknown, "enter_invoice", { date: "2026-01-13", lines: [{ id: "PO-00001-10", qty: 50 } as never] }, /no exchange rate for EUR/);
+  assert.equal(bill(unknown, 50, undefined, "2026-01-13", { fx_rate: 92 }).supplier_invoices![0].fx_rate, 92);
+  refused(receive(order(euros(90)), 50), "enter_invoice", { date: "2026-01-13", fx_rate: 0, lines: [{ id: "PO-00001-10", qty: 50 } as never] }, /more than 0/);
+  refused(receive(order(shop()), 50), "enter_invoice", { date: "2026-01-13", fx_rate: 2, lines: [{ id: "PO-00001-10", qty: 50 } as never] }, /own currency/);
+});

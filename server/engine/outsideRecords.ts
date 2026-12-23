@@ -33,9 +33,11 @@ export const thirdPartyOf = (ds: Dataset): ThirdParty[] => (ds.third_party_order
   return { ...o, cancelled: !!o.cancelled || o.status === "cancelled", ordered_on: o.ordered_on || o.date, sent_on: o.sent_on ?? (o.shipped ? o.ordered_on || o.date : null),
     shipments: o.shipments ?? (o.shipped ? [{ date: o.date, qty: o.shipped, reference: "", final: o.shipped >= o.qty - EPS }] : []) } as ThirdParty;
 });
-export const shippedOn = (o: ThirdParty) => r6(sum(o.shipments ?? [], (s) => s.qty));
+/** The dispatches that still count, with their number from 0: a reversed one keeps its place, so the others keep their key. */
+export const standing = (o: ThirdParty) => (o.shipments ?? []).map((s, n) => ({ ...s, n })).filter((s) => !s.reversed_on);
+export const shippedOn = (o: ThirdParty) => r6(sum(standing(o), (s) => s.qty));
 /** What the supplier still has to dispatch. */
-export const toDispatch = (o: ThirdParty) => (o.cancelled || (o.shipments ?? []).some((s) => s.final) ? 0 : Math.max(0, r6(o.qty - shippedOn(o))));
+export const toDispatch = (o: ThirdParty) => (o.cancelled || standing(o).some((s) => s.final) ? 0 : Math.max(0, r6(o.qty - shippedOn(o))));
 /** Each dispatch is billed once: an invoice line keeps this key where other lines keep their goods movement. */
 export const dispatchKey = (id: string, n: number) => `${id}#${n + 1}`;
 
@@ -47,6 +49,6 @@ export function outsideLines(ds: Dataset): PurchaseLine[] {
       const back = c.returns!.filter((r) => r.kind === "processed" && r.qty > 0), done = processedOn(c);
       return { ...base, id: c.id, supplier: c.job_worker, product: back[0].product, currency: currencyOf(ds), price: c.charge, ordered: done, received: done, last_receipt: last(back.map((r) => r.date)) };
     }),
-    ...thirdPartyOf(ds).filter((o) => shippedOn(o) > 0).map((o) => ({ ...base, id: o.id, supplier: o.supplier, product: o.product, currency: o.currency || currencyOf(ds), price: o.cost, ordered: o.qty, received: shippedOn(o), last_receipt: last(o.shipments!.map((s) => s.date)) })),
+    ...thirdPartyOf(ds).filter((o) => shippedOn(o) > 0).map((o) => ({ ...base, id: o.id, supplier: o.supplier, product: o.product, currency: o.currency || currencyOf(ds), price: o.cost, ordered: o.qty, received: shippedOn(o), last_receipt: last(standing(o).map((s) => s.date)) })),
   ];
 }

@@ -179,6 +179,42 @@ test("SHIP-03 each dispatch is billed to the customer once, owed to the supplier
   for (const c of buildAccountingView(paid.dataset as any).checks) assert.ok(c.ok, `${c.name}: ${JSON.stringify(c)}`);
 });
 
+test("SHIP-04 a dispatch entered by mistake is taken back: the order is open for it again and the books are as before", () => {
+  // 4 left on the 4th and 3 on the 5th: 7 x 60 = 420 owed, 700 to bill. The 4 never left: 3 x 60 = 180 owed, 300 to bill, 7 to come.
+  const sent = act(take(drop()), "send_order", { id: "TP-00001" }).dataset, two = sentOff(sentOff(sent, 4), 3, { date: "2027-01-05" });
+  const undo = (ds: any, o: any = {}) => act(ds, "reverse_dispatch", { id: "TP-00001", dispatch_number: 1, date: "2027-01-06", note: "loaded for someone else", ...o }).dataset as any;
+  assert.deepEqual([balance(two, "2110"), balance(two, "5100")], [-420, 420]);
+  const back = undo(two);
+  assert.deepEqual([balance(back, "2110"), balance(back, "5100"), row(back).shipped, row(back).status, outsideView(back).drop_ship.open_value], [-180, 180, 3, "partly dispatched", 700]);
+  assert.deepEqual(toBill(back).map((b) => [b.qty, b.movements]), [[3, ["TP-00001#2"]]]);
+  for (const c of buildAccountingView(back).checks) assert.ok(c.ok, `${c.what}: ${c.why}`);
+  // The day it was entered keeps its entry, and the day it was taken back carries the opposite one.
+  const days = buildAccountingView(back).vouchers.filter((v) => v.document === "TP-00001#1").map((v) => [v.date, v.lines.find((l) => l.account === "5100")!.debit - v.lines.find((l) => l.account === "5100")!.credit]);
+  assert.deepEqual(days, [["2027-01-04", 240], ["2027-01-06", -240]]);
+  assert.throws(() => undo(back), /Say which dispatch of TP-00001 to reverse: 2/);
+  assert.throws(() => undo(two, { note: " " }), /Say why/);
+  assert.throws(() => undo(two, { date: "2027-01-03" }), /can't be earlier/);
+  // The 7 to come can be dispatched again; with every dispatch taken back the order can be cancelled.
+  assert.equal(row(sentOff(back, 7, { date: "2027-01-07" })).status, "dispatched");
+  assert.equal(row(act(undo(sentOff(sent, 4)), "cancel_order", { id: "TP-00001" }).dataset).status, "cancelled");
+});
+
+test("SHIP-05 a dispatch that is billed, by us or to us, is not taken back before the bill is", () => {
+  const sent = act(take(drop()), "send_order", { id: "TP-00001" }).dataset, ds = sentOff(sent, 4), undo = (d: any) => act(d, "reverse_dispatch", { id: "TP-00001", note: "never left", date: "2027-01-06" });
+  const billed = salesAction(ds, { action: "create_invoices" } as any).dataset as any;
+  assert.throws(() => undo(billed), new RegExp(`${billed.invoices[0].id} bills this dispatch`));
+  const owed = purchasingAction(ds, { action: "enter_invoice", supplier: "SUP", reference: "S-1", lines: [{ id: "TP-00001", qty: 4, price: 60 }] } as any).dataset;
+  assert.throws(() => undo(owed), /has invoiced 4 on TP-00001/);
+});
+
+test("SHIP-06 a dispatch bought in euros is owed at the rate of the day it left", () => {
+  // 4 x 60 EUR at 90 = 21,600, also after the euro went to 100.
+  const ds = drop({ purchasing_sources: [buy({ price: 60, currency: "EUR" })] }); ds.settings.fx_rates = { EUR: 90 };
+  const gone = sentOff(act(take(ds), "send_order", { id: "TP-00001" }).dataset, 4), later = { ...gone, settings: { ...gone.settings, fx_rates: { EUR: 100 } } };
+  assert.equal(balance(later, "2110"), -21600);
+  for (const c of buildAccountingView(later).checks) assert.ok(c.ok, `${c.what}: ${c.why}`);
+});
+
 // Two companies: P (Maharashtra) belongs to this one, DC (Gujarat) to WEST. FG costs 500 and moves at cost plus 25%: 625.
 const two = (o: any = {}, moves: any[] = []) => base({
   locations: [{ id: "P", type: "plant", tax_id: "27AAACA1111A1Z5" }, { id: "DC", type: "dc", entity: "WEST" }, { id: "C", type: "customer" }], entities: [{ id: "WEST", name: "West Ltd", tax_id: "24AAACB2222B1Z8" }],

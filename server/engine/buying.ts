@@ -3,7 +3,7 @@
  *  Every step says what it did or is refused with the reason; a refused step changes nothing. */
 import { Refused } from "../refused.ts";
 import type { Dataset, S } from "../types.ts";
-import { addDays, diffDays, runPlan, toCompanyCurrency } from "./core.ts";
+import { addDays, diffDays, fxRateOf, runPlan, toCompanyCurrency } from "./core.ts";
 import { postActual } from "./execution.ts";
 import { moneyRounder } from "./money.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
@@ -361,7 +361,7 @@ function enterInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   if (suppliers.length > 1) no(`These lines are from ${suppliers.map((s) => nameOf(ds, s)).join(" and ")}. One invoice comes from one supplier.`);
   if (req.supplier && req.supplier !== supplier) no(`${lines[0].l.id} was ordered from ${nameOf(ds, supplier)}, not ${nameOf(ds, req.supplier)}.`);
   if (currencies.length > 1) no(`These lines are in ${currencies.join(" and ")}. Enter one invoice per currency.`);
-  if (!rateKnown(ds, currency)) no(`There is no exchange rate for ${currency}. Enter it in the settings first.`);
+  const booked = rateFor(ds, currency, req.fx_rate);
   const reference = (req.reference ?? "").trim(), twice = reference && (ds.supplier_invoices ?? []).find((i) => !i.cancelled && i.kind === kind && i.supplier === supplier && same(i.reference, reference));
   if (twice) no(`${nameOf(ds, supplier)}'s number ${reference} is entered already, as ${twice.id} of ${twice.date}.`);
   const freight = req.delivery_costs == null ? 0 : numberOf(req.delivery_costs, "The delivery cost"), round = moneyRounder(currency);
@@ -370,7 +370,7 @@ function enterInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   const tax = req.tax == null ? round(goods * rate) : numberOf(req.tax, "The tax");
   if (tax < 0) no("Tax can't be less than 0.");
   const terms = supplierTerms(ds, supplier), credit = isCredit(kind), id = numbered((ds.supplier_invoices ?? []).map((i) => i.id), PREFIX[kind]);
-  const inv: SupplierInvoice = { id, kind, supplier, reference, date: day, due_date: credit ? day : addDays(day, terms.net), discount_date: !credit && terms.discount > 0 ? addDays(day, terms.discountDays) : null, discount: credit ? 0 : terms.discount, currency,
+  const inv: SupplierInvoice = { id, kind, supplier, reference, date: day, due_date: credit ? day : addDays(day, terms.net), discount_date: !credit && terms.discount > 0 ? addDays(day, terms.discountDays) : null, discount: credit ? 0 : terms.discount, currency, ...booked,
     lines: lines.map((x) => x.line), delivery_costs: freight, tax, blocks: [], released_by: "", released_on: null, entered_by: (req.by ?? "").trim(), payments: [], return_id: ret?.id ?? null, cancelled: false, note: req.note ?? "" };
   inv.blocks = invoiceBlocks(ds, inv, known);
   (ds.supplier_invoices ??= []).push(inv);
@@ -378,6 +378,14 @@ function enterInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   const t = supplierInvoiceTotals(inv, currency), total = money(t.total, currency);
   return { id, doc: id, message: credit ? `${KIND[kind]} ${id} over ${total} from ${nameOf(ds, supplier)}. It is taken off what you owe them.`
     : `${KIND[kind]} ${id} over ${total} from ${nameOf(ds, supplier)}. ${inv.blocks.length ? `It is blocked for payment: ${inv.blocks.join("; ")}.` : `It matches the order and the goods received, and is due on ${inv.due_date}${inv.discount_date ? `; paid by ${inv.discount_date} it is ${money(round(t.total * terms.discount), currency)} less` : ""}.`}` };
+}
+
+/** The rate a document in another currency is booked at: the one given, else today's; nothing for our own currency. */
+function rateFor(ds: Dataset, currency: string, given: number | null | undefined): { fx_rate?: number } {
+  if (currency.toUpperCase() === currencyOf(ds).toUpperCase()) return given != null && given !== 1 ? no(`${currency} is the company's own currency: it has no exchange rate.`) : {};
+  if (given == null && !rateKnown(ds, currency)) no(`There is no exchange rate for ${currency}. Enter the rate of the day, or one in the settings.`);
+  const rate = given == null ? fxRateOf(ds, currency) : numberOf(given, "The exchange rate");
+  return rate > 0 ? { fx_rate: rate } : no("The exchange rate must be more than 0.");
 }
 
 const invoiceOf = (ds: Dataset, id: string): SupplierInvoice => (ds.supplier_invoices ?? []).find((i) => i.id === id) ?? no(id ? `There is no supplier invoice ${id}.` : "Say which invoice.");
@@ -405,8 +413,10 @@ function payInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   const amount = req.amount == null ? full : round(numberOf(req.amount, "The amount"));
   if (amount <= 0) no("Enter an amount of more than 0.");
   if (amount > t.open + 0.0005) no(`${inv.id} has ${money(t.open, cur)} open. Enter that or less.`);
+  const paidAt = rateFor(ds, cur, req.fx_rate);
+  if (!inv.fx_rate && paidAt.fx_rate) Object.assign(inv, rateFor(ds, cur, null));   // entered before rates were kept: it stays at what it is worth now
   const discount = off > 0 && Math.abs(amount - full) < 0.0005 ? off : 0;
-  inv.payments = [...(inv.payments ?? []), { date: day, amount, reference: (req.reference ?? "").trim(), discount, bank_account: req.bank_account ?? null }];
+  inv.payments = [...(inv.payments ?? []), { date: day, amount, reference: (req.reference ?? "").trim(), discount, bank_account: req.bank_account ?? null, ...paidAt }];
   const left = supplierInvoiceTotals(inv, cur).open;
   return { id: inv.id, doc: inv.id, message: `${credit ? "Refund" : "Payment"} of ${money(amount, cur)} on ${inv.id} is recorded${discount ? `, with ${money(discount, cur)} cash discount` : ""}. ${left > 0 ? `${money(left, cur)} stay open.` : "It is settled."}` };
 }
@@ -420,7 +430,7 @@ function reversePayment(ds: Dataset, req: BuyingRequest, day: string): Done {
   const p = inv.payments![n - 1], reason = (req.note ?? "").trim();
   if (!reason) no("Say why the payment is reversed.");
   if (day < p.date) no(`The payment is dated ${p.date}: its reversal can't be earlier.`);
-  inv.payments!.push({ date: day, amount: -p.amount, discount: -(p.discount ?? 0), reference: (req.reference ?? "").trim() || p.reference, bank_account: req.bank_account ?? p.bank_account ?? null, reverses: n, reason });
+  inv.payments!.push({ date: day, amount: -p.amount, discount: -(p.discount ?? 0), reference: (req.reference ?? "").trim() || p.reference, bank_account: req.bank_account ?? p.bank_account ?? null, reverses: n, reason, ...(p.fx_rate ? { fx_rate: p.fx_rate } : {}) });
   return { id: inv.id, doc: inv.id, message: `The payment of ${money(p.amount, cur)} on ${inv.id} is reversed. ${money(supplierInvoiceTotals(inv, cur).open, cur)} are open again.` };
 }
 

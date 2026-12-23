@@ -2,9 +2,9 @@
  *  them. The supplier's dispatch note is at once our receipt from them and our delivery to the customer: it is billed to
  *  the customer with the other shipped lines, and the supplier's invoice is matched with it. */
 import type { Dataset, S } from "../types.ts";
-import { toCompanyCurrency } from "./core.ts";
+import { fxRateOf, toCompanyCurrency } from "./core.ts";
 import { moneyRounder } from "./money.ts";
-import { dispatchKey, shippedOn, thirdPartyOf, toDispatch, type ThirdParty } from "./outsideRecords.ts";
+import { dispatchKey, shippedOn, standing, thirdPartyOf, toDispatch, type ThirdParty } from "./outsideRecords.ts";
 import { lineRate, priceLine } from "./prices.ts";
 import { agreedPrice, invoicedOn, rateKnown, validOn, vendorOf } from "./purchases.ts";
 import { currencyOf, EPS, isDay, nameOf, no, numbered, r6, sum, today } from "./say.ts";
@@ -51,26 +51,41 @@ function dispatch(ds: Dataset, q: Request, on: string): Done {
   const o = orderOf(ds, q.id), left = toDispatch(o), qty = q.qty == null ? left : r6(Number(q.qty)), sent = o.sent_on ?? no(`${o.id} was not sent to ${nameOf(ds, o.supplier)} yet. Mark it as sent first.`);
   if (left <= EPS) no(`${o.id} is dispatched in full.`);
   if (!(qty > EPS)) no("Say how much was dispatched: more than 0.");
-  const last = [sent, ...o.shipments!.map((s) => s.date)].sort().pop()!, over = vendorOf(ds, o.supplier)?.over_delivery_tolerance ?? 0, total = r6(shippedOn(o) + qty);
+  const last = [sent, ...standing(o).map((s) => s.date)].sort().pop()!, over = vendorOf(ds, o.supplier)?.over_delivery_tolerance ?? 0, total = r6(shippedOn(o) + qty);
   if (on < last) no(`${on} is before ${last === sent ? "the order was sent" : "the last dispatch"} (${last}).`);
   if (total > o.qty * (1 + over) + EPS) no(`${o.id} has ${left} left to dispatch, not ${qty}${over ? `, even with the ${Math.round(over * 1000) / 10}% the supplier may deliver over` : ""}.`);
-  const final = !!q.final || total >= o.qty - EPS, now = { ...o, shipments: [...o.shipments!, { date: on, qty, reference: (q.reference ?? "").trim(), final }] }, short = final ? r6(o.qty - total) : 0;
+  const foreign = !!o.currency && o.currency.toUpperCase() !== currencyOf(ds).toUpperCase() && rateKnown(ds, o.currency);   // owed at the rate of the day it left
+  const final = !!q.final || total >= o.qty - EPS, now = { ...o, shipments: [...o.shipments!, { date: on, qty, reference: (q.reference ?? "").trim(), final, ...(foreign ? { fx_rate: fxRateOf(ds, o.currency) } : {}) }] }, short = final ? r6(o.qty - total) : 0;
   return { dataset: keep(ds, now), id: o.id, message: `${qty} of ${nameOf(ds, o.product)} on ${o.id} went to ${nameOf(ds, o.customer)} on ${on}. ${short > EPS ? `The order is closed ${short} short. ` : final ? "" : `${toDispatch(now)} still to come. `}`
     + `It is waiting for the customer's invoice on Selling and the supplier's on Buying.` };
 }
 
+/** A dispatch entered by mistake, or turned back before it arrived: the order is open for it again. */
+function reverseDispatch(ds: Dataset, q: Request, on: string): Done {
+  const o = orderOf(ds, q.id), left = standing(o), n = q.dispatch_number ?? (left.length === 1 ? left[0].n + 1 : 0), s = left.find((x) => x.n === n - 1), reason = (q.note ?? "").trim();
+  if (!s) return no(left.length ? `Say which dispatch of ${o.id} to reverse: ${left.map((x) => x.n + 1).join(", ")}.` : `${o.id} has no dispatch to reverse.`);
+  if (!reason) no("Say why the dispatch is reversed.");
+  if (on < s.date) no(`The dispatch is dated ${s.date}: its reversal can't be earlier.`);
+  const key = dispatchKey(o.id, n - 1), bill = (ds.invoices ?? []).find((i) => !i.cancelled && i.kind !== "credit_note" && (i.lines ?? []).some((l) => l.movements?.includes(key)));
+  if (bill) no(`${bill.id} bills this dispatch to ${nameOf(ds, o.customer)}. Cancel that invoice first.`);
+  const billed = invoicedOn(ds).net.get(o.id) ?? 0, after = r6(shippedOn(o) - s.qty);
+  if (billed > after + EPS) no(`${nameOf(ds, o.supplier)} has invoiced ${r6(billed)} on ${o.id}, and only ${after} would still be dispatched. Cancel their invoice first, or enter the credit memo.`);
+  const now = { ...o, shipments: o.shipments!.map((x, i) => (i === n - 1 ? { ...x, reversed_on: on, reversal_reason: reason } : x)) };
+  return { dataset: keep(ds, now), id: o.id, message: `The dispatch of ${s.qty} ${nameOf(ds, o.product)} on ${s.date} is reversed. ${toDispatch(now)} on ${o.id} are to be dispatched again.` };
+}
+
 function cancelOrder(ds: Dataset, q: Request): Done {
   const o = orderOf(ds, q.id);
-  if (o.shipments!.length) no(`${o.id} was dispatched already, so it can't be cancelled. Record the last dispatch as final to close it short.`);
+  if (standing(o).length) no(`${o.id} was dispatched already, so it can't be cancelled. Reverse the dispatch if it never left, or record the last one as final to close it short.`);
   return { dataset: keep(ds, { ...o, cancelled: true, note: q.note || o.note }), id: o.id, message: `${o.id} cancelled.${o.sent_on ? ` It was sent on ${o.sent_on}: tell ${nameOf(ds, o.supplier)}.` : ""}` };
 }
 
-export const DROPSHIP = { order, send_order: sendOrder, dispatch, cancel_order: cancelOrder } as const;
+export const DROPSHIP = { order, send_order: sendOrder, dispatch, reverse_dispatch: reverseDispatch, cancel_order: cancelOrder } as const;
 
 export function dropShipView(ds: Dataset, asOf = today(ds)): S["DropShipView"] {
   const round = moneyRounder(currencyOf(ds)), billed = new Set((ds.invoices ?? []).filter((i) => !i.cancelled && i.kind !== "credit_note").flatMap((i) => (i.lines ?? []).flatMap((l) => l.movements ?? []))), invoiced = invoicedOn(ds).net;
   const orders = thirdPartyOf(ds).map((o): S["ThirdPartyRow"] => {
-    const shipped = shippedOn(o), done = r6(sum(o.shipments!.filter((_, n) => billed.has(dispatchKey(o.id, n))), (s) => s.qty)), left = toDispatch(o), count = shipped > 0 && left <= EPS ? shipped : o.qty, currency = o.currency || currencyOf(ds);
+    const shipped = shippedOn(o), done = r6(sum(standing(o).filter((s) => billed.has(dispatchKey(o.id, s.n))), (s) => s.qty)), left = toDispatch(o), count = shipped > 0 && left <= EPS ? shipped : o.qty, currency = o.currency || currencyOf(ds);
     return { id: o.id, customer: o.customer, customer_name: nameOf(ds, o.customer), product: o.product, product_name: nameOf(ds, o.product), supplier: o.supplier, supplier_name: nameOf(ds, o.supplier), qty: o.qty, date: o.date, price: o.price, cost: o.cost, currency,
       margin: rateKnown(ds, currency) ? round(count * (o.price - toCompanyCurrency(ds, o.cost, currency))) : null, ordered_on: o.ordered_on, sent_on: o.sent_on ?? null, shipped, billed: done, supplier_invoiced: r6(invoiced.get(o.id) ?? 0),
       status: o.cancelled ? "cancelled" : !shipped ? (o.sent_on ? "sent" : "to send") : left > EPS ? "partly dispatched" : done >= shipped - EPS ? "billed" : "dispatched",

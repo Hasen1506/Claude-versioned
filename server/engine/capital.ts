@@ -1,6 +1,6 @@
 // Working capital from dated records: stock, goods sold, receivables and payables as they stood at the start of a day.
 // Each measure needs MIN_DAYS of records; with less it has no value. Nothing here is estimated from payment terms.
-import { addDays, diffDays, toCompanyCurrency } from "./core.ts";
+import { addDays, bookedRate, diffDays } from "./core.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
 import { nodeKey, nodeProd } from "./plan/model.ts";
 import type { Dataset } from "../types.ts";
@@ -154,8 +154,8 @@ export function capitalAt(ds: Dataset, unitValue: Map<string, number>, onHand: M
   let owedToSuppliers = 0, bought = 0, supplierInvoices = 0;
   for (const i of costs) {
     const sign = isCredit(i) ? -1 : 1;
-    const total = toCompanyCurrency(ds, supplierInvoiceTotal(i), i.currency);
-    const left = Math.max(0, total - toCompanyCurrency(ds, paidBefore(i.payments, asOf), i.currency));
+    const rate = bookedRate(ds, i), total = supplierInvoiceTotal(i) * rate;
+    const left = Math.max(0, total - paidBefore(i.payments, asOf) * rate);
     owedToSuppliers += sign * left;
     row(bySupplier, i.supplier)[0] += sign * left;
     if (left > 0.005) {
