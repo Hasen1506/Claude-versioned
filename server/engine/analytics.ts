@@ -6,6 +6,7 @@ import {
   diffDays,
   runPlan,
   runPlanTrace,
+  requirementPrice,
   sellingPriceOf,
   toCompanyCurrency,
   validateDataset,
@@ -43,6 +44,8 @@ import type {
   WhatIfResult,
 } from "../types.ts";
 import { unitValueOf } from "./unitvalue.ts";
+import { chipLabel } from "./changeLabel.ts";
+import { money, nameOf, no, r6 } from "./say.ts";
 
 // ---------------------------------------------------------------------------
 // Finance & Cost-to-Serve
@@ -130,7 +133,7 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
         return Math.round(((lo + hi) / 2) * 10000) / 10000;
       };
 
-      const discountRate = ds.finance?.discount_rate ?? ds.settings?.wacc ?? 0.1;
+      const discountRate = ds.finance?.discount_rate ?? ds.settings?.wacc ?? 0.12;
       const horizonDays = baseSop.buckets.reduce((s, b) => s + b.days, 0);
 
       for (const opt of capOptions) {
@@ -223,7 +226,7 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
 
   // Weekly Working-Capital Cash Flow Forecast (AR inflows lagged by customer terms, AP outflows lagged by vendor terms)
   const cashStart = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
-  const cashHorizonDays = ds.settings?.horizon_days ?? 84;
+  const cashHorizonDays = ds.settings?.horizon_days ?? 182;
   const numWeeks = Math.max(1, Math.ceil(cashHorizonDays / 7));
   const cashEnd = addDays(cashStart, numWeeks * 7);
 
@@ -290,10 +293,10 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
     if (b.value != null) addCashFlow("to_bill", addDays(b.delivered_on > cashStart ? b.delivered_on : cashStart, custTermsDays(b.customer)), b.value, false);
   }
   // Inflows: independent demand (orders & post-consumption forecast) lagged by customer payment terms
-  const orderPrice = new Map((ds.demand ?? []).filter((d) => d.id).map((d) => [`D:${d.id}`, d.price]));
+  const priceOf = requirementPrice(ds);
   for (const r of bundle.requirements) {
     if ((r.kind !== "sales_order" && r.kind !== "forecast") || r.qty <= 0) continue;
-    const price = sellingPriceOf(ds, r.location, r.product, orderPrice.get(r.id));
+    const price = priceOf(r);
     if (price === null) {
       unpricedSales += 1;
       continue;
@@ -434,41 +437,49 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
 // What-If Scenario Engine (All 10 Chips, Exact Pct Math, At-Risk Curves, Sweeps)
 // ---------------------------------------------------------------------------
 
-export function chipLabel(raw: unknown): string {
-  const c = (raw ?? {}) as Record<string, unknown>;
-  const pct = Number(c.pct ?? 0);
-  const sign = pct >= 0 ? "+" : "";
-  const days = Number(c.days ?? 0);
-  const dSign = days >= 0 ? "+" : "";
-  switch (c.kind) {
-    case "demand": {
-      const prods = Array.isArray(c.products) && c.products.length > 0 ? ` (${c.products.join(", ")})` : "";
-      return `Demand ${sign}${pct}%${prods}`;
-    }
-    case "supplier_out":
-      return `Supplier out: ${String(c.supplier ?? "all")}`;
-    case "lead_time":
-      return `Lead time ${dSign}${days}d${c.supplier ? ` (${String(c.supplier)})` : ""}`;
-    case "add_shift":
-      return `Add shift on ${String(c.resource ?? "all")}`;
-    case "lane_delay":
-      return `Lane delay ${dSign}${days}d${c.location ? ` (${String(c.location)})` : ""}`;
-    case "machine_down":
-      return `${String(c.resource ?? "Machine")} down ${days}d${c.start ? ` from ${String(c.start)}` : ""}`;
-    case "customer_price":
-      return `Customer price ${sign}${pct}% (${String(c.customer ?? "all")})`;
-    case "safety_days": {
-      const prods = Array.isArray(c.products) && c.products.length > 0 ? ` (${c.products.join(", ")})` : "";
-      return `Safety stock ${days}d${prods}`;
-    }
-    case "fx":
-      return `FX ${String(c.currency ?? "")} ${sign}${pct}%`;
-    case "supplier_price":
-      return `Supplier price ${sign}${pct}%${c.supplier ? ` (${String(c.supplier)})` : ""}`;
-    default:
-      return String(c.kind ?? "change");
-  }
+const NUMBER_OF: Record<string, "pct" | "days" | null> = {
+  demand: "pct", customer_price: "pct", fx: "pct", supplier_price: "pct", lead_time: "days", lane_delay: "days", machine_down: "days",
+  safety_days: "days", supplier_out: null, add_shift: null,
+};
+
+/** A change that would change nothing is refused: a comparison that says "no difference" must mean it. */
+function checkChange(ds: Dataset, c: Record<string, unknown>) {
+  const kind = String(c.kind ?? "");
+  if (!(kind in NUMBER_OF)) no(`"${kind}" is not a change this comparison knows.`);
+  const field = NUMBER_OF[kind];
+  if (field && !Number.isFinite(Number(c[field] ?? NaN))) no(`${chipName(kind)} needs a number of ${field === "pct" ? "per cent" : "days"}.`);
+  const known = (key: string, what: string, ids: () => (string | undefined)[], needed = false) => {
+    const id = c[key];
+    if (id == null || id === "") { if (needed) no(`${chipName(kind)} needs a ${what}.`); return; }
+    if (!ids().includes(String(id))) no(`This company has no ${what} "${String(id)}".`);
+  };
+  const suppliers = () => (ds.purchasing_sources ?? []).map((x) => x.supplier);
+  known("supplier", "supplier with something to buy", suppliers, kind === "supplier_out");
+  known("resource", "machine", () => (ds.resources ?? []).map((r) => r.id), kind === "machine_down" || kind === "add_shift");
+  known("customer", "customer", () => (ds.locations ?? []).filter((l) => l.type === "customer").map((l) => l.id), kind === "customer_price");
+  known("location", "place", () => (ds.locations ?? []).map((l) => l.id));
+  known("currency", "exchange rate for", () => Object.keys(ds.settings?.fx_rates ?? {}), kind === "fx");
+  const products = new Set((ds.products ?? []).map((p) => p.id));
+  for (const id of Array.isArray(c.products) ? c.products : []) if (!products.has(String(id))) no(`This company has no product "${String(id)}".`);
 }
+/** A shift more, as long as the others, right after the last one; a machine has 24 hours a day. */
+function oneMoreShift(ds: Dataset, r: NonNullable<Dataset["resources"]>[number]) {
+  const own = r.shifts ?? [], full = () => no(`${nameOf(ds, r.id)} already works round the clock, so it can't get another shift.`);
+  if (!own.length) {
+    const length = r.hours_per_shift ?? 8, now = r.shifts_per_day ?? 1;
+    if (now * length >= 24 - 1e-9) full();
+    r.shifts_per_day = Math.min(now + 1, 24 / length);
+    return;
+  }
+  const minutes = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)), clock = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  const spans = own.map((s) => { const a = minutes(s.start); return { s, a, b: a + ((minutes(s.end) - a + 1440) % 1440 || 1440) }; }).sort((x, y) => x.b - y.b);
+  const last = spans[spans.length - 1], room = Math.min(...spans.map((x) => x.a)) + 1440 - last.b, length = Math.min(last.b - last.a, room);
+  if (length < 30) full();
+  r.shifts = [...own, { ...last.s, name: "Extra shift", start: clock(last.b), end: clock(last.b + length), break_start: null }];
+}
+
+const chipName = (kind: string) => ({ demand: "A demand change", customer_price: "A price change", fx: "A currency change", supplier_price: "A purchase price change",
+  lead_time: "A lead time change", lane_delay: "A transport delay", machine_down: "A stopped machine", safety_days: "A safety stock change", supplier_out: "A supplier that can't deliver", add_shift: "One more shift" })[kind] ?? "A change";
 
 export function applyWhatIfChips(base: Dataset, chips: unknown[]): Dataset {
   const copy = JSON.parse(JSON.stringify(base)) as Dataset;
@@ -477,6 +488,7 @@ export function applyWhatIfChips(base: Dataset, chips: unknown[]): Dataset {
   for (const raw of chips ?? []) {
     const c = (raw ?? {}) as Record<string, unknown>;
     const kind = String(c.kind ?? "");
+    checkChange(copy, c);
 
     if (kind === "demand") {
       // pct is percentage points: 10 = +10% (factor = 1.10), NOT 1 + 10 = 11!
@@ -486,7 +498,7 @@ export function applyWhatIfChips(base: Dataset, chips: unknown[]): Dataset {
         const prodOk = prods.length === 0 || prods.includes(d.product);
         const locOk = !c.location || d.location === c.location;
         if (prodOk && locOk) {
-          d.qty = Math.max(0, Math.round(d.qty * factor));
+          d.qty = r6(d.qty * factor);
         }
       }
     } else if (kind === "supplier_out") {
@@ -510,7 +522,7 @@ export function applyWhatIfChips(base: Dataset, chips: unknown[]): Dataset {
     } else if (kind === "add_shift") {
       for (const r of copy.resources ?? []) {
         if (!c.resource || r.id === c.resource) {
-          r.shifts_per_day = (r.shifts_per_day ?? 1) + 1;
+          oneMoreShift(copy, r);
         }
       }
     } else if (kind === "lane_delay") {
@@ -543,12 +555,12 @@ export function applyWhatIfChips(base: Dataset, chips: unknown[]): Dataset {
       for (const d of copy.demand ?? []) {
         if (!cust || d.location === cust) {
           const cur = sellingPriceOf(copy, d.location, d.product, d.price ?? null);
-          if (cur !== null) d.price = Math.round(cur * factor * 100) / 100;
+          if (cur !== null) d.price = r6(cur * factor);
         }
       }
       for (const pl of copy.customer_prices ?? []) {
         if (!cust || pl.customer === cust) {
-          pl.price = Math.round(pl.price * factor * 100) / 100;
+          pl.price = r6(pl.price * factor);
         }
       }
     } else if (kind === "safety_days") {
@@ -569,7 +581,7 @@ export function applyWhatIfChips(base: Dataset, chips: unknown[]): Dataset {
       if (cur && copy.settings) {
         if (!copy.settings.fx_rates) copy.settings.fx_rates = {};
         const prev = copy.settings.fx_rates[cur] ?? 1;
-        copy.settings.fx_rates[cur] = Math.round(prev * factor * 10000) / 10000;
+        copy.settings.fx_rates[cur] = prev * factor;
       }
     } else if (kind === "supplier_price") {
       const factor = Math.max(0, 1 + Number(c.pct ?? 0) / 100);
@@ -579,7 +591,8 @@ export function applyWhatIfChips(base: Dataset, chips: unknown[]): Dataset {
         const supOk = !sup || ps.supplier === sup;
         const prodOk = prods.length === 0 || prods.includes(ps.product);
         if (supOk && prodOk) {
-          ps.price = Math.round((ps.price ?? 0) * factor * 100) / 100;
+          ps.price = r6((ps.price ?? 0) * factor);
+          for (const step of ps.price_scales ?? []) step.price = r6(step.price * factor);
         }
       }
     }
@@ -599,12 +612,13 @@ function evaluateScenarioRow(
   const buckets = p.buckets;
 
   // Per-bucket money at risk + total sales value + late revenue
+  const priceOf = requirementPrice(ds);
   const atRisk = new Array(buckets.length).fill(0);
   let lateRevenue = 0;
   let salesValue = 0;
   for (const r of bundle.requirements) {
     if ((r.kind !== "sales_order" && r.kind !== "forecast") || r.qty <= 0) continue;
-    const price = sellingPriceOf(ds, r.location, r.product) ?? 0;
+    const price = priceOf(r) ?? 0;
     const cov = bundle.reqCoverage.get(r.id);
     const onTime = Math.min(r.qty, cov ? cov.onTimeQty : r.qty);
     const late = Math.max(0, r.qty - onTime);
@@ -612,9 +626,8 @@ function evaluateScenarioRow(
     if (late > 0 && price > 0) {
       const revRisk = late * price;
       lateRevenue += revRisk;
-      const bi = Math.max(0, Math.min(buckets.length - 1, buckets.findIndex((b) => r.date >= b.start && r.date <= b.end)));
-      const idx = bi >= 0 ? bi : r.date < (buckets[0]?.start ?? "") ? 0 : buckets.length - 1;
-      if (idx >= 0 && idx < atRisk.length) atRisk[idx] += revRisk;
+      const due = buckets.findIndex((b) => r.date < b.end);       // a period ends before its last date; overdue is the first
+      if (buckets.length) atRisk[due < 0 ? buckets.length - 1 : due] += revRisk;
     }
   }
   const roundedAtRisk = atRisk.map((v) => Math.round(v));
@@ -646,7 +659,7 @@ function evaluateScenarioRow(
     row: {
       label,
       ok: p.ok,
-      levers: (chips ?? []).map((c) => ({ what: chipLabel(c) })),
+      levers: (chips ?? []).map((c) => ({ what: chipLabel(c, (id) => nameOf(ds, id)) })),
       total_cost: k.total_cost,
       service: k.on_time_fill_rate,
       inventory_value_avg: k.inventory_value_avg,
@@ -668,7 +681,7 @@ function evaluateScenarioRow(
           ? Math.round(costDelta / (serviceDelta * 100))
           : null,
       verdict,
-      note: over ? `${over.resource} would have to work ${Math.round(k.max_utilization * 100)}% of its hours in the busiest week. On-time service here assumes it can: plan within machine capacity (Capacity page) to see what really fits.` : "",
+      note: over ? `${nameOf(ds, over.resource)} would have to work ${Math.round(k.max_utilization * 100)}% of its hours in the busiest week. On-time service here assumes it can; turn on "Plan within machine hours" on Load levelling to see what really fits.` : "",
     },
     plan: p,
   };
@@ -720,7 +733,7 @@ export function runWhatIfSweep(
   const kind = String(chip.kind ?? "demand");
   const pctKinds = new Set(["demand", "customer_price", "fx", "supplier_price"]);
   const field = pctKinds.has(kind) ? "pct" : "days";
-  const isLever = kind === "safety_days" || kind === "add_shift";
+  const isLever = false;
 
   const baseEval = evaluateScenarioRow(base, "Baseline", [], null);
   const ref = {
@@ -734,7 +747,7 @@ export function runWhatIfSweep(
   const rawPoints: SweepPoint[] = (values ?? []).map((v) => {
     const patchedChip = { ...chip, [field]: v };
     const mod = applyWhatIfChips(base, [patchedChip]);
-    const label = field === "pct" ? `${v >= 0 ? "+" : ""}${v}%` : `${v}d`;
+    const label = field === "pct" ? `${v > 0 ? "+" : ""}${v}%` : `${v > 0 && kind === "lead_time" ? "+" : ""}${v} days`;
     const ev = evaluateScenarioRow(mod, label, [patchedChip], ref);
     return {
       ...ev.row,
@@ -770,15 +783,17 @@ export function runWhatIfSweep(
     p.frontier = !dominated;
   }
 
-  const read: string[] = [];
-  if (rawPoints.length >= 2) {
-    const first = rawPoints[0];
-    const last = rawPoints[rawPoints.length - 1];
-    read.push(
-      `Across ${first.label} to ${last.label}, fill rate moves from ${Math.round(first.service * 100)}% to ${Math.round(last.service * 100)}% and plan cost shifts from ${Math.round(first.total_cost).toLocaleString()} to ${Math.round(last.total_cost).toLocaleString()} ${baseEval.plan.currency}.`,
-    );
-    const frontierCount = rawPoints.filter((p) => p.frontier).length;
-    read.push(`${frontierCount} of ${rawPoints.length} points sit on the cost–service efficient frontier.`);
+  const read: string[] = [], base1 = baseEval.row, cur = baseEval.plan.currency, percent = (v: number) => `${Math.round(v * 1000) / 10}%`;
+  const planned = rawPoints.filter((p) => p.ok).sort((a, b) => Math.abs(a.value) - Math.abs(b.value));
+  if (planned.length) {
+    const costs = planned.map((p) => p.total_cost), lo = Math.min(...costs), hi = Math.max(...costs);
+    read.push(`The plan costs ${money(base1.total_cost, cur)} today and ${lo === hi ? money(lo, cur) : `between ${money(lo, cur)} and ${money(hi, cur)}`} at the sizes tried.`);
+    const falls = planned.find((p) => p.service < base1.service - 0.0005), worst = planned.reduce((a, b) => (b.service < a.service ? b : a));
+    if (kind === "safety_days") read.push("The plan takes the forecast as exact, so what safety stock protects doesn't show here: only its cost does. Stock policy shows the service each level gives.");
+    else read.push(!falls ? `On-time service doesn't fall at any of them (today ${percent(base1.service)}).`
+      : `On-time service falls from ${percent(base1.service)} to ${percent(falls.service)} at ${falls.label}${worst !== falls ? `, and to ${percent(worst.service)} at ${worst.label}` : ""}.`);
+    const full = base1.capacity_peak > 1.005 ? undefined : planned.find((p) => p.capacity_peak > 1.005);
+    if (full && !base.settings?.capacity_constrained) read.push(`At ${full.label} the busiest machine would need ${percent(full.capacity_peak)} of its hours. On-time service here assumes it can.`);
   }
 
   return {

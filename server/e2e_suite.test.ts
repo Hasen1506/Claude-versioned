@@ -277,11 +277,11 @@ test("Company 2 [chennai_port_pumps]: Monsoon Port Shock -> ATP/BOP -> Tower Fix
   // 20-24: What-If Multi-Scenario, Sensitivity Sweep, Version Branching & CAPEX NPV/IRR
   const wi = runWhatIf(base, [
     { label: "Base", chips: [] },
-    { label: "Demand +25%", chips: [{ kind: "demand_pct", pct: 25 }] },
-    { label: "Lead Time +10d", chips: [{ kind: "lead_time_days", days: 10 }] },
+    { label: "Demand +25%", chips: [{ kind: "demand", pct: 25 }] },
+    { label: "Lead Time +10d", chips: [{ kind: "lead_time", days: 10 }] },
   ]);
   assert.equal(wi.scenarios.length, 3, "C2-20: What-If evaluates base + 2 scenarios side by side");
-  const sweep = runWhatIfSweep(base, { kind: "demand_pct" }, [0, 15, 30, 50]);
+  const sweep = runWhatIfSweep(base, { kind: "demand" }, [0, 15, 30, 50]);
   assert.equal(sweep.points.length, 4, "C2-21: What-If sensitivity sweep evaluates all 4 points");
   const space: Space = { dir: "companies/co-c2", canWrite: true, owner: true, who: "Planner" };
   const vBase = saveBase(space, base, "C2 Base", "Monsoon baseline");

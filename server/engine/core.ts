@@ -107,14 +107,33 @@ export function sellingPriceOf(ds: Dataset, location: string, product: string, o
   return Math.round(list * (1 - (own?.price ? own.discount ?? 0 : 0)) * (1 - all) * 1e6) / 1e6;
 }
 
-export function buildBuckets(start: string, horizonDays: number, size: "day" | "week" | "month" = "week"): BucketOut[] {
+/** The price of what the plan has to deliver: its own order's price first. A part of an order ("D:SO-1~2") and a line
+ *  without a number ("D:#3") belong to their line all the same. */
+export function requirementPrice(ds: Dataset): (r: { id: string; location: string; product: string }) => number | null {
+  const own = new Map((ds.demand ?? []).map((d, i) => [d.id || `#${i}`, d.price]));
+  return (r) => sellingPriceOf(ds, r.location, r.product, (own.get(r.id.replace(/^D:/, "")) ?? own.get(r.id.replace(/^D:/, "").replace(/~\d+$/, ""))) || null);
+}
+
+const dayMonth = (d: string) => `${Number(d.slice(8))} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(d.slice(5, 7)) - 1]}`;
+
+/** "month" is 30 days from the plan's first day, so it is named by its dates; "calendar" is the months of the year. */
+export function buildBuckets(start: string, horizonDays: number, size: "day" | "week" | "month" | "calendar" = "week"): BucketOut[] {
+  if (size === "calendar") {
+    const end = addDays(start, Math.max(1, horizonDays) - 1), months: BucketOut[] = [];
+    for (let s = start; s <= end;) {
+      const next = `${addDays(`${s.slice(0, 7)}-28`, 4).slice(0, 7)}-01`, e = addDays(next, -1);
+      months.push({ index: months.length, start: s, end: e < end ? e : end, label: s.slice(0, 7) });
+      s = next;
+    }
+    return months;
+  }
   const step = size === "day" ? 1 : size === "month" ? 30 : 7;
   const count = Math.max(1, Math.ceil(Math.max(1, horizonDays) / step));
   const out: BucketOut[] = [];
   for (let i = 0; i < count; i++) {
     const s = addDays(start, i * step);
     const e = addDays(start, Math.min(horizonDays, (i + 1) * step) - 1);
-    const label = size === "day" ? s : size === "month" ? s.slice(0, 7) : `W${i + 1} (${s.slice(5)})`;
+    const label = size === "day" ? s : size === "month" ? `${dayMonth(s)}–${dayMonth(e)}` : `W${i + 1} (${s.slice(5)})`;
     out.push({ index: i, start: s, end: e, label });
   }
   return out;

@@ -76,30 +76,32 @@ function poissonSs(fill: boolean, target: number, mu: number, orderQty: number):
   }
 }
 
+const n0 = (x: number) => Math.round(x).toLocaleString("en-US");
+const n1 = (x: number) => x.toLocaleString("en-US", { maximumFractionDigits: 1 });
+
 export function statisticalSs(policy: SafetyStockPolicy, x: SSInputs): SSResult {
   const s = sigmaLt(policy, x);
-  const mu = x.mean_daily * Math.max(0, x.lead_time_days + policy.review_period_days);
+  const days = Math.max(0, x.lead_time_days + policy.review_period_days);
+  const mu = x.mean_daily * days;
   const fill = policy.method === "fill_rate";
+  const steady = { qty: 0, explanation: "Neither demand nor supply time varies, so nothing is kept in reserve" };
+  const target = `${n1(x.service_level * 100)}% of ${fill ? "units from stock" : "order cycles without running out"}`;
+  const over = `${n1(days)} days (supply time plus the days between two looks), at ${n1(x.mean_daily)} a day`;
   if (policy.distribution !== "normal" && mu > 0 && (policy.method === "service_level" || fill)) {
-    const what = `${fill ? "β" : "α"}=${x.service_level.toFixed(3)}`;
     if (policy.distribution === "poisson") {
       const ss = Math.max(0, poissonSs(fill, x.service_level, mu, x.order_qty));
-      return { qty: ss, explanation: `${what}; demand over L+R Poisson with mean ${mu.toFixed(2)} → s=${(mu + ss).toFixed(0)}` };
+      return { qty: ss, explanation: `${target}, for slow sellers: ${n1(mu)} units usually needed over ${over}, ${n1(mu + ss)} kept for it` };
     }
     if (s > 0) {
       const ss = Math.max(0, gammaSs(fill, x.service_level, mu, s, x.order_qty));
-      return { qty: ss, explanation: `${what}; demand over L+R gamma with mean ${mu.toFixed(2)}, σ ${s.toFixed(2)} ` +
-        `(CV ${(s / mu).toFixed(2)}) → s=${(mu + ss).toFixed(2)}` };
+      return { qty: ss, explanation: `${target}, for uneven demand: ${n1(mu)} units usually needed, give or take ${n0(s)}, over ${over}; ${n1(mu + ss)} kept for it` };
     }
-    return { qty: 0, explanation: "σ_LT = 0: no uncertainty, no safety stock" };
+    return steady;
   }
-  if (policy.method === "service_level") {
-    const z = safetyFactor(false, x.service_level, s, x.order_qty);
-    return { qty: Math.max(0, z * s), explanation: `α=${x.service_level.toFixed(3)} → z=${z.toFixed(3)}; σ_LT=${s.toFixed(2)} ` +
-      `(d̄=${x.mean_daily.toFixed(2)}/d, L+R=${(x.lead_time_days + policy.review_period_days).toFixed(1)} d, σ_L=${x.lead_time_std_days.toFixed(1)} d)` };
-  }
-  if (s <= 0) return { qty: 0, explanation: "σ_LT = 0: no uncertainty, no safety stock" };
+  if (s <= 0) return steady;
   const q = Math.max(x.order_qty, 1e-9);
-  const k = safetyFactor(true, x.service_level, s, q);
-  return { qty: Math.max(0, k * s), explanation: `β=${x.service_level.toFixed(3)}, Q≈${q.toFixed(1)} → k=${k.toFixed(3)}; σ_LT=${s.toFixed(2)}` };
+  const z = safetyFactor(fill, x.service_level, s, q);
+  const late = x.lead_time_std_days > 0 ? `; supply time varies by ${n1(x.lead_time_std_days)} day${x.lead_time_std_days === 1 ? "" : "s"}` : "";
+  return { qty: Math.max(0, z * s), explanation: `${target}${fill ? `, ordering about ${n0(q)} at a time` : ""}: ` +
+    `${z.toFixed(2)} × ${n0(s)} units, the usual swing over ${over}${late}` };
 }

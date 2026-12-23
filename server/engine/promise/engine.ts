@@ -21,6 +21,7 @@ import {
 } from "../plan/leadtime.ts";
 import { changeOn, dayCapacity, NoWorkingTime, toDay, toIso, type Day } from "../plan/time.ts";
 import { AtpSeries, EPS } from "./atp.ts";
+import { CUSTOMER_GROUPS } from "./groups.ts";
 
 export type OrderPromise = S["OrderPromise"];
 export type ScheduleLine = S["ScheduleLine"];
@@ -80,18 +81,12 @@ export interface PromiseSettings {
   bop_segments: BopSegment[];
 }
 
-const DEFAULT_SEGMENTS: BopSegment[] = [
-  { name: "Key accounts", priorities: [1, 2], customers: [], products: [], strategy: "win", sort: "priority_date" },
-  { name: "Standard", priorities: [3, 4, 5, 6], customers: [], products: [], strategy: "redistribute", sort: "priority_date" },
-  { name: "Low priority", priorities: [7, 8, 9], customers: [], products: [], strategy: "lose", sort: "priority_date" },
-];
-
 export function promiseSettings(ds: Dataset): PromiseSettings {
   const p = (ds.promising ?? {}) as Raw;
   return {
     include_planned_orders: p.include_planned_orders ?? true, quality_in_promise: !!p.quality_in_promise,
     confirm_beyond_rlt: p.confirm_beyond_rlt ?? true, alternative_locations: p.alternative_locations ?? true,
-    ctp: p.ctp ?? true, bop_segments: p.bop_segments?.length ? p.bop_segments : DEFAULT_SEGMENTS,
+    ctp: p.ctp ?? true, bop_segments: p.bop_segments?.length ? p.bop_segments : CUSTOMER_GROUPS,
   };
 }
 

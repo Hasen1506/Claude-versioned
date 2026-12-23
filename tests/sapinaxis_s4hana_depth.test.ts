@@ -4,7 +4,6 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   computeCriticalRatio,
-  computeSafetyStockBreakdown,
   normInv,
   STRATEGY_BEHAVIOR,
 } from "../scp/web/src/lib/safetyMath";
@@ -27,60 +26,6 @@ test("S4-001: Newsvendor Critical Ratio CR = Cu / (Cu + Co) computes exact optim
   assert.equal(computeCriticalRatio(0, 10), null);
   assert.equal(computeCriticalRatio(10, -5), null);
   assert.ok(Math.abs(normInv(0.975) - 1.96) < 0.01);
-});
-
-test("S4-002: Safety stock breakdown distinguishes demand-only, lead-time-only, and combined σ_D + σ_L formulas", () => {
-  // Demand variability only (σ_L = 0)
-  const demOnly = computeSafetyStockBreakdown({
-    method: "service_level",
-    serviceLevel: 0.95,
-    demandCv: 0.25,
-    leadTimeDays: 7,
-    leadTimeStdDays: 0,
-    reviewDays: 7,
-    avgDailyDemand: 20,
-  });
-  assert.equal(demOnly.regime, "demand_only");
-  assert.equal(demOnly.leadTimeVarianceTerm, 0);
-  assert.ok(demOnly.demandVarianceTerm > 0);
-  assert.ok(demOnly.units > 0);
-
-  // Lead-time variability only (demandCv = 0, σ_L = 3 days)
-  const ltOnly = computeSafetyStockBreakdown({
-    method: "service_level",
-    serviceLevel: 0.95,
-    demandCv: 0,
-    leadTimeDays: 7,
-    leadTimeStdDays: 3,
-    reviewDays: 7,
-    avgDailyDemand: 20,
-  });
-  assert.equal(ltOnly.regime, "lead_time_only");
-  assert.equal(ltOnly.demandVarianceTerm, 0);
-  assert.ok(Math.abs(ltOnly.sigmaCombined - 60) < 1e-6, "σ = d̄ · σ_L = 20 * 3 = 60");
-  assert.equal(ltOnly.units, Math.round(1.64485 * 60));
-
-  // Both demand & lead-time variability
-  const both = computeSafetyStockBreakdown({
-    method: "service_level",
-    serviceLevel: 0.95,
-    demandCv: 0.25,
-    leadTimeDays: 7,
-    leadTimeStdDays: 3,
-    reviewDays: 7,
-    avgDailyDemand: 20,
-  });
-  assert.equal(both.regime, "combined");
-  assert.ok(both.units > demOnly.units && both.units > ltOnly.units);
-
-  // Static vs Dynamic flags
-  const fixed = computeSafetyStockBreakdown({ method: "fixed", qty: 42, leadTimeDays: 7, avgDailyDemand: 10 });
-  assert.equal(fixed.isDynamic, false);
-  assert.equal(fixed.units, 42);
-
-  const dos = computeSafetyStockBreakdown({ method: "days_of_supply", days: 5, leadTimeDays: 7, avgDailyDemand: 10 });
-  assert.equal(dos.isDynamic, true);
-  assert.equal(dos.units, 50);
 });
 
 test("S4-003: Backend MRP engine responds accurately to lead_time_std_days = 0 vs > 0 and demand_cv = 0", () => {

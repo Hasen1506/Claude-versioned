@@ -213,7 +213,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
         cost_per_shipment: pick(0, m.fixed_cost, m.cost_per_shipment) ?? 0,
         vehicle_capacity_kg: positive(num(m.vehicle_capacity_kg)),
         vehicle_capacity_m3: positive(num(m.vehicle_capacity_m3)),
-        capacity_units_per_week: positive(num(m.capacity_units_per_week)), default: !!m.default,
+        capacity_units_per_week: positive(num(m.capacity_units_per_week)), co2_kg_per_unit: Math.max(0, num(m.co2_kg_per_unit) ?? 0), default: !!m.default,
       })),
     })),
     vendors: list(d.vendors).map((v) => ({

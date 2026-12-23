@@ -86,9 +86,9 @@ export function costToServe(ds: Dataset, { plan, requirements, pegs }: PlanBundl
       if (left > 1e-9) weights.push([null, left * days(from, end)]);
     }
     const sum = weights.reduce((s, [, w]) => s + w, 0);
-    if (sum <= 0) leave({ holding }, "stock held at the horizon end");
+    if (sum <= 0) leave({ holding }, "Stock left at the end of the plan");
     for (const [id, w] of sum > 0 ? weights : []) {
-      if (id === null) leave({ holding: (holding * w) / sum }, "stock held at the horizon end");
+      if (id === null) leave({ holding: (holding * w) / sum }, "Stock left at the end of the plan");
       else held.set(id, (held.get(id) ?? 0) + (holding * w) / sum);
     }
   }
@@ -105,10 +105,10 @@ export function costToServe(ds: Dataset, { plan, requirements, pegs }: PlanBundl
     full.set(id, v);
     const { main, co } = split(id);
     const left = pegsLeft(`order|${id}`, o.qty);
-    if (o.qty > 0 && left > 1e-9) leave(v, "lot-size and safety-stock excess", (main * left) / o.qty);
+    if (o.qty > 0 && left > 1e-9) leave(v, "Larger batches and safety stock", (main * left) / o.qty);
     for (const [product, { share, made }] of co) {
       const rest = pegsLeft(`co_product|${id}|${product}`, made);
-      if (share > 0 && made > 0 && rest > 1e-9) leave(v, "co-products not used by the plan", (share * rest) / made);
+      if (share > 0 && made > 0 && rest > 1e-9) leave(v, "Products made alongside that nothing needs", (share * rest) / made);
     }
     return v;
   };
@@ -138,7 +138,7 @@ export function costToServe(ds: Dataset, { plan, requirements, pegs }: PlanBundl
   for (const r of requirements) {
     const v = requirement(r);
     if (r.kind !== "forecast" && r.kind !== "sales_order") {
-      if (!r.parent_order || !orders.has(r.parent_order)) leave(v, "inputs to firm orders");
+      if (!r.parent_order || !orders.has(r.parent_order)) leave(v, "Parts for orders already open");
       continue;
     }
     const key = `${r.location}|${r.product}`;

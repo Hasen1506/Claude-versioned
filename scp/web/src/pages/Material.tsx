@@ -4,9 +4,10 @@
 import { useMemo, useState } from "react";
 import type { Dataset, LocationProduct, PlanResult, Product, ProductionSource, PurchasingSource } from "../api/types";
 import { StockGrid } from "../components/StockGrid";
-import { Badge, Edits, Empty, Panel, StageHeader, Tabs, useTooltip, PickRow } from "../components/ui";
+import { Badge, CardTable, Edits, Empty, Panel, StageHeader, Tabs, useTooltip, PickRow } from "../components/ui";
+import { useWidth } from "../components/charts";
 import { closestFromTarget } from "../lib/domGuards";
-import { day, qty, TYPE_LABEL } from "../lib/format";
+import { day, money, plural, qty, TYPE_LABEL } from "../lib/format";
 import { useNames } from "../lib/names";
 import { buildMd04Timeline, type Md04ChartPoint } from "../lib/planningViews";
 import { go, href } from "../lib/router";
@@ -15,7 +16,6 @@ import { SchemaForm } from "../schema/SchemaForm";
 import { freshness, store, usePlanTrace, useStore } from "../state/store";
 import {
   computeCriticalRatio,
-  computeSafetyStockBreakdown,
   STRATEGY_BEHAVIOR,
   type SafetyMethod,
 } from "../lib/safetyMath";
@@ -27,27 +27,27 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "purchasing", label: "Suppliers" },
   { id: "mrp1", label: "Ordering" },
   { id: "mrp2", label: "Lead times and stock" },
-  { id: "mrp3", label: "Strategy and safety stock" },
-  { id: "mrp4", label: "Bill of materials" },
+  { id: "mrp3", label: "Forecast, orders, safety stock" },
+  { id: "mrp4", label: "Parts" },
   { id: "work", label: "Work scheduling" },
-  { id: "costing", label: "Accounting & Costing" },
+  { id: "costing", label: "Cost and value" },
 ];
 const BASIC_FIELDS = ["name", "type", "division", "family", "material_group", "base_uom", "setup_group", "purchasing_group", "hsn_code", "storage_condition", "shelf_life_days", "weight_kg", "volume_m3"];
-const COSTING_PRODUCT_FIELDS = ["valuation_class", "standard_cost", "price"];
-const COSTING_LP_FIELDS = ["unit_cost", "unit_value", "selling_price", "holding_rate"];
+const COSTING_PRODUCT_FIELDS = ["standard_cost", "price"];
+const COSTING_LP_FIELDS = ["unit_value", "holding_rate"];
 const MRP1 = ["mrp_group", "mrp_type", "advanced_planning", "mrp_controller", "reorder_point", "lot_sizing", "max_stock", "planning_time_fence_days", "firming_type",
   "rescheduling_horizon_days", "reschedule_out_tolerance_days"];
 const MRP2 = ["procurement", "phantom", "withdraw_from", "direct_production", "on_hand", "gr_processing_days", "safety_time_days",
-  "float_before_workdays", "float_after_workdays", "unit_cost", "discontinued_on", "follow_up"];
+  "float_before_workdays", "float_after_workdays", "unit_value", "discontinued_on", "follow_up"];
 const MRP3 = ["strategy", "consumption_backward_days", "consumption_forward_days", "demand_time_fence_days", "holding_rate",
   "ddmrp_buffer", "max_service_days"];
 
 const STRATEGY_SHORT: Record<string, string> = {
-  MTS: "10 · MTS",
-  MTS_CONSUME: "40 · MTS+C",
-  MTO: "20 · MTO",
-  ATO: "50 · ATO",
-  ASSEMBLY: "70 · Asm",
+  MTS: "To stock, from the forecast",
+  MTS_CONSUME: "To stock",
+  MTO: "To order",
+  ATO: "Assembled to order",
+  ASSEMBLY: "Forecast on the assembly",
 };
 
 const SAFETY_METHODS: { id: SafetyMethod; title: string; short: string; modeTag: string; explain: string }[] = [
@@ -56,69 +56,60 @@ const SAFETY_METHODS: { id: SafetyMethod; title: string; short: string; modeTag:
     title: "No buffer",
     short: "No buffer",
     modeTag: "Off",
-    explain: "Order strictly to net demand. Standard for MTO (Strategy 20) or instant-replenishment SKUs.",
+    explain: "Order exactly what is needed. Usual for products made to order, or that arrive the same day.",
   },
   {
     id: "fixed",
     title: "Fixed units",
     short: "Fixed units",
-    modeTag: "Static",
-    explain: "Always hold a flat static reserve quantity in stock (e.g., 50 units) regardless of season.",
+    modeTag: "Same all year",
+    explain: "Always keep the same number in reserve, 50 units say, whatever the season.",
   },
   {
     id: "days_of_supply",
     title: "Days of cover",
     short: "Days of cover",
-    modeTag: "Dynamic",
-    explain: "Dynamic buffer: holds X days of rolling demand (scales up in peak season, down in slow weeks).",
+    modeTag: "Follows demand",
+    explain: "Keep enough for so many days of demand: more in peak season, less in slow weeks.",
   },
   {
     id: "service_level",
-    title: "Cycle service level (%)",
+    title: "Service level (%)",
     short: "Service level",
-    modeTag: "Dynamic · Z",
-    explain: "Statistical Z-score buffer (α) so X% of replenishment cycles have zero stockouts. Supports Critical Ratio & σ_D + σ_L.",
+    modeTag: "Follows demand",
+    explain: "Keep enough that in this share of reorder cycles nothing runs out.",
   },
   {
     id: "fill_rate",
     title: "Unit fill rate (%)",
     short: "Fill rate",
-    modeTag: "Dynamic · β",
-    explain: "Statistical loss-function buffer (β) so X% of total customer units ship immediately from stock.",
+    modeTag: "Follows demand",
+    explain: "Keep enough that this share of the units customers ask for ships from stock.",
   },
 ];
 
 function formatSafetyStock(lp?: LocationProduct | null): string {
   const ss = lp?.safety_stock;
   if (!ss || !ss.method || ss.method === "none") return "No buffer";
-  if (ss.method === "fixed") return `Fixed · ${qty(ss.qty ?? 0)}`;
+  if (ss.method === "fixed") return `Fixed ${qty(ss.qty ?? 0)}`;
   if (ss.method === "days_of_supply") return `${qty(ss.days ?? 0)} days cover`;
-  if (ss.method === "service_level") return `CSL · ${Math.round((ss.service_level ?? 0.95) * 100)}%`;
-  if (ss.method === "fill_rate") return `Fill rate · ${Math.round((ss.service_level ?? 0.98) * 100)}%`;
+  if (ss.method === "service_level") return `Service level ${Math.round((ss.service_level ?? 0.95) * 100)}%`;
+  if (ss.method === "fill_rate") return `Fill rate ${Math.round((ss.service_level ?? 0.98) * 100)}%`;
   return String(ss.method).replace(/_/g, " ");
 }
 
-/** Exact client-side safety stock preview matching `server/engine/core.ts` (including σ_D and σ_L). */
-function estimateSafetyStockPreview(
-  lp: LocationProduct | null,
-  avgDailyDemand: number,
-  leadTimeDays: number,
-): number {
-  const ss = lp?.safety_stock;
-  const method = (ss?.method ?? "none") as SafetyMethod;
-  const bd = computeSafetyStockBreakdown({
-    method,
-    qty: ss?.qty,
-    days: ss?.days,
-    serviceLevel: ss?.service_level,
-    demandCv: ss?.demand_cv,
-    leadTimeDays,
-    leadTimeStdDays: ss?.lead_time_std_days,
-    reviewDays: ss?.review_period_days ?? 7,
-    avgDailyDemand,
-    lotCycleQty: lp?.lot_sizing?.fixed_qty ?? null,
-  });
-  return bd.units;
+/** Change the way safety stock is set, starting from the company's own defaults and what the plan keeps today. */
+function withMethod(ds: Dataset, cur: Record<string, unknown> | undefined, method: SafetyMethod, planned: number | null) {
+  const next: Record<string, unknown> = { ...(cur ?? { review_period_days: 7, distribution: "normal" }), method };
+  if (method === "fixed" && !(Number(next.qty) > 0)) next.qty = planned ?? 0;
+  if (method === "days_of_supply" && !(Number(next.days) > 0)) next.days = 7;
+  if ((method === "service_level" || method === "fill_rate") && !(Number(next.service_level) > 0)) {
+    next.service_level = ds.settings.default_service_level ?? 0.95;
+  }
+  if ((method === "service_level" || method === "fill_rate") && next.demand_cv == null) {
+    next.demand_cv = ds.inventory?.default_demand_cv ?? 0.3;
+  }
+  return next;
 }
 
 function upsertLocationProduct(loc: string, prod: string, mutate: (lp: Record<string, unknown>) => void) {
@@ -232,18 +223,10 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
   const ptype = (id: string) => (ds.products ?? []).find((p) => p.id === id)?.type ?? "";
 
   const updateMethodInline = (loc: string, prod: string, method: SafetyMethod) => {
+    const node = plan?.nodes.find((n) => n.location === loc && n.product === prod);
     upsertLocationProduct(loc, prod, (obj) => {
-      const cur = (obj.safety_stock as Record<string, unknown> | undefined) ?? { review_period_days: 7, distribution: "normal" };
-      const next: Record<string, unknown> = { ...cur, method };
-      if (method === "fixed" && !(Number(next.qty) > 0)) next.qty = 25;
-      if (method === "days_of_supply" && !(Number(next.days) > 0)) next.days = 7;
-      if ((method === "service_level" || method === "fill_rate") && !(Number(next.service_level) > 0)) {
-        next.service_level = method === "fill_rate" ? 0.98 : 0.95;
-      }
-      if ((method === "service_level" || method === "fill_rate") && !(Number(next.demand_cv) > 0)) {
-        next.demand_cv = 0.25;
-      }
-      obj.safety_stock = next;
+      obj.safety_stock = withMethod(ds, obj.safety_stock as Record<string, unknown> | undefined, method,
+        node ? Math.round(node.buckets[0]?.safety_stock ?? 0) : null);
     });
   };
 
@@ -267,19 +250,19 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
   return (
     <div>
       <StageHeader title="Products at places" kicker={<>Every product at every place it is kept, and how it is planned there:
-        ordering, lead times, strategy, safety stock and bill of materials. Toggle <b>Edit inline</b> to adjust settings right here, or click any row for full detail &amp; live impact preview.</>}
+        ordering, lead times, strategy, safety stock and bill of materials. Open one for everything about it, or choose <b>Edit in the table</b> to change several here.</>}
         how={<>This is each product's planning record at one place, with its stock and needs day by day on the
-          same page. <b>Safety stock</b> supports five rules: No buffer, Fixed units, Days of cover, Cycle service level (%), and Unit fill rate (%).</>} />
+          same page. <b>Safety stock</b> supports five rules: No buffer, Fixed units, Days of cover, Service level and Fill rate.</>} />
       <div className="content stack">
         {plan && planFresh === "stale" && (
           <div className="impact-preview-bar has-changes" role="status" data-testid="material-index-stale-bar">
             <div className="impact-preview-top">
               <div>
-                <b>Planning settings changed since the last MRP run.</b>{" "}
-                <span className="muted small">Recalculate the supply plan to see updated planned orders, stock balances, and exceptions.</span>
+                <b>Settings changed since the last plan.</b>{" "}
+                <span className="muted small">Plan again to see the new orders and stock.</span>
               </div>
               <button type="button" className="btn sm primary" disabled={planRunning} onClick={() => store.run("plan")}>
-                {planRunning ? "Recalculating…" : "Recalculate supply plan"}
+                {planRunning ? "Recalculating…" : "Plan again"}
               </button>
             </div>
           </div>
@@ -315,14 +298,14 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
               aria-pressed={inlineEdit}
               data-testid="material-inline-edit-btn"
             >
-              {inlineEdit ? "Inline edit: On" : "Edit inline"}
+              {inlineEdit ? "Done editing" : "Edit in the table"}
             </button>
             <button className="btn sm" onClick={() => setGrid(!grid)} aria-expanded={grid}>Enter stock on hand as a grid</button>
           </Edits>
         </div>
         {inlineEdit && (
           <div className="banner info" role="status">
-            <span><b>Inline edit active:</b> change strategy, scheduling, ordering rule, safety stock or stock on hand in the table. Open a row for everything else.</span>
+            <span>Change made to stock or to order, scheduling, ordering, safety stock and stock on hand here. Open a row for everything else.</span>
           </div>
         )}
         {grid && <StockGrid ds={ds} onClose={() => setGrid(false)} />}
@@ -330,8 +313,8 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
           <p>Say where each product is kept, and how it gets there, in <a href={href("setup", "products")}>Set up → Products</a>.</p></Empty></Panel> : (
           <Panel flush>
             <div className="table-wrap">
-              <table className="t" data-testid="material-index-table">
-                <thead><tr><th>Product</th><th>Place</th><th>Strategy</th><th>Scheduling</th><th>Ordering</th><th>Safety stock</th><th className="num">On hand</th><th>Plan</th></tr></thead>
+              <CardTable label="Products at places">
+                <thead><tr><th>Product</th><th>Place</th><th>Made</th><th>Scheduling</th><th>Ordering</th><th>Safety stock</th><th className="num">On hand</th><th>Plan</th></tr></thead>
                 <tbody>{shown.map((r) => {
                   const w = supplyWays(ds, r.loc, r.prod);
                   const isMade = w.makes.length > 0;
@@ -373,17 +356,17 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
                               upsertLocationProduct(r.loc, r.prod, (obj) => { obj.strategy = nextStrat; });
                             }}
                           >
-                            <option value="MTS">10 · MTS pure</option>
-                            <option value="MTS_CONSUME">40 · MTS + Consumption</option>
-                            <option value="MTO">20 · Make-to-Order</option>
-                            <option value="ATO">50 · Plan w/o Final Asm</option>
-                            <option value="ASSEMBLY">70 · Assembly Plan</option>
+                            <option value="MTS">To stock, from the forecast alone</option>
+                            <option value="MTS_CONSUME">To stock, orders use up the forecast</option>
+                            <option value="MTO">To order</option>
+                            <option value="ATO">Assembled to order</option>
+                            <option value="ASSEMBLY">Forecast on the assembly</option>
                           </select>
                         ) : strat ? (
                           <span>{STRATEGY_SHORT[strat] ?? strat}</span>
                         ) : (
                           <span className="faint" title="Planned from what the products it goes into need">
-                            Dep. Req · Coll (2)
+                            As parts need it
                           </span>
                         )}
                       </td>
@@ -410,11 +393,11 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
                               onClick={(e) => e.stopPropagation()}
                               title="Open the shop-floor schedule"
                             >
-                              Gantt →
+                              Schedule →
                             </a>
                           </div>
                         ) : (
-                          <span className="faint">{isMade ? "MRP" : "MRP"}</span>
+                          <span className="faint">{isMade ? "Plan only" : "—"}</span>
                         )}
                       </td>
                       <td className="small">
@@ -431,11 +414,11 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
                               });
                             }}
                           >
-                            <option value="L4L">Exact need (L4L)</option>
-                            <option value="POQ">Period cover (POQ)</option>
-                            <option value="FIXED">Fixed batch</option>
-                            <option value="EOQ">Economic (EOQ)</option>
-                            <option value="MIN_MAX">Min-Max top-up</option>
+                            <option value="L4L">Exactly what is needed</option>
+                            <option value="POQ">So many weeks at once</option>
+                            <option value="FIXED">Fixed batches</option>
+                            <option value="EOQ">Economic batch size</option>
+                            <option value="MIN_MAX">Top up to a maximum</option>
                           </select>
                         ) : (
                           r.lp ? (r.lp.mrp_type === "none" ? "not replenished" : r.lp.mrp_type === "reorder_point" ? `reorder at ${qty(r.lp.reorder_point)}` : r.lp.mrp_type === "ddmrp" ? "DDMRP buffer" : orderingLabel(r.lp.lot_sizing?.policy, r.lp.lot_sizing?.periods)) : <span className="faint">company defaults</span>
@@ -507,7 +490,7 @@ function MaterialIndex({ ds }: { ds: Dataset }) {
                     </tr>
                   );
                 })}</tbody>
-              </table>
+              </CardTable>
             </div>
           </Panel>
         )}
@@ -522,7 +505,6 @@ function SafetyStockEditor({
   loc,
   prod,
   lp,
-  avgDailyDemand,
   leadTimeDays,
   plannedSs,
 }: {
@@ -530,15 +512,16 @@ function SafetyStockEditor({
   loc: string;
   prod: string;
   lp: LocationProduct | null;
-  avgDailyDemand: number;
   leadTimeDays: number;
   plannedSs: number | null;
 }) {
+  const plan = useStore((s) => s.runs.plan.data);
+  const freshPlan = useStore((s) => freshness(s, "plan"));
   const ss = lp?.safety_stock;
   const method = (ss?.method ?? "none") as SafetyMethod;
   const prodRec = (ds.products ?? []).find((p) => p.id === prod);
   // both costs start from what the company entered, and stay empty when it entered none
-  const unitCost = lp?.unit_cost || prodRec?.standard_cost || null;
+  const unitCost = lp?.unit_value || lp?.unit_cost || prodRec?.standard_cost || null;
   const cents = (v: number) => Math.round(v * 100) / 100;
   const defaultCu = ss?.underage_cost ?? (unitCost !== null && (prodRec?.price ?? 0) > unitCost ? cents(prodRec!.price! - unitCost) : null);
   const annualHold = lp?.holding_rate ?? (ds.settings?.wacc ?? 0.12) + (ds.settings?.holding_spread ?? 0.08);
@@ -548,36 +531,9 @@ function SafetyStockEditor({
   const [coInput, setCoInput] = useState<string>(String(defaultCo ?? ""));
   const crRes = useMemo(() => computeCriticalRatio(Number(cuInput), Number(coInput)), [cuInput, coInput]);
 
-  const breakdown = useMemo(
-    () =>
-      computeSafetyStockBreakdown({
-        method,
-        qty: ss?.qty,
-        days: ss?.days,
-        serviceLevel: ss?.service_level,
-        demandCv: ss?.demand_cv,
-        leadTimeDays,
-        leadTimeStdDays: ss?.lead_time_std_days,
-        reviewDays: ss?.review_period_days ?? 7,
-        avgDailyDemand,
-        lotCycleQty: lp?.lot_sizing?.fixed_qty ?? null,
-      }),
-    [method, ss, leadTimeDays, avgDailyDemand, lp?.lot_sizing?.fixed_qty],
-  );
-
   const setMethod = (nextMethod: SafetyMethod) => {
     upsertLocationProduct(loc, prod, (obj) => {
-      const cur = (obj.safety_stock as Record<string, unknown> | undefined) ?? { review_period_days: 7, distribution: "normal" };
-      const next: Record<string, unknown> = { ...cur, method: nextMethod };
-      if (nextMethod === "fixed" && !(Number(next.qty) > 0)) next.qty = 25;
-      if (nextMethod === "days_of_supply" && !(Number(next.days) > 0)) next.days = 7;
-      if ((nextMethod === "service_level" || nextMethod === "fill_rate") && !(Number(next.service_level) > 0)) {
-        next.service_level = nextMethod === "fill_rate" ? 0.98 : 0.95;
-      }
-      if ((nextMethod === "service_level" || nextMethod === "fill_rate") && next.demand_cv == null) {
-        next.demand_cv = 0.25;
-      }
-      obj.safety_stock = next;
+      obj.safety_stock = withMethod(ds, obj.safety_stock as Record<string, unknown> | undefined, nextMethod, plannedSs);
     });
   };
   const patchSs = (patch: Record<string, unknown>) => {
@@ -587,18 +543,19 @@ function SafetyStockEditor({
     });
   };
 
+  const node = plan?.nodes.find((n) => n.location === loc && n.product === prod);
+  const outOfDate = freshPlan === "stale";
   const strat = lp?.strategy ?? "MTS_CONSUME";
   const mtoHint = strat === "MTO" || strat === "ATO";
 
   return (
     <Panel
-      title="Safety stock buffer policy (Static / Dynamic / Statistical)"
+      title="Safety stock"
       actions={
         <div className="row wrap" style={{ gap: 8 }}>
           <Badge sev={method === "none" ? "info" : "ok"}>{formatSafetyStock(lp)}</Badge>
-          <span className="small muted mono" data-testid="safety-stock-live-preview">
-            Est. buffer: <b>{qty(breakdown.units)} u</b>{avgDailyDemand > 0 ? ` (~${breakdown.coverDays}d cover)` : ""}
-            {plannedSs !== null && Math.abs(breakdown.units - plannedSs) >= 1 ? ` · last plan: ${qty(plannedSs)} u` : ""}
+          <span className="small muted" data-testid="planned-safety-stock">
+            {plannedSs === null ? "Plan to see the units" : <>The plan keeps <b>{qty(plannedSs)}</b>{outOfDate ? ", before your last change" : ""}</>}
           </span>
           <a className="btn sm ghost" href={href("inventory")} title="Work out where safety stock protects most across the network">
             Best placement →
@@ -607,8 +564,8 @@ function SafetyStockEditor({
       }
     >
       <p className="muted small" style={{ marginTop: 0, marginBottom: 12 }}>
-        Choose <b>Static</b> (fixed units), <b>Dynamic</b> (days of cover), or <b>Statistical</b> (Cycle Service Level Z-score or Fill Rate β). The plan keeps this much on top of demand. To see where in the network it protects most, open <a href={href("inventory")}>Stock policy</a>.
-        {mtoHint && <> Note: this SKU uses <b>{STRATEGY_SHORT[strat]}</b>, where finished-good safety stock is typically <b>0</b> (buffer raw components/assemblies instead).</>}
+        How much the plan keeps on top of demand, in case more is sold or supply comes late. To see where in the network it protects most, open <a href={href("inventory")}>Stock policy</a>.
+        {mtoHint && <> This product is <b>{STRATEGY_SHORT[strat]}</b>, which usually needs no safety stock. Keep it on the parts instead.</>}
       </p>
       <Edits>
         <div className="safety-method-grid" role="radiogroup" aria-label="Safety stock method" data-testid="safety-method-grid">
@@ -634,20 +591,20 @@ function SafetyStockEditor({
         {method === "fixed" && (
           <div className="safety-params-box" data-testid="safety-params-fixed">
             <div className="safety-param-field">
-              <label htmlFor="ss-fixed-qty">Fixed reserve quantity (units)</label>
+              <label htmlFor="ss-fixed-qty">Units to keep</label>
               <input
                 id="ss-fixed-qty"
                 type="number"
                 min={0}
                 className="input num"
-                defaultValue={ss?.qty ?? 25}
-                key={`fixed-${ss?.qty ?? 25}`}
+                defaultValue={ss?.qty ?? 0}
+                key={`fixed-${ss?.qty ?? 0}`}
                 onBlur={(e) => {
                   const n = Number(e.target.value);
                   if (Number.isFinite(n) && n >= 0) patchSs({ qty: n });
                 }}
               />
-              <span className="safety-param-hint">Static safety stock: MRP plans replenishment to stay at or above this exact unit count.</span>
+              <span className="safety-param-hint">The plan orders so that stock stays at or above this number.</span>
             </div>
           </div>
         )}
@@ -655,21 +612,21 @@ function SafetyStockEditor({
         {method === "days_of_supply" && (
           <div className="safety-params-box" data-testid="safety-params-dos">
             <div className="safety-param-field">
-              <label htmlFor="ss-dos-days">Days of demand cover (Dynamic)</label>
+              <label htmlFor="ss-dos-days">Days of demand to keep</label>
               <input
                 id="ss-dos-days"
                 type="number"
                 min={0}
                 step={0.5}
                 className="input num"
-                defaultValue={ss?.days ?? 7}
-                key={`dos-${ss?.days ?? 7}`}
+                defaultValue={ss?.days ?? 0}
+                key={`dos-${ss?.days ?? 0}`}
                 onBlur={(e) => {
                   const n = Number(e.target.value);
                   if (Number.isFinite(n) && n >= 0) patchSs({ days: n });
                 }}
               />
-              <span className="safety-param-hint">Dynamic safety stock: automatically scales up during peak season and down during slow weeks.</span>
+              <span className="safety-param-hint">Follows demand: more before a busy season, less in slow weeks.</span>
             </div>
           </div>
         )}
@@ -679,7 +636,7 @@ function SafetyStockEditor({
             <div className="safety-params-box" data-testid={`safety-params-${method}`}>
               <div className="safety-param-field">
                 <label htmlFor="ss-target-pct">
-                  {method === "fill_rate" ? "Target unit fill rate β (%)" : "Target cycle service level α (%)"}
+                  {method === "fill_rate" ? "Units to ship from stock (%)" : "Service level (%)"}
                 </label>
                 <input
                   id="ss-target-pct"
@@ -688,7 +645,7 @@ function SafetyStockEditor({
                   max={99.9}
                   step={0.5}
                   className="input num"
-                  defaultValue={Math.round((ss?.service_level ?? (method === "fill_rate" ? 0.98 : 0.95)) * 1000) / 10}
+                  defaultValue={Math.round((ss?.service_level ?? ds.settings.default_service_level ?? 0.95) * 1000) / 10}
                   key={`${method}-sl-${ss?.service_level ?? ""}`}
                   onBlur={(e) => {
                     const n = Number(e.target.value);
@@ -697,12 +654,12 @@ function SafetyStockEditor({
                 />
                 <span className="safety-param-hint">
                   {method === "fill_rate"
-                    ? "Unit fill rate β solved via unit-normal loss L(z) = (1−β)·Q/σ."
-                    : "Cycle service level α = Φ(z) — or derive economically via Critical Ratio below."}
+                    ? "Of every 100 units asked for, how many should ship at once."
+                    : "Of every 100 order cycles, how many should pass without running out. The costs below can work it out for you."}
                 </span>
               </div>
               <div className="safety-param-field">
-                <label htmlFor="ss-demand-cv">Demand forecast error / CV (%)</label>
+                <label htmlFor="ss-demand-cv">Weekly demand varies by (%)</label>
                 <input
                   id="ss-demand-cv"
                   type="number"
@@ -710,17 +667,17 @@ function SafetyStockEditor({
                   max={300}
                   step={1}
                   className="input num"
-                  defaultValue={Math.round((ss?.demand_cv ?? 0.25) * 1000) / 10}
+                  defaultValue={ss?.demand_cv == null ? "" : Math.round(ss.demand_cv * 1000) / 10}
                   key={`${method}-cv-${ss?.demand_cv ?? ""}`}
                   onBlur={(e) => {
                     const n = Number(e.target.value);
-                    if (Number.isFinite(n) && n >= 0) patchSs({ demand_cv: n / 100 });
+                    if (e.target.value !== "" && Number.isFinite(n) && n >= 0) patchSs({ demand_cv: n / 100 });
                   }}
                 />
-                <span className="safety-param-hint">Weekly demand error σ_D ÷ mean (0% = constant demand; 15–25% steady; 40%+ erratic).</span>
+                <span className="safety-param-hint">How far a week usually is from the average: 15–25% is steady, 40% or more is erratic. The Forecast page measures it from your history.</span>
               </div>
               <div className="safety-param-field">
-                <label htmlFor="ss-lt-std">Lead time std dev σ_L (days)</label>
+                <label htmlFor="ss-lt-std">Supply time varies by (days)</label>
                 <input
                   id="ss-lt-std"
                   type="number"
@@ -728,17 +685,19 @@ function SafetyStockEditor({
                   max={180}
                   step={0.5}
                   className="input num"
-                  defaultValue={ss?.lead_time_std_days ?? Math.round(leadTimeDays * 0.1 * 10) / 10}
+                  placeholder="As entered for the supplier"
+                  defaultValue={ss?.lead_time_std_days ?? ""}
                   key={`${method}-ltstd-${ss?.lead_time_std_days ?? ""}`}
                   onBlur={(e) => {
                     const n = Number(e.target.value);
-                    if (Number.isFinite(n) && n >= 0) patchSs({ lead_time_std_days: n });
+                    if (e.target.value === "") patchSs({ lead_time_std_days: null });
+                    else if (Number.isFinite(n) && n >= 0) patchSs({ lead_time_std_days: n });
                   }}
                 />
-                <span className="safety-param-hint">Set 0 for fixed lead time (demand-only formula); &gt;0 activates combined σ_D + σ_L formula.</span>
+                <span className="safety-param-hint">Leave empty to use what is entered for the supplier or route. 0 means it always arrives on the day.</span>
               </div>
               <div className="safety-param-field">
-                <label htmlFor="ss-review-days">Review period R (days)</label>
+                <label htmlFor="ss-review-days">Days between two looks</label>
                 <input
                   id="ss-review-days"
                   type="number"
@@ -751,46 +710,29 @@ function SafetyStockEditor({
                     if (Number.isFinite(n) && n >= 0) patchSs({ review_period_days: n });
                   }}
                 />
-                <span className="safety-param-hint">MRP cadence R (7 = weekly review, 1 = daily review).</span>
+                <span className="safety-param-hint">How often this stock is checked and ordered: 7 = weekly, 1 = daily.</span>
               </div>
               <div className="safety-param-field">
-                <label htmlFor="ss-dist">Demand curve</label>
+                <label htmlFor="ss-dist">Demand pattern</label>
                 <select
                   id="ss-dist"
                   className="select"
                   value={ss?.distribution ?? "normal"}
                   onChange={(e) => patchSs({ distribution: e.target.value })}
                 >
-                  <option value="normal">Normal (steady high-volume)</option>
-                  <option value="gamma">Gamma (skewed / spiky)</option>
-                  <option value="poisson">Poisson (slow-moving / spares)</option>
+                  <option value="normal">Steady, sells most weeks</option>
+                  <option value="gamma">Uneven, with peaks</option>
+                  <option value="poisson">Slow, a few at a time</option>
                 </select>
-                <span className="safety-param-hint">Gamma or Poisson for intermittent/slow SKUs.</span>
+                <span className="safety-param-hint">Uneven or slow suits products that sell now and then.</span>
               </div>
             </div>
 
-            <div className="formula-box" data-testid="safety-formula-breakdown">
-              <div className="row wrap" style={{ justifyContent: "space-between", gap: 8 }}>
-                <span className="formula-eq">{breakdown.formulaLabel}</span>
-                <Badge sev="info">
-                  {breakdown.regime === "combined"
-                    ? "Both demand & lead time vary"
-                    : breakdown.regime === "demand_only"
-                    ? "Demand varies · LT fixed"
-                    : "Lead time varies · demand fixed"}
-                </Badge>
+            {node && !outOfDate && node.safety_stock_method === method && (
+              <div className="formula-box" data-testid="safety-stock-why">
+                <b>Why {qty(plannedSs ?? 0)}:</b> {node.safety_stock_note}.
               </div>
-              <div className="formula-terms mono">
-                <span>z = <b>{breakdown.zScore.toFixed(2)}</b></span>
-                <span>d̄ = <b>{avgDailyDemand.toFixed(1)} u/d</b></span>
-                <span>σ_D = <b>{breakdown.sdDaily.toFixed(1)} u/d</b></span>
-                <span>L = <b>{breakdown.ltDays.toFixed(1)} d</b></span>
-                <span>R = <b>{breakdown.reviewDays} d</b></span>
-                <span>σ_L = <b>{breakdown.ltStdDays.toFixed(1)} d</b></span>
-                <span>σ_combined = <b>{breakdown.sigmaCombined.toFixed(1)} u</b></span>
-                <span>⇒ SS = <b>{qty(breakdown.units)} u</b></span>
-              </div>
-            </div>
+            )}
 
             <div className="cr-calc-card" data-testid="critical-ratio-calculator">
               <div className="row wrap" style={{ justifyContent: "space-between", gap: 8 }}>
@@ -870,7 +812,6 @@ function MaterialImpactBar({
   loc,
   prod,
   avgDailyDemand,
-  leadTimeDays,
 }: {
   ds: Dataset;
   plan: PlanResult | null;
@@ -878,7 +819,6 @@ function MaterialImpactBar({
   loc: string;
   prod: string;
   avgDailyDemand: number;
-  leadTimeDays: number;
 }) {
   const planFresh = useStore((s) => freshness(s, "plan"));
   const running = useStore((s) => s.runs.plan.running);
@@ -886,7 +826,6 @@ function MaterialImpactBar({
   const plannedOnHand = node?.on_hand ?? null;
   const plannedSs = node ? Math.round(node.buckets[0]?.safety_stock ?? 0) : null;
   const liveOnHand = lp?.on_hand ?? 0;
-  const estSs = estimateSafetyStockPreview(lp, avgDailyDemand, leadTimeDays);
   const plannedOrdersCount = plan ? plan.orders.filter((o) => o.location === loc && o.product === prod).length : 0;
   const plannedOrdersQty = plan ? plan.orders.filter((o) => o.location === loc && o.product === prod).reduce((s, o) => s + o.qty, 0) : 0;
   const openExCount = plan ? plan.exceptions.filter((e) => e.location === loc && e.product === prod && e.severity !== "info").length : 0;
@@ -896,53 +835,45 @@ function MaterialImpactBar({
     const diff = liveOnHand - plannedOnHand;
     deltas.push({
       label: "On hand",
-      oldVal: `${qty(plannedOnHand)} u`,
-      newVal: `${qty(liveOnHand)} u (${diff > 0 ? "+" : ""}${qty(diff)})`,
-    });
-  }
-  if (plannedSs !== null && Math.abs(estSs - plannedSs) >= 1) {
-    const diff = estSs - plannedSs;
-    deltas.push({
-      label: "Projected safety buffer",
-      oldVal: `${qty(plannedSs)} u`,
-      newVal: `${qty(estSs)} u (${diff > 0 ? "+" : ""}${qty(diff)})`,
+      oldVal: qty(plannedOnHand),
+      newVal: `${qty(liveOnHand)} (${diff > 0 ? "+" : ""}${qty(diff)})`,
     });
   }
   if (planFresh === "stale" && lp) {
     deltas.push({ label: "Rule", newVal: `${lp.mrp_type ?? "deterministic"} · ${lp.lot_sizing?.policy ?? "L4L"} · ${lp.strategy ?? "MTS_CONSUME"}` });
     if ((lp.firming_type ?? 0) > 0) {
-      deltas.push({ label: "Firming", newVal: `Type ${lp.firming_type} (${lp.planning_time_fence_days ?? 0}d fence)` });
+      deltas.push({ label: "Fixed period", newVal: `orders in the next ${plural(lp.planning_time_fence_days ?? 0, "day")} stay as they are` });
     }
     if ((lp.safety_time_days ?? 0) > 0) {
-      deltas.push({ label: "Safety time", newVal: `${lp.safety_time_days}d early pull` });
+      deltas.push({ label: "Safety time", newVal: `supply arrives ${plural(lp.safety_time_days ?? 0, "day")} early` });
     }
   }
 
   const hasChanges = planFresh === "stale" || deltas.length > 0;
   const coverDays = avgDailyDemand > 1e-6 ? Math.round((liveOnHand / avgDailyDemand) * 10) / 10 : null;
-  const unitVal = lp?.unit_cost ?? 0;
+  const unitVal = lp?.unit_value || lp?.unit_cost || 0;
 
   return (
     <div
       className={`impact-preview-bar ${hasChanges ? "has-changes" : ""}`}
       data-testid="material-impact-bar"
       role="region"
-      aria-label="Live planning impact summary"
+      aria-label="This product in the plan"
     >
       <div className="impact-preview-top">
         <div className="row wrap" style={{ gap: 10 }}>
           <Badge sev={hasChanges ? "warning" : openExCount > 0 ? "error" : "ok"}>
-            {hasChanges ? "Edits pending plan run" : openExCount > 0 ? `${openExCount} open issue${openExCount === 1 ? "" : "s"}` : "Plan up to date"}
+            {hasChanges ? "Changed since the last plan" : openExCount > 0 ? `${openExCount} open issue${openExCount === 1 ? "" : "s"}` : "Plan up to date"}
           </Badge>
           <span className="small">
-            <b>Live snapshot:</b> On hand <b>{qty(liveOnHand)} u</b>
-            {coverDays !== null ? ` (${coverDays}d cover)` : ""} · Est. safety buffer <b>{qty(estSs)} u</b>
+            On hand <b>{qty(liveOnHand)}</b>
+            {coverDays !== null ? `, ${coverDays} days of demand` : ""}
+            {plannedSs !== null && <> · Safety stock <b>{qty(plannedSs)}</b>{unitVal > 0 && plannedSs > 0 ? `, worth ${money(plannedSs * unitVal, ds.settings.currency)}` : ""}</>}
             {plan ? (
-              <> · Planned supply: <b>{plannedOrdersCount}</b> order{plannedOrdersCount === 1 ? "" : "s"} ({qty(plannedOrdersQty)} u)</>
+              <> · <b>{plannedOrdersCount}</b> planned order{plannedOrdersCount === 1 ? "" : "s"}, {qty(plannedOrdersQty)} units</>
             ) : (
-              <> · <span className="muted">No MRP run yet</span></>
+              <> · <span className="muted">Not planned yet</span></>
             )}
-            {unitVal > 0 && estSs > 0 ? <> · Buffer capital ~<b>{qty(Math.round(estSs * unitVal))} {ds.settings.currency}</b></> : null}
           </span>
         </div>
         <button
@@ -952,7 +883,7 @@ function MaterialImpactBar({
           onClick={() => store.run("plan")}
           data-testid="material-recalc-plan-btn"
         >
-          {running ? "Recalculating MRP…" : hasChanges ? "Recalculate MRP & see impact" : !plan ? "Run MRP plan" : "Re-run MRP"}
+          {running ? "Planning…" : hasChanges ? "Plan again to see the effect" : !plan ? "Plan" : "Plan again"}
         </button>
       </div>
       {deltas.length > 0 && (
@@ -980,13 +911,13 @@ function MaterialPage({ ds, prod, loc, tab }: { ds: Dataset; prod: string; loc: 
   const avgDailyDemand = useMemo(() => {
     if (node && node.buckets.length > 0) {
       const total = node.buckets.reduce((s, b) => s + (b.gross_independent ?? 0) + (b.gross_dependent ?? 0), 0);
-      const days = Math.max(7, node.buckets.length * 7);
+      const days = Math.max(1, ds.settings.horizon_days ?? 182);
       if (total > 0) return total / days;
     }
     const dem = (ds.demand ?? []).filter((d) => d.location === loc && d.product === prod).reduce((s, d) => s + (d.qty ?? 0), 0);
-    return dem > 0 ? dem / Math.max(7, ds.settings.horizon_days ?? 84) : 10;
+    return dem > 0 ? dem / Math.max(7, ds.settings.horizon_days ?? 182) : 0;
   }, [ds, node, loc, prod]);
-  const leadTimeDays = node?.lead_time_days ?? Math.max(1, (lp?.gr_processing_days ?? 0) + 5);
+  const leadTimeDays = node?.lead_time_days ?? Math.max(1, (lp?.gr_processing_days ?? 0) + 7);
   const plannedSs = node ? Math.round(node.buckets[0]?.safety_stock ?? 0) : null;
   const setLp = (next: Record<string, unknown>) => store.update((d) => {
     const list = (d.location_products ??= []);
@@ -1018,7 +949,7 @@ function MaterialPage({ ds, prod, loc, tab }: { ds: Dataset; prod: string; loc: 
   return (
     <div>
       <StageHeader title={`${nm.prod(prod)} at ${nm.loc(loc)}`}
-        kicker={<>{p ? TYPE_LABEL[p.type] ?? p.type : "Unknown product"} · <b>{stratSpec.sapCode}</b>
+        kicker={<>{p ? TYPE_LABEL[p.type] ?? p.type : "Unknown product"} · <b>{stratSpec.title}</b>
           {isPpds ? <> · <Badge sev="ok">Scheduled in detail</Badge></> : <> · Planned without a machine limit</>}
           {lp?.mrp_controller ? <> · planned by <b>{lp.mrp_controller}</b></> : null}
           {lp?.phantom ? <> · phantom assembly</> : null}{lp?.withdraw_from ? <> · taken from <b>{nm.loc(lp.withdraw_from)}</b>'s stock</> : null}
@@ -1041,7 +972,6 @@ function MaterialPage({ ds, prod, loc, tab }: { ds: Dataset; prod: string; loc: 
           loc={loc}
           prod={prod}
           avgDailyDemand={avgDailyDemand}
-          leadTimeDays={leadTimeDays}
         />
         <Tabs tabs={TABS} value={tab} onChange={(t) => go("material", prod, loc, t)} />
         {tab === "stock" && <StockList ds={ds} plan={plan} prod={prod} loc={loc} />}
@@ -1057,7 +987,7 @@ function MaterialPage({ ds, prod, loc, tab }: { ds: Dataset; prod: string; loc: 
               fence: g.planning_time_fence_days, "firming type": g.firming_type, "consumption back": g.consumption_backward_days, "consumption forward": g.consumption_forward_days,
               "demand time fence": g.demand_time_fence_days, controller: g.mrp_controller,
               "rescheduling horizon": g.rescheduling_horizon_days, "rescheduling tolerance": g.reschedule_out_tolerance_days }).filter(([, v]) => v !== null && v !== undefined) : [];
-            return g ? <div className="banner info" style={{ marginBottom: 10 }}>Planned with MRP group <b>{g.name || g.id}</b>'s values where it sets one,
+            return g ? <div className="banner info" style={{ marginBottom: 10 }}>Planned with the group <b>{g.name || g.id}</b>'s values where it sets one,
               instead of the values below: {set.length ? set.map(([k, v]) => `${k} ${v}`).join(", ") : "it sets none yet"}.</div> : null;
           })()}
           <div className="banner info small" style={{ marginBottom: 12 }}>
@@ -1075,26 +1005,25 @@ function MaterialPage({ ds, prod, loc, tab }: { ds: Dataset; prod: string; loc: 
               loc={loc}
               prod={prod}
               lp={lp}
-              avgDailyDemand={avgDailyDemand}
               leadTimeDays={leadTimeDays}
               plannedSs={plannedSs}
             />
-            <Panel title="Strategy: what the plan reacts to">
+            <Panel title="What the plan reacts to">
               <div className="strategy-runtime-grid" data-testid="strategy-runtime-matrix">
                 <div className="strategy-runtime-cell">
                   <b>Forecast</b>
                   {stratSpec.pirRole}
                 </div>
                 <div className="strategy-runtime-cell">
-                  <b>Customer Requirements (Sales Orders)</b>
+                  <b>Sales orders</b>
                   {stratSpec.soRole}
                 </div>
                 <div className="strategy-runtime-cell">
-                  <b>Consumption &amp; MRP Netting</b>
+                  <b>How the two are put together</b>
                   {stratSpec.consumptionRule} {stratSpec.mrpNetting}
                 </div>
                 <div className="strategy-runtime-cell">
-                  <b>Safety Stock Guidance</b>
+                  <b>Safety stock</b>
                   {stratSpec.safetyStockGuidance}
                 </div>
               </div>
@@ -1104,7 +1033,7 @@ function MaterialPage({ ds, prod, loc, tab }: { ds: Dataset; prod: string; loc: 
         )}
         {tab === "mrp4" && <Structure ds={ds} prod={prod} loc={loc} />}
         {tab === "work" && <WorkSchedulingView ds={ds} prod={prod} loc={loc} lp={lp} />}
-        {tab === "costing" && <CostingView ds={ds} prod={prod} loc={loc} lp={lp} estSs={estimateSafetyStockPreview(lp, avgDailyDemand, leadTimeDays)} />}
+        {tab === "costing" && <CostingView ds={ds} prod={prod} loc={loc} lp={lp} plannedSs={plannedSs} />}
       </div>
     </div>
   );
@@ -1120,9 +1049,9 @@ function Md04SawtoothChart({
   safetyStock: number;
 }) {
   const tip = useTooltip();
+  const [box, W] = useWidth<SVGSVGElement>(820);
   if (points.length === 0) return null;
 
-  const W = 820;
   const H = 196;
   const PL = 58;
   const PR = 20;
@@ -1178,7 +1107,7 @@ function Md04SawtoothChart({
           <span className="md04-leg-item"><i className="md04-leg-dot danger" /> Stockout (&lt; 0)</span>
         </div>
       </div>
-      <svg viewBox={`0 0 ${W} ${H}`} className="md04-svg" role="img" aria-label="Projected available stock over time">
+      <svg ref={box} viewBox={`0 0 ${W} ${H}`} className="md04-svg" role="img" aria-label="Projected available stock over time">
         {uniqTicks.map((tv) => {
           const y = yOf(tv);
           return (
@@ -1298,7 +1227,7 @@ function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResult | nu
   if (!plan) return (
     <Panel><Empty title="Not planned yet">
       <p>This lists stock, orders on their way, planned orders and every need, day by day. Calculate the supply plan to see it.</p>
-      <button className="btn primary" disabled={running} onClick={() => store.run("plan")}>{running ? "Running MRP…" : "Run Supply & MRP"}</button>
+      <button className="btn primary" disabled={running} onClick={() => store.run("plan")}>{running ? "Planning…" : "Plan"}</button>
     </Empty></Panel>
   );
 
@@ -1308,7 +1237,7 @@ function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResult | nu
   if (!node) {
     return (
       <Panel title="Stock and needs">
-        <p className="muted">The current MRP plan does not reach {nm.prod(prod)} at {nm.loc(loc)} — no independent or dependent demand touches this site.</p>
+        <p className="muted">Nothing needs {nm.prod(prod)} at {nm.loc(loc)}, so the plan leaves it alone.</p>
       </Panel>
     );
   }
@@ -1332,79 +1261,79 @@ function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResult | nu
     <div className="stack" data-testid="md04-redesign">
       {fresh === "stale" && (
         <div className="banner warning">
-          Master data or orders changed since the last MRP run.{" "}
-          <button className="btn sm" disabled={running} onClick={() => store.run("plan")}>Re-run MRP</button>
+          Data or orders changed since the last plan.{" "}
+          <button className="btn sm" disabled={running} onClick={() => store.run("plan")}>Plan again</button>
         </div>
       )}
 
       {/* 1. Structured SAP MD04 Header KPI Strip */}
       <div className="md04-kpi-bar" data-testid="md04-kpi-bar">
         <div className="md04-kpi">
-          <span className="md04-kpi-lbl">Unrestricted Stock</span>
+          <span className="md04-kpi-lbl">Free stock</span>
           <span className="md04-kpi-val num">{qty(summary.onHand)}</span>
           <span className="md04-kpi-sub">
-            {summary.daysOfSupply != null ? `${summary.daysOfSupply}d cover` : "No horizon demand"}
+            {summary.daysOfSupply != null ? `enough for ${plural(summary.daysOfSupply, "day")}` : "Nothing needs it"}
           </span>
         </div>
         <div className="md04-kpi">
-          <span className="md04-kpi-lbl">Safety Stock Target</span>
+          <span className="md04-kpi-lbl">Safety stock</span>
           <span className="md04-kpi-val num">{qty(summary.safetyStock)}</span>
           <span className="md04-kpi-sub">
             {summary.safetyStock > 0
-              ? summary.onHand >= summary.safetyStock ? "Buffer intact today" : "Below buffer today"
-              : "No static/stat buffer"}
+              ? summary.onHand >= summary.safetyStock ? "Stock is above it today" : "Stock is below it today"
+              : "None kept"}
           </span>
         </div>
         <div className="md04-kpi">
-          <span className="md04-kpi-lbl">Replenishment Lead Time</span>
+          <span className="md04-kpi-lbl">Lead time</span>
           <span className="md04-kpi-val num">
             {summary.leadTimeDays != null ? `${qty(Math.round(summary.leadTimeDays * 10) / 10)} d` : "—"}
           </span>
-          <span className="md04-kpi-sub">Incl. GR processing</span>
+          <span className="md04-kpi-sub">with checking in</span>
         </div>
         <div className="md04-kpi">
-          <span className="md04-kpi-lbl">Total Receipts / Reqs</span>
+          <span className="md04-kpi-lbl">Coming in / going out</span>
           <span className="md04-kpi-val num">
             <span className="pos">+{qty(summary.totalReceipts)}</span>{" "}
             <span className="faint">/</span>{" "}
             <span>-{qty(summary.totalRequirements)}</span>
           </span>
-          <span className="md04-kpi-sub">Avg {summary.avgDailyDemand.toFixed(1)} u/day</span>
+          <span className="md04-kpi-sub">{summary.avgDailyDemand.toFixed(1)} a day on average</span>
         </div>
         <div className={`md04-kpi ${summary.firstStockoutDate ? "bad" : summary.firstSafetyBreachDate ? "warn" : "ok"}`}>
-          <span className="md04-kpi-lbl">Lowest Projected Stock</span>
+          <span className="md04-kpi-lbl">Lowest stock ahead</span>
           <span className="md04-kpi-val num">{qty(summary.minAvailable)}</span>
           <span className="md04-kpi-sub">
             {summary.firstStockoutDate
-              ? `Shortage on ${day(summary.firstStockoutDate)}`
+              ? `Short from ${day(summary.firstStockoutDate)}`
               : summary.firstSafetyBreachDate
-                ? `Safety dip ${day(summary.firstSafetyBreachDate)}`
-                : "No stockout in horizon"}
+                ? `Below safety stock ${day(summary.firstSafetyBreachDate)}`
+                : "Never runs out"}
           </span>
         </div>
         <div className={`md04-kpi ${summary.exceptionCount + planEx.length > 0 ? "warn" : "ok"}`}>
-          <span className="md04-kpi-lbl">MRP Exception Signals</span>
+          <span className="md04-kpi-lbl">To look at</span>
           <span className="md04-kpi-val num">{summary.exceptionCount}</span>
           <span className="md04-kpi-sub">
-            {planEx.length > 0 ? `+ ${planEx.length} planner alert${planEx.length === 1 ? "" : "s"}` : "Clean schedule"}
+            {planEx.length > 0 ? `+ ${plural(planEx.length, "message")} from the plan` : "No messages from the plan"}
           </span>
         </div>
       </div>
 
       {/* 2. Projected Available Stock Sawtooth Chart */}
       <Panel
-        title="Projected stock against safety stock"
-        actions={<a className="btn sm ghost" href={href("plan", "node", loc, prod)}>Weekly MRP buckets →</a>}
+        title="Stock ahead"
+        actions={<a className="btn sm ghost" href={href("plan", "node", loc, prod)}>Week by week →</a>}
       >
         <Md04SawtoothChart points={summary.chartPoints} safetyStock={summary.safetyStock} />
         {planEx.length > 0 && (
           <div className="md04-alerts-strip">
-            <span className="small faint" style={{ fontWeight: 700, textTransform: "uppercase" }}>MRP Alerts</span>
+            <span className="small faint" style={{ fontWeight: 700, textTransform: "uppercase" }}>From the plan</span>
             {planEx.map((e, i) => (
               <span key={i} className="md04-alert-item small">
                 <Badge sev={e.severity === "error" ? "error" : "warning"}>{codeLabel(e.code)}</Badge>
                 {e.date ? ` ${day(e.date)}` : ""}
-                {e.qty ? ` · ${qty(e.qty)} u` : ""}
+                {e.qty ? ` · ${qty(e.qty)}` : ""}
               </span>
             ))}
           </div>
@@ -1414,15 +1343,15 @@ function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResult | nu
       {/* 3. Authentic SAP MD04 7-Column Stock/Requirements Ledger */}
       <Panel
         flush
-        title={`Stock / Requirements Ledger (${visibleRows.length} of ${summary.rows.length} elements)`}
+        title={`Everything that comes in and goes out (${visibleRows.length} of ${summary.rows.length})`}
         actions={
           <div className="md04-filter-bar" role="group" aria-label="Filter the list">
             {(
               [
                 ["all", `All (${summary.rows.length})`],
-                ["supply", "Supply & Stock"],
+                ["supply", "Coming in"],
                 ["demand", "Requirements"],
-                ["exceptions", `Exceptions (${summary.exceptionCount})`],
+                ["exceptions", `To look at (${summary.exceptionCount})`],
               ] as [Md04Filter, string][]
             ).map(([k, lbl]) => (
               <button
@@ -1442,12 +1371,12 @@ function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResult | nu
             <thead>
               <tr>
                 <th>Date</th>
-                <th>MRP Element</th>
-                <th>MRP Element Data</th>
-                <th className="num">Rec. / Req.</th>
-                <th className="num">Available Qty</th>
-                <th className="num">Net vs Safety</th>
-                <th>Exception Msg</th>
+                <th>What</th>
+                <th>Which one</th>
+                <th className="num">In / out</th>
+                <th className="num">Stock after</th>
+                <th className="num">Above safety stock</th>
+                <th>Message</th>
               </tr>
             </thead>
             <tbody>
@@ -1464,8 +1393,7 @@ function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResult | nu
                   <tr key={r.id} className={rowTone}>
                     <td className="nowrap mono small">{day(r.date)}</td>
                     <td className="nowrap">
-                      <span className={`md04-el-code ${r.kind}`}>{r.elementCode}</span>{" "}
-                      <span className="small muted">{r.elementLabel}</span>
+                      <span className={`md04-el-code ${r.kind}`}>{r.elementLabel}</span>
                     </td>
                     <td>
                       {r.link ? <a href={href(...r.link)}><b>{r.dataText}</b></a> : <span>{r.dataText}</span>}
@@ -1499,21 +1427,21 @@ function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResult | nu
 
       {/* 4. Individual Customer Stock Segments (MTO / Strategy 20) */}
       {summary.heldSegments.size > 0 && (
-        <Panel flush title={`Sales-Order Individual Stock Segments — CustSt (${summary.heldSegments.size})`}>
+        <Panel flush title={`Kept for single orders (${summary.heldSegments.size})`}>
           <p className="small muted" style={{ margin: "10px 14px" }}>
-            Make-to-Order (Strategy 20) and individual sales-order stock segments are isolated from unrestricted plant stock above: receipts pegged to one sales order cannot be consumed by any other customer.
+            What is made or bought for one sales order is kept apart from the free stock above. No other customer can take it.
           </p>
           <div className="table-wrap">
             <table className="t md04-table">
               <thead>
                 <tr>
-                  <th>Sales Order Segment</th>
+                  <th>Sales order</th>
                   <th>Date</th>
-                  <th>MRP Element</th>
-                  <th>Element Data</th>
-                  <th className="num">Rec. / Req.</th>
-                  <th className="num">Segment Avail.</th>
-                  <th>Exception</th>
+                  <th>What</th>
+                  <th>Which one</th>
+                  <th className="num">In / out</th>
+                  <th className="num">Stock after</th>
+                  <th>Message</th>
                 </tr>
               </thead>
               <tbody>
@@ -1523,7 +1451,7 @@ function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResult | nu
                       <td>{i === 0 ? <b className="mono">{so}</b> : ""}</td>
                       <td className="nowrap mono small">{day(r.date)}</td>
                       <td className="nowrap">
-                        <span className={`md04-el-code ${r.kind}`}>{r.elementCode}</span>
+                        <span className={`md04-el-code ${r.kind}`}>{r.elementLabel}</span>
                       </td>
                       <td>
                         {r.link ? <a href={href(...r.link)}>{r.dataText}</a> : r.dataText}
@@ -1561,7 +1489,7 @@ function BasicDataView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: stri
   if (!product) {
     return (
       <Panel title="Basics">
-        <p className="muted">No Material Master product record found for {prod}.</p>
+        <p className="muted">{prod} is not in the list of products.</p>
       </Panel>
     );
   }
@@ -1573,33 +1501,33 @@ function BasicDataView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: stri
     <div className="stack" data-testid="material-basic-data-view">
       <div className="md04-kpi-bar">
         <div className="md04-kpi">
-          <span className="md04-kpi-lbl">Material Code (MATNR)</span>
+          <span className="md04-kpi-lbl">Code</span>
           <span className="md04-kpi-val mono">{product.id}</span>
           <span className="md04-kpi-sub">{TYPE_LABEL[product.type] ?? product.type}</span>
         </div>
         <div className="md04-kpi">
-          <span className="md04-kpi-lbl">Hierarchy Path</span>
-          <span className="md04-kpi-val" style={{ fontSize: 16 }}>{product.family || "Unassigned family"}</span>
-          <span className="md04-kpi-sub">{product.division || "Default division"} · {product.material_group || "General group"}</span>
+          <span className="md04-kpi-lbl">Family</span>
+          <span className="md04-kpi-val" style={{ fontSize: 16 }}>{product.family || "No family"}</span>
+          <span className="md04-kpi-sub">{[product.division, product.material_group].filter(Boolean).join(" · ") || "no division entered"}</span>
         </div>
         <div className="md04-kpi">
-          <span className="md04-kpi-lbl">Base UoM · Storage</span>
+          <span className="md04-kpi-lbl">Unit and storage</span>
           <span className="md04-kpi-val">{product.base_uom || "EA"}</span>
           <span className="md04-kpi-sub">{product.storage_condition || "ambient"}{product.shelf_life_days ? ` · ${product.shelf_life_days}d shelf life` : ""}</span>
         </div>
         <div className="md04-kpi">
-          <span className="md04-kpi-lbl">Plant Extensions &amp; BOMs</span>
+          <span className="md04-kpi-lbl">Kept at</span>
           <span className="md04-kpi-val num">{sitesUsing.length} sites</span>
-          <span className="md04-kpi-sub">Used in {bomsUsing.length} parent BOM{bomsUsing.length === 1 ? "" : "s"}</span>
+          <span className="md04-kpi-sub">goes into {plural(bomsUsing.length, "recipe")}</span>
         </div>
       </div>
 
       <Panel
         title="Basics"
-        actions={<a className="btn sm ghost" href={href("data", "products", prod)}>Open in Master Data table →</a>}
+        actions={<a className="btn sm ghost" href={href("data", "products", prod)}>Open in the table →</a>}
       >
         <div className="banner info small" style={{ marginBottom: 12 }}>
-          <span>Changes made here update the global Material Master record for <b>{nm.prod(prod)}</b> across every plant and warehouse (currently viewing site <b>{nm.loc(loc)}</b>).</span>
+          <span>A change here holds for <b>{nm.prod(prod)}</b> at every place, not only {nm.loc(loc)}.</span>
         </div>
         <SchemaForm
           defName="Product"
@@ -1627,7 +1555,8 @@ function PurchasingView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: str
     .reduce((sum, r) => sum + Number(r.quota ?? r.share ?? 0) * 100, 0);
 
   const addInfoRecord = () => {
-    const firstSupplier = (ds.locations ?? []).find((l) => l.type === "supplier")?.id ?? "";
+    // supplier, price and lead time are the planner's to enter
+    const suppliers = (ds.locations ?? []).filter((l) => l.type === "supplier");
     const existing = ds.purchasing_sources ?? [];
     let n = existing.length + 1;
     while (existing.some((x) => x.id === `PIR-${n}`)) n++;
@@ -1636,21 +1565,10 @@ function PurchasingView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: str
       const list = (d.purchasing_sources ??= []);
       list.push({
         id: newId,
-        supplier: firstSupplier,
+        supplier: suppliers.length === 1 ? suppliers[0].id : "",
         location: loc,
         product: prod,
-        lead_time_days: 7,
-        price: (ds.products ?? []).find((x) => x.id === prod)?.standard_cost ?? 0,
-        currency: defaultCur,
-        min_order_qty: 0,
-        order_multiple: 1,
         priority: list.filter((x) => x.product === prod && x.location === loc).length + 1,
-        share: pirs.length === 0 ? 1 : 0.5,
-        fixed_vendor: false,
-        mrp_relevant: "1 · MRP active",
-        blocked: false,
-        info_record_category: "standard",
-        incoterms: "DAP",
       } as unknown as PurchasingSource);
     });
     setEditingId(newId);
@@ -1664,7 +1582,7 @@ function PurchasingView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: str
         title={`Suppliers of ${nm.prod(prod)} at ${nm.loc(loc)}`}
         actions={
           <div className="row" style={{ gap: 6 }}>
-            <a className="btn sm ghost" href={href("data", "purchasing_sources")}>All Info Records →</a>
+            <a className="btn sm ghost" href={href("data", "purchasing_sources")}>All purchase prices →</a>
             <Edits>
               <button type="button" className="btn sm primary" onClick={addInfoRecord} data-testid="material-add-pir-btn">
                 + Add supplier
@@ -1675,14 +1593,14 @@ function PurchasingView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: str
       >
         {pirs.length > 1 && Math.abs(totalQuotaPct - 100) > 0.5 && (
           <div className="banner warning small" style={{ marginBottom: 10 }}>
-            Active quota shares across {pirs.length} approved suppliers sum to <b>{Math.round(totalQuotaPct)}%</b> (they should add up to 100%).
+            The shares of the {pirs.length} suppliers add up to <b>{Math.round(totalQuotaPct)} %</b>, not 100 %.
           </div>
         )}
         {pirs.length === 0 ? (
-          <Empty title="No Purchasing Info Records at this site">
+          <Empty title="No supplier here">
             <p>No supplier sells this to {nm.loc(loc)}. If it is made here or comes from another place, see Lead times and stock.</p>
             <Edits>
-              <button type="button" className="btn sm primary" onClick={addInfoRecord}>+ Create Info Record</button>
+              <button type="button" className="btn sm primary" onClick={addInfoRecord}>+ Add a supplier</button>
             </Edits>
           </Empty>
         ) : (
@@ -1690,14 +1608,13 @@ function PurchasingView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: str
             <table className="t">
               <thead>
                 <tr>
-                  <th>Info Record</th>
+                  <th>Price record</th>
                   <th>Supplier</th>
-                  <th>Category</th>
-                  <th className="num">Net Price</th>
-                  <th className="num">Lead Time</th>
-                  <th className="num">MOQ / Pack</th>
+                  <th className="num">Price</th>
+                  <th className="num">Lead time</th>
+                  <th className="num">Smallest order / pack</th>
                   <th>Rules and share</th>
-                  <th>Validity</th>
+                  <th>Valid</th>
                   <th />
                 </tr>
               </thead>
@@ -1709,9 +1626,7 @@ function PurchasingView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: str
                       <td className="mono small"><b>{r.id}</b></td>
                       <td>
                         <b>{nm.loc(r.supplier)}</b>
-                        <div className="faint small">{r.incoterms || "DAP"}{r.purchasing_group ? ` · Buyer ${r.purchasing_group}` : ""}</div>
-                      </td>
-                      <td className="small">{r.info_record_category || "standard"}</td>
+                                              </td>
                       <td className="num mono">{qty(r.price)} {r.currency || defaultCur}</td>
                       <td className="num mono">{qty(r.lead_time_days)} d</td>
                       <td className="num mono small">{qty(r.min_order_qty ?? r.moq ?? 0)} / {qty(r.order_multiple ?? r.rounding_qty ?? 1)}</td>
@@ -1742,8 +1657,8 @@ function PurchasingView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: str
 
       {activePir && (
         <Panel
-          title={`Edit Info Record & Source List · ${activePir.id}`}
-          actions={<button type="button" className="btn sm ghost" onClick={() => setEditingId(null)}>Close editor</button>}
+          title={`Purchase price ${activePir.id}`}
+          actions={<button type="button" className="btn sm ghost" onClick={() => setEditingId(null)}>Close</button>}
         >
           <SchemaForm
             defName="PurchasingSource"
@@ -1761,11 +1676,11 @@ function PurchasingView({ ds, prod, loc }: { ds: Dataset; prod: string; loc: str
 
       <Panel title={`Contracts (${contracts.length})`}>
         {contracts.length === 0 ? (
-          <p className="muted small">No purchase contracts cover {nm.prod(prod)} at {nm.loc(loc)}.</p>
+          <p className="muted small">No contract covers {nm.prod(prod)} at {nm.loc(loc)}.</p>
         ) : (
           <div className="table-wrap">
             <table className="t">
-              <thead><tr><th>Contract ID</th><th>Supplier</th><th>Validity</th><th className="num">Contract Price</th><th className="num">Target Qty</th></tr></thead>
+              <thead><tr><th>Contract</th><th>Supplier</th><th>Valid</th><th className="num">Price</th><th className="num">Agreed quantity</th></tr></thead>
               <tbody>
                 {contracts.map((c) => {
                   const line = (c.lines ?? []).find((ln) => ln.product === prod);
@@ -1905,21 +1820,20 @@ function CostingView({
   prod,
   loc,
   lp,
-  estSs,
+  plannedSs,
 }: {
   ds: Dataset;
   prod: string;
   loc: string;
   lp: LocationProduct | null;
-  estSs: number;
+  plannedSs: number | null;
 }) {
   const product = (ds.products ?? []).find((x) => x.id === prod) as Product | undefined;
   const cur = ds.settings?.currency ?? "INR";
   const stdCost = Number(lp?.unit_value ?? lp?.unit_cost ?? product?.standard_cost ?? 0);
-  const sellPrice = Number(lp?.selling_price ?? product?.price ?? 0);
+  const sellPrice = Number(product?.price ?? 0);
   const marginPct = sellPrice > 0 ? Math.round(((sellPrice - stdCost) / sellPrice) * 1000) / 10 : null;
   const onHandVal = Math.round((lp?.on_hand ?? 0) * stdCost);
-  const ssCapital = Math.round(estSs * stdCost);
   const carryingRate = Number(lp?.holding_rate ?? ((ds.settings?.wacc ?? 0.12) + (ds.settings?.holding_spread ?? 0.08)));
 
   const setProd = (next: Record<string, unknown>) =>
@@ -1941,24 +1855,24 @@ function CostingView({
     <div className="stack" data-testid="material-costing-view">
       <div className="md04-kpi-bar">
         <div className="md04-kpi">
-          <span className="md04-kpi-lbl">Unit Valuation Cost</span>
+          <span className="md04-kpi-lbl">Cost of one</span>
           <span className="md04-kpi-val num">{qty(stdCost)} {cur}</span>
-          <span className="md04-kpi-sub">{product?.valuation_class || "Standard valuation"}</span>
+          <span className="md04-kpi-sub">{lp?.unit_value || lp?.unit_cost ? "entered for this place" : product?.standard_cost ? "the product's standard cost" : "no cost entered"}</span>
         </div>
         <div className="md04-kpi">
-          <span className="md04-kpi-lbl">Selling Price · Margin</span>
+          <span className="md04-kpi-lbl">Selling price</span>
           <span className="md04-kpi-val num">{sellPrice > 0 ? `${qty(sellPrice)} ${cur}` : "—"}</span>
-          <span className="md04-kpi-sub">{marginPct != null ? `${marginPct}% gross margin` : "Non-sold / RM item"}</span>
+          <span className="md04-kpi-sub">{marginPct != null ? `${marginPct}% gross margin` : "no selling price entered"}</span>
         </div>
         <div className="md04-kpi">
-          <span className="md04-kpi-lbl">On-Hand Stock Value</span>
+          <span className="md04-kpi-lbl">Stock value</span>
           <span className="md04-kpi-val num">{qty(onHandVal)} {cur}</span>
           <span className="md04-kpi-sub">{qty(lp?.on_hand ?? 0)} units on hand</span>
         </div>
         <div className="md04-kpi">
-          <span className="md04-kpi-lbl">Safety Buffer Capital</span>
-          <span className="md04-kpi-val num">{qty(ssCapital)} {cur}</span>
-          <span className="md04-kpi-sub">Carrying {(carryingRate * 100).toFixed(1)}%/yr</span>
+          <span className="md04-kpi-lbl">Safety stock value</span>
+          <span className="md04-kpi-val num">{plannedSs === null ? "—" : money(plannedSs * stdCost, cur)}</span>
+          <span className="md04-kpi-sub">{plannedSs === null ? "plan to see it" : `${qty(plannedSs)} units; holding costs ${(carryingRate * 100).toFixed(1)}% a year`}</span>
         </div>
       </div>
 
@@ -2071,11 +1985,11 @@ function Structure({ ds, prod, loc }: { ds: Dataset; prod: string; loc: string }
   const used = (ds.production_sources ?? []).flatMap((p) => (p.components ?? []).filter((c) => c.product === prod).map((c) => ({ p, c })));
   return (
     <div className="stack">
-      <Panel title="Production Versions & PDS (BOM + Routing)" actions={<a className="btn sm" href={href("setup", "product", prod, loc)}>Add or change</a>}>
+      <Panel title="How it is made" actions={<a className="btn sm" href={href("setup", "product", prod, loc)}>Add or change</a>}>
         {!versions.length ? <p className="muted">It is not made here (no Production Version defined).</p> : (
           <div className="table-wrap">
             <table className="t">
-              <thead><tr><th>Production Version</th><th>Makes per run</th><th>BOM parts · Routing steps</th><th>Also yields</th><th>Priority · share</th><th>Lot range</th><th>Valid</th></tr></thead>
+              <thead><tr><th>Recipe</th><th>Makes per run</th><th>Parts and steps</th><th>Also yields</th><th>Priority · share</th><th>Batch size</th><th>Valid</th></tr></thead>
               <tbody>{versions.map((v) => (
                 <PickRow key={v.id} selected={ps?.id === v.id} onPick={() => setVid(v.id)}>
                   <td>{v.id} <a className="small" href={href("data", "production_sources", v.id)} onClick={(e) => e.stopPropagation()}>edit</a></td>
@@ -2093,7 +2007,7 @@ function Structure({ ds, prod, loc }: { ds: Dataset; prod: string; loc: string }
         )}
       </Panel>
       {ps && <Panel flush title={<h3>What one {nm.prod(prod)} is made from</h3>} actions={<div className="row wrap">
-        <label className="small muted">On <input className="input" type="date" value={on} onChange={(e) => setOn(e.target.value || ds.settings.planning_start)} style={{ width: 150 }} aria-label="BOM as of" /></label>
+        <label className="small muted">On <input className="input" type="date" value={on} onChange={(e) => setOn(e.target.value || ds.settings.planning_start)} style={{ width: 150 }} aria-label="Parts on this day" /></label>
         <select className="select" style={{ width: "auto" }} value={levels} onChange={(e) => setLevels(Number(e.target.value))} aria-label="Levels">
           <option value={1}>1 level</option><option value={2}>2 levels</option><option value={3}>3 levels</option><option value={9}>All levels</option></select></div>}>
         {!rows.length ? <p className="muted" style={{ padding: "0 14px" }}>No parts: it is made from nothing.</p> : (

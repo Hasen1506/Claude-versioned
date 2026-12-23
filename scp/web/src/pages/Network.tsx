@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import type { Dataset, NetEdge, NetLocation, NetworkView, PlanResult } from "../api/types";
 import { Badge, Empty, Panel, StageHeader, cols, useTooltip } from "../components/ui";
-import { TYPE_LABEL, qty } from "../lib/format";
+import { TYPE_LABEL, plural, qty } from "../lib/format";
+import { useNames } from "../lib/names";
 import { go, href } from "../lib/router";
 import { useStore, NO_ISSUES } from "../state/store";
 
@@ -131,6 +132,7 @@ function computeBlastRadius(edges: NetEdge[], root: string): { upstream: Set<str
 }
 
 export function Network({ route }: { route: string[] }) {
+  const nm = useNames();
   const ds = useStore((s) => s.dataset);
   const net = useStore((s) => s.network);
   const issues = useStore((s) => s.validation?.issues ?? NO_ISSUES);
@@ -217,15 +219,15 @@ export function Network({ route }: { route: string[] }) {
 
   return (
     <div data-testid="network-topology-page">
-      <StageHeader title="Map" kicker="Interactive live-flow supply chain topology. Click any node to trace its upstream supplier lineage and downstream customer blast radius." right={<>
-          <select className="select" value={product} onChange={(e) => setProduct(e.target.value)} style={{ width: 200 }} aria-label="Trace product">
+      <StageHeader title="Map" kicker="Every place and the lanes between them. Choose a place to see who supplies it and who depends on it." right={<>
+          <select className="select" value={product} onChange={(e) => setProduct(e.target.value)} style={{ width: 200 }} aria-label="Show one product">
             <option value="">All products</option>
-            {products.map((p) => <option key={p} value={p}>{p}</option>)}
+            {products.map((p) => <option key={p} value={p}>{nm.prod(p)}</option>)}
           </select>
-          <label className="row small"><input type="checkbox" checked={withBom} onChange={(e) => setWithBom(e.target.checked)} /> BOM</label>
-          <label className="row small"><input type="checkbox" checked={animateFlows} onChange={(e) => setAnimateFlows(e.target.checked)} /> Live flows</label>
+          <label className="row small"><input type="checkbox" checked={withBom} onChange={(e) => setWithBom(e.target.checked)} /> With its parts</label>
+          <label className="row small"><input type="checkbox" checked={animateFlows} onChange={(e) => setAnimateFlows(e.target.checked)} /> Moving lines</label>
           {selected && (
-            <label className="row small"><input type="checkbox" checked={blastMode} onChange={(e) => setBlastMode(e.target.checked)} /> Blast radius</label>
+            <label className="row small"><input type="checkbox" checked={blastMode} onChange={(e) => setBlastMode(e.target.checked)} /> Only what it touches</label>
           )}
           {!geo && (
             <div className="row" role="group" aria-label="Zoom">
@@ -241,10 +243,10 @@ export function Network({ route }: { route: string[] }) {
           </div>
       </>} />
       <div className="content">
-      {net.cycles.length > 0 && <div className="banner error"><Badge sev="error">Circular sourcing</Badge>{net.cycles.length} loop(s) — see Readiness.</div>}
+      {net.cycles.length > 0 && <div className="banner error"><Badge sev="error">Circular sourcing</Badge>{plural(net.cycles.length, "loop")} of places that supply each other. <a href={href("readiness")}>See the data check</a>.</div>}
       {blast && selected && (
         <div className="banner info" style={{ marginBottom: 10 }}>
-          <span><b>Blast radius for {selected}:</b> {blast.upstream.size - 1} upstream source(s) → <b>{selected}</b> → {blast.downstream.size - 1} downstream site(s) impacted.</span>
+          <span><b>{nm.loc(selected)}</b> is supplied by {plural(blast.upstream.size - 1, "place")}, and {plural(blast.downstream.size - 1, "place")} {blast.downstream.size === 2 ? "depends" : "depend"} on it.</span>
           <span className="spacer" />
           <a className="btn sm" href={href("network")}>Clear selection</a>
         </div>
@@ -379,7 +381,7 @@ function EdgeTip({ e, vol = 0 }: { e: NetEdge; vol?: number }) {
       <div style={{ fontWeight: 600 }}>{e.origin} → {e.destination}</div>
       <div className="muted">{e.kind === "lane" ? `Lane ${e.ids.join(", ")}` : `Purchasing ${e.ids.join(", ")}`}</div>
       {e.modes.length > 0 && <div>Modes: {e.modes.join(", ")}{e.transit_days !== null && ` · ${e.transit_days} d transit`}</div>}
-      {vol > 0 && <div><b>Planned flow:</b> {qty(Math.round(vol))} units across horizon</div>}
+      {vol > 0 && <div><b>Planned to move:</b> {qty(Math.round(vol))} units</div>}
       <div>Products: {e.products ? e.products.join(", ") : "all"}</div>
     </div>
   );
@@ -391,7 +393,7 @@ function NodeTip({ loc, peakUtil = 0 }: { loc: NetLocation; peakUtil?: number })
       <div style={{ fontWeight: 600 }}>{loc.name}</div>
       <div className="muted">{TYPE_LABEL[loc.type]}{loc.region && ` · ${loc.region}`}</div>
       <div>{loc.products.length} product(s){loc.resources.length > 0 && ` · ${loc.resources.length} resource(s)`}</div>
-      {peakUtil > 0 && <div><b>Peak resource load:</b> {Math.round(peakUtil * 100)}%</div>}
+      {peakUtil > 0 && <div><b>Busiest machine at its fullest:</b> {Math.round(peakUtil * 100)}%</div>}
     </div>
   );
 }

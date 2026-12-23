@@ -22,8 +22,8 @@ type Closed = NonNullable<Dataset["closed_orders"]>[number];
 const EPS = 1e-9;
 const LUMPY = 0.5; // variation over the lead time above which a normal spread fits poorly (Silver, Pyke & Thomas §6.10)
 const RULES: Record<string, string> = {
-  sQ: "Reorder point, fixed quantity (s, Q)", sS: "Reorder point, order up to (s, S)", RsQ: "Periodic review, reorder point, fixed quantity (R, s, Q)",
-  RsS: "Periodic review, order up to (R, s, S)", mrp: "Time-phased (MRP)", ddmrp: "DDMRP buffer", none: "Not replenished",
+  sQ: "Order a set quantity at the reorder point", sS: "At the reorder point, fill up", RsQ: "Checked on set days, a set quantity",
+  RsS: "Checked on set days, fill up", mrp: "From the plan", ddmrp: "Buffer (DDMRP)", none: "Not replenished",
 };
 const CV_FROM: Record<string, string> = { policy: "set on the product", pooled: "from the demand it feeds", default: "company default", none: "no demand" };
 const LEVELS: Record<string, number> = { AX: 0.98, AY: 0.97, AZ: 0.95, BX: 0.96, BY: 0.95, BZ: 0.93, CX: 0.93, CY: 0.92, CZ: 0.9 };

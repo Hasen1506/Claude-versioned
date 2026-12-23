@@ -78,6 +78,8 @@ export const TYPE_LABEL: Record<string, string> = {
   supplier: "Supplier", customer: "Customer",
 };
 
+export const KIND_OF_PRODUCT: Record<string, string> = { FG: "Finished goods", SFG: "Semi-finished", RM: "Raw materials", PKG: "Packaging" };
+
 export const ORDER_LABEL: Record<string, string> = { make: "Production", buy: "Purchase", transfer: "Transfer" };
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -91,6 +93,9 @@ export function dayName(iso: string | null | undefined, year?: number): string {
   const s = `${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
   return year !== undefined && d.getFullYear() !== year ? `${s} ${d.getFullYear()}` : s;
 }
+
+/** "28 Sep": for narrow places where the weekday and the year are known from around it. */
+export const dayShort = (iso: string): string => dayName(iso).split(" ").slice(1, 3).join(" ");
 
 /** ISO date plus whole days. */
 export function addDays(iso: string, n: number): string {

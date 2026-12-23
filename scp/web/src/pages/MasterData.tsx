@@ -35,7 +35,6 @@ const QUICK_FIELDS: Partial<Record<CollectionKey, EditableFieldDef[]>> = {
     { field: "on_hand", label: "On hand (units)", kind: "number" },
     { field: "strategy", label: "Strategy", kind: "select", options: ["MTS", "MTS_CONSUME", "MTO", "ATO"] },
     { field: "unit_value", label: "Unit value", kind: "number" },
-    { field: "selling_price", label: "Selling price", kind: "number" },
   ],
   products: [
     { field: "name", label: "Name", kind: "text" },
@@ -72,11 +71,11 @@ const QUICK_FIELDS: Partial<Record<CollectionKey, EditableFieldDef[]>> = {
 };
 
 const GROUP_HINT: Record<(typeof DATA_GROUPS)[number], string> = {
-  Network: "Sites, routes, carriers & calendars",
-  "Make & buy": "SKUs, machines, BOMs & suppliers",
-  "Planning data": "Stock rules, open orders & receipts",
-  "Demand inputs": "Sales history, promos, NPI & pricing",
-  Execution: "POs, sales orders, bins & movements",
+  Network: "Places, lanes, carriers and calendars",
+  "Make & buy": "Recipes, machines and suppliers",
+  "Planning data": "Stock rules and open orders",
+  "Demand inputs": "Sales history, promotions and prices",
+  Execution: "Orders, bins and movements",
 };
 
 function findInlineField(ckey: CollectionKey, colLabel: string): EditableFieldDef | undefined {
@@ -151,7 +150,7 @@ function DataIndex({ ds, current, issues, onCollapse }: { ds: Dataset; current: 
             aria-label="Hide tables sidebar"
             data-testid="md-sidebar-close-btn"
           >
-            « Hide
+            Hide
           </button>
         </div>
         <input
@@ -184,23 +183,22 @@ function DataIndex({ ds, current, issues, onCollapse }: { ds: Dataset; current: 
         {(!needle || "hierarchies product org business partners bp source list me01 meq1".includes(needle)) && (
           <div className="md-dir-group">
             <div className="md-group">
-              <span>Master Data Views</span>
-              <span className="md-group-hint">Hierarchies, BP &amp; Source List</span>
+              <span>Overviews</span>
+              <span className="md-group-hint">Products, partners and sources</span>
             </div>
             <a className={`md-dir-item ${current === "hierarchies" ? "on" : ""}`} href={href("data", "hierarchies")} data-testid="md-nav-hierarchies">
               <span className="md-dir-label">
-                Hierarchies (Product &amp; Org)
+                Products and places as a tree
               </span>
             </a>
             <a className={`md-dir-item ${current === "partners" ? "on" : ""}`} href={href("data", "partners")} data-testid="md-nav-partners">
               <span className="md-dir-label">
-                Business Partners (All)
+                Suppliers and customers
               </span>
             </a>
             <a className={`md-dir-item ${current === "sourcelist" ? "on" : ""}`} href={href("data", "sourcelist")} data-testid="md-nav-sourcelist">
               <span className="md-dir-label">
-                Source List &amp; Quotas
-                
+                Who supplies what
               </span>
             </a>
           </div>
@@ -257,7 +255,7 @@ function DataIndex({ ds, current, issues, onCollapse }: { ds: Dataset; current: 
 
       <div className="md-dir-foot">
         <a href={href("setup", "hygiene")} className="small">
-          Master hygiene audit {totalIssues > 0 ? `(${totalIssues} checks)` : "→"}
+          Check and repair data {totalIssues > 0 ? `(${totalIssues})` : "→"}
         </a>
       </div>
     </nav>
@@ -607,14 +605,7 @@ function CollectionView({
         kicker={def.blurb}
         right={
           <div className="row" style={{ gap: 6 }}>
-            <button
-              type="button"
-              className={`btn sm nowrap ${navCollapsed ? "primary" : "ghost"}`}
-              onClick={onToggleNav}
-              data-testid="md-toggle-sidebar-btn"
-            >
-              {navCollapsed ? "☰ Show tables" : "« Hide tables"}
-            </button>
+            {navCollapsed && <button type="button" className="btn sm nowrap ghost" onClick={onToggleNav} data-testid="md-toggle-sidebar-btn">Show tables</button>}
             <button
               type="button"
               className={`btn sm nowrap ${showGuide ? "primary" : ""}`}
@@ -665,7 +656,7 @@ function CollectionView({
                       <b>
                         {title} {req && <span className="req">*</span>}
                       </b>
-                      <p>{desc || "Master data input field used by the planning engine."}</p>
+                      <p>{desc || "No description yet."}</p>
                       {Array.isArray(node.enum) && node.enum.length > 0 && (
                         <div className="md-field-guide-opts">
                           Allowed: {node.enum.map((v) => enumOptionLabel(fname, v)).join(" · ")}

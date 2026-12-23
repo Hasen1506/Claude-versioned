@@ -3,10 +3,10 @@ import { api } from "../api/client";
 import type {
   Changeover, CompareRow, Dataset, ScheduleCatalogue, ScheduleComparison, ScheduledOp, ScheduleResource, ScheduleResult,
 } from "../api/types";
-import { BucketChart } from "../components/charts";
+import { BucketChart, useWidth } from "../components/charts";
 import {
-  Badge, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, useTooltip, PickRow } from "../components/ui";
-import { day, pct, plural, qty } from "../lib/format";
+  Badge, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, useTooltip, PickRow } from "../components/ui";
+import { day, humanize, pct, plural, qty } from "../lib/format";
 import { filterScheduleBoard, type RoutingLink } from "../lib/impact";
 import { Prod, useNames } from "../lib/names";
 import { buildOrderTimelineStats, buildResourceDailyLoad } from "../lib/planningViews";
@@ -22,7 +22,7 @@ const sequences = (res: ScheduleResult): Seqs => Object.fromEntries(res.resource
 
 const RULE_NAME: Record<string, string> = {
   edd: "Earliest due date", spt: "Shortest job first", slack: "Least slack", cr: "Critical ratio", campaign: "Campaigns",
-  backward: "Backward (just in time)", optimize: "Simulated Annealing (SA)",
+  backward: "Backward (just in time)", optimize: "Improved by search",
 };
 
 // ---- time helpers: engine times are clock hours from the origin (planning start, 00:00) -----------
@@ -112,7 +112,6 @@ export function Schedule({ route }: { route: string[] }) {
               wait_for_parts: true,
               optimizer: false,
               overtime: false,
-              time_limit_seconds: 10,
             } as NonNullable<Dataset["scheduling"]>),
       };
       const next = await api.schedule(previewDs);
@@ -191,7 +190,7 @@ export function Schedule({ route }: { route: string[] }) {
         `${order} step ${step} ${from !== to ? `reassigned to ${to}` : "rescheduled"}${timeNote}`
         + `${before ? ` (before ${before.split(/:(?=[^:]*$)/)[0]})` : " (end of lane)"} · `
         + `Late ${k0.late_orders} → ${k1.late_orders} (${fmtDelta(dLate, (x) => `${x}`)}), `
-        + `Tardiness ${fmtDelta(dTardy, hours)}, Setup ${fmtDelta(dSetup, hours)}.`
+        + `hours late ${fmtDelta(dTardy, hours)}, changeovers ${fmtDelta(dSetup, hours)}.`
       );
     } catch (e) {
       setErr(String(e));
@@ -231,17 +230,17 @@ export function Schedule({ route }: { route: string[] }) {
   if (!res) {
     return body(<>
       <SolverIO answers="When each production order runs on which machine, in what sequence, what it spends on changeovers, and which orders finish late."
-        from="Planned make orders from MRP (inside the scheduling window) and firm production orders, routings, shift calendars, OEE, the setup matrix."
-        feeds="Dispatch lists for the shop floor, realistic finish dates for promising (ATP/CTP), capacity exceptions." />
+        from="Production orders, planned and firm, the steps to make each product, shifts, machine efficiency and changeover times."
+        feeds="The work list per machine, and finish dates you can promise." />
       <div style={{ height: 14 }} />
-      <Panel><Empty title={blocking ? "Fix blocking readiness issues first" : "Not scheduled yet"}>
-        {blocking ? <a className="btn" href={href("readiness")}>Open readiness</a>
-          : <p>Schedule to sequence the next {ds.scheduling?.horizon_days ?? 42} days of production orders on finite capacity.</p>}
+      <Panel><Empty title={blocking ? "Fix the errors in your data first" : "Not scheduled yet"}>
+        {blocking ? <a className="btn" href={href("readiness")}>See the errors</a>
+          : <p>Schedule the next {ds.scheduling?.horizon_days ?? 42} days of production orders within the hours the machines have.</p>}
       </Empty></Panel></>);
   }
   if (!res.ok || !res.origin) {
     return body(<div className="banner error"><Badge sev="error">Not scheduled</Badge>
-      The dataset has blocking readiness issues. <a href={href("readiness")}>Review them</a>.</div>);
+      Your data has errors that must be fixed first. <a href={href("readiness")}>See the errors</a>.</div>);
   }
   return body(<>
     {stale && <StaleMark what="schedule" onRerun={() => store.run("schedule")} busy={run.running} />}
@@ -298,10 +297,10 @@ function Nav({ view, res }: { view: View; res: ScheduleResult | null }) {
   return (
     <Tabs<View> value={view} onChange={(v) => go("schedule", v)} tabs={[
       { id: "board", label: "Planning board" },
-      { id: "methods", label: "Methods & profiles" },
+      { id: "methods", label: "Methods" },
       { id: "orders", label: "Orders", count: res?.orders.length },
-      { id: "resources", label: "Resources & labour", count: res?.resources.length },
-      { id: "setups", label: "Setup matrix" },
+      { id: "resources", label: "Machines and people", count: res?.resources.length },
+      { id: "setups", label: "Changeovers" },
       { id: "settings", label: "Settings" },
     ]} />
   );
@@ -312,16 +311,16 @@ function Kpis({ res }: { res: ScheduleResult }) {
   const k = res.kpis;
   const b = res.baseline;
   const delta = (cur: number, base: number, unit: (v: number) => string) =>
-    Math.abs(cur - base) < 1e-6 ? "vs EDD: 0" : `${cur < base ? "−" : "+"}${unit(Math.abs(cur - base))} vs EDD`;
+    Math.abs(cur - base) < 1e-6 ? "same as by due date" : `${cur < base ? "−" : "+"}${unit(Math.abs(cur - base))} than by due date`;
   const busiest = [...res.resources].sort((x, y) => y.utilization - x.utilization)[0];
   const firm = res.orders.filter((o) => o.firm).length;
   const s = res.search;
   const ruleLabel = s.mode === "manual"
     ? "Manual sequence"
     : s.mode === "optimized" && s.optimizer?.kept
-    ? "Optimiser"
+    ? "Best found"
     : s.mode === "improved" && s.moves_accepted
-    ? `${RULE_NAME[s.start_rule] ?? s.start_rule} +${s.moves_accepted}`
+    ? `${RULE_NAME[s.start_rule] ?? s.start_rule}, ${plural(s.moves_accepted, "move")} better`
     : (RULE_NAME[s.start_rule] ?? s.start_rule);
   const otHours = res.overtime?.used ? Object.values(res.overtime.hours).reduce((a, h) => a + h, 0) : 0;
 
@@ -330,7 +329,7 @@ function Kpis({ res }: { res: ScheduleResult }) {
       <div className="sched-kpi">
         <span className="sched-kpi-lbl">Orders</span>
         <span className="sched-kpi-val mono">{qty(k.orders)}</span>
-        <span className="sched-kpi-sub">{k.operations} ops{firm ? ` · ${firm} firm` : ""}</span>
+        <span className="sched-kpi-sub">{plural(k.operations, "step")}{firm ? ` · ${firm} released` : ""}</span>
       </div>
       <div className={`sched-kpi ${k.late_orders ? "is-bad" : ""}`}>
         <span className="sched-kpi-lbl">Late orders</span>
@@ -338,7 +337,7 @@ function Kpis({ res }: { res: ScheduleResult }) {
         <span className="sched-kpi-sub">{delta(k.late_orders, b.late_orders, (v) => `${v}`)}</span>
       </div>
       <div className="sched-kpi">
-        <span className="sched-kpi-lbl">Tardiness</span>
+        <span className="sched-kpi-lbl">Hours late</span>
         <span className="sched-kpi-val mono">{hours(k.tardiness_hours)}</span>
         <span className="sched-kpi-sub">worst {hours(Math.max(0, k.max_lateness_hours))} · {delta(k.tardiness_hours, b.tardiness_hours, hours)}</span>
       </div>
@@ -362,7 +361,7 @@ function Kpis({ res }: { res: ScheduleResult }) {
       <div className="sched-kpi">
         <span className="sched-kpi-lbl">Sequence</span>
         <span className="sched-kpi-val">{ruleLabel}</span>
-        <span className="sched-kpi-sub">{otHours > 0 ? `OT ${hours(otHours)}` : k.earliness_hours > 0.05 ? `early ${hours(k.earliness_hours)}` : `${Math.round(res.span_hours / 24)}d window`}</span>
+        <span className="sched-kpi-sub">{otHours > 0 ? `overtime ${hours(otHours)}` : k.earliness_hours > 0.05 ? `early ${hours(k.earliness_hours)}` : `over ${plural(Math.round(res.span_hours / 24), "day")}`}</span>
       </div>
     </div>
   );
@@ -371,12 +370,12 @@ function Kpis({ res }: { res: ScheduleResult }) {
 // ------------------------------------------------------------------------------------------------
 const ZOOMS: [string, number][] = [["Month", 1.8], ["2 weeks", 4.4], ["Week", 7.2], ["Days", 13]];
 const QUICK_RULES: { id: "edd" | "spt" | "slack" | "cr" | "campaign" | "backward"; label: string }[] = [
-  { id: "edd", label: "EDD" },
-  { id: "spt", label: "SPT" },
-  { id: "slack", label: "Slack" },
-  { id: "cr", label: "CR" },
-  { id: "campaign", label: "Campaign" },
-  { id: "backward", label: "JIT" },
+  { id: "edd", label: "The one due first" },
+  { id: "spt", label: "The shortest job" },
+  { id: "slack", label: "The one with least time to spare" },
+  { id: "cr", label: "The one furthest behind" },
+  { id: "campaign", label: "Same kind together, fewer changeovers" },
+  { id: "backward", label: "As late as still on time" },
 ];
 
 type Move = (key: string, to: string, before: string | null, holdHour?: number | null) => void;
@@ -427,7 +426,6 @@ function Board({ res, ds, sel, busy, onMove, onRule, onOptimize, ruleDelta, onCl
     };
   }, [baseFiltered, ppdsOnly, ppdsOrderIds]);
   const activeRule = res.search.mode === "manual" || res.search.mode === "optimized" ? null : res.search.start_rule;
-  const schedCfg = ds.scheduling;
 
   const fmtSigned = (n: number, fmt: (v: number) => string) =>
     Math.abs(n) < 1e-6 ? "0" : `${n < 0 ? "−" : "+"}${fmt(Math.abs(n))}`;
@@ -437,31 +435,16 @@ function Board({ res, ds, sel, busy, onMove, onRule, onOptimize, ruleDelta, onCl
       <Kpis res={res} />
       <Panel flush title="Planning board" actions={
         <div className="row wrap" style={{ gap: 8 }}>
-          <span className="faint small" style={{ fontWeight: 600 }}>Rule:</span>
-          <div className="seg" role="group" aria-label="DS Heuristics and DS Optimizer" data-testid="gantt-rule-switcher">
-            {QUICK_RULES.map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                className={activeRule === r.id ? "on" : ""}
-                disabled={busy}
-                onClick={() => onRule(r.id)}
-                title={`Sequence by: ${RULE_NAME[r.id]}`}
-              >
-                {r.label}
-              </button>
-            ))}
-            <button
-              type="button"
-              className={res.search.mode === "optimized" ? "on" : ""}
-              disabled={busy}
-              onClick={onOptimize}
-              data-testid="optimize-sa-btn"
-              title={`Run DS Optimizer (Multi-Start Simulated Annealing + Local Search; weights: tardy=${schedCfg?.tardiness_weight ?? 4}, setup=${schedCfg?.setup_weight ?? 1}, early=${schedCfg?.earliness_weight ?? 0}, makespan=${schedCfg?.makespan_weight ?? 0})`}
-            >
-              Optimizer
-            </button>
-          </div>
+          <label className="row small muted" style={{ gap: 6 }}>First on each machine
+            <select className="select" style={{ width: "auto" }} value={activeRule ?? ""} disabled={busy} data-testid="gantt-rule-switcher" aria-label="First on each machine"
+              onChange={(e) => onRule(e.target.value as typeof QUICK_RULES[number]["id"])}>
+              {!activeRule && <option value="">{res.search.mode === "manual" ? "as you moved it" : "best order found"}</option>}
+              {QUICK_RULES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
+            </select></label>
+          <button type="button" className={`btn sm ${res.search.mode === "optimized" ? "" : "primary"}`} disabled={busy} onClick={onOptimize} data-testid="optimize-sa-btn"
+            title="Tries many orders of the jobs and keeps the one with the least lateness and changeover time, weighed as in the settings">
+            Find a better order
+          </button>
           <div className="row" style={{ gap: 4 }}>
             {ZOOMS.map(([l, z]) => <button key={l} className={`btn sm ${zoom === z ? "primary" : ""}`} onClick={() => setZoom(z)}>{l}</button>)}
           </div>
@@ -498,9 +481,9 @@ function Board({ res, ds, sel, busy, onMove, onRule, onOptimize, ruleDelta, onCl
               className={`btn sm ${showLinks ? "primary" : ""}`}
               onClick={() => setShowLinks((v) => !v)}
               data-testid="toggle-routing-links"
-              title="Draw precedence connectors between consecutive steps of the same production order"
+              title="Draw lines between the steps of one production order"
             >
-              Routing links ({filtered.routingLinks.length})
+              Links between steps ({filtered.routingLinks.length})
             </button>
             <div className="gantt-search-wrap">
               <input
@@ -556,20 +539,20 @@ function Board({ res, ds, sel, busy, onMove, onRule, onOptimize, ruleDelta, onCl
         </div>
       </Panel>
       {order ? <div data-detail><OrderDetail res={res} id={order.id} busy={busy} onMove={onMove} /></div>
-        : <p className="faint small" style={{ margin: 0 }}>Drag any operation block left/right to re-sequence or drop onto an alternative work center row. Click any operation bar (or an order row below) to inspect its routing, setup, and component arrivals.</p>}
+        : <p className="faint small" style={{ margin: 0 }}>Drag a step to another time or to another machine that can do it. Choose a step to see the whole order, its changeovers and when its parts arrive.</p>}
 
-      {/* Synchronized SAP PP/DS Planning Board Charts: Resource Load Histogram + Order Due-vs-Finish Product View */}
+      {/* Machine load by day, and each order's finish against its due date */}
       <div className="ds-charts-grid" data-testid="ds-synchronized-charts">
         <ResourceLoadChart res={res} />
         <OrderTimelineChart res={res} sel={order?.id ?? null} />
       </div>
 
-      <Reading formula={<>Each resource works its sequence in order; an operation starts at max(order release or predecessor end + queue, unit free),
-        sets up (nothing before → full setup; same product → 0; same group → minor setup; other group → setup matrix), then runs
-        work ÷ OEE clock hours inside shift windows. Weighted score = w<sub>late</sub>·Σ hours late + w<sub>setup</sub>·Σ changeover hours
+      <Reading formula={<>Each machine works its list in order. A step starts when the step before it is done, its parts are there and the machine is free;
+        then comes the changeover (none after the same product, a short one within a group, else the time in the table) and the run,
+        work ÷ efficiency, inside the shifts. Score = w<sub>late</sub>·Σ hours late + w<sub>setup</sub>·Σ changeover hours
         + w<sub>early</sub>·Σ hours early + w<sub>span</sub>·hours to clear the window. A dragged step keeps its new machine and place; every
         other step keeps its machine and order, and frozen orders keep theirs.</>}
-        soWhat={<>The supply plan works in days and lets a machine be overloaded. This schedule works in hours, with shifts, setups and parts arriving, so it finds late orders the plan cannot. Try another rule, run the optimizer or drag a step, then send the dates to the plan.</>} />
+        soWhat={<>The supply plan works in days and lets a machine be overloaded. This schedule works in hours, with shifts, setups and parts arriving, so it finds late orders the plan cannot. Try another rule, look for a better order or drag a step, then send the dates to the plan.</>} />
     </div>
   );
 }
@@ -583,9 +566,10 @@ function ResourceLoadChart({ res }: { res: ScheduleResult }) {
   const activeRes = res.resources.find((r) => r.id === activeId);
   const daily = useMemo(() => buildResourceDailyLoad(res, activeId, 21), [res, activeId]);
 
+  const [box, W] = useWidth<SVGSVGElement>(560);
   if (!activeRes || !daily.length) return null;
 
-  const W = 560, H = 220, ML = 42, MR = 16, MT = 22, MB = 36;
+  const H = 220, ML = 42, MR = 16, MT = 22, MB = 36;
   const plotW = W - ML - MR;
   const plotH = H - MT - MB;
   const maxY = Math.max(
@@ -628,7 +612,7 @@ function ResourceLoadChart({ res }: { res: ScheduleResult }) {
       }
     >
       <div className="ds-chart-meta small">
-        <span><b>{activeRes.name || activeRes.id}</b> · Avg util <b>{pct(activeRes.utilization, 0)}</b></span>
+        <span><b>{activeRes.name || activeRes.id}</b> · in use <b>{pct(activeRes.utilization, 0)}</b></span>
         <span>·</span>
         <span>Run {hours(activeRes.busy_hours)} · Setup {hours(activeRes.setup_hours)}</span>
         <span>·</span>
@@ -637,7 +621,7 @@ function ResourceLoadChart({ res }: { res: ScheduleResult }) {
         </span>
       </div>
       <div className="ds-svg-wrap" data-testid="ds-resource-load-chart">
-        <svg viewBox={`0 0 ${W} ${H}`} className="ds-chart-svg" role="img" aria-label={`Daily load and capacity chart for ${activeRes.name || activeRes.id}`}>
+        <svg ref={box} viewBox={`0 0 ${W} ${H}`} className="ds-chart-svg" role="img" aria-label={`Daily load and capacity chart for ${activeRes.name || activeRes.id}`}>
           {[0, 0.25, 0.5, 0.75, 1].map((f) => {
             const val = maxY * f;
             const yy = yOf(val);
@@ -884,7 +868,7 @@ function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, matching
                   </div>
                 </div>
               ) : (
-                <span className="faint small">Parallel unit {l.unit + 1}</span>
+                <span className="faint small">Machine {l.unit + 1}</span>
               )}
             </div>
           );
@@ -1189,7 +1173,7 @@ function OrderDetail({ res, id, busy, onMove }: {
         <StatTile label="Finishes" value={when(origin, o.completion)} sub={o.tardy ? `late by ${hours(o.lateness_hours)}` : `${hours(-o.lateness_hours)} to spare`} />
         <StatTile label="Usable from" value={o.available_date ? day(o.available_date) : "—"} sub={o.days_late ? `${plural(o.days_late, "day")} after the plan's date` : "as the plan expects"}
           tone={o.days_late ? "hl" : undefined} />
-        <StatTile label="vs EDD sequence" value={hours(o.completion - o.baseline_completion)} sub={o.completion < o.baseline_completion - 1e-6 ? "earlier" : o.completion > o.baseline_completion + 1e-6 ? "later" : "unchanged"} />
+        <StatTile label="Against due-date order" value={hours(o.completion - o.baseline_completion)} sub={o.completion < o.baseline_completion - 1e-6 ? "earlier" : o.completion > o.baseline_completion + 1e-6 ? "later" : "unchanged"} />
         {o.hold != null && <StatTile label="Held back until" value={when(origin, o.hold)} sub="not started earlier, so stock isn't built ahead of need" />}
       </div>
       {o.frozen && <p className="small" style={{ marginTop: 0 }}><Badge>frozen</Badge> Dated by an earlier schedule and starting inside the frozen zone
@@ -1269,7 +1253,7 @@ function Orders({ res }: { res: ScheduleResult }) {
         <div className="table-wrap" style={{ maxHeight: 620 }}>
           <table className="t nowrap">
             <thead><tr><th>Order</th><th>Product</th><th className="num">Qty</th><th>Released</th><th>Parts</th><th>Due</th><th>Finishes</th>
-              <th className="num">Lateness</th><th style={{ width: 200 }}>early ◀ │ ▶ late</th><th className="num">vs EDD</th></tr></thead>
+              <th className="num">Lateness</th><th style={{ width: 200 }}>early ◀ │ ▶ late</th><th className="num">Against due-date order</th></tr></thead>
             <tbody>
               {res.orders.map((o) => {
                 const w = (Math.abs(o.lateness_hours) / maxAbs) * 50;
@@ -1310,15 +1294,15 @@ function Resources({ res }: { res: ScheduleResult }) {
   const over = res.labour.filter((l) => l.overload);
   return (
     <div className="stack">
-      <Panel flush title="Resource load over the scheduling window">
+      <Panel flush title="How busy each machine is">
         <div className="table-wrap">
           <table className="t nowrap">
-            <thead><tr><th>Resource</th><th>Kind</th><th className="num">Units</th><th className="num">OEE</th><th style={{ width: 220 }}>Utilisation</th>
-              <th className="num">Busy</th><th className="num">Setup</th><th className="num">Changeovers</th><th className="num">Operations</th></tr></thead>
+            <thead><tr><th>Machine or team</th><th>Kind</th><th className="num">How many</th><th className="num">Efficiency</th><th style={{ width: 220 }}>In use</th>
+              <th className="num">Busy</th><th className="num">Setup</th><th className="num">Changeovers</th><th className="num">Steps</th></tr></thead>
             <tbody>
               {res.resources.map((r) => (
                 <tr key={r.id}>
-                  <td><b>{r.name || r.id}</b><div className="faint small mono">{r.id}</div></td><td>{r.kind}{!r.finite && <> · <Badge>infinite</Badge></>}</td>
+                  <td><b>{r.name || r.id}</b></td><td>{humanize(r.kind)}{!r.finite && <> · <Badge>no limit</Badge></>}</td>
                   <td className="num">{r.units}</td><td className="num">{pct(r.efficiency, 0)}</td>
                   <td><div className="row"><div className="bar-track" style={{ flex: 1, minWidth: 90 }}><div className="bar-fill" style={{ width: `${Math.min(100, r.utilization * 100)}%`,
                     background: r.utilization > 0.85 ? "var(--warning)" : "var(--series-1)" }} /></div><span className="num small">{pct(r.utilization, 0)}</span></div></td>
@@ -1330,18 +1314,18 @@ function Resources({ res }: { res: ScheduleResult }) {
           </table>
         </div>
       </Panel>
-      <SectionBand step="L" title="Labour pools" right={over.length ? <Badge sev="warning">{over.length} overloaded days</Badge> : <Badge sev="ok">within headcount</Badge>} />
-      {labour.length === 0 ? <Panel><Empty title="No labour on the scheduled operations" /></Panel> : <>
+      <div className="row between wrap"><h2 className="h3" style={{ margin: 0 }}>People</h2>{over.length ? <Badge sev="warning">{plural(over.length, "day")} with too few people</Badge> : labour.length > 0 && <Badge sev="ok">Enough people every day</Badge>}</div>
+      {labour.length === 0 ? <Panel><Empty title="No people are entered for these steps" /></Panel> : <>
         <div className="row wrap">{labour.map((l) => <button key={l} className={`btn sm ${l === pool ? "primary" : ""}`} onClick={() => setPool(l)}>{nm.res(l)}</button>)}</div>
-        <Panel title={`${pool}: operator hours per day`}>
+        <Panel title={`${nm.res(pool)}: hours of work a day`}>
           <BucketChart labels={days.map((d) => d.date.slice(5))} unit=" h" series={[
-            { name: "Required by the schedule", color: "var(--series-1)", values: days.map((d) => d.required), kind: "column" },
-            { name: "Available (headcount × shift × efficiency)", color: "var(--text-2)", values: days.map((d) => d.available), kind: "step" },
+            { name: "Needed by the schedule", color: "var(--series-1)", values: days.map((d) => d.required), kind: "column" },
+            { name: "There (people × shift × efficiency)", color: "var(--text-2)", values: days.map((d) => d.available), kind: "step" },
           ]} />
         </Panel>
       </>}
-      <Reading formula="Utilisation = clock hours with a job on a unit ÷ (shift hours × units) over the window. Labour = operation labour hours spread over the days the run is on the machine."
-        soWhat="Labour pools are checked, not sequenced: an overloaded day needs overtime, a shift move, or a different sequence on the machines that draw on the pool." />
+      <Reading formula="In use = hours with a job on the machine ÷ (shift hours × number of machines). People's hours are spread over the days the run is on the machine."
+        soWhat="The schedule does not wait for people, it only checks them. A day with too few needs overtime, a moved shift or another order of work on the machines they run." />
     </div>
   );
 }
@@ -1394,28 +1378,28 @@ function SetupMatrix({ ds, res }: { ds: Dataset; res: ScheduleResult | null }) {
     return hrs.length ? Math.max(...hrs) : 0;
   };
   const minor = ds.scheduling?.minor_setup_factor ?? 0.2;
-  if (!resources.length) return <Panel><Empty title="No routings">Add operations to production sources to sequence resources.</Empty></Panel>;
+  if (!resources.length) return <Panel><Empty title="No machine steps yet">Add the steps and machines of what you make under Master data, Recipes and routings.</Empty></Panel>;
   return (
     <div className="split" style={cols("minmax(0, 1fr) minmax(260px, 360px)")}>
       <div className="stack">
         <div className="row wrap">{resources.map((r) => <button key={r} className={`btn sm ${r === rid ? "primary" : ""}`} onClick={() => setRid(r)}>{nm.res(r)}</button>)}</div>
-        <Panel flush title={`${nm.res(rid)}: changeover hours (from row → to column)`}>
+        <Panel flush title={`${nm.res(rid)}: changeover hours`}>
           <Edits><div className="table-wrap">
             <table className="t nowrap">
-              <thead><tr><th>from ↓ · to →</th>{groups.map((g) => <th key={g} className="num">{g}</th>)}</tr></thead>
+              <thead><tr><th>From, then to</th>{groups.map((g) => <th key={g} className="num">{nm.prod(g)}</th>)}</tr></thead>
               <tbody>
                 {groups.map((f) => (
                   <tr key={f}>
-                    <td><b>{f}</b></td>
+                    <td><b>{nm.prod(f)}</b></td>
                     {groups.map((t) => {
-                      if (f === t) return <td key={t} className="num faint small">minor ×{minor}</td>;
+                      if (f === t) return <td key={t} className="num faint small">{Math.round(minor * 100)}% of the full time</td>;
                       const i = find(f, t);
                       const gen = generic(f, t);
                       const n = counts.get(`${f}|${t}`);
                       return (
                         <td key={t} className="num">
-                          <input className="cell" aria-label={`${f} to ${t} hours`} defaultValue={i >= 0 ? String(cos[i].hours) : ""} key={`${rid}-${f}-${t}-${i >= 0 ? cos[i].hours : ""}`}
-                            placeholder={gen ? `${gen.hours} (all)` : `${fullSetup(t)} (full)`} onBlur={(e) => setCell(f, t, e.target.value)}
+                          <input className="cell" aria-label={`Hours from ${nm.prod(f)} to ${nm.prod(t)}`} defaultValue={i >= 0 ? String(cos[i].hours) : ""} key={`${rid}-${f}-${t}-${i >= 0 ? cos[i].hours : ""}`}
+                            placeholder={gen ? String(gen.hours) : String(fullSetup(t))} onBlur={(e) => setCell(f, t, e.target.value)}
                             onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />
                           {n ? <div className="faint small">{n}× in schedule</div> : null}
                         </td>
@@ -1428,9 +1412,9 @@ function SetupMatrix({ ds, res }: { ds: Dataset; res: ScheduleResult | null }) {
           </div></Edits>
         </Panel>
       </div>
-      <Reading formula={<>Setup when a unit switches: nothing before → the operation's full setup; same product → none; same group → full × {minor};
-        different group → this matrix (resource entry, else an “all resources” entry), else the full setup.</>}
-        soWhat="Asymmetric changeovers (light → dark, thin → thick wire, allergen-free → allergen) are what campaigns exploit. Blank = fall back to the value in grey. Re-schedule after editing." />
+      <Reading formula={<>First job on a machine: the full set-up time of its step. Same product again: none. Same group: {Math.round(minor * 100)}% of the full time.
+        Another group: the hours entered here, or those entered for all machines, or the full time.</>}
+        soWhat="Some changes are quicker one way than back, such as light to dark. Enter those, and the schedule puts jobs in the cheaper order. An empty cell uses the hours in grey. Schedule again after a change." />
     </div>
   );
 }
@@ -1492,13 +1476,13 @@ function Methods({ ds, res, running }: { ds: Dataset; res: ScheduleResult | null
         </div></Edits>
       </Panel>
       <Panel flush title="Compare the methods on these orders" actions={<button className="btn sm accent" onClick={compare} disabled={busy}>
-        {busy ? "Scheduling every way…" : cmp ? "Compare again" : "Compare all methods"}</button>}>
-        {!cmp ? <p className="small muted" style={{ padding: "0 14px 12px", margin: 0 }}>Schedules the same orders with every start rule, the local search and the optimiser,
-          all scored with your current weights, so you can see which suits this week. Takes a few seconds.</p> : <>
+        {busy ? "Trying every method…" : cmp ? "Compare again" : "Compare all methods"}</button>}>
+        {!cmp ? <p className="small muted" style={{ padding: "0 14px 12px", margin: 0 }}>Schedules the same orders with every start rule, both searches for a better order,
+          all scored by your own settings, so you can see which suits this week. Takes a few seconds.</p> : <>
           {cmpStale && <p className="small" style={{ padding: "0 14px", margin: 0 }}><Badge sev="warning">out of date</Badge> The data or settings changed since; compare again.</p>}
           <div className="table-wrap"><table className="t nowrap">
             <thead><tr><th>Method</th><th className="num">Late orders</th><th className="num">Hours late</th><th className="num">Changeovers</th>
-              <th className="num">Hours early</th><th className="num">Weighted score</th><th style={{ width: 160 }}>lower is better</th><th className="num">Time</th><th /></tr></thead>
+              <th className="num">Hours early</th><th className="num">Score</th><th style={{ width: 160 }}>Lower is better</th><th className="num">Time taken</th><th /></tr></thead>
             <tbody>{rows.map((r) => (
               <tr key={r.method}>
                 <td><b>{name(r.method)}</b> {r.best && <Badge sev="ok">best</Badge>} {inUse(r) && <Badge>in use</Badge>}</td>
@@ -1520,9 +1504,9 @@ function Methods({ ds, res, running }: { ds: Dataset; res: ScheduleResult | null
       </Panel>
       <Panel flush title="What each method does">
         <div className="table-wrap"><table className="t">
-          <thead><tr><th>Method</th><th>What it does</th><th>Good for</th><th>SAP name</th></tr></thead>
+          <thead><tr><th>Method</th><th>What it does</th><th>Good for</th></tr></thead>
           <tbody>{(cat?.heuristics ?? []).map((h) => (
-            <tr key={h.id}><td style={{ minWidth: 150 }}><b>{h.name}</b></td><td className="small">{h.what}</td><td className="small">{h.good_for}</td><td className="small muted">{h.sap}</td></tr>))}</tbody>
+            <tr key={h.id}><td style={{ minWidth: 150 }}><b>{h.name}</b></td><td className="small">{h.what}</td><td className="small">{h.good_for}</td></tr>))}</tbody>
         </table></div>
       </Panel>
       <Reading formula="Every method builds a sequence per machine and runs it through the same timing on the shift calendars (parts, queues, parallel units), so the scores compare like with like. Start rules are one pass; the local search tries moves and keeps those that lower the score; the optimiser (a constraint solver) chooses machines and order together, then its answer is timed exactly and kept only if it scores better."
@@ -1551,8 +1535,8 @@ function SettingsView({ ds }: { ds: Dataset }) {
             d.scheduling = { ...next, ...(own ? { profile: "custom" } : {}) } as unknown as Dataset["scheduling"];
           })} />
       </Panel>
-      <Reading formula="The window picks which MRP orders are sequenced (by planned start). The weights score every schedule: hours late, changeover hours, hours early and hours to clear the window. A profile (Methods & profiles) sets the start rule, the search and the weights together; changing a field here makes it your own."
-        soWhat="Raise the setup weight to favour longer campaigns; raise the tardiness weight to protect due dates; an earliness weight keeps stock from being built ahead. A frozen zone stops re-scheduling from moving orders about to start." />
+      <Reading formula="The window decides which orders are scheduled, by their planned start. The weights score every schedule: hours late, changeover hours, hours early and hours until everything is done. A profile on the Methods tab sets the start rule, the search and the weights together; changing a field here makes it your own."
+        soWhat="More weight on changeovers gives longer runs of one product, more weight on lateness protects due dates, and some weight on earliness keeps stock from being built ahead. A frozen zone keeps orders that are about to start where they are." />
     </div>
   );
 }

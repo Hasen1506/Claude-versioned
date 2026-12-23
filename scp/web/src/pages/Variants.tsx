@@ -97,7 +97,7 @@ export function Variants({ ds }: { ds: Dataset }) {
                   })}
                 </div></fieldset>)}
               <Edits>{adding ? <OptionForm key={product} ds={ds} product={product} onDone={(o) => { setAdding(false); if (o) setSelections((s) => ({ ...s, [o.group]: o.code })); }} />
-                : <button type="button" className="btn sm" onClick={() => setAdding(true)} data-testid="variants-add-option">Add an option</button>}</Edits>
+                : <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setAdding(true)} data-testid="variants-add-option">Add an option</button>}</Edits>
             </div>
           </Panel>
           <div className="stack">

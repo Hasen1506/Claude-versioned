@@ -2,10 +2,10 @@ import { useMemo, useState } from "react";
 import type { CapacityAppraisal, CashView, Dataset, FinanceResult, ServeRow } from "../api/types";
 import { BucketChart } from "../components/charts";
 import {
-  Badge, Empty, Panel, Provenance, Reading, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, RunButton, Term, PickRow } from "../components/ui";
-import { day, money, pct, plural, qty, unitMoney } from "../lib/format";
+  Badge, CardTable, Empty, Panel, Provenance, Reading, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, RunButton, Term, PickRow } from "../components/ui";
+import { day, KIND_OF_PRODUCT, TYPE_LABEL, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { earnings, listNames, uncosted } from "../lib/earnings";
-import { useNames } from "../lib/names";
+import { Loc, Res, useNames } from "../lib/names";
 import { go, href } from "../lib/router";
 import { Books } from "./Books";
 import { WorkList } from "../components/WorkWaiting";
@@ -39,9 +39,8 @@ export function Finance({ route }: { route: string[] }) {
   const head = (
     <StageHeader title="Money" kicker="What the plan costs, what each customer and product earns, what the stock is worth, and whether extra capacity would pay."
       how={<>Every cost in the supply plan is traced to the demand it serves along the <Term t="Pegging">pegging</Term>; what no demand
-        absorbs is kept separate, so the totals reconcile category by category. Stock is valued week by week. Capacity investments
-        are appraised on the capacity plan: <Term t="Shadow price">shadow prices</Term> first, confirmed by solving again with the
-        extra capacity, then <Term t="NPV" />.</>}
+        absorbs is kept separate, so the totals add up for each kind of cost. Stock is valued week by week. Extra capacity
+        is judged by working out the capacity plan twice, without it and with it, and comparing the money saved with what it costs.</>}
       answer={res?.reconciliation && uncosted(ds).length > 0 ? <NoCosts ids={uncosted(ds)} /> : res?.reconciliation && <MoneyAnswer res={res} cur={cur} days={ds.settings.horizon_days} />}
       right={<>
       {res && <Provenance kind="derived" at={run.at} stale={stale} />}
@@ -55,7 +54,7 @@ export function Finance({ route }: { route: string[] }) {
       { id: "serve", label: "Cost to serve & margin", count: res?.serve.length },
       { id: "inventory", label: "Inventory value", count: res?.inventory?.locations.length },
       { id: "books", label: "Stock in the books" },
-      { id: "capacity", label: "Capacity investments", count: ds.finance?.capacity_options?.length ?? 0 },
+      { id: "capacity", label: "Extra capacity", count: ds.finance?.capacity_options?.length ?? 0 },
     ]} />
   );
   // the books read the journal, not the plan: no costing needed
@@ -63,12 +62,12 @@ export function Finance({ route }: { route: string[] }) {
   if (run.error) return body(<div className="banner error"><Badge sev="error">Could not cost the plan</Badge>{run.error}</div>);
   if (!res) {
     return body(<>
-      <SolverIO answers="What the plan costs by category and whether that reconciles, what it costs to serve each customer and product and the margin left, what the stock is worth over time, and whether a capacity investment pays back."
-        from="The supply plan (orders, pegging, projected stock), unit values and carrying rate, selling prices, and for investments the S&OP plan and its shadow prices."
-        feeds="Pricing and customer decisions, the capacity business case, the control tower's cost-to-serve KPI." />
+      <SolverIO answers="What the plan costs by category and whether that reconciles, what it costs to serve each customer and product and the margin left, what the stock is worth over time, and whether extra capacity pays back."
+        from="The supply plan (orders, pegging, projected stock), unit values and carrying rate, selling prices, and for extra capacity the capacity plan."
+        feeds="Pricing and customer decisions, the case for extra capacity, and Performance." />
       <div style={{ height: 14 }} />
       {view === "capacity" ? <>{nav}<OptionsEditor ds={ds} cur={cur} onReappraise={() => store.run("finance")} running={run.running} /></> : <Panel><Empty title="Not costed yet">
-        <p>Costing runs the supply plan and follows its pegging. {ds.finance?.capacity_options?.length ?? 0} capacity options are set up.</p>
+        <p>Costing runs the supply plan and follows its pegging. {ds.finance?.capacity_options?.length ?? 0} options for extra capacity are entered.</p>
       </Empty></Panel>}
     </>);
   }
@@ -152,22 +151,22 @@ function Overview({ res, cur, ds }: { res: FinanceResult; cur: string; ds: Datas
       </Panel>
       <div className="grid-auto">
         <StatTile label="Plan cost" value={money(rec.total_plan, cur)} sub={`${ds.settings.horizon_days} days`} tone="ink" />
-        <StatTile label="Serves demand" value={money(rec.total_served, cur)} sub={`${pct(rec.total_plan ? rec.total_served / rec.total_plan : 0, 1)} of plan cost`} />
-        <StatTile label="Unabsorbed" value={money(rec.total_unabsorbed, cur)} sub="no demand pegged to it" />
-        <StatTile label="Revenue served" value={revenue > 0 || !unpriced.length ? money(revenue, cur) : "—"}
+        <StatTile label="Spent on demand" value={money(rec.total_served, cur)} sub={`${pct(rec.total_plan ? rec.total_served / rec.total_plan : 0, 1)} of plan cost`} />
+        <StatTile label="Serves no demand yet" value={money(rec.total_unabsorbed, cur)} sub="larger batches, safety stock, stock left at the end" />
+        <StatTile label="Sales delivered" value={revenue > 0 || !unpriced.length ? money(revenue, cur) : "—"}
           sub={unpriced.length ? `${plural(unpriced.length, "product")} without a price left out` : `${res.serve.length} demand points`} />
         <StatTile label="Margin" value={revenue > 0 || !unpriced.length ? money(margin, cur) : "—"} sub={revenue > 0 ? `${pct(margin / revenue, 1)} of revenue${used >= 1 ? `, after ${money(used, cur)} of stock and open orders used` : ""}` : "no prices set"} />
         <StatTile label="Avg inventory value" value={money(inv.avg, cur)} sub={turns !== null ? `${turns.toFixed(1)} turns a year` : "—"} />
       </div>
       {rec.reconciled
-        ? <div className="banner ok"><Badge sev="ok">Books balance</Badge>Every cost in the plan is accounted for, either against the demand it serves or as unabsorbed.</div>
-        : <div className="banner error"><Badge sev="error">Does not reconcile</Badge>A category's allocation differs from the plan. This is an engine defect: report it with the dataset.</div>}
+        ? <div className="banner ok"><Badge sev="ok">Books balance</Badge>Every cost in the plan is accounted for, either against the demand it serves or as serving no demand yet.</div>
+        : <div className="banner error"><Badge sev="error">Does not add up</Badge>The parts of one kind of cost don't add up to the plan. This is a fault in the app: please report it.</div>}
       <div className="grid-2" style={{ alignItems: "start" }}>
-        <Panel flush title="Cost reconciliation">
+        <Panel flush title="Where the plan's cost goes">
           <div className="table-wrap">
             <table className="t">
-              <thead><tr><th>Category</th><th className="num">Plan KPI</th><th className="num">Σ sources</th><th className="num">Served</th>
-                <th className="num">Unabsorbed</th><th className="num">Δ</th><th style={{ width: "30%" }}>Served · unabsorbed</th></tr></thead>
+              <thead><tr><th>Cost</th><th className="num">In the plan</th><th className="num">Order by order</th><th className="num">For demand</th>
+                <th className="num">No demand yet</th><th className="num">Difference</th><th style={{ width: "30%" }}>For demand, then the rest</th></tr></thead>
               <tbody>
                 {rec.lines.map((l) => {
                   const c = CATS.find((x) => x.id === l.category)!;
@@ -197,7 +196,7 @@ function Overview({ res, cur, ds }: { res: FinanceResult; cur: string; ds: Datas
           </div>
         </Panel>
         <div className="stack">
-          <Panel title="Why cost is unabsorbed">
+          <Panel title="What the rest is for">
             {reasons.length === 0 ? <p className="faint small">Every unit of plan cost reaches a demand.</p> : (
               <div className="bar-list">
                 {reasons.map(([why, v]) => (
@@ -212,7 +211,7 @@ function Overview({ res, cur, ds }: { res: FinanceResult; cur: string; ds: Datas
           </Panel>
           <Reading formula={<>order full cost = own cost + Σ its input requirements; requirement cost = Σ pegs × (peg qty ÷ order qty) × supplying order's full cost
             + holding share (qty × days held); stock and firm receipts pegged at unit value.</>}
-            soWhat="Unabsorbed cost is real spend no demand in the horizon asked for: lot sizes above need, safety-stock build, stock left at the horizon end. It is the first place to look for savings." />
+            soWhat="The rest is money spent that no demand in the plan asked for: batches larger than needed, safety stock, stock left at the end. Look there first for savings." />
         </div>
       </div>
     </div>
@@ -257,16 +256,17 @@ function Serve({ res, cur }: { res: FinanceResult; cur: string }) {
     }).sort((a, b) => (b.margin ?? -Infinity) - (a.margin ?? -Infinity));
   }, [res.serve, by]);
   const { revenue, margin, unpriced } = earnings(res.serve);
+  const n = useNames(), name = (key: string) => by === "customer" ? n.loc(key) : by === "product" ? n.prod(key) : key;
   const priced = groups.filter((g) => g.margin !== null);
   const worst = priced.length ? priced[priced.length - 1] : null;
   return (
     <div className="stack">
       <div className="grid-auto">
-        <StatTile label="Revenue served" value={revenue > 0 || !unpriced.length ? money(revenue, cur) : "—"}
+        <StatTile label="Sales delivered" value={revenue > 0 || !unpriced.length ? money(revenue, cur) : "—"}
           sub={unpriced.length ? `${plural(unpriced.length, "product")} without a price left out` : undefined} />
-        <StatTile label="Cost to serve" value={money(groups.reduce((a, g) => a + g.total, 0), cur)} sub="plan cost + stock & firm consumed" />
+        <StatTile label="Cost to serve" value={money(groups.reduce((a, g) => a + g.total, 0), cur)} sub="plan cost, and the stock and open orders used" />
         <StatTile label="Margin" value={revenue > 0 || !unpriced.length ? money(margin, cur) : "—"} sub={revenue > 0 ? `${pct(margin / revenue, 1)}${unpriced.length ? " on priced sales" : ""}` : "no prices set"} />
-        {worst && <StatTile label={`Thinnest ${by}`} value={worst.key} sub={worst.revenue > 0 ? `margin ${pct(worst.margin! / worst.revenue, 1)}` : "no revenue"} />}
+        {worst && <StatTile label={`Thinnest ${by}`} value={name(worst.key)} sub={worst.revenue > 0 ? `margin ${pct(worst.margin! / worst.revenue, 1)}` : "no revenue"} />}
       </div>
       <SectionBand title="Cost to serve and margin" right={
         <div className="seg" role="group" aria-label="Group by">
@@ -287,7 +287,7 @@ function Serve({ res, cur }: { res: FinanceResult; cur: string }) {
             <tbody>
               {groups.map((g) => (
                 <tr key={g.key}>
-                  <td><b>{g.key}</b>{g.sub && <div className="faint small">{g.sub}</div>}</td>
+                  <td><b>{name(g.key)}</b>{g.sub && <div className="faint small">{g.sub}</div>}</td>
                   <td className="num">{qty(g.demand)}</td>
                   <td className={`num ${g.served < g.demand - 1e-6 ? "neg" : ""}`}>{qty(g.served)}</td>
                   <td className="num">{g.noPrice && g.revenue === 0 ? <span className="faint">no price</span> : <>{money(g.revenue, cur)}{g.noPrice && <div className="faint small">some without a price</div>}</>}</td>
@@ -304,7 +304,7 @@ function Serve({ res, cur }: { res: FinanceResult; cur: string }) {
         </div>
       </Panel>
       <Reading formula="margin = served qty × selling price − (plan cost pegged to it + stock and firm receipts it consumes at unit value)."
-        soWhat="Cost to serve differs by customer because of the route (transport, handling, extra echelons), the lot sizes and stock held for them. A thin margin is a pricing, sourcing or service-policy question, not only a cost one." />
+        soWhat="Cost to serve differs by customer because of the route, the batch sizes and the stock kept for them. A thin margin can be a matter of price, supplier or promised service, not only of cost." />
     </div>
   );
 }
@@ -317,14 +317,14 @@ function Inventory({ res, cur }: { res: FinanceResult; cur: string }) {
     <div className="stack">
       <div className="grid-auto">
         <StatTile label="At start" value={money(inv.start, cur)} />
-        <StatTile label="Time-weighted average" value={money(inv.avg, cur)} tone="ink" />
-        <StatTile label="At horizon end" value={money(inv.end, cur)} />
-        {peak && <StatTile label="Peak bucket" value={money(peak.value, cur)} sub={peak.label} />}
+        <StatTile label="Average" value={money(inv.avg, cur)} tone="ink" />
+        <StatTile label="At the end" value={money(inv.end, cur)} />
+        {peak && <StatTile label="Highest" value={money(peak.value, cur)} sub={peak.label} />}
       </div>
-      <Panel title="Inventory value by product type (end of bucket)">
+      <Panel title="Stock value by kind of product, at the end of each week">
         <BucketChart labels={inv.buckets.map((b) => b.label)} format={(v) => money(v, cur)} height={260}
           series={[
-            ...inv.types.slice(0, 4).map((t, i) => ({ name: t, color: TYPE_COLORS[i], kind: "column" as const, values: inv.buckets.map((b) => b.by_type[t] ?? 0) })),
+            ...inv.types.slice(0, 4).map((t, i) => ({ name: KIND_OF_PRODUCT[t] ?? t, color: TYPE_COLORS[i], kind: "column" as const, values: inv.buckets.map((b) => b.by_type[t] ?? 0) })),
             { name: "Total", color: "var(--text)", kind: "line" as const, values: inv.buckets.map((b) => b.value) },
           ]} />
       </Panel>
@@ -336,7 +336,7 @@ function Inventory({ res, cur }: { res: FinanceResult; cur: string }) {
             <tbody>
               {inv.locations.map((l) => (
                 <tr key={l.location}>
-                  <td><b>{l.location}</b></td><td>{l.type}</td>
+                  <td><b><Loc id={l.location} /></b></td><td>{TYPE_LABEL[l.type] ?? l.type}</td>
                   <td className="num">{money(l.start, cur)}</td><td className="num">{money(l.avg, cur)}</td><td className="num">{money(l.end, cur)}</td>
                   <td className="num">{money(l.holding, cur)}</td><td className="num">{pct(inv.avg ? l.avg / inv.avg : 0, 1)}</td>
                 </tr>
@@ -345,8 +345,8 @@ function Inventory({ res, cur }: { res: FinanceResult; cur: string }) {
           </table>
         </div>
       </Panel>
-      <Reading formula="value(bucket) = Σ stocking nodes max(0, projected on-hand at bucket end) × unit value; average = Σ value × bucket days ÷ horizon days (the plan KPI)."
-        soWhat="Holding cost is this value × carrying rate (WACC + storage, insurance, obsolescence) × days ÷ 365; it is what safety stock and lot sizes cost to keep." />
+      <Reading formula="value = stock expected at the end of the week × unit value, for every product at every place; average = value × days, added up ÷ days in the plan"
+        soWhat="Keeping stock costs this value × the yearly rate (cost of capital, storage, insurance, ageing) × days ÷ 365. That is what safety stock and large batches cost." />
     </div>
   );
 }
@@ -360,84 +360,75 @@ function Capacity({ res, cur, ds, sel }: { res: FinanceResult; cur: string; ds: 
   return (
     <div className="stack">
       <OptionsEditor ds={ds} cur={cur} onReappraise={() => store.run("finance")} running={running} stale={stale} />
-      {opts.length === 0 ? <Panel><Empty title="No capacity investments appraised yet">
-        <p>Add or edit a capacity option above (pick any resource from your company, enter added weekly hours &amp; Capex), then click <b>Appraise investments</b>.</p>
+      {opts.length === 0 ? <Panel><Empty title="Nothing to compare yet">
+        <p>Add an extra shift or machine above, enter the hours it gives and what it costs, then compare.</p>
       </Empty></Panel> : <>
-        <div className="banner info"><Badge sev="info">S&amp;OP {res.sop_mode} mode</Badge>
-          Each saving is confirmed by working out the whole capacity plan again with the extra hours. NPV discounts net cash over each asset's life.</div>
-        <Panel flush title={`Appraisal results (${opts.length})`}>
+        <Panel flush title="Does it pay?" actions={<span className="faint small">The capacity plan is worked out twice for each: without the extra hours and with them.</span>}>
           <div className="table-wrap">
-            <table className="t" data-testid="capacity-appraisal-table">
-              <thead><tr><th>Option</th><th>Resource</th><th className="num">+ h / week</th><th className="num">Dual estimate</th>
-                <th className="num">Re-solve saving</th><th className="num">Cash Δ / year</th><th className="num">Net / year</th>
-                <th className="num">Capex</th><th className="num">NPV</th><th className="num">IRR</th><th className="num">Payback</th><th>Verdict</th></tr></thead>
+            <CardTable label="Does it pay?">
+              <thead><tr><th>Option</th><th>Machine</th><th className="num">Extra hours a week</th><th className="num">Saved a year</th>
+                <th className="num">Left after running cost</th><th className="num">Price</th><th className="num">Gain over its life</th>
+                <th className="num">Return a year</th><th className="num">Paid back in</th><th>Result</th></tr></thead>
               <tbody>
                 {opts.map((o) => (
                   <PickRow key={o.id} selected={cur_?.id === o.id} onPick={() => go("finance", "capacity", o.id)}>
-                    <td><b>{o.name}</b><div className="faint small">{o.id}</div></td>
-                    <td>{o.resource}</td>
+                    <td><b>{o.name}</b></td>
+                    <td><Res id={o.resource} /></td>
                     <td className="num">{qty(o.added_hours_per_week)}</td>
-                    <td className="num">{money(o.dual_estimate, cur)}{!o.within_range && <div className="faint small">capped at range</div>}</td>
-                    <td className="num">{money(o.objective_saving, cur)}</td>
                     <td className="num">{money(o.annual_cash, cur)}</td>
                     <td className={`num ${o.annual_net < 0 ? "neg" : ""}`}>{money(o.annual_net, cur)}</td>
                     <td className="num">{money(o.capex, cur)}</td>
                     <td className={`num ${o.npv < 0 ? "neg" : ""}`}><b>{money(o.npv, cur)}</b></td>
                     <td className="num">{o.irr !== null ? pct(o.irr, 1) : "—"}</td>
-                    <td className="num">{o.payback_years !== null ? `${o.payback_years.toFixed(1)} y` : "never"}</td>
-                    <td>{o.npv > 0 ? <Badge sev="ok">Invest</Badge> : <Badge sev="warning">Not worth it</Badge>}</td>
+                    <td className="num">{o.payback_years !== null ? `${o.payback_years.toFixed(1)} years` : "never"}</td>
+                    <td>{o.npv > 0 ? <Badge sev="ok">Pays</Badge> : <Badge sev="warning">Doesn't pay</Badge>}</td>
                   </PickRow>
                 ))}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         </Panel>
-        {cur_ && <div data-detail><OptionDetail o={cur_} cur={cur} /></div>}
+        {cur_ && <div data-detail className="stack"><OptionDetail o={cur_} cur={cur} /></div>}
       </>}
     </div>
   );
 }
 
 function OptionDetail({ o, cur }: { o: CapacityAppraisal; cur: string }) {
-  const binding = o.buckets.filter((b) => Math.abs(b.shadow_price) > 1e-9).length;
+  const short = o.buckets.filter((b) => Math.abs(b.shadow_price) > 1e-9), n = useNames();
   return (
     <>
-      <SectionBand title={o.name} right={<span className="faint small">{o.resource} · +{qty(o.added_hours_per_week)} h/week · {o.life_years} years at {pct(o.discount_rate, 1)}</span>} />
-      <div className="grid-auto">
-        <StatTile label="Buckets where hours bind" value={`${binding} / ${o.buckets.length}`} sub={binding ? "shadow price > 0" : "capacity is not the constraint"} />
-        <StatTile label="Dual vs re-solve" value={Math.abs(o.dual_estimate - o.objective_saving) <= 1e-6 * Math.max(1, Math.abs(o.objective_saving)) ? "agree" : "differ"}
-          sub={o.within_range ? "hours inside the valid range" : "hours beyond the valid range"} />
-        <StatTile label="Fill rate" value={`${pct(o.fill_rate_before, 1)} → ${pct(o.fill_rate_after, 1)}`} sub="S&OP, before → after" />
-        <StatTile label="NPV" value={money(o.npv, cur)} sub={o.irr !== null ? `IRR ${pct(o.irr, 1)}` : undefined} />
-      </div>
-      <Panel title="Net cash flow by year (year 0 = the investment)">
+      <SectionBand title={o.name} right={<span className="faint small">{n.res(o.resource)} · {qty(o.added_hours_per_week)} more hours a week · {plural(o.life_years, "year")} at {pct(o.discount_rate, 1)}</span>} />
+      <p className="small" style={{ margin: 0 }}>{short.length
+        ? <>These hours are short in {short.length} of {plural(o.buckets.length, "period")}. One more hour is worth up to {unitMoney(Math.max(...short.map((b) => Math.abs(b.shadow_price))), cur)} there.</>
+        : <>These hours are not short in any of the {plural(o.buckets.length, "period")} of the plan. The plan would not use more, so this only adds cost. Try it with more demand in <a href={href("whatif")}>What-if scenarios</a>.</>}
+        {" "}Demand served: {pct(o.fill_rate_before, 1)} without it, {pct(o.fill_rate_after, 1)} with it.</p>
+      <Panel title="Money in and out, year by year" actions={<span className="faint small">Year 0 is the price paid.</span>}>
         <BucketChart labels={o.cash_flows.map((_, y) => `Year ${y}`)} format={(v) => money(v, cur)} height={200}
-          series={[{ name: "Net cash", color: "var(--series-1)", kind: "column", values: o.cash_flows }]} />
+          series={[{ name: "Money in less money out", color: "var(--series-1)", kind: "column", values: o.cash_flows }]} />
       </Panel>
-      <div>
-        <Panel flush title="Value of the hours by S&OP bucket">
+      {short.length > 0 && (
+        <Panel flush title="Where the hours are short">
           <div className="table-wrap" style={{ maxHeight: 300 }}>
-            <table className="t">
-              <thead><tr><th>Bucket</th><th className="num">Capacity h</th><th className="num">Added h</th><th className="num">Shadow price</th>
-                <th className="num">Valid for h</th><th className="num">Estimate</th></tr></thead>
+            <CardTable>
+              <thead><tr><th>Period</th><th className="num">Hours there are</th><th className="num">Extra hours</th><th className="num">Worth of one more hour</th>
+                <th className="num">For up to</th></tr></thead>
               <tbody>
-                {o.buckets.map((b) => (
-                  <tr key={b.bucket} className={Math.abs(b.shadow_price) > 1e-9 ? "" : "dim"}>
+                {short.map((b) => (
+                  <tr key={b.bucket}>
                     <td>{b.label}</td><td className="num">{qty(b.capacity)}</td><td className="num">{qty(b.added)}</td>
-                    <td className="num">{unitMoney(b.shadow_price, cur)}</td>
-                    <td className="num">{b.valid_headroom === null ? "∞" : qty(b.valid_headroom)}</td>
-                    <td className="num">{money(b.estimate, cur)}</td>
+                    <td className="num">{unitMoney(Math.abs(b.shadow_price), cur)}</td>
+                    <td className="num">{b.valid_headroom === null ? "any number" : `${qty(b.valid_headroom)} hours`}</td>
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         </Panel>
-      </div>
-      <Reading formula={<>dual estimate = Σ buckets shadow price × min(added hours, valid range); annual cash = re-solved Δ(revenue − purchase − production − transport − holding − overtime) × 365 ÷ {o.horizon_days} days;
-        NPV = −capex + Σ<sub>y=1..{o.life_years}</sub> (annual cash − fixed cost) ÷ (1 + r)<sup>y</sup>.</>}
-        soWhat={binding ? "Where the hours bind, the shadow price is what one more hour is worth to the plan; beyond its valid range the next hour is worth less, which the re-solve captures."
-          : "No bucket is short of these hours: the plan would not use them, so the option only adds cost. Test it against a demand-growth scenario (S&OP levers) before deciding."} />
+      )}
+      <Reading formula={<>saved a year = (result of the plan with the hours − without them) × 365 ÷ {o.horizon_days} days in the plan;
+        gain over its life = − price + Σ<sub>years 1 to {o.life_years}</sub> (saved a year − running cost) ÷ (1 + {pct(o.discount_rate, 1)})<sup>year</sup></>}
+        soWhat="It assumes every year looks like the period planned. After the hours given under “For up to”, one more hour is worth less." />
     </>
   );
 }
@@ -460,7 +451,7 @@ function OptionsEditor({
   const resources = ds.resources ?? [];
   const options = ds.finance?.capacity_options ?? [];
   const discountRate = ds.finance?.discount_rate;
-  const wacc = ds.settings.wacc ?? 0.1;
+  const wacc = ds.settings.wacc ?? 0.12;
 
   const updateFinance = (mutate: (f: NonNullable<Dataset["finance"]>) => void) => {
     store.update((d) => {
@@ -482,11 +473,11 @@ function OptionsEditor({
     const id = `CAP-${String(nextNum).padStart(2, "0")}`;
     const item: CapOptItem = {
       id,
-      name: firstRes ? `Extra shift on ${firstRes.name || firstRes.id}` : `Capacity option ${nextNum}`,
+      name: firstRes ? `Extra shift on ${firstRes.name || firstRes.id}` : `Option ${nextNum}`,
       resource: firstRes?.id ?? "",
       added_hours_per_week: 40,
-      capex: 500000,
-      fixed_cost_per_year: 120000,
+      capex: 0,
+      fixed_cost_per_year: 0,
       life_years: 5,
     };
     updateFinance((f) => {
@@ -525,11 +516,11 @@ function OptionsEditor({
 
   return (
     <Panel
-      title="Capacity investment options & hurdle rate"
+      title="Extra shifts and machines to compare"
       actions={
         <div className="row wrap" style={{ gap: 8 }}>
           <button type="button" className="btn sm" onClick={addOption} data-testid="capex-add-option-btn">
-            + Add capacity option
+            Add an option
           </button>
           {onReappraise && (
             <button
@@ -539,7 +530,7 @@ function OptionsEditor({
               onClick={onReappraise}
               data-testid="capex-appraise-btn"
             >
-              {running ? "Appraising…" : stale ? "Re-appraise investments" : "Appraise investments"}
+              {running ? "Comparing…" : stale ? "Compare again" : "Compare"}
             </button>
           )}
         </div>
@@ -548,7 +539,7 @@ function OptionsEditor({
       <div className="stack" style={{ gap: 14 }} data-testid="capacity-options-editor">
         <div className="row wrap" style={{ gap: 14, alignItems: "flex-end", justifyContent: "space-between" }}>
           <label className="stack-field" style={{ maxWidth: 260 }}>
-            <span className="small"><b>Discount / hurdle rate (%)</b> <span className="faint">(blank = WACC {(wacc * 100).toFixed(1)}%)</span></span>
+            <span className="small"><b>Yearly rate to judge by, %</b> <span className="faint">empty: cost of capital, {(wacc * 100).toFixed(1)}%</span></span>
             <input
               type="number"
               className="input num"
@@ -567,26 +558,26 @@ function OptionsEditor({
             />
           </label>
           <span className="small muted" style={{ maxWidth: 560 }}>
-            Every option below is live in your dataset—edit any resource, weekly hours, Capex, annual staffing/lease cost, or useful life, or add new options for any machine/line in your company.
+            The price is paid once. The running cost is what it costs every year: staff, rent, upkeep.
           </span>
         </div>
 
         {options.length === 0 ? (
           <div className="banner info">
-            <span>No capacity options defined for this company yet. Click <b>+ Add capacity option</b> to test adding a shift or new machine on any of your {resources.length} resource{resources.length === 1 ? "" : "s"}.</span>
+            <span>Nothing to compare yet. Add an extra shift or a machine to see whether it would pay.</span>
           </div>
         ) : (
           <div className="table-wrap">
-            <table className="t" data-testid="capacity-options-edit-table">
+            <CardTable label="Extra shifts and machines">
               <thead>
                 <tr>
-                  <th style={{ minWidth: 180 }}>Option name</th>
-                  <th style={{ minWidth: 160 }}>Resource (machine / line)</th>
-                  <th className="num" style={{ width: 110 }}>+ Hours / wk</th>
-                  <th className="num" style={{ width: 135 }}>Capex ({cur})</th>
-                  <th className="num" style={{ width: 135 }}>Fixed / yr ({cur})</th>
-                  <th className="num" style={{ width: 90 }}>Life (yrs)</th>
-                  <th style={{ width: 120 }} aria-label="Actions" />
+                  <th style={{ minWidth: 180 }}>Option</th>
+                  <th style={{ minWidth: 160 }}>Machine or crew</th>
+                  <th className="num" style={{ width: 110 }}>Extra hours a week</th>
+                  <th className="num" style={{ minWidth: 130 }}>Price ({cur})</th>
+                  <th className="num" style={{ minWidth: 130 }}>Running cost a year ({cur})</th>
+                  <th className="num" style={{ width: 90 }}>Years of use</th>
+                  <th style={{ width: 120 }}><span className="sr">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -604,16 +595,16 @@ function OptionsEditor({
                       <select
                         className="select"
                         value={opt.resource ?? ""}
-                        aria-label={`Resource for ${opt.name || idx + 1}`}
+                        aria-label={`Machine for ${opt.name || idx + 1}`}
                         onChange={(e) => patchOption(idx, { resource: e.target.value })}
                       >
                         {!resources.some((r) => r.id === opt.resource) && opt.resource && (
                           <option value={opt.resource}>{opt.resource}</option>
                         )}
-                        <option value="">Select resource…</option>
+                        <option value="">Choose a machine…</option>
                         {resources.map((r) => (
                           <option key={r.id} value={r.id}>
-                            {r.name ? `${r.name} (${r.id})` : r.id}
+                            {r.name || r.id}
                           </option>
                         ))}
                       </select>
@@ -636,7 +627,7 @@ function OptionsEditor({
                         min={0}
                         step={10000}
                         value={opt.capex ?? 0}
-                        aria-label={`Capex for ${opt.name || idx + 1}`}
+                        aria-label={`Price of ${opt.name || idx + 1}`}
                         onChange={(e) => patchOption(idx, { capex: Math.max(0, Number(e.target.value) || 0) })}
                       />
                     </td>
@@ -647,7 +638,7 @@ function OptionsEditor({
                         min={0}
                         step={5000}
                         value={opt.fixed_cost_per_year ?? 0}
-                        aria-label={`Annual fixed cost for ${opt.name || idx + 1}`}
+                        aria-label={`Running cost a year of ${opt.name || idx + 1}`}
                         onChange={(e) => patchOption(idx, { fixed_cost_per_year: Math.max(0, Number(e.target.value) || 0) })}
                       />
                     </td>
@@ -658,20 +649,20 @@ function OptionsEditor({
                         min={1}
                         max={30}
                         value={opt.life_years ?? 5}
-                        aria-label={`Asset life years for ${opt.name || idx + 1}`}
+                        aria-label={`Years of use of ${opt.name || idx + 1}`}
                         onChange={(e) => patchOption(idx, { life_years: Math.max(1, Math.min(30, Math.round(Number(e.target.value) || 1))) })}
                       />
                     </td>
                     <td>
                       <div className="row" style={{ gap: 4, justifyContent: "flex-end" }}>
-                        <button type="button" className="btn sm ghost" title="Duplicate option" onClick={() => duplicateOption(idx)}>Copy</button>
-                        <button type="button" className="btn sm ghost" title="Remove option" onClick={() => removeOption(idx)} data-testid={`capex-delete-${idx}`}>×</button>
+                        <button type="button" className="btn sm ghost" title="Make a copy" onClick={() => duplicateOption(idx)}>Copy</button>
+                        <button type="button" className="btn sm ghost" title="Remove option" onClick={() => removeOption(idx)} aria-label={`Remove ${opt.name || idx + 1}`} data-testid={`capex-delete-${idx}`}>×</button>
                       </div>
                     </td>
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         )}
       </div>

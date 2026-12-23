@@ -34,7 +34,7 @@ Transform SCP into an enterprise-grade, accessible-for-executives yet deeper-tha
 
 | ID | Capability | Files | Verification Gate |
 |---|---|---|---|
-| **3.1** | **Short-Term Demand Sensing** (`POST /api/demand/sensing`): blends firm open sales orders + shipment velocity into weeks 1..6 via exponential decay + 1-click override commit | `server/engine/demandIntel.ts`, `scp/web/src/pages/DemandIntelligence.tsx` | VERIFIED: unit tests + Chromium (`p3-r2-sensing.png`) |
+| **3.1** | **Orders already taken** (`POST /api/demand/orders-ahead`): checks the forecast of the next weeks against the orders already in hand. It replaced demand sensing, whose booking shares were invented | `server/engine/ordersAhead.ts`, `scp/web/src/pages/DemandIntelligence.tsx` | Hand-worked cases in `tests/golden/ordersAhead.test.ts` |
 | **3.2** | **Multi-Driver Causal Elasticity & Cannibalization** (`POST /api/demand/causal`): log-log OLS price elasticity, isolated sibling cannibalization + cross-family halo, external causal driver regression | `server/engine/demandIntel.ts`, `scp/web/src/pages/DemandIntelligence.tsx` | VERIFIED: unit tests + Chromium (`p3-r2-causal.png`) |
 | **3.3** | **N-Level Hierarchical Forecasting with Exact WLS-MinT** (`POST /api/demand/hierarchy`): arbitrary N-level trees solving `(Sᵀ W⁻¹ S) b̃ = Sᵀ W⁻¹ ŷ` with `<1e-6` coherence error | `server/engine/demandIntel.ts`, `scp/web/src/pages/DemandIntelligence.tsx` | VERIFIED: unit tests + Chromium (`p3-r2-hierarchy.png`) |
 

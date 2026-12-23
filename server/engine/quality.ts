@@ -1,4 +1,5 @@
 import { addDays } from "./core.ts";
+import { nameOf } from "./say.ts";
 import { sendBack } from "./buying.ts";
 import { purchaseLines } from "./purchases.ts";
 import { Refused } from "../refused.ts";
@@ -133,21 +134,12 @@ export interface QmActionResult {
   view: QmView;
 }
 
-export const DEFECT_CODES = [
-  { code: "DIM-OOT", label: "Dimension out of tolerance" },
-  { code: "VIS-DMG", label: "Visual surface / cosmetic defect" },
-  { code: "PKG-SEAL", label: "Packaging / sealing failure" },
-  { code: "MAT-CONTAM", label: "Material contamination / grade mismatch" },
-  { code: "FUNC-FAIL", label: "Functional / electrical test failure" },
-  { code: "DOC-COA", label: "Missing COA / compliance certificate" },
-] as const;
-
 export function defaultCharacteristics(): QmCharacteristic[] {
   return [
-    { code: "VIS-01", name: "Visual & Surface Finish", spec: "No scratches, dents, or stains", result: "pending" },
-    { code: "DIM-02", name: "Dimensional / Weight Check", spec: "Within ±1.0% nominal tolerance", result: "pending" },
-    { code: "SPEC-03", name: "Functional / Spec Verification", spec: "Matches drawing & COA spec", result: "pending" },
-    { code: "PKG-04", name: "Labeling & Packaging", spec: "Intact seal, batch label legible", result: "pending" },
+    { code: "VIS-01", name: "Look and finish", spec: "No scratches, dents or stains", result: "pending" },
+    { code: "DIM-02", name: "Size or weight", spec: "Within the tolerance on the drawing", result: "pending" },
+    { code: "SPEC-03", name: "Does its job", spec: "As the drawing or the certificate says", result: "pending" },
+    { code: "PKG-04", name: "Label and packing", spec: "Sealed, and the label can be read", result: "pending" },
   ];
 }
 
@@ -210,7 +202,7 @@ export function attachQmLotInPlace(ds: Dataset, input: QmCreateInput): QmInspect
     scrapped_qty: 0,
     returned_qty: 0,
     status: "open",
-    inspector: input.inspector || "QA Team",
+    inspector: input.inspector || "",
     characteristics: defaultCharacteristics(),
     decisions: [],
     note: input.note || "",
@@ -316,7 +308,7 @@ export function createQmLot(ds: Dataset, input: QmCreateInput): QmActionResult {
   if (!input.location || !input.product || !Number.isFinite(rawQty) || qty <= 0) {
     return {
       ok: false,
-      message: "Select a location, product, and positive inspection quantity.",
+      message: "Choose a place, a product and how many to check.",
       lot: null,
       movements: [],
       dataset: ds,
@@ -334,7 +326,7 @@ export function createQmLot(ds: Dataset, input: QmCreateInput): QmActionResult {
       pieces.push(p);
     } else {
       const s = readyStock(next, location, product);
-      if (s.stock + 1e-6 < qty) return refused(`Only ${s.stock} of ${product} are in stock at ${location}. Inspect that many, or say the goods have just arrived.`);
+      if (s.stock + 1e-6 < qty) return refused(`Only ${s.stock} of ${nameOf(next, product)} are in stock at ${nameOf(next, location)}.`);
       const known = lotsAt(next, location, product, asOf).some((l) => l.batch && l.batch === input.batch);
       pieces.push(...changeKind(next, location, product, qty, "unrestricted", "quality", { batch: known ? input.batch : null, on: asOf }));
       movements.push(...recordKind(next, pieces, "quality", { ...line, note: `Held for inspection${input.note ? `: ${input.note}` : ""}` }));
@@ -347,7 +339,7 @@ export function createQmLot(ds: Dataset, input: QmCreateInput): QmActionResult {
   const lots = pieces.map((p) => attachQmLotInPlace(next, { ...input, batch: p.batch ?? input.batch, qty: p.qty, date: asOf })), lot = lots[0];
   return {
     ok: true,
-    message: `Created inspection lot ${lots.map((l) => l.id).join(", ")} for ${qty} units of ${input.product} at ${input.location}.`,
+    message: `${qty} of ${nameOf(next, product)} at ${nameOf(next, location)} are held for a check: ${lots.map((l) => l.id).join(", ")}.`,
     lot,
     movements,
     dataset: next,
@@ -362,7 +354,7 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
   if (!lot) {
     return {
       ok: false,
-      message: `Inspection lot '${input.lot_id}' not found.`,
+      message: `There is no lot ${input.lot_id}.`,
       lot: null,
       movements: [],
       dataset: ds,
@@ -372,7 +364,7 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
   if (lot.remaining_qty <= 1e-6 || lot.status === "closed") {
     return {
       ok: false,
-      message: `Inspection lot ${lot.id} is already closed.`,
+      message: `${lot.id} is already decided.`,
       lot,
       movements: [],
       dataset: ds,
@@ -384,7 +376,7 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
   if (rawVals.some((v) => v != null && (!Number.isFinite(Number(v)) || Number(v) < 0))) {
     return {
       ok: false,
-      message: "Usage decision quantities must be finite non-negative numbers.",
+      message: "The quantities must be numbers of zero or more.",
       lot,
       movements: [],
       dataset: ds,
@@ -400,7 +392,7 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
   if (totalDecided <= 0) {
     return {
       ok: false,
-      message: "Enter at least one positive quantity (Pass, Rework, Scrap, or Return to Vendor).",
+      message: "Say how many are good, to rework, to scrap or to send back.",
       lot,
       movements: [],
       dataset: ds,
@@ -410,7 +402,7 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
   if (totalDecided > lot.remaining_qty + 1e-4) {
     return {
       ok: false,
-      message: `Decision total (${totalDecided}) exceeds remaining inspection lot quantity (${lot.remaining_qty}).`,
+      message: `That is ${totalDecided}, and only ${lot.remaining_qty} are waiting for a decision.`,
       lot,
       movements: [],
       dataset: ds,
@@ -448,7 +440,7 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
       reworkOrderId = nextReworkId(next);
       (next.receipts ??= []).push({
         id: reworkOrderId, kind: "production", location, product, qty: reworkQty, ordered_qty: reworkQty, due_date: addDays(asOf, 3), start_date: asOf, source: lot.order_ref ?? null,
-        note: `QM Rework from lot ${lot.id}${input.defect_code ? ` [${input.defect_code}]` : ""}`,
+        note: `Rework from inspection ${lot.id}${input.defect_code ? ` [${input.defect_code}]` : ""}`,
       } as unknown as NonNullable<Dataset["receipts"]>[number]);
       held("blocked", reworkQty, `To be reworked (${reworkOrderId}), from inspection ${lot.id}`);
     }
@@ -471,17 +463,11 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
   if (input.defect_code) lot.defect_code = input.defect_code;
   if (input.characteristics && input.characteristics.length > 0) {
     lot.characteristics = input.characteristics;
-  } else if (lot.status === "closed") {
-    const anyFail = reworkQty + scrapQty + returnQty > 0;
-    lot.characteristics = lot.characteristics.map((c, idx) => ({
-      ...c,
-      result: c.result === "pending" ? (anyFail && idx === 0 ? "fail" : "pass") : c.result,
-    }));
-  }
+  }   // a check nobody answered stays "pending": it isn't on record as passed
 
   lot.decisions.push({
     date: asOf,
-    inspector: input.inspector || lot.inspector || "QA Team",
+    inspector: input.inspector || lot.inspector || "",
     pass_qty: passQty,
     rework_qty: reworkQty,
     scrap_qty: scrapQty,
@@ -492,14 +478,14 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
   });
 
   const parts: string[] = [];
-  if (passQty > 0) parts.push(`${passQty} passed`);
-  if (reworkQty > 0) parts.push(`${reworkQty} rework (${reworkOrderId})`);
+  if (passQty > 0) parts.push(`${passQty} into stock`);
+  if (reworkQty > 0) parts.push(`${reworkQty} to rework (${reworkOrderId})`);
   if (scrapQty > 0) parts.push(`${scrapQty} scrapped`);
-  if (returnQty > 0) parts.push(`${returnQty} returned`);
+  if (returnQty > 0) parts.push(`${returnQty} sent back`);
 
   return {
     ok: true,
-    message: `Usage decision recorded on ${lot.id}: ${parts.join(", ")}.`,
+    message: `${lot.id}: ${parts.join(", ")}.`,
     lot,
     rework_order_id: reworkOrderId,
     movements,
@@ -514,7 +500,7 @@ export function toggleProductInspection(ds: Dataset, productId: string, enabled:
   if (!prod) {
     return {
       ok: false,
-      message: `Product '${productId}' not found.`,
+      message: `There is no product ${productId}.`,
       lot: null,
       movements: [],
       dataset: ds,
@@ -525,8 +511,8 @@ export function toggleProductInspection(ds: Dataset, productId: string, enabled:
   return {
     ok: true,
     message: enabled
-      ? `Enabled automatic QM inspection on goods receipt for ${prod.name || prod.id}.`
-      : `Disabled automatic QM inspection on goods receipt for ${prod.name || prod.id}.`,
+      ? `${prod.name || prod.id} is now held for a check when it arrives.`
+      : `${prod.name || prod.id} goes straight into stock when it arrives.`,
     lot: null,
     movements: [],
     dataset: next,

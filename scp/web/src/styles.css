@@ -1253,6 +1253,9 @@ table.t tr.group-start td { border-top: 1px solid var(--border-strong); }
 .sop-alert-kpi.is-err b { color: var(--critical-text); }
 .sop-alert-kpi.is-warn { background: var(--warning-soft); border-left: 3px solid var(--warning); }
 .sop-alert-kpi.is-ok b { color: var(--good-text); }
+.gate-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px 16px; }
+.gate-checks > div { display: flex; gap: 10px; align-items: flex-start; min-width: 0; }
+.signoff { gap: 10px; padding: 14px 16px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface-2); }
 .sop-alert-list { display: flex; flex-direction: column; border: 1px solid var(--border); }
 .sop-alert-item {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
@@ -1296,14 +1299,6 @@ table.t tr.group-start td { border-top: 1px solid var(--border-strong); }
 .clean-method { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .clean-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px 14px; }
 .clean-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); cursor: pointer; }
-
-/* Phase 1: MILP Discrete Constraints & Scope-3 Carbon Cap Bar */
-.milp-bar {
-  display: flex; flex-direction: column; gap: 8px;
-  padding: 10px 14px;
-  border: 1px solid var(--border); border-radius: 8px;
-  background: var(--surface);
-}
 
 /* Phase 1: Correlated Monte Carlo Stochastic Risk Twin */
 .risk-slider-grid {
@@ -2825,6 +2820,9 @@ tr.is-dragging {
   background: var(--surface-2);
   border: 1px solid var(--border);
 }
+.qm-who { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 12px; }
+.qm-arrive { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px 16px; }
+.qm-arrive label { gap: 8px; min-height: 28px; cursor: pointer; }
 .qm-split-inputs {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -3537,59 +3535,7 @@ tr.is-dragging {
   padding-top: 14px;
   border-top: 1px solid var(--border);
 }
-.whatif-lever-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 13px;
-  color: var(--text-2);
-  margin-bottom: 10px;
-}
-.whatif-lever-groups {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
-@media (max-width: 1020px) {
-  .whatif-lever-groups { grid-template-columns: 1fr; }
-}
-.whatif-lever-box {
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-}
-.whatif-lever-title {
-  font: 700 12px/1.2 var(--font);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-3);
-  margin-bottom: 8px;
-}
-.whatif-winner {
-  padding: 14px 18px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--surface);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.whatif-winner.win {
-  border-color: var(--good);
-  background: var(--surface);
-}
-.whatif-winner-kicker {
-  font: 700 12px/1 var(--font);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--accent-text);
-}
-.whatif-winner-body {
-  font: 500 14px/1.45 var(--font);
-  color: var(--text);
-}
+.whatif-outcomes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 12px; align-items: start; }
 .whatif-bars {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -3640,9 +3586,6 @@ tr.is-dragging {
   color: var(--text);
   flex: none;
 }
-.whatif-bar-val.best {
-  color: var(--accent-text);
-}
 .whatif-bar-track {
   height: 7px;
   border-radius: 99px;
@@ -3657,9 +3600,6 @@ tr.is-dragging {
 }
 .whatif-bar-fill.base {
   background: var(--text-2);
-}
-.whatif-bar-fill.best {
-  background: var(--accent);
 }
 
 /* ============================================================================
@@ -4095,23 +4035,6 @@ tr.is-dragging {
   letter-spacing: 0.04em;
   color: var(--text-3);
   margin-bottom: 4px;
-}
-.milp-inspector-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-  gap: 10px;
-}
-.milp-var-card {
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  font-size: 13px;
-  line-height: 1.45;
-}
-.milp-var-card code {
-  font-weight: 700;
-  color: var(--text);
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -4630,7 +4553,7 @@ tr.is-dragging {
   gap: 1px;
   min-width: 0;
 }
-.md-dir-item.on 
+
 .md-completeness-strip {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -5323,28 +5246,50 @@ main :is(p, li, .reading, .banner, .sub, td .small) a:not(.btn, .tab, [class*="c
   table.t.cards, table.t.cards > tbody { display: block; }
   .table-wrap table.t.cards > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .table-wrap table.t.cards > tbody > tr { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; padding: 12px 14px 12px 44px; position: relative; border-bottom: 1px solid var(--border); }
-  .table-wrap table.t.cards > tbody > tr > td, .table-wrap table.t.cards > tbody > tr:is(.selected, .picked, :hover) > td { display: block; border: 0; padding: 0; text-align: left; white-space: normal; min-width: 0; max-width: none; overflow: visible; background: none; box-shadow: none; }
+  .table-wrap table.t.cards > tbody > tr > :is(td, th), .table-wrap table.t.cards > tbody > tr:is(.selected, .picked, :hover) > td { display: block; border: 0; padding: 0; text-align: left; white-space: normal; min-width: 0; max-width: none; overflow: visible; background: none; box-shadow: none; }
   .table-wrap table.t.cards > tbody > tr > td * { white-space: normal; }
   .table-wrap table.t.cards > tbody > tr > td:first-child:has(input[type="checkbox"]) { position: absolute; left: 14px; top: 13px; }
   .table-wrap table.t.cards > tbody > tr > td:nth-child(2) { grid-column: 1 / -1; }
-  .table-wrap table.t.cards > tbody > tr > td[data-label]::before { font-family: var(--font); content: attr(data-label); display: block; font-size: 12px; color: var(--text-3); font-weight: 400; }
+  .table-wrap table.t.cards > tbody > tr > [data-label]::before { font-family: var(--font); content: attr(data-label); display: block; font-size: 12px; color: var(--text-3); font-weight: 400; }
   table.t.cards > tbody > tr.selected { background: var(--accent-soft); }
   table.t.cards > tbody > tr.selected > td { background: none !important; }
   .table-wrap:has(> table.t.cards) { max-height: none !important; }
   .table-wrap table.t.cards > tbody > tr.why-row { grid-template-columns: minmax(0, 1fr); padding-top: 0; }
   .table-wrap table.t.cards > tbody > tr:not(:has(> td:first-child input[type="checkbox"])) { padding-left: 14px; }
-  .table-wrap table.t.cards > tbody > tr:not(:has(> td:first-child input[type="checkbox"])) > td:nth-child(-n+2):not(.num)::before { display: none; }
-  .table-wrap table.t.cards > tbody > tr > td[colspan], .table-wrap table.t.cards > tbody > tr:not(:has(> td:first-child input[type="checkbox"])) > td:first-child { grid-column: 1 / -1; }
+  .table-wrap table.t.cards > tbody > tr:not(:has(> td:first-child input[type="checkbox"])) > :nth-child(-n+2):not(.num)::before { display: none; }
+  .table-wrap table.t.cards > tbody > tr > [colspan], .table-wrap table.t.cards > tbody > tr > td:has(> .chips), .table-wrap table.t.cards > tbody > tr:not(:has(> td:first-child input[type="checkbox"])) > :first-child { grid-column: 1 / -1; }
   .table-wrap table.t.cards > tbody > tr > td:has(> .edits .input) { grid-column: 1 / -1; }
-  .table-wrap table.t.cards > tbody > tr > td:empty, .table-wrap table.t.cards > tbody > tr > td.none, table.t.cards > tfoot > tr > td:empty { display: none; }
+  .table-wrap table.t.cards > tbody > tr > :is(td, th):empty, .table-wrap table.t.cards > tbody > tr > td.none, table.t.cards > tfoot > tr > td:empty { display: none; }
   table.t.cards > tfoot { display: block; }
   table.t.cards > tfoot > tr { display: flex; align-items: center; gap: 10px; padding: 8px 14px; }
   table.t.cards > tfoot > tr > td { border: 0; padding: 0; background: none; }
   table.t.cards > tfoot > tr > td.num.faint { margin-left: auto; }
-  .cards .input { width: 100%; }
+  .cards :is(.input, .select) { width: 100%; }
 }
 
 /* Risk test */
 .risk-causes { display: grid; gap: 14px; }
 .risk-causes .bar-track { margin: 5px 0; }
 @media (max-width: 640px) { .exec-action-row { flex-direction: column; align-items: stretch; } .exec-action-row > .btn { align-self: flex-start; } .exec-sim-bars { grid-template-columns: minmax(0, 1fr); } }
+
+/* The pages of a section: one row that slides on a phone, with the open page in view */
+@media (max-width: 700px) {
+  .section-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 0 12px; }
+  .section-tabs a { flex: none; }
+  .section-tabs .opt { display: none; }
+}
+.content:not(.stack) > .panel + :is(.panel, .row, .reading), .content:not(.stack) > .row + .panel { margin-top: 18px; }
+/* Five figures: one row, not four and one left over */
+@media (min-width: 1180px) { .grid-auto:has(> :nth-child(5):last-child) { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+@media (min-width: 701px) and (max-width: 1179px) { .grid-auto:has(> :nth-child(5):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+/* A wide table of words: the figures' notes may wrap, so the words get the room */
+@media (min-width: 721px) {
+  table.t.wide td .small { white-space: normal; }
+  table.t.wide td.num .small { font-family: var(--font); max-width: 150px; margin-left: auto; }
+  table.t.wide td:nth-child(2) { min-width: 190px; }
+  table.t.wide td:is(:nth-child(3), :nth-child(4)) { min-width: 140px; }
+}
+
+.group-list { margin: 0 0 10px; padding-left: 20px; display: grid; gap: 8px; }
+.level-name { padding-left: calc(var(--depth, 0) * 16px); }
+@media (max-width: 720px) { .level-name { padding-left: 0; } }

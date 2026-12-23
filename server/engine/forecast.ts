@@ -611,7 +611,7 @@ function runForecastUncached(ds: Dataset): ForecastResult {
   const val = validateDataset(ds);
   const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
   const planStart = dayNum(start);
-  const horizonDays = ds.settings?.horizon_days ?? 84;
+  const horizonDays = ds.settings?.horizon_days ?? 182;
   const period = ds.forecasting?.period ?? "week";
   const out = grid(period, planStart);
   const seasonLength = ds.forecasting?.season_length ?? (period === "month" ? 12 : 52);
@@ -1200,7 +1200,7 @@ export function runValueAdd(ds: Dataset): ValueAdd {
       layers: [
         { layer: "naive" as const, label: "Naive (lag-1)", forecast: Math.round(naiveSum), wape: wapeNaive, bias: biasNaive, value_add: 0 },
         { layer: "statistical" as const, label: "Statistical", forecast: Math.round(fcSum), wape: wapeFc, bias: biasFc, value_add: statVa },
-        { layer: "adjusted" as const, label: "Events & NPI", forecast: Math.round(fcSum), wape: wapeFc, bias: biasFc, value_add: 0 },
+        { layer: "adjusted" as const, label: "Events and new products", forecast: Math.round(fcSum), wape: wapeFc, bias: biasFc, value_add: 0 },
         { layer: "final" as const, label: "Consensus (final)", forecast: Math.round(fcSum), wape: wapeFc, bias: biasFc, value_add: 0 },
       ],
       overrides: 0,

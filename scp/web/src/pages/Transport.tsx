@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, FreightRow, LoadGroup, TransportAction, TransportActionResponse, TransportView } from "../api/types";
-import { Badge, Edits, Empty, Panel, StageHeader, StatTile, Tabs } from "../components/ui";
+import { Badge, CardTable, Edits, Empty, Panel, StageHeader, StatTile, Tabs } from "../components/ui";
 import { SchemaForm } from "../schema/SchemaForm";
 import { day, exactMoney, money, pct, plural, qty } from "../lib/format";
 import { Msg, useNames } from "../lib/names";
@@ -76,7 +76,7 @@ export function Transport({ route }: { route: string[] }) {
   const head = <StageHeader title="Transport" kicker="Which vehicle carries what, with which carrier, and what it costs."
     how={<>What is waiting to load is every open delivery, every stock transfer with something left to ship and every
       sent purchase order line from a supplier whose terms leave the carriage to us (EXW, FCA, FAS, FOB: a collection),
-      loading in the next {ds.transport?.horizon_days ?? 7} days: a delivery on its planned goods issue, a transfer or a
+      loading in the next {ds.transport?.horizon_days ?? 14} days: a delivery on its planned goods issue, a transfer or a
       collection its lane's transit time before it is due. On each lane, what loads within the window shares a vehicle. Vehicles are filled
       first fit, heaviest first, up to their kilograms and cubic metres. Every carrier with a rate for the lane is
       costed on its own vehicles (a shipment, a kilogram and a cubic metre, never under its minimum) and the cheapest
@@ -127,7 +127,7 @@ function ToLoad({ ds, v, step }: { ds: Dataset; v: TransportView; step: Step }) 
       </div>
       <Panel flush title="Vehicles to load" actions={<Edits><button className="btn accent" disabled={step.busy} onClick={() => step.run("plan")}>
         {`Make the ${plural(vehicles.length, "freight order")} (${exactMoney(cost, cur)})`}</button></Edits>}>
-        <div className="table-wrap"><table className="t" aria-label="Vehicles to load">
+        <div className="table-wrap"><CardTable label="Vehicles to load">
           <thead><tr><th>From</th><th>To</th><th>Loads</th><th>Carrier</th><th>Carries</th><th className="num">Weight</th>
             <th className="num">Volume</th><th>Cube / Weight Fill</th><th className="num">Cost</th><th>Others would cost</th></tr></thead>
           <tbody>{v.groups.flatMap((g: LoadGroup) => g.vehicles.map((x, i) => (
@@ -145,7 +145,7 @@ function ToLoad({ ds, v, step }: { ds: Dataset; v: TransportView; step: Step }) 
               <td className="num">{exactMoney(x.cost, cur)}</td>
               <td className="small">{i === 0 ? g.choices.slice(1).map((c) => `${c.name} ${exactMoney(c.cost, cur)}${c.vehicles > 1 ? ` (${c.vehicles} vehicles)` : ""}${c.too_small ? ", vehicle too small" : ""}`).join("; ") || "—" : ""}</td>
             </tr>)))}</tbody>
-        </table></div>
+        </CardTable></div>
       </Panel>
     </>}
     <LaneCarrierMatrix ds={ds} cur={cur} />
@@ -285,7 +285,7 @@ function LaneCarrierMatrix({ ds, cur }: { ds: Dataset; cur: string }) {
   return (
     <Panel flush title="Lanes and their tariffs" actions={<a className="btn sm" href={href("data", "lanes")}>Edit lanes</a>}>
       <div className="table-wrap" data-testid="tms-carrier-matrix">
-        <table className="t" aria-label="Lanes and their tariffs">
+        <CardTable label="Lanes and their tariffs">
           <thead><tr><th>From</th><th>To</th><th>By</th><th className="num">Transit</th><th className="num">Lane's own tariff</th>
             {co2 && <th className="num">CO₂ a unit</th>}<th>Carriers with a rate</th></tr></thead>
           <tbody>{rows.map(({ key, lane, m, carriers }) => <tr key={key}>
@@ -294,7 +294,7 @@ function LaneCarrierMatrix({ ds, cur }: { ds: Dataset; cur: string }) {
             {co2 && <td className="num">{m.co2_kg_per_unit ? `${m.co2_kg_per_unit.toFixed(2)} kg` : "not set"}</td>}
             <td>{carriers.join(", ") || <span className="faint">none, the lane's tariff applies</span>}</td>
           </tr>)}</tbody>
-        </table>
+        </CardTable>
       </div>
     </Panel>
   );
@@ -305,13 +305,13 @@ function Carriers({ ds, v }: { ds: Dataset; v: TransportView }) {
   return <>
     <LaneCarrierMatrix ds={ds} cur={cur} />
     <Panel flush title="Carriers" actions={<a className="btn sm" href={href("data", "carriers")}>Carriers and their rates</a>}>
-      {v.carriers.length ? <div className="table-wrap"><table className="t" aria-label="Carriers">
+      {v.carriers.length ? <div className="table-wrap"><CardTable label="Carriers">
         <thead><tr><th>Carrier</th><th className="num">Freight orders</th><th className="num">Planned</th><th className="num">Billed</th>
           <th className="num">To pay</th><th className="num">Turned down</th></tr></thead>
         <tbody>{v.carriers.map((c) => <tr key={c.carrier}><td>{c.name}</td><td className="num">{c.orders}</td>
           <td className="num">{exactMoney(c.planned, cur)}</td><td className="num">{exactMoney(c.billed, cur)}</td>
           <td className="num">{exactMoney(c.to_pay, cur)}</td><td className="num">{c.rejected || ""}</td></tr>)}</tbody>
-      </table></div> : <Empty title="No freight orders with a carrier yet">{(ds.carriers ?? []).length ? "Tender the freight orders to see what each carries." : "Add the carriers and their rates in master data."}</Empty>}
+      </CardTable></div> : <Empty title="No freight orders with a carrier yet">{(ds.carriers ?? []).length ? "Tender the freight orders to see what each carries." : "Add the carriers and their rates in master data."}</Empty>}
     </Panel>
     <Panel title="Transport settings">
       <SchemaForm defName="TransportSettings" value={(ds.transport ?? {}) as unknown as Obj}

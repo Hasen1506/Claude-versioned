@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { releaseForecast, runForecast, runValueAdd } from "../../server/engine/forecast.ts";
-import { runHierarchicalForecast, runDemandSensing } from "../../server/engine/demandIntel.ts";
+import { runHierarchicalForecast } from "../../server/engine/demandIntel.ts";
 import { getExample } from "../../server/examples.ts";
 
 const base = (o: any = {}): any => ({
@@ -145,7 +145,6 @@ test("value add: a first period has no naive forecast and is not scored as a per
 
 test("demand intelligence shows no invented accuracy figures", () => {
   const ds = getExample("kitchenware_network")!;
-  assert.ok(!("estimated_wape_gain_pp" in runDemandSensing(ds).totals));
   assert.ok(!("estimated_wape_reduction_pp" in runHierarchicalForecast(ds).summary));
 });
 

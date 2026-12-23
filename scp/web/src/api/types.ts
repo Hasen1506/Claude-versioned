@@ -10,18 +10,13 @@ export type Settings = S["Settings"] & {
   industry?: string | null;
 };
 export type Location = S["Location"] & {
-  tier?: number | null;
   country?: string | null;
   currency?: string | null;
-  parent_location?: string | null;
-  purchasing_org?: string | null;
-  sales_org?: string | null;
   tax_id?: string | null;
 };
 export type Product = S["Product"] & {
   division?: string | null;
   material_group?: string | null;
-  valuation_class?: string | null;
   purchasing_group?: string | null;
   hsn_code?: string | null;
   storage_condition?: string | null;
@@ -29,14 +24,11 @@ export type Product = S["Product"] & {
 };
 export type LocationProduct = S["LocationProduct"] & {
   unit_value?: number | null;
-  selling_price?: number | null;
 };
 export type Resource = S["Resource"];
 export type ProductionSource = S["ProductionSource"];
 export type PurchasingSource = S["PurchasingSource"] & {
-  info_record_category?: string | null;
   fixed_vendor?: boolean | null;
-  mrp_relevant?: string | null;
   blocked?: boolean | null;
   incoterms?: string | null;
   purchasing_group?: string | null;

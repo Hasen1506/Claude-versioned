@@ -1,5 +1,5 @@
 import { GLOSSARY } from "../lib/glossary";
-import { Children, cloneElement, isValidElement, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { Children, cloneElement, isValidElement, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { showDetail } from "./detail";
 import { useReadOnly } from "../state/store";
 
@@ -73,11 +73,22 @@ export function Panel({ title, actions, children, flush, className }: {
   );
 }
 
+/** A bar that scrolls sideways on a phone shows the chosen tab, without moving the page itself. */
+export function useKeepInView(bar: RefObject<HTMLElement>, chosen: string, value: string) {
+  useEffect(() => {
+    const nav = bar.current, on = nav?.querySelector<HTMLElement>(chosen);
+    if (!nav || !on || nav.scrollWidth <= nav.clientWidth) return;
+    nav.scrollLeft += on.getBoundingClientRect().left - nav.getBoundingClientRect().left - (nav.clientWidth - on.offsetWidth) / 2;
+  }, [bar, chosen, value]);
+}
+
 export function Tabs<T extends string>({ tabs, value, onChange }: {
   tabs: { id: T; label: string; count?: number }[]; value: T; onChange: (v: T) => void;
 }) {
+  const bar = useRef<HTMLDivElement>(null);
+  useKeepInView(bar, "[aria-selected=true]", value);
   return (
-    <div className="tabs" role="tablist">
+    <div ref={bar} className="tabs" role="tablist">
       {tabs.map((t) => (
         // a page's settings tab sits apart at the end, so the tabs for the work itself read first
         <button key={t.id} role="tab" aria-selected={t.id === value} className={`tab ${t.id === value ? "active" : ""} ${t.id === "settings" ? "aside" : ""}`}

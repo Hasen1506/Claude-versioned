@@ -18,7 +18,7 @@ export const COVER: { id: string; label: string; policy: "L4L" | "POQ"; periods:
   { id: "4w", label: "Four weeks' need", policy: "POQ", periods: 4 },
 ];
 export function coverOf(s: { default_lot_policy?: string | null; default_lot_periods?: number | null }): string {
-  if ((s.default_lot_policy ?? "L4L") === "L4L") return "day";
+  if ((s.default_lot_policy ?? "POQ") === "L4L") return "day";
   return COVER.find((c) => c.policy === "POQ" && c.periods === (s.default_lot_periods ?? 1))?.id ?? "week";
 }
 export function coverLabel(s: { default_lot_policy?: string | null; default_lot_periods?: number | null }): string {

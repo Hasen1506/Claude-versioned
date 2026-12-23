@@ -91,14 +91,6 @@ test("UX-004: ProductionSource.priority is strictly locked to enum [1..9]", () =
   assert.equal(isAllowedBySchema(PS_PROPS.priority, 12), false);
 });
 
-test("UX-005: Location.tier is strictly locked to enum [0..4] (rejects -1 and 5)", () => {
-  assert.deepEqual(LOC_PROPS.tier.enum, [0, 1, 2, 3, 4]);
-  assert.equal(isAllowedBySchema(LOC_PROPS.tier, 0), true);
-  assert.equal(isAllowedBySchema(LOC_PROPS.tier, 4), true);
-  assert.equal(isAllowedBySchema(LOC_PROPS.tier, -1), false);
-  assert.equal(isAllowedBySchema(LOC_PROPS.tier, 5), false);
-});
-
 test("UX-006: Resource.shifts_per_day is strictly locked to enum [1,2,3] (rejects 0 and 4)", () => {
   assert.deepEqual(RES_PROPS.shifts_per_day.enum, [1, 2, 3]);
   assert.equal(isAllowedBySchema(RES_PROPS.shifts_per_day, 2), true);

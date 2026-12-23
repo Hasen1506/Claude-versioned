@@ -34,8 +34,9 @@ export function supplierOf(ds: Dataset, po: string | null | undefined, source: s
   return orderOf(ds, po)?.supplier ?? (ds.purchasing_sources ?? []).find((p) => p.id === source)?.supplier ?? source ?? "";
 }
 
-export const minimumOf = (s: Source) => (s as SourceTerms).min_order_qty ?? s.moq ?? 0;
-export const packOf = (s: Source) => (s as SourceTerms).order_multiple ?? s.rounding_qty ?? 0;
+export const minimumOf = (s: Source) => (s as SourceTerms).min_order_qty || s.moq || 0;
+/** Packs of one are no packs: the other name may still hold the real pack size, as the plan reads it. */
+export const packOf = (s: Source) => { const m = (s as SourceTerms).order_multiple; return (m && m !== 1 ? m : s.rounding_qty) || m || 0; };
 export const isFixed = (s: Source) => !!((s as SourceTerms).fixed_vendor || s.fixed);
 /** The quantity this source delivers when `qty` is wanted: at least its minimum, in whole packs. */
 export function lotOf(s: Source, qty: number): number {

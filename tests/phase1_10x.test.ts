@@ -38,8 +38,10 @@ test("LinearProgram MILP enforces exact binary/integer optimality vs fractional 
 });
 
 test("runSop supports MILP discrete constraints (setups, MOQ, FTL trucks) and binding Scope-3 CO2 cap", () => {
-  const baseDs = getExample("kitchenware_network") as Dataset;
+  const baseDs = structuredClone(getExample("kitchenware_network")) as Dataset;
   assert.ok(baseDs);
+  // the example enters no CO₂ figures and the engine guesses none: road freight at 0.2 kg a unit
+  for (const lane of baseDs.lanes ?? []) for (const mode of lane.modes) (mode as { co2_kg_per_unit?: number }).co2_kg_per_unit = 0.2;
 
   // 1. Continuous LP baseline
   const lpRes = runSop(baseDs) as ReturnType<typeof runSop> & {

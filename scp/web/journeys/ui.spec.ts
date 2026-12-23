@@ -9,7 +9,8 @@ test("a number tile draws nothing that has no data behind it", async ({ page }) 
   await openExample(page, "kitchenware_network", "quality");
   for (const id of ["quality", "msme", "variants"]) {
     await page.evaluate((r) => { location.hash = `#/${r}`; }, id);
-    await expect(page.locator("main .tile").first(), id).toBeVisible();
+    // quality shows its figures as a plain sentence, with no tiles
+    if (id !== "quality") await expect(page.locator("main .tile").first(), id).toBeVisible();
     await settled(page);
     await expect(page.locator("main .tile [aria-hidden]"), id).toHaveCount(0);
   }

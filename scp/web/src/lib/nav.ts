@@ -66,7 +66,7 @@ export const NAV: NavGroup[] = [
     ] },
     { ...actuals, tabs: [
       actuals,
-      { id: "quality", label: "Quality", question: "Which incoming or shop-floor lots await inspection, and what passed, was reworked, or was scrapped?", optional: true },
+      { id: "quality", label: "Quality", question: "Which goods wait for a check, and what happened to the ones that were checked?", optional: true },
       { id: "warehouse", label: "Warehouse", question: "In which bin is each product, what goes where, and what do we pick?", optional: true },
       { id: "transport", label: "Transport", question: "Which vehicle carries what, with which carrier, and what does it cost?", optional: true },
     ] },

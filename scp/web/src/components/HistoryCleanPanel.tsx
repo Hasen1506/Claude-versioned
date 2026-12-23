@@ -10,7 +10,7 @@ import {
   type CleaningOptions,
   type ImputeMethod,
 } from "../lib/dataClean";
-import { day, qty } from "../lib/format";
+import { day, qty, plural } from "../lib/format";
 import { Loc, Prod } from "../lib/names";
 import { store } from "../state/store";
 
@@ -58,7 +58,7 @@ export function HistoryCleanPanel({
             Health {audit.healthScore}/100
           </Badge>
           <span className="faint small">
-            {qty(audit.totalRows)} rows · {audit.seriesCount} series · read as {audit.cadence === "day" ? "daily" : `${audit.cadence}ly`}
+            {qty(audit.totalRows)} rows · {plural(audit.seriesCount, "product at a place", "products at places")} · read as {audit.cadence === "day" ? "daily" : `${audit.cadence}ly`}
           </span>
         </div>
       }

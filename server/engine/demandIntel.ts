@@ -1,10 +1,5 @@
-/**
- * Phase 3 — Next-Gen Demand Intelligence Engine:
- *   3.1 Short-Term Demand Sensing (exponential decay blending of open customer orders + recent velocity)
- *   3.3 N-Level Hierarchical Forecasting with Exact WLS-MinT Optimal Reconciliation
- *       ỹ = S (S' W⁻¹ S)⁻¹ S' W⁻¹ ŷ across arbitrary N levels (Total → Region → Channel → Location → Family → SKU)
- */
-import { addDays } from "./core.ts";
+// The forecast at every level (company, region, place, family, product) made to add up: each level is forecast on
+// its own, and the levels are brought together weighted by how far each forecast usually misses (WLS-MinT).
 import { forecastTotal, runForecast } from "./forecast.ts";
 import type { Dataset, ForecastSeries } from "../types.ts";
 
@@ -49,229 +44,10 @@ function solveLinear(A: number[][], b: number[]): number[] {
 }
 
 // ---------------------------------------------------------------------------
-// 3.1 Short-Term Demand Sensing
-// ---------------------------------------------------------------------------
-export interface DemandSensingConfig {
-  horizon_weeks?: number; // 2..6 (default 4)
-  alpha?: number;         // 0.1..0.95 initial week-1 sensing weight (default 0.65)
-  decay?: number;         // 0.1..1.2 exponential decay rate lambda (default 0.45)
-}
-
-export interface SensedBucket {
-  week_index: number;
-  start_date: string;
-  weight: number;
-  baseline_qty: number;
-  open_orders_qty: number;
-  sensed_qty: number;
-  delta_qty: number;
-  delta_pct: number;
-}
-
-export interface SensedSeriesRow {
-  location: string;
-  product: string;
-  baseline_horizon_qty: number;
-  sensed_horizon_qty: number;
-  open_orders_qty: number;
-  recent_velocity_ratio: number;
-  delta_qty: number;
-  delta_pct: number;
-  signal: "surge" | "softening" | "on_track";
-  buckets: SensedBucket[];
-}
-
-export interface DemandSensingResult {
-  ok: boolean;
-  horizon_weeks: number;
-  alpha: number;
-  decay: number;
-  elapsed_ms: number;
-  decay_weights: { week: number; weight: number }[];
-  totals: {
-    baseline_qty: number;
-    sensed_qty: number;
-    open_orders_qty: number;
-    delta_qty: number;
-    delta_pct: number;
-    surging_series: number;
-    softening_series: number;
-  };
-  weekly_totals: SensedBucket[];
-  series: SensedSeriesRow[];
-  overrides_payload: { location: string; product: string; date: string; qty: number; note: string }[];
-}
-
-export function runDemandSensing(ds: Dataset, cfg?: DemandSensingConfig): DemandSensingResult {
-  const t0 = performance.now();
-  const horizonWeeks = Math.max(2, Math.min(8, Math.round(cfg?.horizon_weeks ?? 4)));
-  const alpha = Math.max(0.05, Math.min(0.95, cfg?.alpha ?? 0.65));
-  const decay = Math.max(0.05, Math.min(1.5, cfg?.decay ?? 0.45));
-  const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
-
-  const fc = runForecast(ds);
-  const decayWeights = Array.from({ length: horizonWeeks }, (_, i) => ({
-    week: i + 1,
-    weight: Math.round(alpha * Math.exp(-decay * i) * 1000) / 1000,
-  }));
-
-  // Index open customer sales orders by (location|product|weekIdx)
-  const openOrdersByKey = new Map<string, number[]>();
-  for (const d of ds.demand ?? []) {
-    if (d.kind !== "sales_order") continue;
-    const diffMs = Date.parse(`${d.date.slice(0, 10)}T00:00:00Z`) - Date.parse(`${start.slice(0, 10)}T00:00:00Z`);
-    const dayOff = Math.floor(diffMs / 86_400_000);
-    if (dayOff < 0 || dayOff >= horizonWeeks * 7) continue;
-    const wIdx = Math.floor(dayOff / 7);
-    const key = `${d.location}|${d.product}`;
-    const arr = openOrdersByKey.get(key) ?? new Array<number>(horizonWeeks).fill(0);
-    arr[wIdx] += Math.max(0, d.qty ?? 0);
-    openOrdersByKey.set(key, arr);
-  }
-
-  const seriesRows: SensedSeriesRow[] = [];
-  const overridesPayload: DemandSensingResult["overrides_payload"] = [];
-  const weeklyTotals: SensedBucket[] = Array.from({ length: horizonWeeks }, (_, i) => ({
-    week_index: i + 1,
-    start_date: addDays(start, i * 7),
-    weight: decayWeights[i].weight,
-    baseline_qty: 0,
-    open_orders_qty: 0,
-    sensed_qty: 0,
-    delta_qty: 0,
-    delta_pct: 0,
-  }));
-
-  // Build sensing rows from forecast series (or directly from open demand if no forecast series)
-  const fcSeries = fc.ok && fc.series.length > 0 ? fc.series : [];
-  for (const s of fcSeries) {
-    const key = `${s.location}|${s.product}`;
-    const openArr = openOrdersByKey.get(key) ?? new Array<number>(horizonWeeks).fill(0);
-    const hist = s.history;
-
-    // Recent velocity: the last 3 periods against those before
-    let velocityRatio = 1.0;
-    if (hist.length >= 6) {
-      const recent = hist.slice(-3).reduce((a, b) => a + b.raw, 0) / 3;
-      const prior = hist.slice(0, -3).reduce((a, b) => a + b.raw, 0) / Math.max(1, hist.length - 3);
-      if (prior > 1e-6) {
-        velocityRatio = Math.max(0.65, Math.min(1.55, recent / prior));
-      }
-    }
-
-    const futurePts = (s.forecast ?? []).slice(0, horizonWeeks);
-    const buckets: SensedBucket[] = [];
-    let sumBase = 0;
-    let sumSensed = 0;
-    let sumOpen = 0;
-
-    for (let i = 0; i < horizonWeeks; i++) {
-      const w = decayWeights[i].weight;
-      const pt = futurePts[i];
-      const weekDate = pt?.start ?? addDays(start, i * 7);
-      const baseQty = Math.max(0, pt?.final ?? pt?.statistical ?? 0);
-      const openQty = openArr[i] ?? 0;
-
-      // Order-book signal: in weeks 1-2, open orders reflect real booking pace; combine with recent velocity
-      const expectedBookShare = i === 0 ? 0.72 : i === 1 ? 0.48 : i === 2 ? 0.28 : 0.15;
-      const impliedFromOrders = openQty > 0 ? Math.min(baseQty * 1.8, openQty / expectedBookShare) : baseQty * velocityRatio;
-      const signalTarget = openQty > 0 ? 0.55 * impliedFromOrders + 0.45 * (baseQty * velocityRatio) : baseQty * velocityRatio;
-
-      // Exponentially decayed blend, floored by firm open customer orders!
-      const rawSensed = (1 - w) * baseQty + w * signalTarget;
-      const sensedQty = Math.round(Math.max(openQty, rawSensed) * 10) / 10;
-      const deltaQty = Math.round((sensedQty - baseQty) * 10) / 10;
-      const deltaPct = baseQty > 1e-6 ? Math.round((deltaQty / baseQty) * 1000) / 10 : 0;
-
-      buckets.push({
-        week_index: i + 1,
-        start_date: weekDate,
-        weight: w,
-        baseline_qty: Math.round(baseQty * 10) / 10,
-        open_orders_qty: Math.round(openQty * 10) / 10,
-        sensed_qty: sensedQty,
-        delta_qty: deltaQty,
-        delta_pct: deltaPct,
-      });
-
-      sumBase += baseQty;
-      sumSensed += sensedQty;
-      sumOpen += openQty;
-
-      weeklyTotals[i].baseline_qty += baseQty;
-      weeklyTotals[i].open_orders_qty += openQty;
-      weeklyTotals[i].sensed_qty += sensedQty;
-
-      if (Math.abs(deltaQty) >= 1) {
-        overridesPayload.push({
-          location: s.location,
-          product: s.product,
-          date: weekDate,
-          qty: Math.round(sensedQty),
-          note: `Demand Sensing W${i + 1} (α=${alpha}, λ=${decay})`,
-        });
-      }
-    }
-
-    const dQty = Math.round((sumSensed - sumBase) * 10) / 10;
-    const dPct = sumBase > 1e-6 ? Math.round((dQty / sumBase) * 1000) / 10 : 0;
-    const signal: SensedSeriesRow["signal"] = dPct >= 5 ? "surge" : dPct <= -5 ? "softening" : "on_track";
-
-    seriesRows.push({
-      location: s.location,
-      product: s.product,
-      baseline_horizon_qty: Math.round(sumBase * 10) / 10,
-      sensed_horizon_qty: Math.round(sumSensed * 10) / 10,
-      open_orders_qty: Math.round(sumOpen * 10) / 10,
-      recent_velocity_ratio: Math.round(velocityRatio * 100) / 100,
-      delta_qty: dQty,
-      delta_pct: dPct,
-      signal,
-      buckets,
-    });
-  }
-
-  for (const wt of weeklyTotals) {
-    wt.baseline_qty = Math.round(wt.baseline_qty * 10) / 10;
-    wt.open_orders_qty = Math.round(wt.open_orders_qty * 10) / 10;
-    wt.sensed_qty = Math.round(wt.sensed_qty * 10) / 10;
-    wt.delta_qty = Math.round((wt.sensed_qty - wt.baseline_qty) * 10) / 10;
-    wt.delta_pct = wt.baseline_qty > 1e-6 ? Math.round((wt.delta_qty / wt.baseline_qty) * 1000) / 10 : 0;
-  }
-
-  const totalBase = Math.round(weeklyTotals.reduce((a, b) => a + b.baseline_qty, 0));
-  const totalSensed = Math.round(weeklyTotals.reduce((a, b) => a + b.sensed_qty, 0));
-  const totalOpen = Math.round(weeklyTotals.reduce((a, b) => a + b.open_orders_qty, 0));
-  const totalDelta = totalSensed - totalBase;
-  const totalDeltaPct = totalBase > 0 ? Math.round((totalDelta / totalBase) * 1000) / 10 : 0;
-
-  seriesRows.sort((a, b) => Math.abs(b.delta_qty) - Math.abs(a.delta_qty));
-
-  return {
-    ok: true,
-    horizon_weeks: horizonWeeks,
-    alpha,
-    decay,
-    elapsed_ms: Math.round((performance.now() - t0) * 10) / 10,
-    decay_weights: decayWeights,
-    totals: {
-      baseline_qty: totalBase,
-      sensed_qty: totalSensed,
-      open_orders_qty: totalOpen,
-      delta_qty: totalDelta,
-      delta_pct: totalDeltaPct,
-      surging_series: seriesRows.filter((r) => r.signal === "surge").length,
-      softening_series: seriesRows.filter((r) => r.signal === "softening").length,
-    },
-    weekly_totals: weeklyTotals,
-    series: seriesRows,
-    overrides_payload: overridesPayload,
-  };
-}
-
-// ---------------------------------------------------------------------------
 // 3.3 N-Level Hierarchical Forecasting with Exact WLS-MinT Reconciliation
 // ---------------------------------------------------------------------------
+const PLACES: Record<string, string> = { plant: "Plants", dc: "Distribution centres", warehouse: "Warehouses", store: "Stores", customer: "Customers", supplier: "Suppliers" };
+
 export type HierarchyLevelKey = "total" | "region" | "channel" | "location" | "family" | "sku";
 
 export interface HierarchyConfig {
@@ -356,21 +132,12 @@ export function runHierarchicalForecast(
   const attrVal = (lvl: HierarchyLevelKey, locId: string, prodId: string): { code: string; label: string } => {
     const loc = locById.get(locId);
     const prod = prodById.get(prodId);
-    if (lvl === "total") return { code: "TOTAL", label: ds.settings?.company_name || "Total Company" };
-    if (lvl === "region") {
-      const reg = loc?.region?.trim() || "National";
-      return { code: reg, label: reg };
-    }
-    if (lvl === "channel") {
-      const ch = (loc?.type || "dc").toUpperCase();
-      return { code: ch, label: ch === "CUSTOMER" ? "Direct / Trade" : ch === "STORE" ? "Retail Store" : ch === "DC" ? "Regional DC" : ch };
-    }
+    if (lvl === "total") return { code: "TOTAL", label: ds.settings?.company_name || "Everything" };
+    if (lvl === "region") return { code: loc?.region?.trim() || "-", label: loc?.region?.trim() || "No region entered" };
+    if (lvl === "channel") return { code: loc?.type || "dc", label: PLACES[loc?.type ?? "dc"] ?? "Other places" };
     if (lvl === "location") return { code: locId, label: loc?.name || locId };
-    if (lvl === "family") {
-      const fam = prod?.family?.trim() || "Core Family";
-      return { code: fam, label: fam };
-    }
-    return { code: `${locId}::${prodId}`, label: `${prod?.name || prodId} @ ${loc?.name || locId}` };
+    if (lvl === "family") return { code: prod?.family?.trim() || "-", label: prod?.family?.trim() || "No family entered" };
+    return { code: `${locId}::${prodId}`, label: `${prod?.name || prodId}, ${loc?.name || locId}` };
   };
 
   for (const r of sourceRows) {

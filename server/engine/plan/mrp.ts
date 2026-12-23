@@ -390,18 +390,18 @@ class Planner {
     st.leadTime = opt ? nominalLeadTimeDays(this.ds, opt) : null;
     const pol = lp.safety_stock;
     if (this.isCustomer(node) || lp.strategy === "MTO" || pol.method === "none") {
-      st.ssNote = pol.method === "none" ? "none" : `none (${lp.strategy})`;
+      st.ssNote = pol.method === "none" ? "No safety stock is set" : lp.strategy === "MTO" ? "Made to order: nothing is kept in reserve" : "Nothing is kept in reserve here";
       return;
     }
     if (pol.method === "fixed") {
       st.ssByBucket.fill(pol.qty ?? 0);
-      st.ssNote = `fixed ${g(pol.qty ?? 0)}`;
+      st.ssNote = "The number entered";
       return;
     }
     if (pol.method === "days_of_supply") {
       const days = pol.days ?? 0;
       for (const bk of this.b.items) st.ssByBucket[bk.index] = sum(st.reqs, (r) => (r.date >= bk.start && r.date < bk.start + days ? r.qty : 0));
-      st.ssNote = `coverage: requirements in the next ${g(days)} days`;
+      st.ssNote = `What is needed in the next ${g(days)} days`;
       return;
     }
     // the shared network rate: a node only firm or one-off requirements draw on has no forecast error to protect

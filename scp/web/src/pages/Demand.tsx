@@ -11,7 +11,7 @@ import { DemandPlan } from "./DemandPlan";
 import { DemandIntelligence } from "./DemandIntelligence";
 import { ValueAddView } from "./DemandValueAdd";
 import {
-  Badge, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term,
+  Badge, CardTable, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term,
   MoreRows, ROW_LIMIT, PickRow } from "../components/ui";
 import { auditHistoryQuality } from "../lib/dataClean";
 import { day, pct, plural, qty } from "../lib/format";
@@ -108,7 +108,7 @@ export function Demand({ route }: { route: string[] }) {
       : "A forecast of what customers will order, from past sales. Review the numbers, then release them to the plan."}
       how={<>For each location and product the engine backtests a set of forecasting models on past sales and keeps the best
         (lowest <Term t="WAPE" />). History is first cleansed of promotions and outliers, and weeks out of stock are read as the demand they turned away; demand events lift the forecast, new products
-        borrow a similar product's history, and consensus overrides adjust it. Releasing the forecast writes it into
+        borrow a similar product's history, and your own numbers replace it where you type them. Releasing the forecast writes it into
         your demand plan (Ctrl+Z undoes it).</>}
       answer={view !== "plan" && fc?.ok && fc.series.length > 0 && fc.summary && <>Customers are expected to order {qty(Math.round(fc.summary.total_final))} units over the next {plural(fc.periods.length, fc.period)},
         across {plural(fc.summary.series, "product and place", "products and places")}{fc.summary.total_high > fc.summary.total_final + 0.5
@@ -130,11 +130,11 @@ export function Demand({ route }: { route: string[] }) {
   const tabs = <Tabs<View> value={view} onChange={(v) => go("demand", v)} tabs={[
     { id: "plan", label: "Demand plan" },
     { id: "overview", label: "Forecast" },
-    { id: "intelligence", label: "Demand intelligence" },
+    { id: "intelligence", label: "What drives demand" },
     // REFRESH-01: the tabs stay while the forecast is being calculated (after a reload it is calculated again)
-    ...(fc?.ok && fc.series.length ? [{ id: "series" as View, label: "Series workbench", count: fc.series.length }, { id: "consensus" as View, label: "Consensus grid" }]
-      : run.running && (view === "series" || view === "consensus") ? [{ id: "series" as View, label: "Series workbench" }, { id: "consensus" as View, label: "Consensus grid" }] : []),
-    { id: "value", label: "Value add" },
+    ...(fc?.ok && fc.series.length ? [{ id: "series" as View, label: "By product", count: fc.series.length }, { id: "consensus" as View, label: "Change the numbers" }]
+      : run.running && (view === "series" || view === "consensus") ? [{ id: "series" as View, label: "By product" }, { id: "consensus" as View, label: "Change the numbers" }] : []),
+    { id: "value", label: "Is it worth it?" },
     { id: "settings", label: "Forecast settings" },
   ]} />;
   const notYet = <>
@@ -160,7 +160,7 @@ export function Demand({ route }: { route: string[] }) {
         </Badge>
         {quality.totalRows > 0 && (
           <span className="faint small">
-            {qty(quality.totalRows)} rows · {quality.seriesCount} series
+            {qty(quality.totalRows)} rows · {plural(quality.seriesCount, "product at a place", "products at places")}
             {quality.missingCount > 0 ? ` · ${quality.missingCount} missing` : ""}
             {quality.outlierCount > 0 ? ` · ${quality.outlierCount} outliers` : ""}
             {quality.stockoutCount > 0 ? ` · ${quality.stockoutCount} stockouts` : ""}
@@ -286,7 +286,7 @@ export function Demand({ route }: { route: string[] }) {
             onChange={(e) => setAutoRecalc(e.target.checked)}
             data-testid="pir-auto-recalc-check"
           />
-          <span>Automatically recalculate <b>Supply Plan (MRP)</b>, <b>Capacity</b> &amp; <b>Buying</b> right after release</span>
+          <span>Also work out the supply plan, the capacity and what to buy again</span>
         </label>
         <div className="pir-modal-actions">
           <button
@@ -321,13 +321,13 @@ export function Demand({ route }: { route: string[] }) {
   if (!fc || (fc.ok && fc.series.length === 0)) {
     return body(<div className="stack">
       <SolverIO answers="How much each customer or location will want, per week or month, with a range and a reason for every number."
-        from="Sales history, demand events, NPI rules, consensus overrides, forecast settings."
+        from="Sales history, demand events, new products, your own numbers, forecast settings."
         feeds="Forecast demand for supply planning, and forecast-error σ for safety stock." />
       <Panel><Empty title={blocking ? "Fix blocking readiness issues first" : (ds.history?.length ?? 0) === 0 ? "No sales history yet" : "No forecast yet"}>
         {blocking ? <a className="btn" href={href("readiness")}>Open readiness</a>
           : (ds.history?.length ?? 0) === 0 ? <><p>A forecast needs past sales: one row per place, product, date and quantity sold. Upload a CSV or Excel sheet right here, or skip the forecast and <a href={href("demand", "plan")}>enter the demand plan directly</a>.</p>
             <button className="btn primary" onClick={() => setTool("upload")}>Upload sales history (CSV / Excel)</button></>
-          : <p>Run the forecast to see every series' leaderboard, cleansed history, forecast range and consensus grid.</p>}
+          : <p>Run the forecast to see each product's numbers, their likely range and how they were tested.</p>}
       </Empty></Panel>
       <ForecastSettingsPanel ds={ds} />
     </div>);
@@ -367,7 +367,7 @@ function ReleaseBanner({ info, ds, onClose }: { info: ReleaseInfo; ds: Dataset; 
   return (
     <div className="banner ok" data-testid="pir-released-banner">
       <Badge sev="ok">Released</Badge>
-      <span>{info.records} forecast rows for {info.series} series written at {info.at} (replaced {info.replaced}).
+      <span>{info.records} forecast rows for {plural(info.series, "product at a place", "products at places")} written at {info.at} (replaced {info.replaced}).
         {gone.length > 0 && <> Removed older forecast for {gone.map((g) => `${nm.prod(g.product)} at ${nm.loc(g.location)}`).join(", ")}.</>}
         {typed.length > 0 && <> Replaced typed forecast: {typed.map((t) => `${qty(t.qty)} of ${nm.prod(t.product)} at ${nm.loc(t.location)}`).join(", ")}.</>}
         {mto.length > 0 && <> Skipped MTO: {mto.map((g) => `${nm.prod(g.product)} at ${nm.loc(g.location)}`).join(", ")}.</>}
@@ -392,7 +392,7 @@ function Overview({ fc }: { fc: ForecastResult }) {
   }, [fc]);
   const champions = Object.entries(s.champions).sort((a, b) => b[1] - a[1]);
   const maxC = Math.max(1, ...champions.map(([, v]) => v));
-  const label = (id: string) => fc.series.find((x) => x.champion === id)?.champion_label ?? (id === "npi" ? "NPI curve" : id === "average" ? "Average (short history)" : id);
+  const label = (id: string) => fc.series.find((x) => x.champion === id)?.champion_label ?? (id === "npi" ? "New-product curve" : id === "average" ? "Average (short history)" : id);
   const filtered = cell ? fc.series.filter((x) => `${x.segment.abc}${x.segment.xyz}` === cell) : fc.series;
   const pickCell = (k: string) => {
     const next = cell === k ? null : k;
@@ -402,21 +402,21 @@ function Overview({ fc }: { fc: ForecastResult }) {
   return (
     <div className="stack">
       <div className="grid-auto">
-        <StatTile label="Series" value={s.series} sub={`${fc.periods.length} ${fc.period}s ahead`} />
-        <StatTile label="Backtest WAPE" value={pct(s.wape)} sub="volume-weighted, champions" />
-        <StatTile label="Bias" value={pct(s.bias)} sub={s.bias !== null && s.bias > 0 ? "over-forecast" : "under-forecast"} />
-        <StatTile label="Value added vs naïve" value={s.fva === null ? "—" : `${(s.fva * 100).toFixed(1)} pts`} sub="WAPE points saved" />
-        <StatTile label="Forecast volume" value={qty(s.total_final)} sub="units in horizon (released)" />
+        <StatTile label="Products at places" value={s.series} sub={`${fc.periods.length} ${fc.period}s ahead`} />
+        <StatTile label="Missed by" value={pct(s.wape)} sub="of the units sold, tested on past sales" />
+        <StatTile label="Bias" value={pct(s.bias)} sub={s.bias !== null && s.bias > 0 ? "forecast too high" : "forecast too low"} />
+        <StatTile label="Better than a simple guess" value={s.fva === null ? "—" : `${(s.fva * 100).toFixed(1)} pts`} sub="fewer units missed than last period repeated" />
+        <StatTile label="Forecast" value={qty(s.total_final)} sub="units in the plan, your changes included" />
       </div>
       <p className="small muted" style={{ margin: "0 2px" }}>
         {s.fva !== null && s.fva > 0
-          ? <><b>Model lift:</b> Champion models beat a naïve baseline by <b>{(s.fva * 100).toFixed(1)} WAPE points</b> across rolling backtests.</>
+          ? <>Tested on past sales, the chosen methods miss <b>{(s.fva * 100).toFixed(1)} units fewer in every 100 sold</b> than repeating the last period would.</>
           : s.fva === null
-            ? <><b>Backtest note:</b> Add more history periods to measure model value-added against a naïve forecast.</>
-            : <><b>Backtest note:</b> Statistical models did not beat a naïve baseline on this history — review outliers or apply consensus overrides.</>}
+            ? <>With more past sales this page can say whether the forecast is better than repeating the last period.</>
+            : <>On these past sales no method did better than repeating the last period. Check the odd weeks in the history, or type your own numbers.</>}
       </p>
       <div className="grid-2">
-        <Panel title="ABC × XYZ segmentation">
+        <Panel title="How big and how steady">
           <div className="row" style={{ alignItems: "flex-start", gap: 18, flexWrap: "wrap" }}>
             <div className="matrix" style={{ gridTemplateColumns: "44px repeat(3, 64px)" }} role="grid" aria-label="ABC XYZ matrix">
               <div className="h" />{["X", "Y", "Z"].map((x) => <div key={x} className="h">{x}</div>)}
@@ -436,21 +436,13 @@ function Overview({ fc }: { fc: ForecastResult }) {
               ))}
             </div>
             <div className="small muted" style={{ maxWidth: 320 }}>
-              <b>ABC</b> ranks series by revenue share (A = top 80 %). <b>XYZ</b> ranks by forecast-error CV (X &lt; 0.5 &lt; Y &lt; 1.0 &lt; Z).
-              Together they set the suggested service level: AX items get 98 %, CZ items 90 %. <b>Click any cell to filter the table below ↓</b>
+              <b>A to C</b>: how much it sells (A makes up the first 80 % of sales). <b>X to Z</b>: how hard it is to forecast (X is steady, Z is erratic).
+              Together they suggest a service level. Choose a cell to see only its products.
             </div>
           </div>
         </Panel>
         <Panel
-          title="Champion models (19-model competition)"
-          actions={
-            <span className="faint small">
-              {fc.series.filter((x) => {
-                const c = x.leaderboard.find((m) => m.model === x.champion);
-                return c?.family === "ml" || c?.family === "ensemble";
-              }).length}/{fc.series.length} ML &amp; Ensemble wins
-            </span>
-          }
+          title="Methods chosen"
         >
           <div className="bar-list">
             {champions.map(([id, n]) => {
@@ -463,19 +455,19 @@ function Overview({ fc }: { fc: ForecastResult }) {
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{label(id)}</span>
                   </span>
                   <div className="bar-track"><div className="bar-fill" style={{ width: `${(n / maxC) * 100}%` }} /></div>
-                  <span className="num small">{n} series</span>
+                  <span className="num small">{n}</span>
                 </div>
               );
             })}
           </div>
           <div className="small muted" style={{ marginTop: 8 }}>
-            Competes <b>3 ML</b> (GBDT, Random Forest, Ridge Lag), <b>2 Ensembles</b> (CV-Stacked Meta, average of the smoothing models), <b>11 Statistical</b> (SARIMA, Theta, STL-ETS, HW Mult/Add, Holt, Causal, SES, MA, Naive), and <b>3 Intermittent</b> (Croston, SBA, TSB).
-            {" "}Demand patterns: {Object.entries(s.patterns).map(([p, n]) => `${n} ${p}`).join(" · ")}.
+            For each product at each place, up to 19 methods forecast sales that are already known, and the one that misses least is used.
+            {" "}Demand is {Object.entries(s.patterns).map(([p, n]) => `${n} ${p}`).join(" · ")}.
           </div>
         </Panel>
       </div>
       <div ref={seriesPanelRef}>
-        <Panel flush title={<h3>{cell ? `Series in ${cell} (${filtered.length})` : "All series"}</h3>} actions={cell && <button className="btn sm" onClick={() => setCell(null)}>Clear filter</button>}>
+        <Panel flush title={<h3>{cell ? `Class ${cell} (${filtered.length})` : "Every product at every place"}</h3>} actions={cell && <button className="btn sm" onClick={() => setCell(null)}>Clear filter</button>}>
           <SeriesTable series={filtered} />
         </Panel>
       </div>
@@ -505,17 +497,17 @@ function FoundationPanel({ fc }: { fc: ForecastResult }) {
 function SeriesTable({ series }: { series: ForecastSeries[] }) {
   return (
     <div className="table-wrap" style={{ maxHeight: 460 }}>
-      <table className="t nowrap">
-        <thead><tr><th>Location</th><th>Product</th><th>ABC</th><th>XYZ</th><th>Pattern</th><th>Champion</th>
-          <th className="num">WAPE</th><th className="num">Bias</th><th className="num">Value added</th><th className="num">Next 4 periods</th></tr></thead>
+      <CardTable label="Forecast by product and place">
+        <thead><tr><th>Product</th><th>Place</th><th>Class</th><th>Pattern</th><th>Method</th>
+          <th className="num">Missed by</th><th className="num">Too high or low</th><th className="num">Better than a guess</th><th className="num">Next 4 periods</th></tr></thead>
         <tbody>
           {series.slice(0, ROW_LIMIT).map((s) => {
             const champ = s.leaderboard.find((m) => m.model === s.champion);
             const next = s.forecast.slice(0, 4).reduce((a, p) => a + p.final, 0);
             return (
-              <PickRow key={s.key} onPick={() => go("demand", "series", s.key)} cell={1}>
-                <td><Loc id={s.location} /></td><td><b><Prod id={s.product} /></b></td>
-                <td><Badge>{s.segment.abc}</Badge></td><td><Badge>{s.segment.xyz}</Badge></td>
+              <PickRow key={s.key} onPick={() => go("demand", "series", s.key)} cell={0}>
+                <td><b><Prod id={s.product} /></b></td><td><Loc id={s.location} /></td>
+                <td><Badge>{s.segment.abc}{s.segment.xyz}</Badge></td>
                 <td title={PATTERN_HELP[s.segment.pattern]}>{s.segment.pattern}{s.segment.lifecycle !== "mature" && <> · <span className="faint">{s.segment.lifecycle}</span></>}</td>
                 <td>{s.champion_label}</td>
                 <td className="num">{pct(champ?.wape)}</td>
@@ -526,8 +518,8 @@ function SeriesTable({ series }: { series: ForecastSeries[] }) {
             );
           })}
         </tbody>
-      </table>
-      <MoreRows shown={ROW_LIMIT} total={series.length} what="series" how="Click a cell of the matrix to narrow it, or find one in the series workbench." />
+      </CardTable>
+      <MoreRows shown={ROW_LIMIT} total={series.length} what="products" how="Choose a cell of the matrix to narrow it, or find one under By product." />
     </div>
   );
 }
@@ -537,11 +529,11 @@ function Workbench({ fc, sel }: { fc: ForecastResult; sel?: string }) {
   const [q, setQ] = useState("");
   const current = fc.series.find((s) => s.key === sel) ?? fc.series[0];
   const list = fc.series.filter((s) => !q || `${s.location} ${s.product}`.toLowerCase().includes(q.toLowerCase()));
-  if (!current) return <Panel><Empty title="No series to forecast" /></Panel>;
+  if (!current) return <Panel><Empty title="Nothing to forecast" /></Panel>;
   return (
     <div className="split series-workbench-split" style={cols("minmax(220px, 270px) minmax(0, 1fr)")}>
       <div className="series-sidebar">
-        <Panel flush title={<input className="input" placeholder="Filter series…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Filter series" />}>
+        <Panel flush title={<input className="input" placeholder="Find a product…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find a product or place" />}>
           <div className="table-wrap" style={{ maxHeight: "calc(100vh - 220px)" }}>
             <table className="t">
               <tbody>
@@ -553,7 +545,7 @@ function Workbench({ fc, sel }: { fc: ForecastResult; sel?: string }) {
                 ))}
               </tbody>
             </table>
-            <MoreRows shown={ROW_LIMIT} total={list.length} what="series" how="Type in the filter to find one." />
+            <MoreRows shown={ROW_LIMIT} total={list.length} what="products" how="Type in the filter to find one." />
           </div>
         </Panel>
       </div>
@@ -599,33 +591,33 @@ function SeriesDetail({ s, fc: _fc }: { s: ForecastSeries; fc: ForecastResult })
         <h3><Prod id={s.product} /> at <Loc id={s.location} /></h3>
         <Badge sev="info">{s.segment.abc}{s.segment.xyz}</Badge><Badge>{s.segment.pattern}</Badge>
         {s.segment.lifecycle !== "mature" && <Badge sev="warning">{s.segment.lifecycle}</Badge>}
-        <span className="faint small">Champion: <b>{s.champion_label || "—"}</b>{champ && <> · WAPE {pct(champ.wape)} · MASE {champ.mase?.toFixed(2)}</>}</span>
+        <span className="faint small">Method: <b>{s.champion_label || "—"}</b>{champ && <> · misses by {pct(champ.wape)}</>}</span>
       </div>}>
         <BucketChart labels={labels} height={260} divider={H} dividerLabel="TODAY" spans={spans} marks={marks}
           series={[
             { name: "Actual (raw)", color: "var(--text-3)", values: pad(hist.map((h) => h.raw), 0, fut.length) },
-            { name: "Cleansed", color: "var(--series-1)", values: pad(hist.map((h) => h.cleaned), 0, fut.length) },
-            { name: "Backtest (1 ahead)", color: "var(--series-2)", kind: "dots", values: pad(hist.map((h) => backtest.get(h.start) ?? null), 0, fut.length) },
-            { name: "Statistical", color: "var(--series-7)", dash: true, values: pad(fut.map((p) => p.statistical * p.event_factor), H, 0) },
-            { name: "Consensus (final)", color: "var(--series-1)", dash: true, values: pad(fut.map((p) => p.final), H, 0) },
+            { name: "Used by the forecast", color: "var(--series-1)", values: pad(hist.map((h) => h.cleaned), 0, fut.length) },
+            { name: "Forecast of past weeks", color: "var(--series-2)", kind: "dots", values: pad(hist.map((h) => backtest.get(h.start) ?? null), 0, fut.length) },
+            { name: "Calculated", color: "var(--series-7)", dash: true, values: pad(fut.map((p) => p.statistical * p.event_factor), H, 0) },
+            { name: "With your changes", color: "var(--series-1)", dash: true, values: pad(fut.map((p) => p.final), H, 0) },
           ]}
-          band={{ name: `P${lo}–P${100 - lo} range`, color: "var(--series-1)", lower: pad(fut.map((p) => p.lower), H, 0), upper: pad(fut.map((p) => p.upper), H, 0) }} />
+          band={{ name: `Likely range (${100 - 2 * lo} in 100)`, color: "var(--series-1)", lower: pad(fut.map((p) => p.lower), H, 0), upper: pad(fut.map((p) => p.upper), H, 0) }} />
         {s.basis && <p className="faint small" style={{ margin: "8px 0 0" }} data-testid="forecast-basis">{s.basis}</p>}
         {s.notes.length > 0 && <div className="banner warning" style={{ marginTop: 10, marginBottom: 0 }}>{s.notes.join(" ")}</div>}
       </Panel>
 
       <div className="row wrap" role="tablist" aria-label="Series detail sections" style={{ gap: 6 }}>
         <button type="button" role="tab" aria-selected={subTab === "periods"} className={`btn sm ${subTab === "periods" ? "primary" : ""}`} onClick={() => setSubTab("periods")} data-testid="series-subtab-periods">
-          Forecast &amp; overrides{overrideCount > 0 ? ` (${overrideCount})` : ""}
+          Numbers{overrideCount > 0 ? ` (${overrideCount})` : ""}
         </button>
         <button type="button" role="tab" aria-selected={subTab === "events"} className={`btn sm ${subTab === "events" ? "primary" : ""}`} onClick={() => setSubTab("events")} data-testid="series-subtab-events">
-          Events &amp; promos
+          Events
         </button>
         <button type="button" role="tab" aria-selected={subTab === "models"} className={`btn sm ${subTab === "models" ? "primary" : ""}`} onClick={() => setSubTab("models")} data-testid="series-subtab-models">
-          Model competition ({s.leaderboard.length})
+          Methods tried ({s.leaderboard.length})
         </button>
         <button type="button" role="tab" aria-selected={subTab === "drivers"} className={`btn sm ${subTab === "drivers" ? "primary" : ""}`} onClick={() => setSubTab("drivers")} data-testid="series-subtab-drivers">
-          ML drivers &amp; cleansing{flagged.length > 0 ? ` (${flagged.length})` : ""}
+          What the forecast used{flagged.length > 0 ? ` (${flagged.length})` : ""}
         </button>
       </div>
 
@@ -635,8 +627,8 @@ function SeriesDetail({ s, fc: _fc }: { s: ForecastSeries; fc: ForecastResult })
           title="Forecast by period"
           actions={
             <span className="row wrap small muted" style={{ gap: 10 }}>
-              <span className="override-key"><i aria-hidden />Manual override active</span>
-              <span>Type an override or clear to revert to statistical</span>
+              <span className="override-key"><i aria-hidden />Your number</span>
+              <span>Clear it to go back to the calculated one</span>
             </span>
           }
         >
@@ -735,26 +727,26 @@ function SeriesDetail({ s, fc: _fc }: { s: ForecastSeries; fc: ForecastResult })
           );
         })()}
         <div style={{ padding: "0 12px 12px" }}>
-          <Reading formula={<>MASE = MAE ÷ mean |yₜ − yₜ₋₁| (below 1 beats a naïve one-step forecast). Each model forecasts several periods ahead from several past dates. Tree models are shown for comparison only, and a model replaces repeating the last period only when it misses at least a tenth less.</>}
-            soWhat={s.fva !== null ? `${s.champion_label} saves ${(s.fva * 100).toFixed(1)} WAPE points over naïve on this series.` : undefined} />
+          <Reading formula={<>Missed by (WAPE) = units missed ÷ units sold. MASE = average miss ÷ average change from one period to the next; under 1 beats repeating the last period. Each model forecasts several periods ahead from several past dates. Tree models are shown for comparison only, and a model replaces repeating the last period only when it misses at least a tenth less.</>}
+            soWhat={s.fva !== null ? `${s.champion_label} misses ${(s.fva * 100).toFixed(1)} units ${s.fva >= 0 ? "fewer" : "more"} in every 100 sold than repeating the last period.` : undefined} />
         </div>
       </Panel>}
 
       {subTab === "drivers" && <div className="stack">
       <div className="grid-2" style={{ alignItems: "start" }}>
-        <Panel title="ML Explainability & Feature Importance" actions={<Badge sev="info">GBDT Split-Gain</Badge>}>
+        <Panel title="What the learning methods look at">
           <div data-testid="ml-feature-importance" className="stack" style={{ gap: 12 }}>
             {s.ml_summary && (s.ml_summary.best_ml_wape != null || s.ml_summary.best_stat_wape != null) && (
               <div className="ml-vs-grid">
                 <div className="ml-vs-card">
-                  <div className="faint small">Best Machine Learning</div>
+                  <div className="faint small">Best learning method</div>
                   <div style={{ fontWeight: 650, marginTop: 2 }}>{s.ml_summary.best_ml_label ?? "—"}</div>
-                  <div className="num" style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{pct(s.ml_summary.best_ml_wape)} WAPE</div>
+                  <div className="num" style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{pct(s.ml_summary.best_ml_wape)} missed</div>
                 </div>
                 <div className="ml-vs-card">
-                  <div className="faint small">Best Statistical Model</div>
+                  <div className="faint small">Best classic method</div>
                   <div style={{ fontWeight: 650, marginTop: 2 }}>{s.ml_summary.best_stat_label ?? "—"}</div>
-                  <div className="num" style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{pct(s.ml_summary.best_stat_wape)} WAPE</div>
+                  <div className="num" style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{pct(s.ml_summary.best_stat_wape)} missed</div>
                 </div>
               </div>
             )}
@@ -851,7 +843,7 @@ function PeriodTable({ s }: { s: ForecastSeries }) {
           date: p.start,
           qty: v,
           change: null,
-          reason: "Series workbench override",
+          reason: "Changed on the forecast page",
           author: me,
         });
       }
@@ -861,8 +853,8 @@ function PeriodTable({ s }: { s: ForecastSeries }) {
   return (
     <div className="table-wrap">
       <table className="t nowrap" data-testid="series-period-table">
-        <thead><tr><th>Period</th><th className="num">Statistical</th><th className="num">Event ×</th><th>Events</th>
-          <th className="num">Cannibalised</th><th className="num">Override ✎</th><th className="num">Final</th><th className="num">Range</th><th className="num">Released</th></tr></thead>
+        <thead><tr><th>Period</th><th className="num">Calculated</th><th className="num">Event ×</th><th>Events</th>
+          <th className="num">Taken by others</th><th className="num">Your number</th><th className="num">Final</th><th className="num">Range</th><th className="num">Released</th></tr></thead>
         <tbody>{s.forecast.map((p) => (
           <tr key={p.start}>
             <td>{p.label}{p.share < 1 && <span className="faint small"> ({Math.round(p.share * 100)}% in horizon)</span>}</td>
@@ -875,8 +867,8 @@ function PeriodTable({ s }: { s: ForecastSeries }) {
                 className="cell-editable"
                 disabled={ro}
                 defaultValue={p.override !== null ? String(Math.round(p.override)) : ""}
-                placeholder="override…"
-                aria-label={`Override for ${p.label}`}
+                placeholder="—"
+                aria-label={`Your number for ${p.label}`}
                 key={`${p.start}-${p.override}`}
                 onBlur={(e) => {
                   const prev = p.override !== null ? String(Math.round(p.override)) : "";
@@ -911,7 +903,7 @@ function Consensus({ fc, ds }: { fc: ForecastResult; ds: Dataset }) {
     if (v !== null && (!Number.isFinite(v) || v < 0)) return;
     store.update((d) => {
       d.overrides = (d.overrides ?? []).filter((o) => !(o.location === s.location && o.product === s.product && o.date >= p.start && o.date < p.end));
-      if (v !== null) d.overrides.push({ location: s.location, product: s.product, date: p.start, qty: v, change: null, reason: "Consensus grid", author: me });
+      if (v !== null) d.overrides.push({ location: s.location, product: s.product, date: p.start, qty: v, change: null, reason: "Changed in the forecast table", author: me });
     });
     void store.run("forecast");
   };
@@ -920,7 +912,7 @@ function Consensus({ fc, ds }: { fc: ForecastResult; ds: Dataset }) {
     if (v !== null && (!Number.isFinite(v) || v < 0)) return;
     store.update((d) => {
       d.family_overrides = (d.family_overrides ?? []).filter((o) => !(o.family === family && !o.location && o.date >= p.start && o.date < p.end));
-      if (v !== null) d.family_overrides.push({ family, location: null, date: p.start, qty: v, change: null, reason: "Consensus grid", author: me });
+      if (v !== null) d.family_overrides.push({ family, location: null, date: p.start, qty: v, change: null, reason: "Changed in the forecast table", author: me });
     });
     void store.run("forecast");
   };
@@ -928,19 +920,19 @@ function Consensus({ fc, ds }: { fc: ForecastResult; ds: Dataset }) {
   return (
     <div className="stack">
       <div className="banner info">
-        <span>Type a quantity into any cell to set a consensus override (highlighted in warm amber); clear a cell to revert to the statistical forecast. <b>{ds.overrides?.length ?? 0}</b> active override{(ds.overrides?.length ?? 0) === 1 ? "" : "s"}.</span>
+        <span>Type over any number to use yours; clear it to go back to the calculated one. {plural(ds.overrides?.length ?? 0, "number")} changed.</span>
         <span className="spacer" />
-        <span className="override-key"><i aria-hidden />Manual override</span>
+        <span className="override-key"><i aria-hidden />Your number</span>
       </div>
       {families.length > 0 && <Panel flush title="By product family" actions={<span className="small faint">all places together</span>}><Edits>
-        <p className="small" style={{ margin: "10px 14px", maxWidth: "75ch" }}>Type a family's total for a period: it is spread over the family's
-          series in proportion to their own forecast; a series with an override of its own keeps it, and the rest of the total goes to the others.</p>
+        <p className="small" style={{ margin: "10px 14px", maxWidth: "75ch" }}>Type a family's total for a period: it is shared over the family's
+          products in proportion to their own forecast. A number you typed for one product stays, and the others share the rest.</p>
         <div className="table-wrap">
           <table className="t nowrap" aria-label="By product family">
             <thead><tr><th className="stub">Family</th>{periods.map((p) => <th key={p.start} className="num">{p.label.replace(/^W\d+ /, "")}</th>)}</tr></thead>
             <tbody>{families.map((f) => (
               <tr key={f.family}>
-                <td className="stub">{f.family}<div className="faint small">{plural(f.series, "series", "series")}</div></td>
+                <td className="stub">{f.family}<div className="faint small">{plural(f.series, "line")}</div></td>
                 {f.periods.map((fp, i) => (
                   <td key={fp.start} className={`num ${fp.override !== null && fp.override !== undefined ? "edit" : ""}`}
                     title={`Statistical ${qty(fp.statistical)}${fp.overridden ? " · overridden" : ""}`}>
@@ -959,7 +951,7 @@ function Consensus({ fc, ds }: { fc: ForecastResult; ds: Dataset }) {
         onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 260 }} aria-label="Find series" /> : undefined}><Edits>
         <div className="table-wrap" style={{ maxHeight: "calc(100vh - 290px)" }}>
           <table className="t nowrap">
-            <thead><tr><th className="stub">Series</th>{periods.map((p) => <th key={p.start} className="num">{p.label.replace(/^W\d+ /, "")}</th>)}</tr></thead>
+            <thead><tr><th className="stub">Product</th>{periods.map((p) => <th key={p.start} className="num">{p.label.replace(/^W\d+ /, "")}</th>)}</tr></thead>
             <tbody>
               {rows.slice(0, GRID_ROWS).map((s) => (
                 <tr key={s.key}>
@@ -978,7 +970,7 @@ function Consensus({ fc, ds }: { fc: ForecastResult; ds: Dataset }) {
               <tr className="emph"><td className="stub">Total{fc.series.length > GRID_ROWS ? " (every series)" : ""}</td>{totals.map((t, i) => <td key={i} className="num">{qty(t)}</td>)}</tr>
             </tbody>
           </table>
-          <MoreRows shown={GRID_ROWS} total={rows.length} what="series" how="Find a product or place to see its row." />
+          <MoreRows shown={GRID_ROWS} total={rows.length} what="products" how="Find a product or place to see its row." />
         </div>
       </Edits></Panel>
     </div>
