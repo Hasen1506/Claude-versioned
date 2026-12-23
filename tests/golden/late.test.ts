@@ -1,6 +1,7 @@
 // What is late and who waits, when machines and parts are short. Every expected value is worked out by hand in the comment above it.
 // Mon 28 Dec 2026 is the planning start; a machine runs 8 h a day, Monday to Friday.
 import { addDays, computePlanBundle, runPlan } from "../../server/engine/core.ts";
+import { rollForward } from "../../server/engine/execution.ts";
 import { commit, runEntry } from "../../server/engine/promise/run.ts";
 import { runSchedule } from "../../server/engine/schedule.ts";
 import { T, base, buy, dem, lp, res, route } from "./fixtures.ts";
@@ -160,3 +161,23 @@ T("LATE-07-FORECAST nor when it is a forecast that waits there", { OWN: [["2027-
 // The same with a part: 100 parts in stock, sold as spares for Tue 5 Jan. A run of 100 for Fri 8 Jan needs 100 more, which take 14 days.
 T("LATE-07-PART nor is a part a run waits for also short for who buys the part", [["2027-01-05", 100]], () => promise(base({ settings: { horizon_days: 56 }, resources: [res()], location_products: [lp(), lp({ product: "RM", on_hand: 100 })],
   purchasing_sources: [buy({ id: "PR", product: "RM", lead_time_days: 14 })], production_sources: [route({ components: [{ product: "RM", qty: 1 }] })], demand: [dem(100, "2027-01-05", { id: "SPARE", product: "RM" }), dem(100, "2027-01-08", { id: "RUN" })] })).SPARE);
+
+// ---- 8: a forecast of 40 a week from Mon 28 Dec for four weeks, 8 a working day. An order wanted on Mon 28 Dec comes out of the first week.
+const month = (o: any) => base({ settings: { planning_start: "2026-12-28", horizon_days: 56 }, location_products: [lp()], purchasing_sources: [buy()], ...o,
+  demand: [...[0, 7, 14, 21].map((k, i) => dem(40, addDays("2026-12-28", k), { id: "F" + i, kind: "forecast", period_days: 7 })), ...(o.demand ?? [])] });
+const sent = (qty: number, due_date = "2026-12-28") => ({ closed_orders: [{ kind: "sales", id: "SO", location: "P", product: "FG", ordered_qty: qty, delivered_qty: qty, due_date, closed_on: "2026-12-28" }] });
+const wanted = (ds: any) => computePlanBundle(ds).requirements.filter((r) => r.parent_order === null).reduce((t, r) => t + r.qty, 0);
+/** What is still wanted, before a new week and after one that starts on each day. */
+const over = (ds: any, ...days: string[]) => [wanted(ds), ...days.map((d) => wanted(rollForward(ds, d).dataset))];
+// 40 ordered and delivered on the 28th are all of the first week: 3 x 40 = 120 are left, whichever day the new week starts. By Wed 6 Jan two
+// days of the second week, 16, have gone by without an order: 104.
+T("LATE-08 a new week in the middle of one counts what was ordered in it", [120, 120, 120, 104], () => over(month(sent(40)), "2026-12-30", "2027-01-04", "2027-01-06"));
+// The same 40 still open: 40 + 120 = 160, and the order takes nothing from the second week's forecast because the first is over.
+T("LATE-08-OPEN and an order still open from a week that is over", [160, 160, 160, 144], () => over(month({ demand: [dem(40, "2026-12-28", { id: "SO" })] }), "2026-12-30", "2027-01-04", "2027-01-06"));
+// 60 delivered: 40 of the first week and 20 of the second, 100 left. On the 6th the two days gone by, 16, were part of those 20: still 100.
+T("LATE-08-MORE and one larger than its week", [100, 100, 100, 100], () => over(month(sent(60)), "2026-12-30", "2027-01-04", "2027-01-06"));
+// 20 delivered: 20 of the first week are left, and on Wed 30 Dec still are, for only Mon and Tue (16) are over and those were ordered: 140.
+T("LATE-08-LESS and one smaller", [140, 140, 120], () => over(month(sent(20)), "2026-12-30", "2027-01-04"));
+// Two short weeks, Mon to Wed to Mon, end where one long one does.
+T("LATE-08-TWICE two new weeks come to the same as one", [120, 144], () => [month(sent(40)), month({ demand: [dem(40, "2026-12-28", { id: "SO" })] })].map((ds, i) =>
+  wanted(rollForward(rollForward(ds, "2026-12-30").dataset as any, i ? "2027-01-06" : "2027-01-04").dataset)));

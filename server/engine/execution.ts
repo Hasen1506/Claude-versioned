@@ -676,6 +676,9 @@ export function issueDelivery(ds: Dataset, id: string, date: string): S["PoActio
   return { dataset: next, patch: null, report: { ok: true, message: `Delivery ${id} left ${d.ship_from}.`, movements, doc: null, id, sent: [], short_orders: [] } };
 }
 
+/** Forecasts of closed weeks are remembered this long: an order wanted then may still be open. */
+const FORECAST_KEPT_DAYS = 90;
+
 /** The week is over: the plan starts from a later day. What was posted is in the stock and on the orders already, so what
  *  changes is the forecast (elapsed days go, a period under way keeps the share of its working days still to come), how it compared with what was
  *  sold, week by week, and the promises of orders that are gone. */
@@ -688,6 +691,7 @@ export function rollForward(ds: Dataset, asOf: string): S["RollResponse"] {
   const weeks: { start: string; end: string; forecast: Map<string, number>; actual: Map<string, number> }[] = [];
   for (let d = from; d < to; d = addDays(d, 7)) weeks.push({ start: d, end: addDays(d, 7) < to ? addDays(d, 7) : to, forecast: new Map(), actual: new Map() });
 
+  const over: NonNullable<S["RolledWeek"]["forecast"]> = [];
   next.demand = (next.demand ?? []).flatMap((d) => {
     if (d.kind !== "forecast" || d.date >= to) return [d];
     const days = Math.max(1, d.period_days ?? 1), end = addDays(d.date, days);
@@ -696,10 +700,15 @@ export function rollForward(ds: Dataset, asOf: string): S["RollResponse"] {
       if (share > 0) add(w.forecast, key(d.location, d.product), d.qty * share);
     }
     const left = shareOfPeriod(ds, d.location, d.date, days, to, end);
-    if (left <= 0) { report.forecast_dropped += 1; return []; }
+    // as first planned: what was ordered for these days came out of all of the period, not only of what is left of it
+    const first = { date: d.original_date ?? d.date, period_days: d.original_period_days ?? days, qty: d.original_qty ?? d.qty };
+    if (left <= 0) { report.forecast_dropped += 1; over.push({ location: d.location, product: d.product, ...first }); return []; }
     report.forecast_prorated += 1;
-    return [{ ...d, date: to, qty: r3(d.qty * left), period_days: diffDays(to, end) }];
+    return [{ ...d, date: to, qty: r3(d.qty * left), period_days: diffDays(to, end), original_date: first.date, original_period_days: first.period_days, original_qty: first.qty }];
   });
+  // kept for as long as an order can still have been part of them
+  const since = addDays(to, -FORECAST_KEPT_DAYS);
+  next.rolled_weeks = [...(next.rolled_weeks ?? []).map((w) => ({ ...w, forecast: (w.forecast ?? []).filter((f) => addDays(f.date, f.period_days) > since) })), { start: from, end: to, forecast: over }];
   for (const h of next.history ?? []) {
     const w = weeks.find((x) => h.date >= x.start && h.date < x.end);
     if (!w) continue;

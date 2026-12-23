@@ -245,6 +245,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
       kind: c.kind, id: c.id, location: c.location, product: c.product, delivered_qty: or(c.delivered_qty, 0),
       due_date: toDay(c.due_date),
     })),
+    past_forecasts: list(d.rolled_weeks).flatMap((w: Raw) => list(w.forecast)).filter((f: Raw) => str(f.date)).map((f: Raw) => ({ location: f.location, product: f.product, date: toDay(f.date), days: Math.max(1, or(f.period_days, 1)), qty: or(f.qty, 0) })),
     stock_targets: list(d.stock_targets).map((t) => ({ location: t.location, product: t.product, date: toDay(t.date), qty: or(t.qty, 0) })),
     batches: list(d.batches).map((b) => ({ product: b.product, id: b.id, expires_on: day(b.expires_on) })),
     confirmations: list(d.confirmations).filter((c) => str(c.ship_date) && str(c.date)).map((c) => ({ order: c.order, ship_from: c.ship_from, ship_date: toDay(c.ship_date), date: toDay(c.date), qty: Math.max(0, or(c.qty, 0)) })),

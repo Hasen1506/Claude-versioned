@@ -163,6 +163,8 @@ export interface CanonicalData {
   demand: DemandRecord[];
   receipts: ScheduledReceipt[];
   closed_orders: ClosedOrder[];
+  /** Forecast periods of weeks that are closed, as first planned: orders wanted then were part of them. */
+  past_forecasts: { location: string; product: string; date: Day; days: number; qty: number }[];
   stock_targets: StockTarget[];
   batches: Batch[];
   movements: Movement[];
