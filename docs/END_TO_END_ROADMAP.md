@@ -1,5 +1,9 @@
 # Supply Chain OS — Master End-to-End Roadmap & Gap Closure Plan
 
+> **History, not a description of the app.** Written by earlier work and left as it was. Several things it calls
+> completed were removed or rebuilt because they did not do what it says: see
+> [the audit of 23 December 2026](AUDIT_2026-12-23.md).
+
 > **Purpose:** Permanent single source of truth tracking the transformation of this Supply Chain Planning twin into a genuinely end-to-end, MSME-ready Business OS + Enterprise S/4HANA-grade planning platform. Update this file at the end of every milestone so progress is never lost across sessions.
 
 ---

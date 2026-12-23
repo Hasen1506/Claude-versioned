@@ -17,8 +17,6 @@ import type { Dataset, User } from "../types.ts";
 type Json = Record<string, unknown>;
 export { datasetIn, isObject, text };
 export const bodyOf = (req: Request): Json => (isObject(req.body) ? req.body : {});
-export const texts = (x: unknown): string[] | undefined => (Array.isArray(x) ? x.map(text) : undefined);
-
 // ---- cookies ------------------------------------------------------------------------------------------------------
 export function cookie(raw: string | undefined, name: string): string | null {
   for (const part of (raw ?? "").split(";")) {

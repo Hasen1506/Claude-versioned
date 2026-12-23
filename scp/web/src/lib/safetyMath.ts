@@ -25,10 +25,6 @@ export function normCdf(z: number): number {
   return 0.5 * (1 + erfApprox(z / Math.SQRT2));
 }
 
-export function normPdf(z: number): number {
-  return Math.exp(-0.5 * z * z) / Math.sqrt(2 * Math.PI);
-}
-
 /** Inverse standard normal CDF Φ⁻¹(p) via exact bisection matching server/engine/core.ts. */
 export function normInv(p: number): number {
   const clamped = Math.min(0.9999, Math.max(0.0001, p));

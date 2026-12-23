@@ -3,11 +3,6 @@
  * Prevents NaN / Infinity propagation in KPIs, margins, fill rates, and demand edits.
  */
 
-export function safeNum(value: unknown, fallback = 0): number {
-  const n = typeof value === "number" ? value : Number(value);
-  return Number.isFinite(n) ? n : fallback;
-}
-
 export function safeDiv(numerator: number, denominator: number, fallback = 0): number {
   if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator === 0) {
     return fallback;
@@ -21,11 +16,6 @@ export function safePct(numerator: number, denominator: number, fallback = 0, cl
   if (!Number.isFinite(ratio)) return fallback;
   if (clamp01) return Math.max(0, Math.min(1, ratio));
   return ratio;
-}
-
-export function clampFinite(value: number, min: number, max: number, fallback = min): number {
-  if (!Number.isFinite(value)) return fallback;
-  return Math.max(min, Math.min(max, value));
 }
 
 export interface DemandValidationResult {

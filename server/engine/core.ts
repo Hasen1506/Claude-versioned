@@ -56,32 +56,6 @@ export function isWorkday(ds: Dataset, calId: string | null | undefined, iso: st
   return wds.includes(weekdayMon0(iso));
 }
 
-export function addWorkdays(ds: Dataset, calId: string | null | undefined, iso: string, workdays: number): string {
-  const steps = Math.max(0, Math.round(workdays));
-  let cur = iso;
-  let done = 0;
-  let guard = 0;
-  while (done < steps && guard < steps * 7 + 365) {
-    cur = addDays(cur, 1);
-    guard += 1;
-    if (isWorkday(ds, calId, cur)) done += 1;
-  }
-  return cur;
-}
-
-export function subWorkdays(ds: Dataset, calId: string | null | undefined, iso: string, workdays: number): string {
-  const steps = Math.max(0, Math.round(workdays));
-  let cur = iso;
-  let done = 0;
-  let guard = 0;
-  while (done < steps && guard < steps * 7 + 365) {
-    cur = addDays(cur, -1);
-    guard += 1;
-    if (isWorkday(ds, calId, cur)) done += 1;
-  }
-  return cur;
-}
-
 export function fxRateOf(ds: Dataset, currency: string | null | undefined): number {
   const base = (ds.settings?.currency ?? "INR").toUpperCase();
   const c = (currency || base).toUpperCase();
@@ -137,15 +111,6 @@ export function buildBuckets(start: string, horizonDays: number, size: "day" | "
     out.push({ index: i, start: s, end: e, label });
   }
   return out;
-}
-
-export function bucketIndexFor(date: string, start: string, buckets: BucketOut[]): number {
-  const diff = diffDays(start, date);
-  if (diff <= 0) return 0;
-  for (let i = 0; i < buckets.length; i++) {
-    if (date >= buckets[i].start && date <= buckets[i].end) return i;
-  }
-  return buckets.length - 1;
 }
 
 export function carryingRate(ds: Dataset): number {
