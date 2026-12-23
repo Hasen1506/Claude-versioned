@@ -10,15 +10,16 @@ export const test = base.extend({
 });
 export { expect };
 
-/** The page has stopped changing: its text and height are the same for 400 ms. */
+/** The page has stopped changing: no plan is being worked out, and its text and height are the same for 400 ms. */
 export async function settled(page: Page) {
   await page.waitForFunction(() => {
     const w = window as unknown as { __seen?: { key: string; at: number } };
     const main = document.querySelector("main");
+    if (main?.querySelector(".status.running")) { w.__seen = undefined; return false; }   // one slow step can take longer than 400 ms
     const key = `${location.hash}|${main?.textContent?.length}|${document.documentElement.scrollHeight}`;
     if (w.__seen?.key !== key) { w.__seen = { key, at: performance.now() }; return false; }
     return performance.now() - w.__seen.at > 400;
-  }, undefined, { polling: 100, timeout: 20_000 });
+  }, undefined, { polling: 100, timeout: 30_000 });
 }
 
 /** Open an example company (planned) on the given page. */

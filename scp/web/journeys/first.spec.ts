@@ -12,7 +12,7 @@ test("the first page opens an example that is planned, and asks no other site fo
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toContainText("what to buy");
   await page.getByTestId("landing-example").click();
-  await expect(page.locator("main h1").first()).toBeVisible();
+  await expect(page.locator("main .status")).toBeVisible();   // the example's Home, not the landing page
   await settled(page);
   await expect(page.locator("main")).toContainText("Everything is up to date");
   expect(outside).toEqual([]);
