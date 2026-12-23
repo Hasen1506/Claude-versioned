@@ -218,3 +218,47 @@ test("BOOKS-56-RANDOM what a run costs in all stays the same as parts go out, go
     }
   }
 });
+
+/** 10 sold at 200 and bought at 100, sent by the supplier straight to the customer on the 20th; `gone` of them went on 4 January, `billed` were billed by the supplier that day. */
+const direct = (gone: number, billed: number, wanted = "2027-01-20", terms = 7, qty = 10): any => {
+  let ds: any = castings(0, 0, { settings: { horizon_days: 42 }, receipts: [], locations: [{ id: "P", type: "plant" }, { id: "C", type: "customer" }, { id: "SUP", type: "supplier" }], vendors: [{ supplier: "SUP", payment_terms_days: terms }], customers: [{ customer: "C", payment_terms_days: 0 }] });
+  const out = (action: string, r: object) => { const x = outsideAction(ds, action, { date: START, ...r } as never); ds = x.dataset; };
+  out("order", { customer: "C", product: "FG", supplier: "SUP", qty, wanted }); out("send_order", { id: "TP-00001" });
+  if (gone) out("dispatch", { id: "TP-00001", qty: gone });
+  return billed ? supplier(ds, "enter_invoice", { supplier: "SUP", reference: "S-1", tax: 0, lines: [{ id: "TP-00001", qty: billed, price: 100 }] }) : ds;
+};
+const paidByWeek = (ds: any) => runFinance(ds).cash!.weeks.slice(0, 6).map((w) => ["to_invoice", "purchase_orders", "supplier_invoices"].reduce((t, k) => t - ((w.by as Record<string, number>)[k] ?? 0), 0));
+
+test("BOOKS-79 a direct dispatch billed in full before all of it went is paid once, in the week of the bill", () => {
+  // 10 at 100, 7 days to pay. 4 went on the 4th. Billed for all 10 on the 4th: 1,000 on the 11th, the second week, and nothing after.
+  // Not billed: 400 for the 4 on the 11th, and 600 for the 6 that go on the 20th, on the 27th: the fourth week.
+  assert.deepEqual(paidByWeek(direct(4, 10)), [0, 1000, 0, 0, 0, 0]);
+  assert.deepEqual(paidByWeek(direct(4, 0)), [0, 400, 0, 600, 0, 0]);
+});
+test("BOOKS-79-RANDOM what is billed is paid when the bill is due, what went when it would be, and the rest after it goes", () => {
+  for (let seed = 1; seed <= 200; seed++) {
+    const d = dice(seed), qty = d.int(1, 30), gone = d.int(0, qty), billed = d.int(0, qty), terms = d.int(0, 14), goes = d.int(0, 27), weeks = [0, 0, 0, 0, 0, 0], pay = (n: number, on: number) => (weeks[Math.floor((on + terms) / 7)] += Math.max(0, n) * 100);
+    pay(billed, 0); pay(gone - billed, 0); pay(qty - Math.max(gone, billed), goes);
+    assert.deepEqual(paidByWeek(direct(gone, billed, new Date(Date.parse(START) + goes * 864e5).toISOString().slice(0, 10), terms, qty)), weeks, `company ${seed}: ${qty}, ${gone} gone, ${billed} billed`);
+  }
+});
+
+test("BOOKS-80 an order without a price of its own is checked at what its goods came in for", () => {
+  // 20 come at the supplier's price of 100: 2,000 not billed. The price goes up to 120 afterwards: still 2,000.
+  const ds = castings(0); delete ds.receipts[0].price;
+  const here = must(ds, "receive", { order: "PO1", qty: 20 }); here.purchasing_sources[0].price = 120;
+  near(-on(here, "2110"), 2000);
+});
+test("BOOKS-80-RANDOM a new price from the supplier never changes what came before it, nor sets off the books check", () => {
+  for (let seed = 1; seed <= 150; seed++) {
+    const d = dice(seed), qty = d.int(10, 60), came: number[] = [];
+    let ds = castings(0, qty), left = qty; delete ds.receipts[0].price;
+    for (let k = 0; k < 6; k++) {
+      const price = ds.purchasing_sources[0].price;
+      if (d.chance(0.5)) { ds = structuredClone(ds); ds.purchasing_sources[0].price = d.pick([80, 95, 100, 120, 150]); }
+      else if (left > 0) { const n = d.int(1, left); ds = must(ds, "receive", { order: "PO1", qty: n }); left -= n; came.push(...Array(n).fill(price)); }
+      else if (came.length) { const n = d.int(1, came.length); ds = bill(ds, START, n, price); came.splice(0, n); }   // the first that came are billed first
+      near(-on(ds, "2110"), came.reduce((t, x) => t + x, 0), `company ${seed}, step ${k}`);
+    }
+  }
+});

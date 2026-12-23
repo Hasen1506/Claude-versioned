@@ -14,6 +14,7 @@ import { agreedPrice, asSent, billable, blockedReason, cannotRelease, invoicedOn
   replacementsDue, same, supplierInvoiceTotals, supplierTerms, validOn, vendorOf, type Closed, type PurchaseLine, type PurchaseOrder, type Receipt, type Source, type SupplierInvoice } from "./purchases.ts";
 import { challansOf, thirdPartyOf } from "./outsideRecords.ts";
 import { bookedOn } from "./stockbooks.ts";
+import { settleRework } from "./rework.ts";
 import { dayNow, pieceFields, readyStock, record, takeOut, type TakeOptions } from "./stocklots.ts";
 import { count, currencyOf, EPS, isDay, money, nameOf, no, numbered, r6, says, sum, today } from "./say.ts";
 import { suggested } from "./suggestions.ts";
@@ -589,7 +590,8 @@ export function purchasingAction(ds: Dataset, req: BuyingRequest): S["PoActionRe
   try {
     const step = (Object.hasOwn(ACTIONS, req.action ?? "") && ACTIONS[req.action!]) || no(`This server cannot do '${req.action}' yet. Nothing was changed.`), next = structuredClone(ds);
     const done = step(next, req, dayOr(req.date, today(ds)));
-    return answer(done.dataset ?? next, done);
+    const rework = settleRework(ds, done.dataset ?? next);
+    return answer(done.dataset ?? next, rework.length ? { ...done, message: `${done.message} ${rework.join(" ")}` } : done);
   } catch (e) {
     if (!(e instanceof Refused)) throw e;
     return answer(null, { message: e.message });

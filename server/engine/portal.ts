@@ -6,6 +6,7 @@ import { Refused } from "../refused.ts";
 import type { Dataset } from "../types.ts";
 import { confirmLines, receiveLines, type LineInput } from "./buying.ts";
 import { addDays } from "./core.ts";
+import { transitWholeDays } from "./plan/leadtime.ts";
 
 type Receipt = NonNullable<Dataset["receipts"]>[number];
 type Notice = NonNullable<Dataset["shipping_notices"]>[number];
@@ -155,7 +156,7 @@ function dispatch(input: Dataset, supplier: string, b: PortalActionBody): Portal
     if (l.expires_on && !isDay(l.expires_on)) refuse(`${r.id}: the expiry date is written 2026-01-31.`);
     const modes = ds.lanes?.find((x) => x.origin === supplier && x.destination === r.location && (!x.products?.length || x.products.includes(r.product)))?.modes ?? [];
     const transit = (modes.find((m) => m.default) ?? modes[0])?.transit_days ?? 0;
-    const arrives = b.arrives_on || addDays(shipped, Math.ceil(transit));
+    const arrives = b.arrives_on || addDays(shipped, transitWholeDays(transit));
     arrivals.push(arrives);
     lines.push({ order: r.id, product: r.product, qty: r3(qty), batch: l.batch || null, expires_on: l.expires_on || null } as Notice["lines"][number]);
     reconfirm(r, coming, { added: { date: arrives, qty } });

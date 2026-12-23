@@ -5,6 +5,7 @@
  */
 import type { Dataset, TransportView } from "../types.ts";
 import { addDays } from "./core.ts";
+import { transitWholeDays } from "./plan/leadtime.ts";
 import { stillToCome } from "./purchases.ts";
 import { PostingRefused, issueDelivery, movedOn, postActual, transferOrigin } from "./execution.ts";
 
@@ -59,7 +60,7 @@ function toLoad(ds: Dataset, on: string): { items: Item[]; unplanned: TransportV
     const m = measure(ds, lines);
     items.push({ kind, id, lane, day: day < on ? on : day, ...m, ...(gross ? { kg: gross, unweighed: [] } : {}), late: day < on });
   };
-  const leaves = (lane: Lane, arrives: string) => addDays(arrives, -Math.ceil(planningMode(lane)?.transit_days ?? 0));
+  const leaves = (lane: Lane, arrives: string) => addDays(arrives, -transitWholeDays(planningMode(lane)?.transit_days ?? 0));
 
   for (const d of ds.deliveries ?? []) {
     if (d.issued_on || carried.has(`delivery:${d.id}`)) continue;

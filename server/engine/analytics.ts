@@ -320,13 +320,20 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
   }
   // Outflows: goods that came, or went straight to the customer, and are not billed yet: billed now. What was billed
   // before it came is taken off the open order, which counts it below.
+  const later = (day: string) => (day > cashStart ? day : cashStart);
   for (const w of toInvoice(ds)) {
-    const rec = w.qty < 0 ? (ds.receipts ?? []).find((r) => r.id === w.order) : undefined, from = rec ? rec.confirmed_date || rec.due_date : w.last_receipt && w.last_receipt > cashStart ? w.last_receipt : cashStart;
-    addCashFlow(rec ? "purchase_orders" : "to_invoice", addDays(from, vendorTermsDays(w.supplier)), w.price === null ? w.qty * unitValueOf(ds, w.location, w.product).value : w.value, true);
+    let kind = "to_invoice", from = later(w.last_receipt ?? "");
+    if (w.qty < 0) {
+      const rec = (ds.receipts ?? []).find((r) => r.id === w.order), direct = thirdPartyOf(ds).find((o) => o.id === w.order && toDispatch(o) > 0), job = challansOf(ds).find((c) => c.id === w.order), run = job && (ds.receipts ?? []).find((r) => r.id === job.order);
+      if (rec) [kind, from] = ["purchase_orders", rec.confirmed_date || rec.due_date];
+      else if (direct) [kind, from] = ["purchase_orders", later(direct.date)];
+      else if (run) [kind, from] = ["production", later(run.due_date)];
+    }
+    addCashFlow(kind, addDays(from, vendorTermsDays(w.supplier)), w.price === null ? w.qty * unitValueOf(ds, w.location, w.product).value : w.value, true);
   }
   // What suppliers still have to send straight to customers: owed to them, and owed to us.
   for (const o of thirdPartyOf(ds)) {
-    const left = toDispatch(o), day = o.date > cashStart ? o.date : cashStart;
+    const left = toDispatch(o), day = later(o.date);
     addCashFlow("purchase_orders", addDays(day, vendorTermsDays(o.supplier)), left * toCompanyCurrency(ds, o.cost, o.currency), true);
     addCashFlow("orders", addDays(day, custTermsDays(o.customer)), left * o.price, false);
   }
@@ -940,7 +947,8 @@ export function runAsk(ds: Dataset, question: string): AskAnswer {
         const tr = cov.firstLateOrder
           ? runPlanTrace(ds, { order: cov.firstLateOrder })
           : runPlanTrace(ds, { location: req.location, product: req.product });
-        const rootCause = cov.limitedBy
+        const rootCause = cov.heldBy ? `Held back by sales limit ${cov.heldBy} until ${cov.availDate}`
+          : cov.limitedBy
           ? `Constrained by ${cov.limitedBy} at ${cov.limitedAt ?? req.location} until ${cov.limitedUntil ?? cov.availDate}`
           : tr.pegs[0]
             ? `Pegged to ${tr.pegs[0].supply_kind} ${tr.pegs[0].supply_id}`

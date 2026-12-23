@@ -1,5 +1,6 @@
 // The checks of one area each: goods movements, warehouse, transport, outside work, group companies.
 import { balances, knownReferences } from "../journal.ts";
+import { isRework, reworkBatches } from "../rework.ts";
 import { batchBalances, lotsAt } from "../stocklots.ts";
 import type { Dataset } from "../../types.ts";
 import { type Index, first, key, EPS, num, STOCKING, words, list, plus } from "./lookup.ts";
@@ -25,6 +26,9 @@ export function journalRules(ix: Index, add: Add): void {
       const expired = lotsAt(ds, lp.location, lp.product, asOf, lots).filter((l) => l.expired && l.stock_type !== "blocked").reduce((t, l) => t + l.qty, 0);
       if (expired > EPS) add("STOCK_EXPIRED", "location_product", `${lp.location}/${lp.product}`, `${num(expired)} in batches past their expiry date: not planned, promised or shipped`, "Scrap them (Execution → Stock), or block them while you decide");
     }
+  }
+  for (const r of ds.receipts ?? []) {
+    if (isRework(r) && r.qty > EPS && (ds.batches ?? []).some((b) => b.product === r.product && b.expires_on) && !reworkBatches(ds, r)) add("REWORK_BATCH", "receipt", r.id, `Doesn't say which batch of ${r.product} is being reworked, so the plan takes its goods for fresh ones`, "Give it the batch: rework makes nothing younger", "batch");
   }
   if (!movements.length) return;
   const known = new Set(movements.map((m) => m.id));

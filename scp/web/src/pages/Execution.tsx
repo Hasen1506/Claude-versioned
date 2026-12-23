@@ -331,7 +331,7 @@ function shipBy(ds: Dataset, customer: string, order: string, due: string): stri
   if (c) return c;
   const from = shipFrom(ds, customer, order);
   const lane = (ds.lanes ?? []).find((l) => l.origin === from && l.destination === customer);
-  const t = Math.max(0, Math.ceil((lane?.modes?.[0]?.transit_days ?? 0) - 0.5 - 1e-9));   // up to half a day: same day
+  const t = Math.max(0, Math.ceil(((lane?.modes?.find((m) => m.default) ?? lane?.modes?.[0])?.transit_days ?? 0) - 0.5 - 1e-9));   // up to half a day: same day
   const d = new Date(due + "T00:00:00Z");
   d.setUTCDate(d.getUTCDate() - t);
   return d.toISOString().slice(0, 10);

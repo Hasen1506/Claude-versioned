@@ -302,7 +302,7 @@ function finishRun(ds: Dataset, P: Promiser, res: PromiseResult, orders: OrderPr
   res.nodes = [...nodes].sort().map((n) => P.nodeView(n, span));
   res.allocations = list(ds.allocations).map((a) => ({
     id: a.id, product: a.product ?? null, family: a.family ?? null, carry_forward: !!a.carry_forward,
-    customers: a.customers ?? [], start: a.start, end: a.end, qty: a.qty, used: P.allocUsed.get(a.id) ?? 0,
+    customers: a.customers ?? [], start: a.start, end: a.end, qty: a.qty, used: P.limits.used.get(a.id) ?? 0,
     fallback: a.fallback ?? "next_period",
   }));
   const k = res.kpis;

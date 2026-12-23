@@ -15,6 +15,7 @@ import { Data, type LotSizing, type LotPolicy, type SafetyStockPolicy, type Shif
 import { grAfter, planningMode, scheduleMake, transitWholeDays } from "./leadtime.ts";
 import { needs } from "./structure.ts";
 import { NoWorkingTime, toDay, type Day } from "./time.ts";
+import { isRework, reworkBatches } from "../rework.ts";
 import { batchBalances, readyStock } from "../stocklots.ts";
 
 /** What holding stock costs a year on top of the cost of capital, when the settings don't say. */
@@ -116,7 +117,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
       pick_pack_workdays: or(l.pick_pack_workdays, 0), loading_workdays: or(l.loading_workdays, 0),
     })),
     products: list(d.products).map((p) => ({
-      id: p.id, base_uom: p.base_uom ?? "EA", weight_kg: num(p.weight_kg), volume_m3: num(p.volume_m3),
+      id: p.id, family: str(p.family), base_uom: p.base_uom ?? "EA", weight_kg: num(p.weight_kg), volume_m3: num(p.volume_m3),
       shelf_life_days: positive(num(p.shelf_life_days)), batches: p.batches ?? null, whole_units: p.whole_units ?? null,
       standard_cost: num(p.standard_cost), planning_material: str(p.planning_material),
       planning_factor: positive(num(p.planning_factor)) ?? 1,
@@ -231,7 +232,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
     demand: list(d.demand).filter((r) => str(r.date)).map((r) => ({
       id: str(r.id), location: r.location, product: r.product, date: toDay(r.date), qty: r.original_date ? leftOfForecast(d as Dataset, { ...r, qty: or(r.qty, 0) } as never) : or(r.qty, 0),
       kind: r.kind === "sales_order" ? "sales_order" : "forecast", priority: or(r.priority, 5),
-      ordered_qty: num(r.ordered_qty), period_days: positive(num(r.period_days)), original_date: day(r.original_date), made_on: day(r.made_on),
+      ordered_qty: num(r.ordered_qty), complete_delivery: !!r.complete_delivery, period_days: positive(num(r.period_days)), original_date: day(r.original_date), made_on: day(r.made_on),
       original_period_days: num(r.original_period_days), original_qty: num(r.original_qty),
     })),
     receipts: list(d.receipts).filter((r) => str(r.due_date)).map((r) => ({
@@ -241,15 +242,17 @@ export function canonicalPlanInput(ds: Dataset): Data {
       reservations: list(r.reservations).map((v) => ({ location: v.location, product: v.product, date: toDay(v.date), qty: or(v.qty, 0) })),
       step_resources: r.step_resources ?? {}, scheduled: !!r.scheduled, po: str(r.po), sales_order: str(r.sales_order),
       confirmed_date: day(r.confirmed_date), confirmed_qty: num(r.confirmed_qty),
-      confirmations: list(r.confirmations).map((c) => ({ date: toDay(c.date), qty: or(c.qty, 0) })), batch: str(r.batch),
+      confirmations: list(r.confirmations).map((c) => ({ date: toDay(c.date), qty: or(c.qty, 0) })), batches: isRework(r) || r.batch ? (reworkBatches(ds, r as never) ?? []).map((b): [string, number] => [b.batch, b.qty]) : [],
     })),
     closed_orders: list(d.closed_orders).map((c) => ({
       kind: c.kind, id: c.id, location: c.location, product: c.product, delivered_qty: or(c.delivered_qty, 0),
-      due_date: toDay(c.due_date),
+      due_date: toDay(c.due_date), last_delivery: day(c.last_delivery) ?? toDay(c.due_date),
     })),
     past_forecasts: list(d.rolled_weeks).flatMap((w: Raw) => list(w.forecast)).filter((f: Raw) => str(f.date)).map((f: Raw) => ({ location: f.location, product: f.product, date: toDay(f.date), days: Math.max(1, or(f.period_days, 1)), qty: or(f.qty, 0) })),
     stock_targets: list(d.stock_targets).map((t) => ({ location: t.location, product: t.product, date: toDay(t.date), qty: or(t.qty, 0) })),
     batches: list(d.batches).map((b) => ({ product: b.product, id: b.id, expires_on: day(b.expires_on) })),
+    allocations: list(d.allocations).filter((a) => str(a.start) && str(a.end)).map((a) => ({ id: a.id, product: str(a.product), family: str(a.family), customers: list(a.customers).map(String), start: toDay(a.start), end: toDay(a.end),
+      qty: Math.max(0, or(a.qty, 0)), fallback: a.fallback === "reject" ? "reject" as const : "next_period" as const, carry_forward: !!a.carry_forward })),
     confirmations: list(d.confirmations).filter((c) => str(c.ship_date) && str(c.date)).map((c) => ({ order: c.order, ship_from: c.ship_from, ship_date: toDay(c.ship_date), date: toDay(c.date), qty: Math.max(0, or(c.qty, 0)) })),
     movements: list(d.movements).filter((m) => str(m.date)).map((m) => ({
       date: toDay(m.date), type: m.type, location: m.location, product: m.product, qty: m.reversal_of ? -or(m.qty, 0) : or(m.qty, 0),

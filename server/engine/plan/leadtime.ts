@@ -200,9 +200,11 @@ function margins(ds: Data, ps: ProductionSource): [number, number] {
  *  customer that same day, unless they still wait to be received, checked or let rest. */
 export function finishedOn(ds: Data, ps: ProductionSource, start: Day, ready: Day): Day {
   const gr = grDays(ds.locationProductByKey.get(nodeKey(ps.location, ps.product)));
-  // a lead time in days says when the goods are there, not when the last hour was worked: like bought goods, the day after
-  if (ps.fixed_lead_time_workdays !== null || gr > 0 || margins(ds, ps)[1] > 0 || ps.operations.at(-1)?.queue_workdays || ready <= start) return ready;
-  return Math.max(start, locationCalendar(ds, ps.location).prevWorkday(ready - 1));
+  const [before, after] = margins(ds, ps), cal = locationCalendar(ds, ps.location);
+  if (gr > 0 || after > 0 || ps.operations.at(-1)?.queue_workdays || ready <= start) return ready;
+  // a lead time in days says when the goods are there at the earliest; when the work takes longer, it is the day of the last hour
+  const least = ps.fixed_lead_time_workdays === null ? start : cal.addWorkdays(cal.nextWorkday(start), before + ps.fixed_lead_time_workdays);
+  return ready <= least ? ready : Math.max(least, cal.prevWorkday(ready - 1));
 }
 
 export function productionWorkdays(ds: Data, ps: ProductionSource, good: number): number {

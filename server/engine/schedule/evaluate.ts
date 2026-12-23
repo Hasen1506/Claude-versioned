@@ -2,7 +2,7 @@
 import { addDays, diffDays, isWorkday, resourceHoursPerDay } from "../core.ts";
 import type { Dataset, S, ScheduleResult } from "../../types.ts";
 import type { PartNeed, SchedOrderSpec, Want } from "./orders.ts";
-import { type MachineClock, advanceOnClock, partsStart, shareDone } from "./clock.ts";
+import { type MachineClock, advanceOnClock, dayTurn, partsStart, shareDone } from "./clock.ts";
 
 export interface EvalOutput {
   ops: ScheduleResult["ops"];
@@ -84,12 +84,13 @@ export function evaluateSequence(
     }
   }
 
+  const turn = dayTurn(clocks.values(), dayStart);
   const addLaborLoad = (laborResId: string, startHr: number, endHr: number, totalHrs: number) => {
     if (totalHrs <= 1e-6) return;
     if (!laborLoadByResDay.has(laborResId)) laborLoadByResDay.set(laborResId, new Map());
     const dayMap = laborLoadByResDay.get(laborResId)!;
-    const d0 = Math.max(0, Math.floor(startHr / 24));
-    const d1 = Math.max(d0, Math.floor(Math.max(startHr, endHr - 1e-6) / 24));
+    const d0 = Math.max(0, Math.floor((startHr - turn) / 24));
+    const d1 = Math.max(d0, Math.floor((Math.max(startHr, endHr - 1e-6) - turn) / 24));
     const spanDays = Math.max(1, d1 - d0 + 1);
     const perDay = totalHrs / spanDays;
     for (let d = d0; d <= d1; d++) {
@@ -235,12 +236,13 @@ export function evaluateSequence(
 
       for (const candRes of candidates) {
         ensureRes(candRes);
-        const clk = clocks.get(candRes);
+        const clock = clocks.get(candRes);
         const cursors = unitCursor.get(candRes)!;
         const lastProds = unitLastProd.get(candRes)!;
         const lastGroups = unitLastGroup.get(candRes)!;
 
         for (let u = 0; u < cursors.length; u++) {
+          const clk = clock?.unit(u);
           const prevP = lastProds[u];
           const prevG = lastGroups[u];
           const setupH = lookupChangeoverHours(
@@ -375,7 +377,9 @@ export function evaluateSequence(
     }
 
     // a recipe with a lead time of its own is not ready before that, however short its steps are
-    if (spec.readyFrom) orderCursor = Math.max(orderCursor, spec.readyFrom(ops[ops.length - spec.steps.length]?.setup_start ?? earliestStart));
+    const leadHr = spec.readyFrom ? spec.readyFrom(ops[ops.length - spec.steps.length]?.setup_start ?? earliestStart) : 0;
+    const byLead = leadHr > orderCursor + 1e-6; // a lead time in days ends on the morning of a day, not with the night before
+    orderCursor = Math.max(orderCursor, leadHr);
     const own = lastRun as { rId: string; from: number; end: number; inOneGo: boolean } | null;
     const units = (x: number) => (spec.whole ? Math.floor(x + 1e-6) : x);
     // A run hands over what it finishes, so a long one can serve the first customers in time and be late for the rest;
@@ -386,7 +390,7 @@ export function evaluateSequence(
       : units(spec.qty * shareDone(clocks.get(own.rId), own.from, own.end, at, allowOvertime)));
     const needHr = Math.min(Infinity, ...partsFrom.map((p) => p.needHr)), heldForParts = Math.max(0, Math.round((partsReady - (partsFrom.length ? needHr : partsReady)) * 100) / 100);
     if (heldForParts > 0.1 || spec.missingParts.length > 0) waitingForParts += 1;
-    const finishDate = addDays(origin, Math.floor((orderCursor - 1e-6) / 24));
+    const finishDate = addDays(origin, Math.max(0, Math.floor((orderCursor - (byLead ? 0 : 1e-6) - turn) / 24)));
     const baseComp = baselineCompletionMap?.get(spec.id) ?? orderCursor;
 
     const row: ScheduleResult["orders"][number] = {
@@ -422,7 +426,7 @@ export function evaluateSequence(
     doneAt.set(spec.id, orderCursor + spec.afterHr);
     if (own && ready(own.end - 1e-3) > 0) {
       const by: [number, number][] = [];
-      for (let d = Math.floor(own.from / 24); (d + 1) * 24 < orderCursor; d++) by.push([(d + 1) * 24 + spec.dayStart + spec.afterHr, ready((d + 1) * 24)]);
+      for (let d = Math.max(0, Math.floor((own.from - turn) / 24)); (d + 1) * 24 + turn < orderCursor; d++) by.push([(d + 1) * 24 + spec.dayStart + spec.afterHr, ready((d + 1) * 24 + turn)]);
       handsOver.set(spec.id, by.filter(([hr]) => hr < doneAt.get(spec.id)!));
     }
   };

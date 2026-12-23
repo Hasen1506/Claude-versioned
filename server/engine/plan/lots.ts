@@ -94,7 +94,7 @@ export class Shelf {
     const before = this.owed.length;
     for (const u of [...uses].sort((a, b) => b.until - a.until)) this.use(u.qty, u.until, (...x) => took(u, ...x)); // the longest first: it has the least to choose from
     const until = Math.max(-Infinity, ...this.owed.slice(before).map((o) => o.until));
-    return this.lots.reduce((s, x) => s + (x.last < until ? x.qty : 0), 0);
+    return this.lots.reduce((s, x) => s + (x.last < until && x.what !== COMING ? x.qty : 0), 0);
   }
 
   /** How long something that comes on `day` has to be good to be of use to one of those still waiting. */
@@ -129,17 +129,25 @@ export function onShelf(lots: Lot[], onHand: number): Shelf {
   return out;
 }
 
+const COMING = "\u0001coming"; // on the shelf from an order, not from the stock there now
 /** The stock there now against what will be taken: what of each batch is left unused on its last day (`gone`: day after, quantity,
  *  batch), how much of it is no help on a day when something is short (`barred`, as changes), how much of each use it covers, and
- *  whether some of it would not keep long enough for who asked (`passed`). */
-export function spoilage(lots: Lot[], onHand: number, uses: Use[]): { gone: [Day, number, string][]; barred: [Day, number][]; served: Map<Use, number>; passed: boolean } {
+ *  whether some of it would not keep long enough for who asked (`passed`). What firm orders bring by then (`coming`: day, last
+ *  day, quantity) is used with it, the first to expire first, so that stock which keeps longer is left for who needs it. */
+export function spoilage(lots: Lot[], onHand: number, uses: Use[], coming: [Day, Day, number][] = []): { gone: [Day, number, string][]; barred: [Day, number][]; served: Map<Use, number>; passed: boolean } {
   const shelf = onShelf(lots, onHand), gone: [Day, number, string][] = [], barred: [Day, number][] = [], served = new Map<Use, number>();
   const expire = (on: Day) => {
-    for (const x of shelf.expire(on)) if (x.qty > 1e-6) gone.push([x.last + 1, x.qty, x.what]);
+    for (const x of shelf.expire(on)) if (x.qty > 1e-6 && x.what !== COMING) gone.push([x.last + 1, x.qty, x.what]);
   };
+  const rest = [...coming].sort((a, b) => a[0] - b[0]);
   for (const day of [...new Set(uses.map((u) => u.day))].sort((a, b) => a - b)) {
+    while (rest.length && rest[0][0] <= day) {
+      const [on, last, q] = rest.shift()!;
+      expire(on);
+      shelf.add(last, q, COMING);
+    }
     expire(day);
-    const no = shelf.day(uses.filter((u) => u.day === day), (u, _, q) => served.set(u, (served.get(u) ?? 0) + q));
+    const no = shelf.day(uses.filter((u) => u.day === day), (u, _, q, what) => { if (what !== COMING) served.set(u, (served.get(u) ?? 0) + q); });
     if (no > 1e-9) barred.push([day, no], [day + 1, -no]);
   }
   expire(Infinity);
@@ -152,7 +160,7 @@ export function underWay(ds: Data): Map<string, [Day, number][]> {
   const out = new Map<string, [Day, number][]>(), open = new Set(ds.receipts.filter((r) => r.kind === "transfer").map((r) => r.id));
   if (!ds.batches.length) return out;
   const batches = new Map(ds.batches.map((b) => [nodeKey(b.product, b.id), b.expires_on])), left = new Map<string, Map<string, number>>();
-  for (const r of ds.receipts) if (r.batch) out.set(r.id, [[batches.get(nodeKey(r.product, r.batch)) ?? Infinity, r.qty]]);
+  for (const r of ds.receipts) if (r.batches.length) out.set(r.id, r.batches.map(([b, q]): [Day, number] => [batches.get(nodeKey(r.product, b)) ?? Infinity, q]).sort((x, y) => x[0] - y[0]));
   for (const m of ds.movements) {
     if (!m.reference || !m.batch || !open.has(m.reference) || (m.type !== "transfer_out" && m.type !== "receipt")) continue;
     const by = left.get(m.reference) ?? new Map<string, number>(), key = nodeKey(m.product, m.batch);

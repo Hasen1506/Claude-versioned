@@ -12,7 +12,7 @@
 //   - the part of a planned order with an uncovered input reserves no stock: it confirms nothing, so it must not block any either.
 import type { Dataset, S } from "../../types.ts";
 import { sellingPriceOf } from "../core.ts";
-import { nodeKey, nodeLoc, nodeProd, type Data, type Node } from "../plan/model.ts";
+import { nodeKey, nodeLoc, nodeProd, type Allocation, type Data, type Node } from "../plan/model.ts";
 import { buildGraph, supplyOptions, type NetworkGraph, type SupplyOption } from "../plan/network.ts";
 import { entering, needs, needQty } from "../plan/structure.ts";
 import {
@@ -20,6 +20,7 @@ import {
   scheduleMake, scheduleTransfer, transitWholeDays,
 } from "../plan/leadtime.ts";
 import { changeOn, dayCapacity, NoWorkingTime, toDay, toIso, type Day } from "../plan/time.ts";
+import { SalesLimits } from "../plan/limits.ts";
 import { expiringLots, type Lot } from "../plan/lots.ts";
 import type { Planned as MrpRun } from "../plan/mrp.ts";
 import { AtpSeries, EPS, type AtpSnapshot } from "./atp.ts";
@@ -31,7 +32,6 @@ export type Confirmation = S["Confirmation"];
 export type CtpStep = S["CtpStep"];
 export type WhyStep = S["WhyStep"];
 export type BopSegment = S["BopSegment"];
-export type Allocation = S["Allocation"];
 type Plan = S["PlanResult"];
 type Planned = S["PlannedOrder"];
 type Raw = Record<string, any>;
@@ -172,7 +172,6 @@ export class Promiser {
   series = new Map<Node, AtpSeries>();
   private other = new Map<Node, number[]>();
   private promised = new Map<Node, number[]>();
-  allocUsed = new Map<string, number>();
   private ordersById: Map<string, Planned>;
   private requirementIds: Set<string>;
   private rltMemo = new Map<Node, number>();
@@ -196,6 +195,7 @@ export class Promiser {
     this.planned = planned;
     this.ds = ds;
     this.data = data;
+    this.limits = new SalesLimits(data);
     this.plan = plan;
     this.g = g;
     this.cfg = promiseSettings(ds);
@@ -544,60 +544,11 @@ export class Promiser {
 
   // ---- product allocation ---------------------------------------------------
   // `allocs` is the hierarchy that applies to an order: one list of periods per level, the family's first
-  allocations(d: Order): Allocation[][] {
-    const family = list(this.ds.products).find((p) => p.id === d.product)?.family;
-    const all = list(this.ds.allocations);
-    const levels: Allocation[][] = [];
-    for (const scope of [all.filter((a) => family && a.family === family), all.filter((a) => a.product === d.product)]) {
-      const mine = scope.filter((a) => list(a.customers).includes(d.location));
-      const level = mine.length ? mine : scope.filter((a) => !a.customers?.length);
-      if (level.length) levels.push([...level].sort((a, b) => toDay(a.start) - toDay(b.start)));
-    }
-    return levels;
-  }
-
-  private allocPeriod(level: Allocation[], day: number): Allocation | null {
-    const t = this.date(day);
-    return level.find((a) => toDay(a.start) <= t && t < toDay(a.end)) ?? null;
-  }
-
-  /** The periods a confirmation on `day` may draw on: its own, then, carried forward, the earlier ones, latest first. */
-  private chain(level: Allocation[], day: number): Allocation[] {
-    const a = this.allocPeriod(level, day);
-    if (!a) return [];
-    if (!a.carry_forward) return [a];
-    return [a, ...level.filter((p) => toDay(p.end) <= toDay(a.start)).sort((x, y) => toDay(y.start) - toDay(x.start))];
-  }
-
-  private used(a: Allocation): number {
-    return this.allocUsed.get(a.id) ?? 0;
-  }
-
-  private allocCap(allocs: Allocation[][], day: number): number {
-    return Math.min(Infinity, ...allocs.map((level) =>
-      this.chain(level, day).reduce((s, p) => s + Math.max(0, p.qty - this.used(p)), 0)));
-  }
-
-  /** Count `qty` against every level: its own period first, then what was carried forward. Negative gives it back. */
-  private useAlloc(allocs: Allocation[][], day: number, qty: number): void {
-    for (const level of allocs) {
-      let left = qty;
-      for (const p of this.chain(level, day)) {
-        if (Math.abs(left) <= EPS) break;
-        const take = left > 0 ? Math.min(left, Math.max(0, p.qty - this.used(p))) : Math.max(left, -this.used(p));
-        this.allocUsed.set(p.id, this.used(p) + take);
-        left -= take;
-      }
-      const own = Math.abs(left) > EPS ? this.allocPeriod(level, day) : null;
-      if (own) this.allocUsed.set(own.id, this.used(own) + left); // beyond the cap (a kept promise): shown as used over
-    }
-  }
-
-  /** The end of the period an order must be confirmed in, when an allocation rejects the rest. */
-  private rejectUntil(allocs: Allocation[][], day: number): Day | null {
-    const ends = allocs.map((level) => this.allocPeriod(level, day)).filter((p) => p?.fallback === "reject").map((p) => toDay(p!.end));
-    return ends.length ? Math.min(...ends) : null;
-  }
+  readonly limits: SalesLimits;
+  allocations = (d: { location: string; product: string }): Allocation[][] => this.limits.of(d.location, d.product);
+  private allocCap = (allocs: Allocation[][], day: number): number => this.limits.room(allocs, this.date(day));
+  private useAlloc = (allocs: Allocation[][], day: number, qty: number): void => this.limits.use(allocs, this.date(day), qty);
+  private rejectUntil = (allocs: Allocation[][], day: number): Day | null => this.limits.rejectUntil(allocs, this.date(day));
 
   // ---- committing -----------------------------------------------------------
   private commitLine(d: Order, sh: Ship, shipDay: number, qty: number, method: ScheduleLine["method"],
@@ -759,9 +710,20 @@ export class Promiser {
     res.lines = [...before, ...this.asPlanned(d, res.lines.filter((x) => !before.includes(x)), plan)];
   }
 
+  private heldBy = new WeakMap<OrderPromise, Allocation>(); // the limit that was short on the day asked for
+  /** Says when it is a sales limit that keeps some of the order back on the day asked for, and what comes of it. */
+  private limitReason(d: Order, res: OrderPromise): OrderPromise {
+    const rest = d.qty - res.on_time, limit = res.allocation_capped >= rest - EPS && rest > EPS ? this.heldBy.get(res) : undefined;
+    if (!limit || res.reason) return res;
+    const later = res.lines.filter((x) => !x.on_time), last = later.at(-1)?.date, left = res.unconfirmed;
+    res.reason = `Sales limit ${limit.id} (${num(limit.qty)} from ${toIso(limit.start)} until ${toIso(limit.end)}) has room for ${num(round6(res.on_time))} of it on ${toIso(d.date)}: ` +
+      [later.length ? `${num(round6(later.reduce((s, x) => s + x.qty, 0)))} can go later, there on ${last}` : "", left > EPS ? `${num(round6(left))} can't be promised` : ""].filter(Boolean).join(", ");
+    return res;
+  }
+
   private whyLate(d: Order, res: OrderPromise): void {
     if (res.reason || res.status !== "late" || !res.lines.length) return;
-    this.leadTimeReason(d, res);
+    this.leadTimeReason(d, this.limitReason(d, res));
     const sh = this.ships(d)[0], late = res.lines.filter((x) => !x.on_time);
     res.reason ||= this.expiredReason(d, sh, this.shipDay(sh, d.product, d.date), res);
     if (this.requirementIds.has(`D:${res.order}`)) res.reason ||= `The plan has ${num(round6(late.reduce((s, x) => s + x.qty, 0)))} of it after ${toIso(d.date)}, the last on ` +
@@ -846,7 +808,7 @@ export class Promiser {
   snapshot(): Snapshot {
     const copy = <V>(m: Map<string, V>, f: (v: V) => V) => new Map([...m].map(([k, v]) => [k, f(v)]));
     const series = (m: Map<string, AtpSeries>) => new Map([...m].map(([k, s]) => [k, s.snapshot()]));
-    return [series(this.series), copy(this.promised, (v) => v.slice()), new Map(this.allocUsed),
+    return [series(this.series), copy(this.promised, (v) => v.slice()), new Map(this.limits.used),
       copy(this.free, (v) => v.slice()), series(this.held)];
   }
 
@@ -862,7 +824,7 @@ export class Promiser {
       }
     }
     this.promised = new Map([...promised].map(([k, v]) => [k, v.slice()]));
-    this.allocUsed = new Map(alloc);
+    this.limits.used = new Map(alloc);
     this.free = new Map([...free].map(([k, v]) => [k, v.slice()]));
   }
 
@@ -1003,7 +965,9 @@ export class Promiser {
       if (s.unconditional(i)) continue; // beyond RLT is the fallback, not an on-time source
       const cap = this.allocCap(allocs, i);
       let a = s.available(i, this.keep(sh, d.product, i, d.date));
-      if (k === 0 && allocs.length) res.allocation_capped = Math.max(0, Math.min(a, remaining) - cap);
+      if (k === 0 && allocs.length) res.allocation_capped = cap >= remaining - EPS ? 0 : d.complete_delivery ? remaining : remaining - cap;
+      const limit = k === 0 && res.allocation_capped > EPS ? this.limits.tightest(allocs, this.date(i)) : null;
+      if (limit) this.heldBy.set(res, limit);
       a = Math.min(a, cap);
       const take = d.complete_delivery ? (a >= remaining - EPS ? remaining : 0) : this.takeable(d.product, a, remaining);
       if (take > EPS) {
@@ -1062,10 +1026,12 @@ export class Promiser {
     }
     res.lines.push(...late);
     finish(res);
-    this.leadTimeReason(d, res);
+    this.leadTimeReason(d, this.limitReason(d, res));
     const spoilt = this.expiredReason(d, sh, i0, res);
     if (spoilt && res.unconfirmed <= EPS) res.reason ||= spoilt;
-    if (res.unconfirmed > EPS) {
+    const until = this.rejectUntil(allocs, i0), days = [this.date(i0), ...this.limits.starts(allocs, this.date(i0))].filter((x) => until === null || x < until);
+    const barred = allocs.length > 0 && days.every((x) => this.limits.room(allocs, x) < res.unconfirmed - EPS); // the limits, not the goods
+    if (res.unconfirmed > EPS && !(barred && this.heldBy.has(res) && res.reason)) {
       res.reason = `${num(res.unconfirmed)} not available from ${nodeLoc(sh.node)} within the horizon` +
         (this.cfg.ctp ? ", and no route can bring or make it in time" : "") +
         ". Orders are promised from stock and orders on the way, not from the forecast: order or make more to confirm more" + (spoilt ? `. ${spoilt}` : "");

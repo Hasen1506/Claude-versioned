@@ -37,7 +37,7 @@ export interface Location {
   pick_pack_workdays: number; loading_workdays: number;
 }
 export interface Product {
-  id: string; base_uom: string; weight_kg: number | null; volume_m3: number | null; shelf_life_days: number | null;
+  id: string; family: string | null; base_uom: string; weight_kg: number | null; volume_m3: number | null; shelf_life_days: number | null;
   batches: boolean | null; whole_units: boolean | null; standard_cost: number | null;
   planning_material: string | null; planning_factor: number;
 }
@@ -119,8 +119,12 @@ export interface PurchaseContract {
 }
 export interface DemandRecord {
   id: string | null; location: string; product: string; date: Day; qty: number; kind: "forecast" | "sales_order";
-  priority: number; ordered_qty: number | null; period_days: number | null; original_date: Day | null; made_on: Day | null;
+  priority: number; ordered_qty: number | null; complete_delivery: boolean; period_days: number | null; original_date: Day | null; made_on: Day | null;
   original_period_days: number | null; original_qty: number | null;
+}
+export interface Allocation {
+  id: string; product: string | null; family: string | null; customers: string[]; start: Day; end: Day; qty: number;
+  fallback: "next_period" | "reject"; carry_forward: boolean;
 }
 export interface Reservation { location: string; product: string; date: Day; qty: number }
 export interface ScheduledReceipt {
@@ -129,10 +133,10 @@ export interface ScheduledReceipt {
   source: string | null; reservations: Reservation[]; step_resources: Record<string, string>; scheduled: boolean;
   po: string | null; sales_order: string | null; confirmed_date: Day | null; confirmed_qty: number | null;
   confirmations: { date: Day; qty: number }[];
-  /** Goods that are there already and come back the same batch, after rework. */
-  batch: string | null;
+  /** Goods that are there already and come back the same batches, after rework: each with how much. */
+  batches: [string, number][];
 }
-export interface ClosedOrder { kind: string; id: string; location: string; product: string; delivered_qty: number; due_date: Day }
+export interface ClosedOrder { kind: string; id: string; location: string; product: string; delivered_qty: number; due_date: Day; last_delivery: Day }
 export interface StockTarget { location: string; product: string; date: Day; qty: number }
 export interface InventorySettings {
   default_demand_cv: number; adu_window_days: number; order_cycle_days: number; lt_short_days: number;
@@ -171,6 +175,7 @@ export interface CanonicalData {
   batches: Batch[];
   movements: Movement[];
   confirmations: Promised[];
+  allocations: Allocation[]; // sales limits
   inventory: InventorySettings;
   processing_workdays: number; // purchasing.processing_workdays
   day_start_hour: number; // scheduling.day_start_hour
