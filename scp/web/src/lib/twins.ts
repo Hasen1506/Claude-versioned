@@ -1,4 +1,3 @@
-import type { ExampleInfo } from "../api/types";
 
 export type TwinCategory =
   | "Made in pieces"
@@ -110,22 +109,3 @@ export const TWIN_CATALOG: TwinCatalogEntry[] = [
 
 export const TWIN_BY_ID = new Map(TWIN_CATALOG.map((t) => [t.id, t]));
 
-export function categoryForExample(x: Pick<ExampleInfo, "name" | "industry">): TwinCategory {
-  const known = TWIN_BY_ID.get(x.name);
-  if (known) return known.category;
-  const ind = (x.industry ?? "").toLowerCase();
-  if (ind.includes("aero") || ind.includes("semi")) return "Electronics and aerospace";
-  if (ind.includes("pharma") || ind.includes("chem") || ind.includes("dairy") || ind.includes("food") || ind.includes("bev")) {
-    return "Food, drink, pharma and chemicals";
-  }
-  if (ind.includes("retail") || ind.includes("d2c") || ind.includes("wholesale") || ind.includes("apparel")) {
-    return "Shops and wholesale";
-  }
-  return "Made in pieces";
-}
-
-export function shortTitleForExample(x: Pick<ExampleInfo, "name" | "title">): string {
-  const known = TWIN_BY_ID.get(x.name);
-  if (known) return known.shortName;
-  return x.title.replace(/^Example case:\s*/i, "").replace(/\s*\(fictional\)\s*/gi, "").trim();
-}

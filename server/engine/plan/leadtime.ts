@@ -5,7 +5,7 @@
 import { cmp, nodeKey, nodeLoc, nodeProd, type Calendar, type Data, type LocationProduct, type Operation,
   type ProductionSource, type TransportLane } from "./model.ts";
 import type { SupplyOption } from "./network.ts";
-import { entering, needs, startedFactor } from "./structure.ts";
+import { entering, needs } from "./structure.ts";
 import { dayCapacity, NoWorkingTime, toIso, WorkCalendar, type Day } from "./time.ts";
 
 const DEFAULT_CALENDAR: Calendar = { id: "SYS-MON-FRI", workdays: [0, 1, 2, 3, 4], holidays: [] };
@@ -92,8 +92,6 @@ export function batchMultiple(ps: ProductionSource): number | null {
   }
   return best;
 }
-
-export const startedQty = (ps: ProductionSource, good: number): number => good * startedFactor(ps);
 
 export const batchesOf = (op: Operation, qty: number): number =>
   op.batch_qty && qty > 0 ? Math.ceil(qty / op.batch_qty - 1e-9) : 0;

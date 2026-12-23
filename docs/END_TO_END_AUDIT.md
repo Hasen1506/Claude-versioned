@@ -1,5 +1,9 @@
 # End-to-End Multi-Depth User Audit & UX Clarity Architecture
 
+> **History, not a description of the app.** Written by earlier work and left as it was. Several things it calls
+> completed were removed or rebuilt because they did not do what it says: see
+> [the audit of 23 December 2026](AUDIT_2026-12-23.md).
+
 > **Scope**: Full-platform evaluation across all 5 Supply Chain stages, 4 user personas, 8 cross-industry digital twins, and 60 automated verification invariants.
 
 ---

@@ -11,7 +11,7 @@ import type {
 
 export { runPurchasing } from "./buyingview.ts";
 export { runForecast, releaseForecast, runValueAdd, runSop, releaseSop };
-export { checkLines, checkOrder, commit as commitPromises } from "./promise/run.ts";
+export { checkLines, commit as commitPromises } from "./promise/run.ts";
 
 export { applyPlacement, runInventory, serviceFrontier } from "./inventory.ts";
 export { applyInventoryPolicy, runInventoryPolicy } from "./inventoryPolicy.ts";

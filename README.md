@@ -62,6 +62,6 @@ CI runs all three, then builds the container and restarts it to check that data 
 | `server/api/` | HTTP routes. `calls.ts` lists every calculation; `pool.ts` runs them in threads. |
 | `scp/web/` | The React client |
 | `scp/examples/`, `server/industryPacks.ts` | Fictional example companies |
-| `docs/` | Audits and plans |
+| `docs/AUDIT_2026-12-23.md` | The latest audit: scores, findings, proof and what is still weak. Older files in `docs/` are history. |
 
 An earlier Python version of the engine was replaced by this one. It is in git history at commit `fa5de81` (`scp/engine`).

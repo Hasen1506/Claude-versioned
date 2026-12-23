@@ -101,29 +101,6 @@ export function Tabs<T extends string>({ tabs, value, onChange }: {
   );
 }
 
-export type BarTone = "coral" | "blue" | "emerald" | "amber" | "violet" | "pink" | "slate";
-
-/** Spacious proportional split bar (used for channel mix, aging buckets, and vertical allocations). */
-export function PropBar({ label, meta, value, pct, tone = "coral" }: {
-  label: string; meta?: string; value: ReactNode; pct: number; tone?: BarTone;
-}) {
-  const clamped = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
-  return (
-    <div className="prop-row">
-      <div className="prop-head">
-        <span className="prop-label">
-          <strong>{label}</strong>
-          {meta && <span className="faint" style={{ marginLeft: 8, fontWeight: 400 }}>{meta}</span>}
-        </span>
-        <span className="prop-val mono">{value}</span>
-      </div>
-      <div className="prop-track">
-        <div className={`prop-fill tone-${tone}`} style={{ width: `${Math.max(clamped > 0 ? 4 : 0, clamped)}%` }} />
-      </div>
-    </div>
-  );
-}
-
 /** A number, what it is, and one line comparing it. Nothing is drawn that has no data behind it. */
 export function StatTile({ label, value, sub, tone, delta, deltaTone }: {
   label: string;

@@ -1,5 +1,9 @@
 # SCP 10x–100x Category-Killer Master Roadmap
 
+> **History, not a description of the app.** Written by earlier work and left as it was. Several things it calls
+> completed were removed or rebuilt because they did not do what it says: see
+> [the audit of 23 December 2026](AUDIT_2026-12-23.md).
+
 > **Durable Plan Register**: Maintained on disk so progress, architecture decisions, and acceptance criteria survive all context compactions and sessions.
 
 ## Vision

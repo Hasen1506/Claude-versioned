@@ -396,20 +396,6 @@ function safe(ds: Dataset, P: Promiser, lines: Order[], keys: string[]): (S["Saf
 
 const asOrder = (r: Raw): Order => toOrder({ ...r, kind: "sales_order" });
 
-export function checkOrder(ds: Dataset, order: Raw): PromiseResult {
-  const [res, P] = start(ds, "check");
-  if (!P) return res;
-  const orders = entry(ds, P);
-  const rec = asOrder(order);
-  const checked = P.check(rec, rec.id || "SIMULATION");
-  value(ds, rec, checked);
-  offer(P, [[rec, checked]]);
-  finishRun(ds, P, res, orders);
-  checked.safe = safe(ds, P, [rec], [rec.id || "SIMULATION"])[0];
-  res.checked = checked;
-  return res;
-}
-
 /** Check the lines of one order before taking it: each after the orders already promised and the lines before it. */
 export function checkLines(ds: Dataset, lines: Raw[]): PromiseResult {
   const [res, P] = start(ds, "check");

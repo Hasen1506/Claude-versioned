@@ -1,5 +1,9 @@
 # Supply Chain OS — 100x UI, Multi-Vertical Intelligence & Lean Codebase Master Plan
 
+> **History, not a description of the app.** Written by earlier work and left as it was. Several things it calls
+> completed were removed or rebuilt because they did not do what it says: see
+> [the audit of 23 December 2026](AUDIT_2026-12-23.md).
+
 > **Purpose:** Durable execution blueprint capturing the complete 100x upgrade across design polish, multi-vertical operational intelligence, industry blueprints, and codebase hygiene.
 
 ---
