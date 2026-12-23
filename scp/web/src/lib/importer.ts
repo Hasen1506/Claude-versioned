@@ -1,11 +1,16 @@
 // Turn spreadsheet rows into dataset records, using the engine's JSON schema for the columns, types and units, so every
 // table can be uploaded the same way. Headers are matched loosely ("Qty", "quantity", "QTY" all work; a place or product
-// can be given by id or by name). Nothing is written until the planner has seen the preview.
+// can be given by id or by name). Cells and units are read as they are for "Bring in files" (columns.ts, server/cells.ts).
+// Nothing is written until the planner has seen the preview.
 import type { JsonSchema, JsonSchemaNode } from "../api/client";
 import type { Dataset } from "../api/types";
 import { byKey, items, type CollectionKey } from "../model/collections";
 import { humanize, unwrap } from "../schema/SchemaForm";
+import { canCount, DUE, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
+  tableIn, unitsIn, unpivotPeriods, UOM, type Heading, type Table } from "./columns";
 import type { Grid } from "./tabular";
+
+export { unpivotPeriods };
 
 type Obj = Record<string, unknown>;
 
@@ -20,6 +25,7 @@ export interface Col {
   enum?: string[];
   ref?: string;          // location | product | resource | calendar
   percent?: boolean;     // a 0–1 fraction written as a percentage
+  whole?: boolean;       // a list or choice of whole numbers
   help?: string;
 }
 
@@ -64,7 +70,7 @@ export function columnsFor(schema: JsonSchema, ckey: CollectionKey, kind: Import
       const percent = node["x-unit"] === "fraction";
       const inferredRef = node["x-ref"] ?? item?.["x-ref"] ?? inferColRef(path, ckey);
       out.push({
-        path, kind: ck, required, enum: node.enum?.map(String), ref: inferredRef, percent, help: raw.description,
+        path, kind: ck, required, enum: node.enum?.map(String), ref: inferredRef, percent, help: raw.description, ...((item ?? node).type === "integer" ? { whole: true } : {}),
         header: path.replace(/^modes\.0\./, "") + (percent ? " %" : ""),
         label: humanize(path.split(".").pop()!) + (percent ? " (%)" : ""),
       });
@@ -105,7 +111,8 @@ const BOM_COLS: Col[] = [
   { path: "location", header: "plant", label: "Plant", kind: "string", required: true, ref: "location" },
   { path: "product", header: "product", label: "Product made", kind: "string", required: true, ref: "product" },
   { path: "component", header: "component", label: "Component", kind: "string", required: true, ref: "product" },
-  { path: "qty", header: "qty", label: "Quantity per unit made", kind: "number", required: true },
+  { path: "qty", header: "qty", label: "Quantity", kind: "number", required: true, help: "for one unit made, or for as many as the “makes” column says" },
+  { path: "output_qty", header: "makes", label: "How many the quantities are for", kind: "number", required: false, help: "leave out when the quantities are for one unit" },
   { path: "scrap", header: "scrap %", label: "Component scrap (%)", kind: "number", required: false, percent: true },
   { path: "source", header: "source_id", label: "Production source id (optional)", kind: "string", required: false },
 ];
@@ -124,130 +131,76 @@ const ROUTING_COLS: Col[] = [
 ];
 
 // ---- header matching -----------------------------------------------------------------------------------------------
-const norm = (s: string) => s.toLowerCase().replace(/%/g, "").replace(/[^a-z0-9]/g, "");
+const norm = (s: string) => plain(s.replace(/%/g, ""));
 const SYNONYMS: Record<string, string[]> = {
-  qty: ["quantity", "units", "volume", "demand", "amount", "qtysold", "unitssold", "sales", "salesqty", "salesunits", "sold",
-    "forecast", "forecastqty", "orderqty", "orderquantity", "ordered", "pcs", "cases", "totalqty"],
-  location: ["place", "site", "plant", "warehouse", "dc", "locationid", "customer", "customername", "customerid", "shipto",
-    "store", "branch", "depot", "market", "account", "dealer", "distributor", "outlet"],
-  product: ["item", "material", "sku", "productid", "article", "productname", "itemname", "itemcode", "skucode", "productcode",
-    "partnumber", "materialcode", "materialnumber"],
-  date: ["day", "week", "weekof", "period", "deliverydate", "duedate", "month", "monthof", "orderdate", "invoicedate",
-    "shipdate", "requesteddate", "requireddate", "salesdate", "billingdate"],
+  qty: QTY, location: [...PLACE, "locationname", "sitename", "plantname", ...PARTIES, "market", "account", "outlet"], product: ITEM,
   period_days: ["days", "perioddays", "spreadover"], lost_qty: ["lost", "lostsales", "lostqty", "unmet", "turnedaway", "missedsales"],
   stockout: ["outofstock", "oos", "stockedout", "soldout"], batch_qty: ["batchsize", "batch"], batch_hours: ["hoursperbatch", "batchtime", "batchhours"],
-  lead_time_days: ["leadtime", "lt", "leadtimedays"], supplier: ["vendor", "supplierid", "vendorid"], price: ["unitprice", "cost"],
-  origin: ["from"], destination: ["to"], on_hand: ["stock", "onhand", "inventory", "stockonhand"], id: ["code", "number", "no"],
-  name: ["description", "desc"], type: ["kind", "category"], component: ["part", "componentid", "material"],
-  transit_days: ["transit", "transittime", "days"], resource: ["workcentre", "workcenter", "machine", "line"],
+  lead_time_days: LEAD, supplier: ["vendor", "supplierid", "vendorid", "suppliercode", "vendorcode"], price: ["unitprice", "price", "rate"],
+  origin: ["from"], destination: ["to"], on_hand: STOCK, id: ["code", "number", "no"], due_date: DUE, order_date: ORDERED,
+  name: ["description", "desc"], type: ["kind", "category"], component: ["part", "componentid", "material"], output_qty: OUTPUT,
+  transit_days: ["transit", "transittime", "days"], resource: ["workcentre", "workcenter", "machine", "line"], min_order_qty: ["moq", "moqqty", "minimumorder", "minorderqty", "minorder", "minqty"],
 };
+const PARTY = [...PARTIES, "supplier", "suppliername", "vendor", "vendorname", "counterparty"];
+const COUNTS = /^(qty|on_hand|lost_qty|ordered_qty|min_order_qty|order_multiple|min_qty|max_qty|fixed_qty|rounding_qty|reorder_point|max_stock|min_lot|max_lot|output_qty|capacity_per_week)$/;
+const PAID = /^(price|standard_cost|unit_cost|unit_value)$/;
+const leaf = (c: Col) => c.path.split(".").pop()!;
 
-const PARTY = ["customer", "customername", "customerid", "shipto", "soldto", "supplier", "suppliername", "vendor",
-  "vendorname", "counterparty", "party"];
+/** The unit each row's quantities are in ("ctn", "pcs"): not a field of the record, but what its numbers mean. */
+export const UNIT_COL: Col = { path: "~unit", header: "unit", label: "Unit", kind: "string", required: false };
+const LIST_COL: Col = { path: "~pack", header: "pack_size", label: "Pack size", kind: "number", required: false };
 
-/** For each column of the grid's header, the matching import column (or none). */
+/** Can this heading name that column? Money for a whole row is no quantity, and an order's day is not the day it is due. */
+const fits = (h: Heading, c: Col): boolean => (COUNTS.test(leaf(c)) ? canCount(h) : PAID.test(leaf(c)) ? !isWorth(h) : true);
+
+/** For each column of the grid's header, the matching import column (or none). The best word wins, wherever it stands. */
 export function matchHeaders(header: string[], cols: Col[]): (Col | null)[] {
+  const heads = header.map(readHeading), out: (Col | null)[] = header.map(() => null);
   const used = new Set<string>();
-  return header.map((h) => {
-    const n = norm(h);
-    if (!n) return null;
-    const find = (pred: (c: Col) => boolean) => cols.find((c) => !used.has(c.path) && pred(c));
-    // a goods movement's customer or supplier is its counterparty, never the place whose stock changes (R: a
-    // dispatch register's "Customer" column was dropped, and its sales counted as the warehouse's own)
-    const c = (PARTY.includes(n) ? find((c) => c.path === "counterparty") : undefined)
-      ?? find((c) => norm(c.header) === n || norm(c.path) === n)
-      ?? find((c) => norm(c.label) === n)
-      ?? find((c) => norm(c.path.split(".").pop()!) === n)
-      ?? find((c) => (SYNONYMS[c.path.split(".").pop()!] ?? []).includes(n));
-    if (c) used.add(c.path);
-    return c ?? null;
-  });
+  const give = (i: number, c: Col | undefined) => { if (c && !out[i]) { out[i] = c; used.add(c.path); } };
+  const free = (pred: (c: Col) => boolean) => cols.find((c) => !used.has(c.path) && pred(c));
+  // a goods movement's customer or supplier is its counterparty, never the place whose stock changes (R: a
+  // dispatch register's "Customer" column was dropped, and its sales counted as the warehouse's own)
+  heads.forEach((h, i) => { if (PARTY.includes(h.full)) give(i, free((c) => c.path === "counterparty")); });
+  for (const pick of [(c: Col) => [norm(c.header), norm(c.path)], (c: Col) => [norm(c.label)], (c: Col) => [norm(leaf(c))]])
+    for (const by of ["full", "key"] as const) heads.forEach((h, i) => { if (!out[i] && h[by]) give(i, free((c) => pick(c).includes(h[by]) && (by === "full" || fits(h, c)))); });
+  const past = cols.some((c) => c.path === "lost_qty");     // past sales are dated by their invoice; a demand by the day it is wanted
+  const cost = cols.some((c) => c.path === "supplier");
+  for (const c of cols) {
+    if (used.has(c.path)) continue;
+    const words = c.path === "date" ? [...(past ? ["salesdate", "invoicedate", "billingdate", "orderdate", "day", ...PERIOD] : PERIOD), ...DUE]
+      : c.path === "price" && cost ? [...SYNONYMS.price, "cost", "purchaseprice", "unitcost"] : SYNONYMS[leaf(c)] ?? [];
+    let at = -1;
+    for (const w of words) if ((at = heads.findIndex((h, i) => !out[i] && says(h, w) && fits(h, c))) >= 0) break;
+    if (at < 0 && c.path === "qty") at = heads.findIndex((h, i) => !out[i] && /(qty|quantity)$/.test(h.key) && fits(h, c));
+    if (at >= 0) give(at, c);
+  }
+  if (cols.some((c) => COUNTS.test(leaf(c))) && !cols.some((c) => c.path === "base_uom")) {
+    heads.forEach((h, i) => { if (!out[i] && UOM.includes(h.full)) give(i, used.has(UNIT_COL.path) ? undefined : UNIT_COL); });
+    heads.forEach((h, i) => { if (!out[i] && PACK.includes(h.full)) give(i, used.has(LIST_COL.path) ? undefined : LIST_COL); });
+  }
+  return out;
+}
+
+/** The table in an uploaded sheet: title rows above the headings and total rows taken off, periods across the top made
+ *  into rows. `note` says what was left out. */
+export function tableFor(sheet: Grid, cols: Col[], ckey: CollectionKey, dayFirst: boolean): { grid: Grid; lines: number[]; periods: number; note: string[] } {
+  const t: Table = tableIn(sheet, (h) => matchHeaders([h], cols)[0] !== null);
+  const wide = PERIODS.has(ckey) ? unpivotPeriods(t.grid, dayFirst, t.lines) : null;
+  const note: string[] = [];
+  if (t.above.length) note.push(`The headings are in row ${t.lines[0]}: what stands above them is not read.`);
+  if (t.totals.length) note.push(`${t.totals.length === 1 ? `Row ${t.totals[0].line} is a total and is` : `Rows ${t.totals.map((x) => x.line).join(", ")} are totals and are`} left out.`);
+  if (wide?.left.length) note.push(`${wide.left.map((h) => `“${h}”`).join(" and ")} adds the periods up and is left out.`);
+  return wide ? { grid: wide.grid, lines: wide.lines, periods: wide.periods, note } : { grid: t.grid, lines: t.lines, periods: 0, note };
 }
 
 // ---- values --------------------------------------------------------------------------------------------------------
-export interface Options { dayFirst: boolean }
-
-export function parseDate(v: string, dayFirst: boolean): string | null {
-  const s = v.trim();
-  let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ].*)?$/);
-  if (m) return iso(+m[1], +m[2], +m[3]);
-  m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
-  if (m) {
-    const y = m[3].length === 2 ? 2000 + +m[3] : +m[3];
-    return dayFirst ? iso(y, +m[2], +m[1]) : iso(y, +m[1], +m[2]);
-  }
-  m = s.match(/^(\d{1,2})[ -]([A-Za-z]{3,})[ -,]*(\d{4})$/);
-  if (m) {
-    const mon = MONTHS.indexOf(m[2].slice(0, 3).toLowerCase()) + 1;
-    if (mon) return iso(+m[3], mon, +m[1]);
-  }
-  if (/^\d{5}(\.\d+)?$/.test(s)) {   // an Excel day number
-    const d = new Date(Math.round((Number(s) - 25569) * 86400000));
-    return d.toISOString().slice(0, 10);
-  }
-  return null;
-}
-/** A month or a week instead of a day: "Oct 2026", "October-26", "2026-10", "10/2026", "2026-W41", "W41 2026". The
- *  quantity is then a total over that period, spread over its days (Q11). */
-export function parsePeriod(v: string): { start: string; days: number } | null {
-  const s = v.trim();
-  const month = (y: number, m: number) => {
-    if (m < 1 || m > 12 || y < 1900) return null;
-    return { start: iso(y, m, 1)!, days: new Date(Date.UTC(y, m, 0)).getUTCDate() };
-  };
-  const year = (t: string) => (t.length === 2 ? 2000 + +t : +t);
-  let m = s.match(/^([A-Za-z]{3,})\.?[ \-/',]*(\d{4}|\d{2})$/);
-  if (m) { const mon = MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) + 1; if (mon) return month(year(m[2]), mon); }
-  m = s.match(/^(\d{4})[-/.](\d{1,2})$/);
-  if (m) return month(+m[1], +m[2]);
-  m = s.match(/^(\d{1,2})[-/.](\d{4})$/);
-  if (m) return month(+m[2], +m[1]);
-  let yw: [number, number] | null = null;
-  m = s.match(/^(\d{4})[- ]?W(\d{1,2})$/i);
-  if (m) yw = [+m[1], +m[2]];
-  m = s.match(/^W(?:eek)?\s*(\d{1,2})[ \-/,]+(\d{4})$/i);
-  if (m) yw = [+m[2], +m[1]];
-  if (yw) {
-    const [y, w] = yw;
-    if (w < 1 || w > 53) return null;
-    const jan4 = new Date(Date.UTC(y, 0, 4));
-    const monday = new Date(jan4.getTime() - ((jan4.getUTCDay() + 6) % 7) * 86400000 + (w - 1) * 7 * 86400000);
-    return { start: monday.toISOString().slice(0, 10), days: 7 };
-  }
-  return null;
-}
-
-/** A sales sheet with the months (or weeks, or days) across the top: one row per product and customer, one column per
- *  period. Turned into one row per period with a date and a quantity; null when the grid isn't laid out that way. */
-export function unpivotPeriods(grid: Grid, dayFirst: boolean): { grid: Grid; periods: number } | null {
-  const [header = [], ...body] = grid;
-  const isPeriod = header.map((h) => !!h.trim() && (parsePeriod(h) !== null || parseDate(h, dayFirst) !== null));
-  const n = isPeriod.filter(Boolean).length;
-  if (n < 2) return null;
-  const keep = header.map((_, i) => i).filter((i) => !isPeriod[i]);
-  const out: Grid = [[...keep.map((i) => header[i]), "date", "qty"]];
-  for (const row of body) {
-    header.forEach((h, i) => {
-      if (!isPeriod[i]) return;
-      const q = (row[i] ?? "").trim();
-      if (q === "") return;
-      out.push([...keep.map((k) => row[k] ?? ""), h, q]);
-    });
-  }
-  return { grid: out, periods: n };
-}
-
-const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-function iso(y: number, m: number, d: number): string | null {
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
-  return dt.toISOString().slice(0, 10);
-}
-
-function parseNumber(v: string): number | null {
-  const s = v.replace(/[\s,](?=\d{3}\b)/g, "").replace(/%$/, "").replace(/^[^\d\-.]+/, "");
-  if (s === "" || isNaN(Number(s))) return null;
-  return Number(s);
+export interface Options {
+  dayFirst: boolean;
+  /** The file rows' own line numbers, headings first (tableFor). */
+  lines?: number[];
+  /** The place of every row, for a file that has no column for it. */
+  place?: string;
 }
 
 const ENUM_WORDS: Record<string, string> = {
@@ -265,12 +218,16 @@ export interface RowResult {
   record: Obj | null;    // null when the row has a problem
   key: string | null;    // the record's key when it is keyed (for "updates")
   action: "add" | "update" | "skip";
+  /** For records with no code of their own: where in the table the one it updates stands. */
+  at?: number;
+  /** The record already says all of this. */
+  same?: boolean;
   problems: string[];
 }
 
 function lookup(ds: Dataset, kind: string, v: string, extra: Obj[]): string | null {
   const list = ((kind === "location" ? ds.locations : kind === "product" ? ds.products : kind === "resource" ? ds.resources
-    : kind === "calendar" ? ds.calendars : []) ?? []) as { id: string; name?: string }[];
+    : kind === "calendar" ? ds.calendars : (ds as unknown as Record<string, unknown>)[({ entity: "entities", family: "families", payment_terms: "payment_terms" } as Record<string, string>)[kind] ?? `${kind}s`]) ?? []) as { id: string; name?: string }[];
   const all = [...list, ...(extra as { id: string; name?: string }[])];
   const lv = v.toLowerCase();
   return all.find((x) => x.id === v)?.id ?? all.find((x) => x.id.toLowerCase() === lv)?.id
@@ -289,38 +246,71 @@ function setPath(o: Obj, path: string, v: unknown) {
   (cur as Record<string, unknown>)[parts[parts.length - 1]] = v;
 }
 
+const AMOUNT = /^\s*([-+(]?[\d.,]+\)?)\s*([A-Za-z]+)\.?\s*$/;      // "10 ctn"
+const SIGN = /₹|\brs\b|\binr\b|€|\beur\b|£|\bgbp\b|\baed\b|\$|\busd\b/i;
+
 /** Parse the grid (first row = headers) into records for `ckey`, each with what will happen to it. */
 export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionKey, kind: ImportKind, opt: Options):
   { mapped: (Col | null)[]; rows: RowResult[]; missing: Col[] } {
   const [header = [], ...body] = grid;
-  const mapped = matchHeaders(header, cols);
-  const missing = cols.filter((c) => c.required && !mapped.includes(c));
+  const mapped = matchHeaders(header, cols), heads = header.map(readHeading);
+  const placeCol = cols.find((c) => c.path === "location" && c.ref === "location");
+  const placed = !!placeCol && !mapped.includes(placeCol) && !!opt.place;
+  const missing = cols.filter((c) => c.required && !mapped.includes(c) && !(placed && c === placeCol));
   const def = byKey[ckey];
-  const existing = new Map(items(ds, ckey).map((o, i) => [def.keyOf(o, i), o]));
+  const list = items(ds, ckey);
+  const existing = new Map(list.map((o, i) => [def.keyOf(o, i), o]));
   // places and products uploaded in this same file can be referred to by later rows
   const self = kind === "records" && (ckey === "locations" || ckey === "products" || ckey === "resources") ? [] as Obj[] : null;
   const selfKind = ckey === "locations" ? "location" : ckey === "products" ? "product" : "resource";
-  const seen = new Set<string>();
+  const seen = new Set<string>(), matched = new Set<number>(), makes = new Map<string, unknown>();
+  // a share column counts in percent when its heading says so, or when one of its cells can be nothing else
+  const inPercent = mapped.map((c, i) => !!c?.percent && (heads[i].unit?.of === "percent" || heads[i].words.includes("percentage") || body.some((r) => (readNumber(r[i] ?? "") ?? 0) > 1)));
+  const productOf = (id: unknown) => (ds.products ?? []).find((p) => p.id === id);
+  const company = ds.settings.currency, rates = (ds.settings as { fx_rates?: Record<string, number> }).fx_rates ?? {};
+
   const rows: RowResult[] = body.map((cells, bi) => {
     const rec: Obj = {};
     const problems: string[] = [];
-    let period = 0;
+    const counted: { c: Col; n: number; unit: string }[] = [], paid: { c: Col; n: number; cur: string; per: Heading["per"] }[] = [];
+    let period = 0, rowUnit = "", pack: number | null = null;
     mapped.forEach((c, i) => {
       if (!c) return;
       const raw = (cells[i] ?? "").trim();
-      if (raw === "") return;
+      if (raw === "") { if (kind !== "records" && !c.required) setPath(rec, c.path, null); return; }
+      if (c === UNIT_COL) { rowUnit = raw; return; }
+      if (c === LIST_COL) { pack = readNumber(raw); return; }
+      const h = heads[i];
       let v: unknown = raw;
       switch (c.kind) {
         case "number": case "integer": {
-          const n = parseNumber(raw);
-          if (n === null) { problems.push(`${c.label}: “${raw}” is not a number`); return; }
-          v = c.percent ? (raw.includes("%") || n > 1 ? n / 100 : n) : n;
+          if (c.percent) {
+            const s = readShare(raw, inPercent[i]);
+            if (s === null) { problems.push(`${c.label}: “${raw}” is not a number`); return; }
+            if (s === "unclear") { problems.push(`${c.label}: “${raw}” can be ${+(readNumber(raw)! * 100).toFixed(4)} % or ${raw} %. Write the % sign, or head the column “${c.header}”`); return; }
+            v = s;
+            break;
+          }
+          const f = leaf(c), split = COUNTS.test(f) && readNumber(raw) === null ? AMOUNT.exec(raw) : null;
+          const n = readNumber(split ? split[1] : raw);
+          if (n === null || (split && !readUnit(split[2]))) { problems.push(`${c.label}: “${raw}” is not a number`); return; }
+          v = n;
+          if (COUNTS.test(f)) {
+            const alone = h.words.length === 1 ? readUnit(h.words[0]) : null;
+            counted.push({ c, n, unit: split ? split[2] : h.unit?.name ?? (alone && alone.name !== "EA" ? alone.name : "") });
+          } else if (PAID.test(f)) {
+            const cur = h.unit?.of === "money" ? h.unit.name : SIGN.test(raw) ? readUnit(SIGN.exec(raw)![0])?.name ?? "" : "";
+            paid.push({ c, n, cur, per: h.per });
+          } else if (h.unit?.of === "time" && !h.per) {
+            const to = /days$/.test(f) ? 1 : /hours|hours_per_unit$/.test(f) ? 1 / 24 : /minutes/.test(f) ? 1 / 1440 : 0;
+            if (to) v = +(n * (h.unit.size / to)).toFixed(6);
+          }
           if (c.kind === "integer" && !Number.isInteger(v)) { problems.push(`${c.label}: “${raw}” must be a whole number`); return; }
           break;
         }
         case "date": {
-          const d = parseDate(raw, opt.dayFirst);
-          const per = d || !PERIODS.has(ckey) || c.path !== "date" ? null : parsePeriod(raw);
+          const d = readDate(raw, opt.dayFirst);
+          const per = d || !PERIODS.has(ckey) || c.path !== "date" ? null : readPeriod(raw);
           if (!d && !per) { problems.push(`${c.label}: “${raw}” is not a date${PERIODS.has(ckey) ? " or a month" : ""}`); return; }
           if (per) period = per.days;
           v = d ?? per!.start;
@@ -338,34 +328,70 @@ export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionK
           const n = norm(raw);
           const hit = e.find((x) => x === raw) ?? e.find((x) => norm(x) === n) ?? (ENUM_WORDS[n] && e.includes(ENUM_WORDS[n]) ? ENUM_WORDS[n] : undefined);
           if (!hit) { problems.push(`${c.label}: “${raw}” should be one of ${e.join(", ")}`); return; }
-          v = hit;
+          v = /^\d+$/.test(hit) && c.whole ? Number(hit) : hit;
           break;
         }
         case "list": {
           const parts = raw.split(/[;|]/).map((x) => x.trim()).filter(Boolean);
-          v = c.ref ? parts.map((x) => lookup(ds, c.ref!, x, self && c.ref === selfKind ? self : []) ?? x) : parts;
+          v = c.ref ? parts.map((x) => lookup(ds, c.ref!, x, self && c.ref === selfKind ? self : []) ?? x) : c.whole ? parts.map(Number) : parts;
           break;
         }
         default:
           if (c.ref) {
-            const id = lookup(ds, c.ref, raw, self && c.ref === selfKind ? self : []);
+            // an open order's source is how it is bought, moved or made, or the place it comes from
+            const way = ckey === "receipts" && c.path === "source" ? [...(ds.purchasing_sources ?? []), ...(ds.lanes ?? []), ...(ds.production_sources ?? [])].find((x) => x.id === raw)?.id : undefined;
+            const id = way ?? lookup(ds, c.ref, raw, self && c.ref === selfKind ? self : []);
             if (!id) { problems.push(`${c.label}: there is no ${c.ref} “${raw}”${c.ref === "location" ? " (add the place first)" : c.ref === "product" ? " (add the product first)" : ""}`); return; }
             v = id;
           }
       }
       setPath(rec, c.path, v);
     });
+    if (placed) rec.location = opt.place;
     for (const c of cols) if (c.required && getPath(rec, c.path) === undefined && mapped.includes(c) && !problems.some((p) => p.startsWith(c.label))) problems.push(`${c.label} is empty`);
+
+    // quantities and prices are kept in the product's own unit and the company's money
+    const base = String((kind === "bom" ? productOf(rec.component) : productOf(rec.product))?.base_uom || (ckey === "products" ? rec.base_uom : "") || "EA");
+    const times = (unit: string): number | null => {
+      if (!unit || (readUnit(unit)?.name === "EA" && !rowUnit)) return 1;
+      return unitsIn(unit, base) ?? (pack && readUnit(unit)?.of === "pack" ? pack : null);
+    };
+    for (const { c, n, unit } of counted) {
+      const own = leaf(c) === "output_qty", from = unit || (own ? "" : rowUnit), f = times(from);
+      if (f === null) problems.push(`${c.label}: ${n} ${from}, and nothing says how many ${base} that is. Give the quantity in ${base}`);
+      else if (f !== 1) setPath(rec, c.path, +(n * f).toFixed(6));
+    }
+    for (const { c, n, cur, per } of paid) {
+      const each = per && !(per.word === "unit" || per.word === "each") ? per.qty * ((per.unit ? unitsIn(per.unit.name, base) : 1) ?? NaN) : times(rowUnit) ?? 1;
+      if (Number.isNaN(each)) { problems.push(`${c.label}: the price is per ${per!.word}, and nothing says how many ${base} that is`); continue; }
+      let price = n / each;
+      const given = typeof rec.currency === "string" ? rec.currency : "";
+      if (cur && cur !== company && !given) {
+        if (cols.some((x) => x.path === "currency")) rec.currency = cur;
+        else if (rates[cur] > 0) price *= rates[cur];
+        else { problems.push(`${c.label}: “${n}” is in ${cur}, and the company has no exchange rate for it (Company settings)`); continue; }
+      }
+      setPath(rec, c.path, price === n ? n : +price.toFixed(6));
+    }
+    if (kind === "bom") {
+      const h = heads[mapped.findIndex((c) => c?.path === "qty")];
+      if (h?.per && rec.output_qty == null && !["unit", "each", "piece", "pc", "fg", "product", "ea", "nos", ""].includes(h.per.word) || (h?.per && h.per.qty !== 1 && rec.output_qty == null)) {
+        const made = String(productOf(rec.product)?.base_uom || "EA"), f = h!.per!.unit ? unitsIn(h!.per!.unit.name, made) : /^(batch|lot)$/.test(h!.per!.word) ? null : 1;
+        if (f === null) problems.push(`${header[mapped.findIndex((c) => c?.path === "qty")]}: say how many ${made} that makes, in a “makes” column`);
+        else rec.output_qty = h!.per!.qty * f;
+      }
+      const src = `${rec.source ?? ""}|${rec.location}|${rec.product}`;
+      if (!makes.has(src)) makes.set(src, rec.output_qty ?? null);
+      else if ((rec.output_qty ?? null) !== makes.get(src)) problems.push("the rows of one parts list must be for the same quantity made");
+    }
     // a month (or week) is a total over its days: a forecast spread over them, history spread when forecasting
     if (period && rec.period_days === undefined) {
       if (ckey === "demand" && rec.kind !== undefined && rec.kind !== "forecast") problems.push("a customer order needs its day, not a month");
       else rec.period_days = period;
     }
-    if (kind === "routing" && rec.run_minutes_per_unit !== undefined) {
-      rec.run_hours_per_unit = (rec.run_minutes_per_unit as number) / 60;
-      delete rec.run_minutes_per_unit;
-    }
-    let key: string | null = null, action: RowResult["action"] = "add";
+    if (kind === "routing" && rec.run_minutes_per_unit != null) rec.run_hours_per_unit = (rec.run_minutes_per_unit as number) / 60;
+    if (kind === "routing") delete rec.run_minutes_per_unit;
+    let key: string | null = null, action: RowResult["action"] = "add", at: number | undefined, same = false;
     if (!problems.length && kind === "records") {
       key = ["demand", "history", "overrides", "family_overrides", "confirmations", "changeovers", "movements", "accuracy", "rolled_weeks"].includes(ckey) && !rec.id
         ? null : def.keyOf(rec, -1);
@@ -373,31 +399,51 @@ export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionK
       if (key && seen.has(key)) problems.push(`the same ${def.singular} appears twice in the file`);
       if (key) seen.add(key);
       if (key && existing.has(key)) action = "update";
+      // a record without a code is the one that says the same about the same thing, or the table's own download would double it
+      if (!key && !problems.length && ckey !== "movements") {
+        at = list.findIndex((o, i) => !matched.has(i) && !(o as Obj).id && sameThing(o as Obj, rec, cols, ckey));
+        if (at >= 0) { matched.add(at); action = "update"; } else at = undefined;
+      }
+      const old = key ? existing.get(key) : at !== undefined ? list[at] : undefined;
+      if (old && action === "update") same = JSON.stringify(deepMerge(old as Obj, rec)) === JSON.stringify(old);
       if (self && rec.id) self.push(rec);
     }
-    return { line: bi + 2, record: problems.length ? null : rec, key, action: problems.length ? "skip" : action, problems };
+    return { line: opt.lines?.[bi + 1] ?? bi + 2, record: problems.length ? null : rec, key, action: problems.length ? "skip" : action, problems, ...(at !== undefined ? { at } : {}), ...(same ? { same } : {}) };
   });
   return { mapped, rows, missing };
 }
 
-/** Write the good rows into the dataset. `replace` empties the table first (records only). */
+/** Do these say something about the same thing? Everything but the numbers and yes/no answers agrees. */
+function sameThing(o: Obj, rec: Obj, cols: Col[], ckey: CollectionKey): boolean {
+  const kindOf = (x: Obj) => (ckey === "demand" ? x.kind ?? "forecast" : x.kind);
+  return kindOf(o) === kindOf(rec) && cols.every((c) => {
+    if (c.path === "kind" || c.kind === "number" || c.kind === "integer" || c.kind === "boolean") return true;
+    const v = getPath(rec, c.path);
+    return v === undefined || String(v) === String(getPath(o, c.path) ?? "");
+  });
+}
+
+/** Write the good rows into the dataset. `replace` leaves only the file's rows in the table (records only); what the
+ *  company knows of them beyond the file's columns stays. */
 export function applyRows(d: Dataset, ckey: CollectionKey, kind: ImportKind, rows: RowResult[], replace: boolean) {
   const coll = d as unknown as Record<string, Obj[] | undefined>;
   const good = rows.filter((r) => r.record);
   if (kind === "records") {
     const def = byKey[ckey];
-    if (replace) coll[ckey] = [];
-    const list = (coll[ckey] ??= []);
-    let gm = ckey === "movements" ? Math.max(0, ...list.map((m) => Number(/^GM-(\d+)$/.exec(String(m.id ?? ""))?.[1] ?? 0))) : 0;
+    const old = coll[ckey] ?? [];
+    const list = (coll[ckey] = replace ? [] : old);
+    const spot = new Map(old.map((o, i) => [def.keyOf(o, i), i]));
+    let gm = ckey === "movements" ? Math.max(0, ...old.map((m) => Number(/^GM-(\d+)$/.exec(String(m.id ?? ""))?.[1] ?? 0))) : 0;
     for (const r of good) {
       if (ckey === "movements" && !r.record!.id) r.record!.id = `GM-${String(++gm).padStart(5, "0")}`;
-      const at = r.key ? list.findIndex((o, i) => def.keyOf(o, i) === r.key) : -1;
-      if (at >= 0) list[at] = deepMerge(list[at], r.record!);
-      else list.push(r.record!);
+      const at = r.at ?? (r.key ? spot.get(r.key) : undefined);
+      const next = at === undefined ? r.record! : deepMerge(old[at], r.record!);
+      if (at !== undefined && !replace) list[at] = next; else list.push(next);
     }
     return;
   }
-  // BOM or routing lines: group by production source (id, or plant + product), replacing that list on each source
+  // BOM or routing lines: group by production source (id, or plant + product), replacing that list on each source. What
+  // the file has no column for (a step's crew, a part's dates) stays as it was on that part or step.
   const ps = (coll.production_sources ??= []);
   const groups = new Map<string, Obj[]>();
   for (const r of good) {
@@ -416,12 +462,19 @@ export function applyRows(d: Dataset, ckey: CollectionKey, kind: ImportKind, row
       src = { id, location: first.location, product: first.product, components: [], operations: [] };
       ps.push(src);
     }
-    if (kind === "bom") src.components = recs.map((r) => ({ product: r.component, qty: r.qty, ...(r.scrap !== undefined ? { scrap: r.scrap } : {}) }));
-    else src.operations = [...recs].sort((a, b) => (a.seq as number) - (b.seq as number)).map((r) => ({
-      seq: r.seq, resource: r.resource, ...(r.name ? { name: r.name } : {}),
-      setup_hours: r.setup_hours ?? 0, run_hours_per_unit: r.run_hours_per_unit ?? 0,
-      ...(r.batch_qty ? { batch_qty: r.batch_qty, batch_hours: r.batch_hours ?? 0 } : {}),
-    }));
+    const left = [...((kind === "bom" ? src.components : src.operations) as Obj[] | undefined ?? [])];
+    const was = (same: (o: Obj) => boolean): Obj => { const i = left.findIndex(same); return i < 0 ? {} : left.splice(i, 1)[0]; };
+    /** The line as it was, with what the file says of it: an emptied cell empties the field. */
+    const over = (o: Obj, r: Obj, fields: string[]): Obj => {
+      const out = { ...o };
+      for (const f of fields) if (r[f] === null) delete out[f]; else if (r[f] !== undefined) out[f] = r[f];
+      return out;
+    };
+    if (kind === "bom") {
+      if (first.output_qty != null) src.output_qty = first.output_qty;
+      src.components = recs.map((r) => ({ ...over({ ...was((c) => c.product === r.component), product: r.component }, r, ["qty", "scrap"]) }));
+    } else src.operations = [...recs].sort((a, b) => (a.seq as number) - (b.seq as number)).map((r) =>
+      over(was((x) => x.seq === r.seq), r, ["seq", "resource", "name", "setup_hours", "run_hours_per_unit", "batch_qty", "batch_hours"]));
   }
 }
 
@@ -454,11 +507,11 @@ export function exportRows(ds: Dataset, ckey: CollectionKey, cols: Col[], kind: 
   const head = cols.map((c) => c.header);
   if (kind === "bom") {
     return [head, ...(ds.production_sources ?? []).flatMap((p) => (p.components ?? []).map((c) =>
-      [p.location, p.product, c.product, c.qty, cell(BOM_COLS[4], c.scrap), p.id]))];
+      [p.location, p.product, c.product, c.qty, (p as { output_qty?: number }).output_qty ?? "", cell(cols[5], c.scrap), p.id]))];
   }
   if (kind === "routing") {
     return [head, ...(ds.production_sources ?? []).flatMap((p) => (p.operations ?? []).map((o) =>
-      [p.location, p.product, o.seq, o.resource ?? "", o.setup_hours ?? 0, o.run_hours_per_unit ?? 0, "",
+      [p.location, p.product, o.seq, o.resource ?? "", o.setup_hours ?? "", o.run_hours_per_unit ?? "", "",
         o.batch_qty ?? "", o.batch_hours ?? "", o.name ?? "", p.id]))];
   }
   return [head, ...items(ds, ckey).map((o) => cols.map((c) => cell(c, getPath(o, c.path))))];

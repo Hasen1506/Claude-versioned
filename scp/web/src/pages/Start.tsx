@@ -214,7 +214,7 @@ function FileCard({ f, onKind, onColumns, onRemove }: { f: FileReading; onKind: 
   const reasons = new Map<string, number[]>();
   for (const s of f.skipped) reasons.set(s.why, [...(reasons.get(s.why) ?? []), s.line]);
   const lines = (at: number[]) => (at[0] === 0 ? "" : `Row ${at.slice(0, 12).join(", ")}${at.length > 12 ? ` and ${at.length - 12} more` : ""}: `);
-  const notes = reasons.size + f.changed.length;
+  const notes = f.notes.length + reasons.size + f.changed.length;
   return (
     <article className={`start-file ${f.missing.length ? "bad" : ""}`} data-testid="start-file">
       <div className="start-file-head">
@@ -225,6 +225,7 @@ function FileCard({ f, onKind, onColumns, onRemove }: { f: FileReading; onKind: 
         <button type="button" className="btn sm ghost" aria-label={`Remove ${f.name}`} onClick={onRemove}>Remove</button>
       </div>
       {f.kind !== "skip" && !f.missing.length && notes > 0 && <ul className="start-notes">
+        {f.notes.map((n) => <li key={n}>{n}.</li>)}
         {[...reasons].map(([why, at]) => <li key={why}><b>Left out.</b> {lines(at)}{why}.</li>)}
         {f.changed.slice(0, 8).map((c, i) => <li key={i}><b>Changed.</b> Row {c.line}: {c.what}.</li>)}
         {f.changed.length > 8 && <li>And {f.changed.length - 8} more changed cells like these.</li>}
@@ -240,7 +241,9 @@ function FileCard({ f, onKind, onColumns, onRemove }: { f: FileReading; onKind: 
 }
 
 const GROUPS: { ids: Question["id"][]; title: string }[] = [
-  { ids: ["dates", "price", "monthly", "receiveAt", "absent", "start"], title: "" },
+  { ids: ["dates", "dateIs", "salesIs", "price", "monthly", "where", "twice", "share", "receiveAt", "absent", "start"], title: "" },
+  { ids: ["pack", "batch"], title: "Packs and batches" },
+  { ids: ["rate"], title: "Exchange rates" },
   { ids: ["leadTime"], title: "Supplier lead times" },
   { ids: ["supplier"], title: "Who supplies each product" },
   { ids: ["transit"], title: "Routes the files don't give" },
@@ -261,7 +264,7 @@ function Questions({ list, answers, onAnswer }: { list: Question[]; answers: Ans
           <option value="?" disabled>Different suppliers</option>{qs[0].choices!.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</select></label>}
       {shown.map((q) => <label key={q.id + (q.subject ?? "")} className="start-q"><span>{q.ask}{q.why && <span className="small muted"> {q.why}</span>}</span>
         {q.choices ? <select className="select" value={q.value} onChange={(e) => set([q], e.target.value)}>{q.choices.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</select>
-          : <span className="start-days"><input className="input num" type="number" min={0} max={730} value={typed(answers, q) ?? q.value} onChange={(e) => set([q], e.target.value)} /> days</span>}
+          : <span className="start-days"><input className="input num" type="number" min={0} max={q.unit ? undefined : 730} step={q.unit ? "any" : undefined} value={typed(answers, q) ?? q.value} onChange={(e) => set([q], e.target.value)} /> {q.unit ?? "days"}</span>}
       </label>)}
       {shown.length < qs.length && <button type="button" className="btn sm ghost" onClick={() => setAll({ ...all, [g.title]: true })}>Show all {qs.length}</button>}
     </section>;
@@ -269,6 +272,7 @@ function Questions({ list, answers, onAnswer }: { list: Question[]; answers: Ans
 }
 
 const typed = (a: Answers, q: Question): string | undefined => {
+  if (q.unit) return a.other?.[`${q.id}|${q.subject}`];
   const v = (q.id === "transit" ? a.transit : a.leadTimes)?.[q.subject!];
   return v === undefined ? undefined : String(v);
 };
@@ -286,5 +290,6 @@ function answer(a: Answers, q: Question, value: string): Answers {
     case "leadTime": return { ...a, leadTimes: put(a.leadTimes, days) };
     case "transit": return { ...a, transit: put(a.transit, days) };
     case "placeType": return { ...a, placeTypes: put(a.placeTypes, value as PlaceType) };
+    default: return { ...a, other: { ...a.other, [`${q.id}|${q.subject}`]: value } };
   }
 }

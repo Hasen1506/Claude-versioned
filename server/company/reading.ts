@@ -3,6 +3,7 @@
  * rows named by the fields here. Columns are recognised by their names, or named by a mapping. A cell that cannot be
  * read stays as it was written, so the row is refused with it rather than taken as 0 or today.
  */
+import { isoDate, readDate, readNumber } from "../cells.ts";
 import { shapeErrors } from "../checkShape.ts";
 import { Refused } from "../refused.ts";
 import { RECORD_LISTS, type Row } from "./incoming.ts";
@@ -34,31 +35,8 @@ export interface Mapping { items?: string; each?: string; fields?: Record<string
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 const isRow = (x: unknown): x is Row => x !== null && typeof x === "object" && !Array.isArray(x);
 
-/** 1,500 · 1,50,000 · 1.234,5 · 12,5 · 40- (as SAP writes a minus). Anything else is not a number. */
-export function readNumber(text: string): number | null {
-  let s = text.trim().replace(/[\s\u00a0]/g, "");
-  if (/^\d.*-$/.test(s)) s = `-${s.slice(0, -1)}`;
-  if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s);
-  if (/^-?[1-9]\d{0,2}(,\d{2,3})*,\d{3}(\.\d+)?$/.test(s)) return Number(s.replace(/,/g, ""));
-  if (/^-?\d{1,3}(\.\d{3})+,\d+$/.test(s) || /^-?\d{1,3}(\.\d{3}){2,}$/.test(s) || /^-?\d+,\d+$/.test(s)) return Number(s.replace(/\./g, "").replace(",", "."));
-  return null;
-}
-
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-const iso = (y: number, m: number, d: number) => {
-  const t = new Date(Date.UTC(y, m - 1, d));
-  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d ? t.toISOString().slice(0, 10) : null;
-};
 const year = (s: string) => (s.length <= 2 ? 2000 + Number(s) : Number(s));
-export function readDate(text: string, dayFirst: boolean): string | null {
-  const s = text.trim();
-  let m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ].*)?$/.exec(s) ?? /^(\d{4})(\d{2})(\d{2})$/.exec(s);
-  if (m) return iso(+m[1], +m[2], +m[3]);
-  m = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})$/.exec(s);
-  if (m) return dayFirst ? iso(year(m[3]), +m[2], +m[1]) : iso(year(m[3]), +m[1], +m[2]);
-  m = /^(\d{1,2})[ ./-]([A-Za-z]{3})[a-z]*[ ./-](\d{4}|\d{2})$/.exec(s);
-  return m && MONTHS.includes(m[2].toLowerCase()) ? iso(year(m[3]), MONTHS.indexOf(m[2].toLowerCase()) + 1, +m[1]) : null;
-}
 /** A date written in a named way (%d-%b-%Y). */
 function dateAs(text: string, format: string): string | null {
   const order: string[] = [];
@@ -70,7 +48,7 @@ function dateAs(text: string, format: string): string | null {
   if (!m) return null;
   const at = (c: string) => (order.includes(c) ? m[order.indexOf(c) + 1] : "");
   const month = at("b") ? MONTHS.indexOf(at("b").toLowerCase()) + 1 : Number(at("m"));
-  return iso(year(at("Y") || at("y")), month, Number(at("d")));
+  return isoDate(year(at("Y") || at("y")), month, Number(at("d")));
 }
 
 /** CSV with quoted cells: a quote doubled inside one is a quote, and a comma or line break inside one is text. */

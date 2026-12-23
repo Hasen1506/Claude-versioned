@@ -277,9 +277,6 @@ export function applyBootstrapToDataset(
         product: prod,
         on_hand: 0,
         mrp_type: "deterministic",
-        strategy: "MTS",
-        unit_value: 20,
-        selling_price: 45,
         lot_sizing: { policy: "L4L" },
         safety_stock: { method: "fixed", qty: 0 },
       } as unknown as LocationProduct);

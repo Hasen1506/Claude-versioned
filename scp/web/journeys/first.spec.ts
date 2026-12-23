@@ -73,3 +73,39 @@ test("a saved company file opens, and a file that is not one says so", async ({ 
   await pick.setInputFiles({ name: "company.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(ds)) });
   await expect(page.getByTestId("twin-switcher-btn")).toContainText("Kept in a file");
 });
+
+test("messy files: what can be read two ways is asked, and the answers change the plan's figures", async ({ page }) => {
+  const file = (name: string, text: string) => ({ name, mimeType: "text/csv", buffer: Buffer.from(text) });
+  await page.goto("/#/start");
+  await page.getByLabel("Files to bring in").setInputFiles([
+    file("places.csv", "Code,Name,Type\nPUNE,Pune Plant,Plant\nDELHI,Delhi Depot,Warehouse"),
+    file("stock.csv", "Shree Metals\nStock as on 20/12/2026\n\nItem,Stock Value (Rs),Closing Qty,Unit\nMG,45000,1000,pcs\nMG,900,20,pcs\nTotal,45900,1020,"),
+    file("orders.csv", "SO No,Customer,Item,Order Date,Deliver by,Qty,Unit\nSO-101,Zenith,MG,20/12/2026,28-Mar-27,2,ctn"),
+  ]);
+  await expect(page.getByTestId("start-file")).toHaveCount(3);
+  const main = page.locator("main");
+  await expect(main).toContainText("The headings are in row 4");
+  await expect(main).toContainText("Which place is stock about?");
+  await expect(main).toContainText("Add their quantities up?");
+  await expect(main).toContainText("How many pieces are in 1 ctn of MG?");
+  await page.getByLabel(/How many pieces are in 1 ctn of MG/).fill("24");
+  await page.locator("#start-name").fill("Shree Metals");
+  await page.getByTestId("start-save").click();
+  await expect(page).toHaveURL(/#\/home/);
+  await settled(page);
+  const ds = await page.evaluate(() => JSON.parse(localStorage.getItem("scp.dataset.v1")!));
+  expect(ds.location_products.filter((x: { on_hand: number }) => x.on_hand).map((x: { location: string; on_hand: number }) => [x.location, x.on_hand])).toEqual([["PUNE", 1020]]);
+  expect(ds.demand.map((d: { order: string; date: string; qty: number }) => [d.order, d.date, d.qty])).toEqual([["SO-101", "2027-03-28", 48]]);
+
+  // the same reader behind Upload on a table: it asks which place, and leaves out the title and the total
+  await page.goto("/#/demand/plan");
+  await settled(page);
+  await page.getByRole("button", { name: /upload/i }).first().click();
+  const panel = page.getByTestId("import-panel");
+  await panel.getByLabel("Choose a file", { exact: true }).setInputFiles(file("plan.csv", "Plan for the year\n\nItem,Jan-27,Feb-27,Total\nMG,0,40,40\nTotal,0,40,40"));
+  await expect(panel).toContainText("The headings are in row 3");
+  await expect(panel).toContainText("Which place is it about?");
+  await expect(panel.getByTestId("import-commit-btn")).toBeDisabled();
+  await panel.getByTestId("import-place").selectOption("PUNE");
+  await expect(panel.getByTestId("import-commit-btn")).toHaveText("Import 2 rows");
+});

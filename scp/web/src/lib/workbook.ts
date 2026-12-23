@@ -3,7 +3,8 @@
 // the files leave open (is 01/07 the first of July? where do purchases arrive?) comes back as a question with the answer
 // assumed so far, for the planner to confirm or change before anything is saved.
 import type { Dataset } from "../api/types";
-import { parseDate, parsePeriod, unpivotPeriods } from "./importer";
+import { canCount, DUE, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY, PERIOD, plain, PLACE, QTY, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
+  unitsIn, unpivotPeriods, UOM, type Heading } from "./columns";
 import type { Grid, WorkbookSheet } from "./tabular";
 
 export type Kind = "products" | "places" | "stock" | "sales" | "forecast" | "orders" | "purchases" | "suppliers" | "parts" | "routes" | "machines" | "skip";
@@ -16,7 +17,7 @@ export const KIND_LABEL: Record<Kind, string> = {
 
 type Field = "id" | "name" | "type" | "region" | "uom" | "price" | "cost" | "location" | "product" | "customer" | "supplier"
   | "supplier_name" | "lead_time" | "moq" | "on_hand" | "safety_stock" | "qty" | "date" | "number" | "parent" | "component"
-  | "scrap" | "origin" | "destination" | "transit" | "hours" | "units" | "ordered";
+  | "scrap" | "origin" | "destination" | "transit" | "hours" | "units" | "ordered" | "unit" | "pack" | "currency" | "output";
 
 export const FIELD_LABEL: Record<Field, string> = {
   id: "Code", name: "Name", type: "Type", region: "City or region", uom: "Unit", price: "Selling price", cost: "Unit cost or purchase price",
@@ -24,28 +25,26 @@ export const FIELD_LABEL: Record<Field, string> = {
   lead_time: "Lead time (days)", moq: "Minimum order", on_hand: "Stock on hand", safety_stock: "Safety stock", qty: "Quantity",
   date: "Date", number: "Order number", parent: "Product made", component: "Part", scrap: "Scrap %", origin: "From", destination: "To",
   transit: "Days in transit", hours: "Hours a day", units: "Number of machines", ordered: "Ordered on",
+  unit: "Unit of the quantity", pack: "How many in a pack", currency: "Currency", output: "How many the quantities are for",
 };
 
-const ITEM = ["product", "productid", "productcode", "sku", "skucode", "itemcode", "itemno", "itemid", "item", "material", "materialcode", "materialnumber", "materialno", "partnumber", "partno", "article"];
-const PLACE = ["location", "locationid", "locationcode", "site", "siteid", "sitecode", "plant", "plantcode", "warehouse", "depot", "godown", "dc", "store", "branch", "stockpoint"];
-const QTY = ["qty", "quantity", "orderqty", "salesqty", "qtysold", "soldqty", "unitssold", "soldunits", "weeklysoldunits", "demandqty", "forecastqty", "openqty", "shippedqty", "demand", "forecast", "sold", "sales", "volume", "units", "pieces"];
-const LEAD = ["leadtimedays", "leadtime", "supplierlt", "ltdays", "deliverydays", "lt"];
 const NAMES = ["name", "description", "desc", "title"];
+const CURRENCIES = ["currency", "curr", "ccy", "currencycode"];
 
 /** The columns each kind of file can have, with the header words that name them, best first. */
 const FIELDS: Record<Exclude<Kind, "skip">, Partial<Record<Field, string[]>>> = {
-  products: { id: [...ITEM, "id", "code"], name: ["itemname", "productname", "materialdescription", ...NAMES], type: ["itemtype", "producttype", "materialtype", "type", "category"], uom: ["uom", "baseuom", "unitofmeasure", "baseunit", "unit"],
-    price: ["sellingprice", "salesprice", "saleprice", "listprice", "mrp", "unitprice", "price", "rate"], cost: ["standardcost", "stdcost", "unitcost", "purchaseprice", "buyingprice", "cogs", "cost"], supplier: ["supplier", "suppliercode", "vendor", "vendorcode"] },
+  products: { id: [...ITEM.filter((w) => !/name|descr/.test(w)), "id", "code"], name: ["itemname", "productname", "itemdescription", "materialdescription", ...NAMES], type: ["itemtype", "producttype", "materialtype", "type", "category"], uom: ["uom", "baseuom", "unitofmeasure", "baseunit", "unit"], pack: PACK,
+    price: ["sellingprice", "salesprice", "saleprice", "listprice", "mrp", "unitprice", "price", "rate"], cost: ["standardcost", "stdcost", "unitcost", "purchaseprice", "buyingprice", "cogs", "cost"], currency: CURRENCIES, supplier: ["supplier", "suppliercode", "vendor", "vendorcode"] },
   places: { id: [...PLACE, "id", "code"], name: ["sitename", "plantname", "locationname", ...NAMES], type: ["sitetype", "locationtype", "type", "kind", "category"], region: ["region", "city", "state", "zone", "country", "area"] },
-  stock: { product: ITEM, location: PLACE, on_hand: ["onhand", "stockonhand", "stockqty", "sohqty", "soh", "closingstock", "currentstock", "availableqty", "unrestricted", "inventory", "stock", "balance", ...QTY], safety_stock: ["safetystock", "ssqty", "minstock", "minimumstock", "buffer"], cost: ["unitcost", "standardcost", "cost"] },
-  sales: { date: ["date", "salesdate", "invoicedate", "billingdate", "shipdate", "month", "week", "weekof", "period"], product: ITEM, location: [...PLACE, "customer", "customercode", "shipto"], qty: QTY, price: ["unitprice", "sellingprice", "price", "rate"] },
-  forecast: { date: ["date", "month", "week", "weekof", "period", "duedate"], product: ITEM, location: [...PLACE, "customer", "customercode", "shipto"], qty: QTY },
-  orders: { number: ["salesorder", "sonumber", "sono", "orderno", "ordernumber", "orderid", "so", "order", "id"], date: ["requesteddate", "deliverydate", "duedate", "requireddate", "shipdate", "date", "orderdate"], product: ITEM, location: ["customer", "customercode", "customername", "shipto", ...PLACE], qty: ["openqty", ...QTY], price: ["unitprice", "sellingprice", "price", "rate"] },
-  purchases: { number: ["ponumber", "pono", "purchaseorder", "poid", "po", "orderno", "ordernumber", "documentno", "id"], supplier: ["suppliercode", "supplierid", "supplier", "vendorcode", "vendorid", "vendor"], date: ["deliverydate", "duedate", "expecteddate", "arrivaldate", "eta", "promiseddate", "confirmeddate", "date"], ordered: ["orderdate", "podate", "ordered", "orderedon", "createdon", "documentdate"], product: ITEM, location: [...PLACE, "deliverto", "shipto"], qty: ["openqty", "pendingqty", "balanceqty", ...QTY], cost: ["unitcost", "unitprice", "purchaseprice", "price", "rate"] },
-  suppliers: { supplier: ["suppliercode", "supplierid", "vendorcode", "vendorid", "supplier", "vendor", "code", "id"], supplier_name: ["suppliername", "vendorname", ...NAMES], product: ITEM, location: PLACE, region: ["city", "region", "state", "country"], lead_time: LEAD, moq: ["moq", "moqqty", "minimumorder", "minorderqty", "minimumorderqty", "minorder", "minqty"], cost: ["purchaseprice", "unitcost", "unitprice", "price", "cost", "rate"] },
-  parts: { parent: ["parent", "parentitem", "finishedproduct", "finishedgood", "fg", "assembly", "makes", "product"], component: ["component", "componentitem", "child", "childitem", "part", "rawmaterial", "input", "material"], qty: ["qtyper", "qtyperunit", "usage", "qty", "quantity"], scrap: ["scrap", "scrappercent", "wastage"], location: PLACE },
+  stock: { product: ITEM, location: PLACE, on_hand: [...STOCK, ...QTY], safety_stock: ["safetystock", "safetystockqty", "ssqty", "minstock", "minimumstock", "buffer"], unit: UOM, pack: PACK, cost: ["unitcost", "standardcost", "cost"], currency: CURRENCIES },
+  sales: { date: ["date", "salesdate", "invoicedate", "billingdate", "shipdate", ...PERIOD], product: ITEM, location: [...PLACE, ...PARTY], qty: QTY, unit: UOM, pack: PACK, price: ["unitprice", "sellingprice", "price", "rate"], currency: CURRENCIES },
+  forecast: { date: ["date", ...PERIOD, "duedate"], product: ITEM, location: [...PLACE, ...PARTY], qty: QTY, unit: UOM, pack: PACK },
+  orders: { number: ["salesorder", "salesorderno", "salesordernumber", "sonumber", "sono", "orderno", "ordernumber", "orderid", "so", "order", "id"], ordered: ORDERED, date: [...DUE, "date"], product: ITEM, location: [...PARTY, ...PLACE], qty: ["openqty", "pendingqty", "balanceqty", ...QTY], unit: UOM, pack: PACK, price: ["unitprice", "sellingprice", "price", "rate"], currency: CURRENCIES },
+  purchases: { number: ["ponumber", "pono", "purchaseorder", "poid", "po", "orderno", "ordernumber", "documentno", "id"], supplier: ["suppliercode", "supplierid", "supplier", "vendorcode", "vendorid", "vendor"], ordered: ORDERED, date: [...DUE, "date"], product: ITEM, location: [...PLACE, "deliverto", "shipto"], qty: ["openqty", "pendingqty", "balanceqty", ...QTY], unit: UOM, pack: PACK, cost: ["unitcost", "unitprice", "purchaseprice", "price", "rate"], currency: CURRENCIES },
+  suppliers: { supplier: ["suppliercode", "supplierid", "vendorcode", "vendorid", "supplier", "vendor", "code", "id"], supplier_name: ["suppliername", "vendorname", ...NAMES], product: ITEM, location: PLACE, region: ["city", "region", "state", "country"], lead_time: LEAD, moq: ["moq", "moqqty", "minimumorder", "minorderqty", "minimumorderqty", "minorder", "minqty"], unit: UOM, pack: PACK, cost: ["purchaseprice", "unitcost", "unitprice", "price", "cost", "rate"], currency: CURRENCIES },
+  parts: { parent: ["parent", "parentitem", "finishedproduct", "finishedgood", "fg", "assembly", "product"], component: ["component", "componentitem", "child", "childitem", "part", "rawmaterial", "input", "ingredient", "material"], output: OUTPUT, qty: ["qtyper", "qtyperunit", "usage", "qty", "quantity"], unit: UOM, scrap: ["scrap", "scraprate", "wastage", "loss"], location: PLACE },
   routes: { id: ["laneid", "routeid", "id"], origin: ["origin", "from", "fromsite", "fromlocation", "shipfrom", "source"], destination: ["destination", "to", "tosite", "tolocation", "shipto"], transit: ["transitdays", "transittime", "transit", "days", ...LEAD] },
-  machines: { id: ["resourceid", "machineid", "machine", "workcentre", "workcenter", "resource", "line", "id", "code"], name: ["machinename", "resourcename", ...NAMES], location: PLACE, hours: ["hoursperday", "dailyhours", "hours", "capacityhours", "shiftlength"], units: ["units", "count", "numberofmachines", "machines", "qty"] },
+  machines: { id: ["resourceid", "machineid", "machine", "workcentre", "workcenter", "resource", "line", "id", "code"], name: ["machinename", "resourcename", ...NAMES], location: PLACE, hours: ["hoursperday", "hoursaday", "dailyhours", "hours", "capacityhours", "shiftlength"], units: ["units", "count", "numberofmachines", "machines", "qty"] },
 };
 const NEEDS: Record<Exclude<Kind, "skip">, Field[]> = {
   products: ["id"], places: ["id"], stock: ["product", "on_hand"], sales: ["date", "product", "qty"], forecast: ["date", "product", "qty"], orders: ["date", "product", "qty"],
@@ -55,21 +54,10 @@ const NEEDS: Record<Exclude<Kind, "skip">, Field[]> = {
 export const fieldsOf = (k: Kind): { field: Field; required: boolean }[] =>
   k === "skip" ? [] : (Object.keys(FIELDS[k]) as Field[]).map((field) => ({ field, required: NEEDS[k].includes(field) }));
 
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+const norm = plain;
+export { readNumber };
 
 // ---- values --------------------------------------------------------------------------------------------------------
-/** A number as people type it: "Rs 2,450", "1,00,000", "₹640/-", "(25)", "25-", "1.234,56". Null when it isn't one. */
-export function readNumber(text: string): number | null {
-  let s = text.trim().replace(/^(rs\.?|inr|usd|eur|gbp|aed|₹|\$|€|£)\s*/i, "").replace(/\s*(\/-|rs\.?|inr|usd|eur|gbp|aed|₹|\$|€|£)$/i, "").replace(/[\s\u00a0]/g, "");
-  let sign = 1;
-  if (/^\(.*\)$/.test(s)) { sign = -1; s = s.slice(1, -1); }
-  if (/^-/.test(s)) { sign = -sign; s = s.slice(1).replace(/^(rs\.?|₹|\$|€|£)/i, ""); } else if (/-$/.test(s)) { sign = -sign; s = s.slice(0, -1); }
-  if (/^\d{1,3}(\.\d{3})+,\d+$/.test(s)) s = s.replace(/\./g, "").replace(",", ".");
-  else if (/^\d+,\d{1,2}$/.test(s)) s = s.replace(",", ".");
-  else if (/^\d{1,3}(,\d{2,3})*(,\d{3})(\.\d+)?$/.test(s)) s = s.replace(/,/g, "");
-  return /^(\d+\.?\d*|\.\d+)$/.test(s) ? sign * Number(s) : null;
-}
-
 /** Which way round 01/07 is in these cells: decided by any date that can only be read one way, else null. */
 export function dayFirstIn(cells: string[]): boolean | null {
   let day = 0, month = 0;
@@ -81,6 +69,9 @@ export function dayFirstIn(cells: string[]): boolean | null {
   }
   return day > month ? true : month > day ? false : null;
 }
+const unitWord = (unit: string) => (unit === "EA" ? "pieces" : unit);
+const AMOUNT = /^\s*([-+(]?[\d.,]+\)?)\s*([A-Za-z]+)\.?\s*$/;      // "10 ctn"
+const isParty = (heading: string) => { const h = readHeading(heading); return PARTY.some((w) => says(h, w)) || /customer|client|shipto|dealer|distributor|buyer|party/.test(h.key); };
 const swappable = (c: string) => { const m = c.trim().match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/); return !!m && +m[1] <= 12 && +m[2] <= 12 && +m[1] !== +m[2]; };
 
 const CURRENCY: [RegExp, string][] = [[/₹|\brs\b\.?|\binr\b/i, "INR"], [/€|\beur\b/i, "EUR"], [/£|\bgbp\b/i, "GBP"], [/\baed\b/i, "AED"], [/\$|\busd\b/i, "USD"]];
@@ -88,23 +79,38 @@ const CURRENCY: [RegExp, string][] = [[/₹|\brs\b\.?|\binr\b/i, "INR"], [/€|\
 // ---- which file is which -------------------------------------------------------------------------------------------
 export type Columns = Partial<Record<Field, number>>;
 
-/** The column of each field: an exact header word first, then a header that contains one. A column is used once. */
+const COUNTED: Field[] = ["qty", "on_hand", "safety_stock", "moq"], PAID: Field[] = ["price", "cost"], TIMED: Field[] = ["lead_time", "transit", "hours"];
+/** Can this heading name that field? Money for a whole row ("Stock Value") is no quantity and no price; a quantity is no
+ *  code; "Lead Time (Weeks)" is a time and "Stock (days)" is not a stock. */
+const fits = (f: Field, h: Heading): boolean =>
+  COUNTED.includes(f) ? canCount(h)
+    : PAID.includes(f) ? !isWorth(h) && (h.unit === null || h.unit.of === "money")
+      : TIMED.includes(f) ? !isWorth(h) && (h.unit === null || h.unit.of === "time")
+        : ["id", "product", "parent", "component", "location", "customer", "supplier", "supplier_name", "name", "origin", "destination", "number"].includes(f)
+          ? !isWorth(h) && !h.words.some((w) => /^(qty|quantity|price|cost|rate|date|group|category|type|family|class|status|uom|remarks|hsn|gst|gstin)$/.test(w)) : true;
+
+/** The column of each field: a heading that is one of its words first, then one that begins or ends with one. A column is
+ *  used once. */
 export function mapColumns(kind: Kind, headers: string[]): Columns {
   if (kind === "skip") return {};
-  const h = headers.map(norm), out: Columns = {}, taken = new Set<number>();
+  const h = headers.map(readHeading), out: Columns = {}, taken = new Set<number>();
   const fields = Object.entries(FIELDS[kind]) as [Field, string[]][];
   for (const exact of [true, false]) {
     for (const [f, words] of fields) {
       if (out[f] !== undefined) continue;
       for (const w of words) {
-        if (!exact && w.length < 4) continue;
-        const i = h.findIndex((x, j) => !taken.has(j) && !!x && (exact ? x === w : x.startsWith(w) || x.endsWith(w)));
+        // “Order Date” ends with “date” and is not the day it is due: a date is taken only by its own name
+        if (!exact && (w.length < (/^(qty)$/.test(w) ? 3 : 4) || f === "date" || f === "ordered" || f === "unit" || f === "output")) continue;
+        const i = h.findIndex((x, j) => !taken.has(j) && !!x.full && fits(f, x) && (exact ? says(x, w) : x.key.startsWith(w) || x.key.endsWith(w)));
         if (i >= 0) { out[f] = i; taken.add(i); break; }
       }
     }
   }
+  if ((kind === "products" || kind === "places") && out.id === undefined && out.name !== undefined) out.id = out.name;
   return out;
 }
+const HEADINGS = Object.values(FIELDS).flatMap((f) => Object.values(f).flat());
+const isHeading = (text: string) => { const h = readHeading(text); return HEADINGS.some((w) => says(h, w)) || /(qty|quantity|date|code|name)$/.test(h.key); };
 
 const NAMED: [Kind, RegExp][] = [
   ["purchases", /purchaseorder|openpo|openorders?$|inbound|^pos?$|receipt|ekpo|me2m/], ["parts", /bom|partslist|recipe|component/], ["stock", /stock|inventory|onhand|soh|mb52|balance/],
@@ -117,14 +123,16 @@ export function detectKind(name: string, headers: string[]): Kind {
   const n = norm(name), h = headers.map(norm);
   const has = (k: Exclude<Kind, "skip">) => { const c = mapColumns(k, headers); return NEEDS[k].every((f) => c[f] !== undefined); };
   const any = (re: RegExp) => h.some((x) => re.test(x));
-  const wide = headers.filter((x) => parsePeriod(x) !== null || parseDate(x, true) !== null).length >= 2;
+  const wide = headers.filter((x) => readPeriod(x) !== null || readDate(x, true) !== null).length >= 2;
   const named = NAMED.filter(([, re]) => re.test(n)).map(([k]) => k as Exclude<Kind, "skip">);
   // what the columns can only mean
   if (any(/^(po|ponumber|pono|purchaseorder)$/) && has("purchases")) return "purchases";
-  if (any(/^(salesorder|sonumber|sono)$/) && has("orders")) return "orders";
+  if (any(/^(salesorder|salesorderno|salesordernumber|sonumber|sono)$/) && has("orders")) return "orders";
   if (any(/^(component|childitem|child|componentitem)$/) && has("parts")) return "parts";
   if (any(/^(supplier|vendor)/) && any(/date|eta/) && has("purchases")) return "purchases";
   if (any(/sold|invoicedate|salesdate/) && has("sales")) return "sales";
+  // orders without the day they are due are still orders: the date is asked for
+  if (any(/^(salesorder|salesorderno|salesordernumber|sonumber|sono)$/)) { const c = mapColumns("orders", headers); if (c.product !== undefined && c.qty !== undefined) return "orders"; }
   for (const k of named) {
     if (k === "purchases" && any(/customer|shipto/) && !any(/supplier|vendor/)) continue;
     if (has(k) || (wide && (k === "sales" || k === "forecast" || k === "orders") && mapColumns(k, headers).product !== undefined)) return k === "orders" && wide ? "forecast" : k;
@@ -156,6 +164,8 @@ export interface Answers {
   /** Open orders, or stock, that the company has and the new files don't list: gone, or simply not in the file. */
   absent?: Partial<Record<"purchases" | "orders" | "stock", "keep" | "clear">>;
   moveStart?: boolean;
+  /** Everything else that was asked: "question|subject" → the answer. */
+  other?: Record<string, string>;
 }
 export type PlaceType = "plant" | "dc" | "store" | "supplier" | "customer";
 
@@ -165,17 +175,21 @@ export interface FileReading {
   /** Rows not used and cells changed, each with its line in the file. */
   skipped: { line: number; why: string }[];
   changed: { line: number; what: string }[];
+  /** What was understood about the file as a whole: units turned into others, title rows, a date noted. */
+  notes: string[];
   /** Columns nothing was read from. */
   ignored: string[];
   missing: Field[];
 }
 
 export interface Question {
-  id: "dates" | "price" | "monthly" | "receiveAt" | "supplier" | "leadTime" | "transit" | "placeType" | "absent" | "start";
+  id: "dates" | "price" | "monthly" | "receiveAt" | "supplier" | "leadTime" | "transit" | "placeType" | "absent" | "start"
+    | "where" | "twice" | "dateIs" | "salesIs" | "share" | "pack" | "rate" | "batch";
   subject?: string;                         // the product, supplier, route or place it is about
   ask: string;
   why?: string;
-  choices?: { value: string; label: string }[];   // none: a number of days
+  choices?: { value: string; label: string }[];   // none: a number, of days unless `unit` says of what
+  unit?: string;
   value: string;                            // "" when there is nothing to assume
 }
 
@@ -218,20 +232,25 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
 
   // ---- files: what each is and which way round its dates are
   const files = sheets.map((sh) => {
-    const headers = (sh.grid[0] ?? []).map((h) => h.trim());
+    const table = tableIn(sh.grid, isHeading), headers = table.grid[0].map((h) => h.trim());
     const kind = answers.kinds?.[sh.name] ?? detectKind(sh.name, headers);
-    return { sh, kind, headers };
+    return { sh, table, kind, headers };
   });
   const cells = files.filter((f) => f.kind !== "skip").flatMap((f) => f.sh.grid.flat());
   const seenOrder = dayFirstIn(cells);
-  const money = CURRENCY.find(([re]) => cells.some((c) => re.test(c)))?.[1];
+  // the company's own money is what its sales, stock and values are in; what a supplier asks can be in another
+  const own$ = files.filter((f) => f.kind !== "skip").flatMap((f) => {
+    const cost = mapColumns(f.kind, f.headers).cost;
+    return f.table.grid.flatMap((row) => row.filter((_, i) => i !== cost || (f.kind !== "suppliers" && f.kind !== "purchases" && f.kind !== "products")));
+  });
+  const money = CURRENCY.find(([re]) => own$.some((c) => re.test(c)))?.[1];
   if (money && answers.replace) ds.settings.currency = money;
   const currency = ds.settings.currency;
   const dayFirst = answers.dayFirst ?? seenOrder ?? currency !== "USD";
   if (seenOrder === null) {
     const eg = cells.find(swappable);
     if (eg) questions.push({ id: "dates", ask: `Is ${eg.trim()} day first or month first?`, why: "No date in the files settles it.", value: dayFirst ? "day" : "month",
-      choices: [{ value: "day", label: `Day first: ${nice(parseDate(eg, true)!)}` }, { value: "month", label: `Month first: ${nice(parseDate(eg, false)!)}` }] });
+      choices: [{ value: "day", label: `Day first: ${nice(readDate(eg, true)!)}` }, { value: "month", label: `Month first: ${nice(readDate(eg, false)!)}` }] });
   }
 
   const find = <T extends { id: string; name?: string }>(list: T[], v: string) =>
@@ -247,7 +266,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   const product = (v: string): Prod => {
     const hit = find(prods, v);
     if (hit) return hit;
-    const rec = { id: slug(v), name: v, type: "FG", base_uom: "EA" } as Prod;
+    const rec = { id: slug(v), name: v, type: "FG", base_uom: unitSeen.get(v.toLowerCase()) ?? "EA" } as Prod;
     prods.push(rec); addedProducts.add(rec.id);
     return rec;
   };
@@ -257,16 +276,70 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     return lp;
   };
 
-  const readings: FileReading[] = files.map(({ sh, kind, headers }) => {
-    let grid: Grid = sh.grid;
-    if (kind === "sales" || kind === "forecast") grid = unpivotPeriods(sh.grid, dayFirst)?.grid ?? grid;
-    const heads = grid === sh.grid ? headers : grid[0];
-    const columns = { ...mapColumns(kind, heads), ...answers.columns?.[sh.name] };
+  type Reading = FileReading & { grid: Grid; lines: number[]; heads: Heading[] };
+  const said$ = (id: string, subject: string) => answers.other?.[`${id}|${subject}`];
+  const readings: Reading[] = files.map(({ sh, table, kind, headers }) => {
+    const wide = kind === "sales" || kind === "forecast" ? unpivotPeriods(table.grid, dayFirst, table.lines) : null;
+    const grid = wide?.grid ?? table.grid, heads = wide ? grid[0] : headers, notes: string[] = [];
+    if (table.above.length) notes.push(`The headings are in row ${table.lines[0]}: what stands above them was not read`);
+    const columns = { ...mapColumns(kind, heads), ...(wide ? { date: heads.length - 2, qty: heads.length - 1 } : {}), ...answers.columns?.[sh.name] };
     for (const f of Object.keys(columns) as Field[]) if ((columns[f] ?? -1) < 0) delete columns[f];
+    // two headings that can be read two ways: which day a plain “Date” is, and whether “Sales” are pieces or money
+    const plainDate = columns.date !== undefined && norm(heads[columns.date]) === "date" && columns.ordered === undefined;
+    if ((kind === "orders" || kind === "purchases") && plainDate && answers.columns?.[sh.name]?.date === undefined) {
+      const v = said$("dateIs", sh.name) ?? "due";
+      questions.push({ id: "dateIs", subject: sh.name, ask: `Is “${heads[columns.date!]}” in ${sh.name} the day it is due, or the day it was ordered?`, value: v, choices: [{ value: "due", label: "The day it is due" }, { value: "ordered", label: "The day it was ordered" }] });
+      if (v === "ordered") { columns.ordered = columns.date; delete columns.date; }
+    }
+    if (kind === "sales" && !wide && columns.qty !== undefined && ["sales", "sale"].includes(norm(heads[columns.qty])) && answers.columns?.[sh.name]?.qty === undefined) {
+      const v = said$("salesIs", sh.name) ?? "units";
+      questions.push({ id: "salesIs", subject: sh.name, ask: `Is “${heads[columns.qty]}” in ${sh.name} a quantity or money?`, value: v, choices: [{ value: "units", label: "A quantity" }, { value: "money", label: "Money" }] });
+      if (v === "money") delete columns.qty;
+    }
     const usedCols = new Set(Object.values(columns));
-    return { name: sh.name, kind, headers: heads, columns, rows: 0, used: 0, skipped: [], changed: [], grid,
-      ignored: kind === "skip" ? [] : heads.filter((h, i) => h && !usedCols.has(i)), missing: kind === "skip" ? [] : NEEDS[kind].filter((f) => columns[f] === undefined) } as FileReading & { grid: Grid };
+    return { name: sh.name, kind, headers: heads, columns, rows: kind === "skip" ? 0 : table.totals.length, used: 0, skipped: kind === "skip" ? [] : [...table.totals], changed: [], notes, grid, lines: wide?.lines ?? table.lines, heads: heads.map(readHeading),
+      ignored: kind === "skip" ? [] : [...heads.filter((h, i) => h && !usedCols.has(i)), ...(wide?.left ?? [])], missing: kind === "skip" ? [] : NEEDS[kind].filter((f) => columns[f] === undefined) };
   });
+
+  // ---- units and money: everything is kept in the product's own unit and the company's money
+  // a product the products file does not give a unit takes the one the other files count it in, the single piece first
+  // (a pack only when every quantity of it is in packs: one without a unit is taken as pieces, so the pack's size is asked)
+  const unitSeen = new Map<string, string>(), bare = new Set<string>();
+  for (const f of readings) {
+    const by = f.columns.product ?? f.columns.component, col = f.columns.unit, q = f.columns.qty ?? f.columns.on_hand;
+    const head = q === undefined ? null : f.heads[q].unit;
+    if (f.kind === "skip" || by === undefined) continue;
+    for (const row of f.grid.slice(1)) {
+      const id = (row[by] ?? "").trim().toLowerCase(), text = (col === undefined ? "" : (row[col] ?? "").trim()) || AMOUNT.exec(row[q ?? -1] ?? "")?.[2] || (head && head.name !== "EA" ? head.name : "");
+      if (!id) continue;
+      if (!text) { if (q !== undefined && (row[q] ?? "").trim()) bare.add(id); continue; }
+      const u = readUnit(text), was = unitSeen.get(id);
+      if (u?.of === "piece") unitSeen.set(id, "EA"); else if (!was || (was !== "EA" && u?.of !== "pack" && readUnit(was)?.of === "pack")) unitSeen.set(id, u && u.of !== "pack" ? u.name : text);
+    }
+  }
+  for (const id of bare) if (readUnit(unitSeen.get(id) ?? "")?.of === "pack") unitSeen.set(id, "EA");
+  const packOf = new Map<string, number>();       // product → pieces in a pack, from the files
+  const asked = new Set<string>();
+  const ask = (q: Question) => { const k = `${q.id}|${q.subject}`; if (!asked.has(k)) { asked.add(k); questions.push(q); } };
+  const noteOnce = (file: FileReading, text: string) => { if (!file.notes.includes(text)) file.notes.push(text); };
+  /** How many of the product's own units one `unit` is; a sentence when nothing says. */
+  const each$ = (unit: string, p: Prod): number | string => {
+    const base = p.base_uom || "EA", plainly = unitsIn(unit, base);
+    if (plainly !== null) return plainly;
+    const from = readUnit(unit), to = readUnit(base);
+    const turned = to?.of === "pack" && from?.of !== "pack", big = turned ? base : unit, small = turned ? unit : base;
+    const n = (from?.of === "pack" || turned ? packOf.get(p.id) : undefined) ?? Number(said$("pack", `${p.id}|${big}|${small}`) || NaN);
+    if (!packOf.has(p.id) || !(from?.of === "pack" || turned)) ask({ id: "pack", subject: `${p.id}|${big}|${small}`, ask: `How many ${unitWord(small)} are in 1 ${unitWord(big)} of ${p.name}?`, value: n > 0 ? String(n) : "", unit: unitWord(small) });
+    return n > 0 ? (turned ? 1 / n : n) : `it is counted in ${unit}, and nothing says how many ${unitWord(base)} that is`;
+  };
+  const tidyNumber = (n: number) => +n.toFixed(6);
+  const rateOf = (cur: string): number | undefined => {
+    const known = (ds.settings as { fx_rates?: Record<string, number> }).fx_rates?.[cur];
+    if (known && known > 0) return known;
+    const n = Number(said$("rate", cur) || NaN);
+    ask({ id: "rate", subject: cur, ask: `How many ${currency} is 1 ${cur}?`, why: "Prices in the files are in it.", value: n > 0 ? String(n) : "", unit: currency });
+    return n > 0 ? n : undefined;
+  };
 
   // a column that only says "price" can be what customers pay or what the supplier asks
   const priceFile = readings.find((r) => r.kind === "products" && r.columns.price !== undefined && r.columns.cost === undefined && !/sell|sale|list|mrp/.test(norm(r.headers[r.columns.price])) && !answers.columns?.[r.name]);
@@ -276,30 +349,93 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
       choices: [{ value: "price", label: "What customers pay" }, { value: "cost", label: "What it costs us" }] });
   }
 
-  interface Row { line: number; get: (f: Field) => string }
-  const each = (kinds: Kind[], fn: (r: Row, file: FileReading) => string | void) => {
-    for (const file of readings.filter((r) => kinds.includes(r.kind)) as (FileReading & { grid: Grid })[]) {
-      const wide = file.grid !== sheets.find((s) => s.name === file.name)?.grid;
+  interface Row { line: number; get: (f: Field) => string; head: (f: Field) => Heading | undefined }
+  const each = (kinds: Kind[], fn: (r: Row, file: Reading) => string | void) => {
+    for (const file of readings.filter((r) => kinds.includes(r.kind))) {
       file.grid.slice(1).forEach((cellsOf, i) => {
         if (!cellsOf.some((c) => c.trim())) return;
         file.rows++;
-        const line = i + 2;
+        const line = file.lines[i + 1];
+        const head = (f: Field) => (file.columns[f] === undefined ? undefined : file.heads[file.columns[f]!]);
         const get = (f: Field) => { const c = file.columns[f]; return c === undefined ? "" : (cellsOf[c] ?? "").trim(); };
-        const why = file.missing.length ? `no column for ${file.missing.map((f) => FIELD_LABEL[f].toLowerCase()).join(" or ")}` : fn({ line, get }, file);
-        if (why) file.skipped.push({ line: wide ? 0 : line, why }); else file.used++;
+        const why = file.missing.length ? `no column for ${file.missing.map((f) => FIELD_LABEL[f].toLowerCase()).join(" or ")}` : fn({ line, get, head }, file);
+        if (why) file.skipped.push({ line, why }); else file.used++;
       });
     }
   };
-  /** A number cell: its value, or a reason. An empty cell is not zero. */
-  const num = (r: Row, f: Field): number | undefined | string => {
+  /** A number cell: its value, or a reason. An empty cell is not zero. Times come out in days (a machine's in hours). */
+  const num = (r: Row, f: Field, file: Reading): number | undefined | string => {
     const t = r.get(f);
     if (!t) return undefined;
-    return readNumber(t) ?? `${FIELD_LABEL[f].toLowerCase()} “${t}” is not a number`;
+    const n = readNumber(t), unit = r.head(f)?.unit;
+    if (n === null) return `${FIELD_LABEL[f].toLowerCase()} “${t}” is not a number`;
+    if (unit?.of !== "time" || !TIMED.includes(f) || r.head(f)!.per) return n;
+    const size = f === "hours" ? unit.size * 24 : unit.size;
+    if (f === "hours" ? unit.name === "days" : size === 1) return n;
+    noteOnce(file, `“${file.headers[file.columns[f]!]}” is in ${unit.name}, and is kept in ${f === "hours" ? "hours" : "days"}${unit.name === "months" ? ", 30 to a month" : ""}`);
+    return tidyNumber(n * size);
   };
-  const optional = (r: Row, f: Field, file: FileReading): number | undefined => {
-    const v = num(r, f);
+  /** A quantity in the product's own unit: the cell's ("10 ctn"), the heading's ("Stock (Dozen)") or the unit column's. */
+  const count = (r: Row, f: Field, p: Prod, file: Reading): number | undefined | string => {
+    const t = r.get(f);
+    if (!t) return undefined;
+    const plainly = readNumber(t), split = plainly === null ? AMOUNT.exec(t) : null, n = split && readUnit(split[2]) ? readNumber(split[1]) : plainly;
+    if (n === null) return `${FIELD_LABEL[f].toLowerCase()} “${t}” is not a number`;
+    const h = r.head(f), alone = h?.words.length === 1 ? readUnit(h.words[0]) : null, inHead = h?.unit?.name ?? (alone && alone.name !== "EA" ? alone.name : "");
+    const unit = split ? split[2] : inHead && inHead !== "EA" ? inHead : r.get("unit");
+    if (!unit) return n;
+    const size = each$(unit, p);
+    if (typeof size === "string") return size;
+    if (size !== 1) noteOnce(file, `Quantities in ${readUnit(unit)?.name ?? unit} are kept in ${unitWord(p.base_uom || "EA")}`);
+    return tidyNumber(n * size);
+  };
+  const optional = (r: Row, f: Field, file: Reading, p?: Prod): number | undefined => {
+    const v = p ? count(r, f, p, file) : num(r, f, file);
     if (typeof v === "string") { file.changed.push({ line: r.line, what: `${v}: left empty` }); return undefined; }
     return v;
+  };
+  /** A price for one of the product's own unit, and the money it is in ("" for the company's). */
+  const priced = (r: Row, f: Field, file: Reading, p: Prod | null): { price: number; cur: string } | undefined => {
+    const n = optional(r, f, file);
+    if (n === undefined) return undefined;
+    const h = r.head(f)!, column = r.get("currency").toUpperCase();
+    const cur = readUnit(column)?.of === "money" ? readUnit(column)!.name : /^[A-Z]{3}$/.test(column) ? column : CURRENCY.find(([re]) => re.test(r.get(f)))?.[1] ?? (h.unit?.of === "money" ? h.unit.name : "");
+    const unit = h.per && !["unit", "each"].includes(h.per.word) ? h.per.unit?.name ?? "" : file.columns.qty !== undefined || file.columns.on_hand !== undefined || file.columns.moq !== undefined ? r.get("unit") : "";
+    const size = p && unit ? each$(unit, p) : 1;
+    if (typeof size === "string") { file.changed.push({ line: r.line, what: `${FIELD_LABEL[f].toLowerCase()} ${r.get(f)}: ${size}: left empty` }); return undefined; }
+    return { price: tidyNumber(n / size / (h.per?.qty ?? 1)), cur: cur === currency ? "" : cur };
+  };
+  /** The same in the company's money. Nothing when its rate is not known yet. */
+  const atHome = (x: { price: number; cur: string } | undefined, r: Row, file: Reading): number | undefined => {
+    if (!x?.cur) return x?.price;
+    const rate = rateOf(x.cur);
+    if (rate === undefined) { file.changed.push({ line: r.line, what: `a price in ${x.cur}: left empty until its rate is given` }); return undefined; }
+    return tidyNumber(x.price * rate);
+  };
+
+  // ---- places: those the files name, for a file that names none
+  const named: { id: string; name: string }[] = [];
+  for (const f of readings) {
+    const c = f.columns.location ?? (f.kind === "places" ? f.columns.id : undefined);
+    if (c === undefined || f.kind === "skip" || isParty(f.headers[c])) continue;
+    for (const row of f.grid.slice(1)) { const v = (row[c] ?? "").trim(); if (v && !named.some((x) => x.name.toLowerCase() === v.toLowerCase())) named.push({ id: slug(v), name: v }); }
+  }
+  const mine = () => locs.filter((l) => l.type !== "supplier" && l.type !== "customer");
+  /** The place of a row that names none: the only one there is, the one that was chosen, or one made for the purpose
+   *  when no file names any. */
+  const unnamed = (file: Reading, otherwise: PlaceType): Loc | null => {
+    const all = [...mine().map((l) => ({ id: l.id, name: l.name })), ...named.filter((n) => !find(locs, n.name))];
+    if (!all.length) {
+      const l = place("Main site", readings.some((f) => (f.kind === "parts" || f.kind === "machines") && !f.missing.length) ? "plant" : otherwise);
+      noteOnce(file, "No file names a place, so everything is kept at one: “Main site”");
+      return l;
+    }
+    if (all.length === 1) return place(all[0].name, otherwise);
+    if (file.columns.location !== undefined) return null;
+    const plants = all.filter((x) => (find(locs, x.name)?.type ?? placeType(x.name, "dc")) === "plant");
+    const v = all.find((x) => x.id === said$("where", file.name)) ?? (plants.length === 1 ? plants[0] : all[0]);
+    ask({ id: "where", subject: file.name, ask: `Which place is ${file.name} about?`, why: "The file has no column for it.", value: v.id, choices: all.map((x) => ({ value: x.id, label: x.name })) });
+    return place(v.name, otherwise);
   };
 
   // ---- places and products first, so that every other file can name them
@@ -326,14 +462,17 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     if (r.get("name")) p.name = r.get("name");
     if (r.get("uom")) p.base_uom = r.get("uom");
     if (r.get("type")) said.set(p.id, r.get("type"));
-    const price = optional(r, "price", file), cost = optional(r, "cost", file);
+    const pack = optional(r, "pack", file);
+    if (pack !== undefined && pack > 0) packOf.set(p.id, pack);
+    const price = atHome(priced(r, "price", file, p), r, file), cost = atHome(priced(r, "cost", file, p), r, file);
     if (price !== undefined) p.price = price;
     if (cost !== undefined) p.standard_cost = cost;
     if (r.get("supplier")) supplierOf.set(p.id, place(r.get("supplier"), "supplier").id);
   });
 
   // ---- suppliers: their terms, and which products they supply
-  interface Terms { lead?: number; moq?: number; cost?: number }
+  interface Terms { lead?: number; moq?: number; cost?: number; cur?: string }
+  const packs = (r: Row, file: Reading, p: Prod) => { const n = optional(r, "pack", file); if (n !== undefined && n > 0 && !packOf.has(p.id)) packOf.set(p.id, n); };
   const terms = new Map<string, Terms>();                 // "supplier" and "supplier|product"
   each(["suppliers"], (r, file) => {
     const code = r.get("supplier") || r.get("supplier_name");
@@ -342,27 +481,39 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     s.type = "supplier"; addedPlaces.delete(s.id);
     if (r.get("supplier_name")) s.name = r.get("supplier_name");
     if (r.get("region")) s.region = r.get("region");
-    const t: Terms = { lead: optional(r, "lead_time", file), moq: optional(r, "moq", file), cost: optional(r, "cost", file) };
+    const p = r.get("product") ? product(r.get("product")) : undefined;
+    if (p) packs(r, file, p);
+    const ask$ = priced(r, "cost", file, p ?? null);
+    if (ask$?.cur && rateOf(ask$.cur) === undefined) file.changed.push({ line: r.line, what: `a price in ${ask$.cur}: left empty until its rate is given` });
+    const cost$ = ask$?.cur && rateOf(ask$.cur) === undefined ? undefined : ask$;
+    const t: Terms = { lead: optional(r, "lead_time", file), moq: optional(r, "moq", file, p), cost: cost$?.price, ...(cost$?.cur ? { cur: cost$.cur } : {}) };
     if (t.lead !== undefined && t.lead <= 0) { file.changed.push({ line: r.line, what: `lead time ${t.lead} days: left empty` }); t.lead = undefined; }
-    const pid = r.get("product") ? product(r.get("product")).id : "";
+    const pid = p?.id ?? "";
     terms.set(pid ? `${s.id}|${pid}` : s.id, t);
     if (pid) { if (!supplierOf.has(pid)) supplierOf.set(pid, s.id); if (r.get("location")) supplyAt.set(`${s.id}|${pid}`, place(r.get("location"), "plant").id); }
   });
 
   // ---- stock
-  const stockRows = new Map<string, number>(), counted = new Set<unknown>();
+  const stockRows = new Map<string, number>(), counted = new Map<unknown, number[]>();
   each(["stock"], (r, file) => {
     if (!r.get("product")) return "no product";
-    const v = num(r, "on_hand");
-    if (v === undefined) return "no quantity";
-    if (typeof v === "string") return v;
-    const where = r.get("location") || onlyPlace();
-    if (!where) return "no place, and the files name more than one";
-    const l = place(where, "dc"), p = product(r.get("product")), lp = stockAt(l.id, p.id);
-    if (v < 0) file.changed.push({ line: r.line, what: `${p.id} at ${l.name} shows ${v}: planned as 0 until it is counted` });
-    lp.on_hand = Math.max(0, v);
-    counted.add(lp);
-    const ss = optional(r, "safety_stock", file), cost = optional(r, "cost", file);
+    if (!r.get("on_hand")) return "no quantity";
+    const l = r.get("location") ? place(r.get("location"), "dc") : unnamed(file, "dc");
+    if (!l) return "no place, and the files name more than one";
+    const p = product(r.get("product"));
+    packs(r, file, p);
+    const v = count(r, "on_hand", p, file);
+    if (typeof v !== "number") return v ?? "no quantity";
+    const lp = stockAt(l.id, p.id), before = counted.get(lp) ?? [];
+    // two rows of the same product and place are two lots of it, or the same count given twice: only the planner knows
+    const twice = said$("twice", file.name) ?? "add", all = twice === "add" || !before.length ? [...before, v] : twice === "last" ? [v] : before;
+    if (before.length) ask({ id: "twice", subject: file.name, ask: `${file.name} has some products more than once at the same place. Add their quantities up?`, why: `${p.id} at ${l.name}: ${before.map((n) => n.toLocaleString("en-IN")).join(" and ")} and ${v.toLocaleString("en-IN")}.`, value: twice,
+      choices: [{ value: "add", label: "Yes, add them up" }, { value: "first", label: "No, use the first row" }, { value: "last", label: "No, use the last row" }] });
+    counted.set(lp, all);
+    const sum = tidyNumber(all.reduce((x, y) => x + y, 0));
+    if (sum < 0) file.changed.push({ line: r.line, what: `${p.id} at ${l.name} shows ${sum}: planned as 0 until it is counted` });
+    lp.on_hand = Math.max(0, sum);
+    const ss = optional(r, "safety_stock", file, p), cost = atHome(priced(r, "cost", file, p), r, file);
     if (ss !== undefined && ss > 0) lp.safety_stock = { method: "fixed", qty: ss } as typeof lp.safety_stock;
     if (cost !== undefined) lp.unit_cost = cost;
     stockRows.set(l.id, (stockRows.get(l.id) ?? 0) + 1);
@@ -370,41 +521,54 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
 
   // ---- past sales, forecasts and customer orders
   const dated = (r: Row): { date: string; days?: number } | null => {
-    const t = r.get("date"), d = parseDate(t, dayFirst);
+    const t = r.get("date"), d = readDate(t, dayFirst);
     if (d) return { date: d };
-    const p = parsePeriod(t);
+    const p = readPeriod(t);
     return p && { date: p.start, days: p.days };
   };
   const sold: NonNullable<Dataset["history"]> = [];
   const touched = new Set<unknown>(), had = new Set<unknown>([...(ds.demand ?? []), ...(ds.receipts ?? [])]);   // had: the company's before these files
   each(["sales", "forecast", "orders"], (r, file) => {
     if (!r.get("product")) return "no product";
-    const q = num(r, "qty");
-    if (q === undefined) return "no quantity";
-    if (typeof q === "string") return q;
+    if (!r.get("qty")) return "no quantity";
     const d = dated(r);
     if (!d) return r.get("date") ? `“${r.get("date")}” is not a date` : "no date";
-    const where = r.get("location") || onlyPlace();
-    if (!where) return "no place, and the files name more than one";
+    if (file.kind === "orders" && d.days) return "a customer order needs its day, not a month or week";
+    const customer = !!r.get("location") && isParty(file.headers[file.columns.location!]);
+    const l = r.get("location") ? place(r.get("location"), customer ? "customer" : "dc") : unnamed(file, "dc");
+    if (!l) return "no place, and the files name more than one";
+    const p = product(r.get("product"));
+    packs(r, file, p);
+    const q = count(r, "qty", p, file);
+    if (typeof q !== "number") return q ?? "no quantity";
     if (file.kind !== "sales" && q <= 0) return `quantity ${q}`;
-    const customer = /customer|shipto|client/.test(norm(file.headers[file.columns.location ?? -1] ?? ""));
-    const l = place(where, customer ? "customer" : "dc"), p = product(r.get("product"));
-    const price = optional(r, "price", file);
+    const price = atHome(priced(r, "price", file, p), r, file);
     if (file.kind === "sales") {
       if (q < 0) return `a return of ${-q}; returns are not taken off sales`;
       sold.push({ location: l.id, product: p.id, date: d.date, qty: q, ...(d.days ? { period_days: d.days } : {}), ...(price !== undefined ? { price } : {}) } as (typeof sold)[number]);
       return;
     }
-    if (file.kind === "orders" && d.days) return "a customer order needs its day, not a month or week";
-    const list = (ds.demand ??= []);
-    const no = r.get("number"), ids = new Set(list.map((x) => x.id));
-    const same = list.find((x) => had.has(x) && !touched.has(x) && x.product === p.id && x.location === l.id
-      && (file.kind === "orders" ? !!no && x.order === no : x.kind === "forecast" && x.date === d.date));
-    if (same) { touched.add(same); Object.assign(same, { date: d.date, qty: q, ...(price !== undefined ? { price } : {}) }); return; }
-    let id = no || `${file.kind === "orders" ? "SO" : "FC"}-${list.length + 1}`;
-    for (let k = 2; ids.has(id); k++) id = `${no || id.split("/")[0]}/${k}`;
-    list.push({ id, location: l.id, product: p.id, date: d.date, qty: q, kind: file.kind === "orders" ? "sales_order" : "forecast", priority: file.kind === "orders" ? 2 : 5,
-      ...(d.days ? { period_days: d.days } : {}), ...(no ? { order: no } : {}), ...(price !== undefined ? { price } : {}) } as (typeof list)[number]);
+    const list = (ds.demand ??= []), order = file.kind === "orders", no = r.get("number");
+    // the lines of a customer's order hang on the order itself, which says whose it is and when it came
+    if (order && no && l.type === "customer") {
+      const heads = (ds.sales_orders ??= []), head = heads.find((h) => h.id === no), on = readDate(r.get("ordered"), dayFirst);
+      if (head && head.customer !== l.id) return `order ${no} is ${locs.find((x) => x.id === head.customer)?.name ?? head.customer}'s`;
+      if (!head) {
+        heads.push({ id: no, customer: l.id, order_date: on ?? (start < d.date ? start : d.date), customer_ref: "" } as (typeof heads)[number]);
+        if (!on) noteOnce(file, `The file has no date for when an order came: ${nice(start)} is noted, and changes nothing in the plan`);
+      } else if (on) head.order_date = on;
+    }
+    // a line is known again by its order number, or without one by who wants what on which day
+    const open = list.filter((x) => had.has(x) && !touched.has(x) && x.product === p.id && x.location === l.id && (x.kind === "sales_order") === order);
+    const same = order ? (no ? open.find((x) => (x.order ?? x.id) === no) ?? open.find((x) => x.id === no) : open.find((x) => x.date === d.date && x.qty === q) ?? open.find((x) => x.date === d.date)) : open.find((x) => x.date === d.date);
+    const link = order && no && l.type === "customer" ? { order: no } : {};
+    if (same) { touched.add(same); Object.assign(same, { date: d.date, qty: q, ...link, ...(price !== undefined ? { price } : {}) }); return; }
+    const ids = new Set(list.map((x) => x.id)), stem = no || (order ? "SO" : "FC"), lined = !!no && order;
+    let k = lined ? 10 : list.length + 1;
+    let id = lined ? `${stem}/${k}` : no || `${stem}-${k}`;
+    while (ids.has(id)) { k += lined ? 10 : 1; id = lined || no ? `${stem}/${k}` : `${stem}-${k}`; }
+    list.push({ id, location: l.id, product: p.id, date: d.date, qty: q, kind: order ? "sales_order" : "forecast", priority: order ? 2 : 5,
+      ...(d.days ? { period_days: d.days } : {}), ...link, ...(price !== undefined ? { price } : {}) } as (typeof list)[number]);
   });
   // one row a month on the same day is a month's total, not one day's sales
   const undated = sold.filter((h) => !h.period_days), dates = [...new Set(undated.map((h) => h.date))].sort();
@@ -429,29 +593,32 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   if (hub && hubs.length > 1 && buys) questions.push({ id: "receiveAt", ask: "Where do purchases arrive?", why: "The files don't say.", value: hub.id, choices: hubs.map((l) => ({ value: l.id, label: l.name })) });
 
   // ---- open purchase orders
-  const poLines: { rec: NonNullable<Dataset["receipts"]>[number]; supplier: string }[] = [];
+  const poLines: { rec: NonNullable<Dataset["receipts"]>[number]; supplier: string; price?: number; cur: string }[] = [];
   each(["purchases"], (r, file) => {
     if (!r.get("product")) return "no product";
-    const q = num(r, "qty");
-    if (q === undefined) return "no quantity";
-    if (typeof q === "string") return q;
-    if (q <= 0) return `quantity ${q}`;
+    if (!r.get("qty")) return "no quantity";
     const d = dated(r);
     if (!d) return r.get("date") ? `“${r.get("date")}” is not a date` : "no delivery date";
-    const at = r.get("location") ? place(r.get("location"), "dc") : hub;
+    const at = r.get("location") ? place(r.get("location"), "dc") : hub ?? unnamed(file, "dc");
     if (!at) return "the files name no place it could arrive at";
     const p = product(r.get("product"));
+    packs(r, file, p);
+    const q = count(r, "qty", p, file);
+    if (typeof q !== "number") return q ?? "no quantity";
+    if (q <= 0) return `quantity ${q}`;
     const s = r.get("supplier") ? place(r.get("supplier"), "supplier") : null;
     if (s) { if (s.type !== "supplier") s.type = "supplier"; if (!supplierOf.has(p.id)) supplierOf.set(p.id, s.id); }
     const list = (ds.receipts ??= []), no = r.get("number"), ids = new Set(list.map((x) => x.id));
-    const price = optional(r, "cost", file), ordered = parseDate(r.get("ordered"), dayFirst);
-    const same = no ? list.find((x) => had.has(x) && !touched.has(x) && x.kind === "purchase" && (x.po ?? x.erp_ref ?? x.id) === no && x.product === p.id) : undefined;
-    if (same) { touched.add(same); Object.assign(same, { qty: q, due_date: d.date, ...(r.get("location") ? { location: at.id } : {}), ...(price !== undefined ? { price } : {}) }); return; }
+    const cost = priced(r, "cost", file, p), price = atHome(cost, r, file), ordered = readDate(r.get("ordered"), dayFirst);
+    const open = list.filter((x) => had.has(x) && !touched.has(x) && x.kind === "purchase" && x.product === p.id);
+    const same = no ? open.find((x) => (x.po ?? x.erp_ref ?? x.id) === no) : open.find((x) => x.due_date === d.date && x.location === at.id && x.qty === q) ?? open.find((x) => x.due_date === d.date && x.location === at.id);
+    const foreign = cost?.cur ? { price: cost.price, cur: cost.cur } : { price, cur: "" };
+    if (same) { touched.add(same); Object.assign(same, { qty: q, due_date: d.date, ...(r.get("location") ? { location: at.id } : {}), ...(price !== undefined ? { price } : {}) }); poLines.push({ rec: same, supplier: s?.id ?? "", ...foreign }); return; }
     let id = no || `PO-${list.length + 1}`;
     for (let k = 2; ids.has(id); k++) id = `${no || "PO"}/${k}`;
     const rec = { id, kind: "purchase", location: at.id, product: p.id, qty: q, due_date: d.date, ...(no ? { erp_ref: no } : {}), ...(ordered ? { start_date: ordered } : {}), ...(price !== undefined ? { price } : {}) } as (typeof list)[number];
     list.push(rec); stockAt(at.id, p.id);
-    poLines.push({ rec, supplier: s?.id ?? "" });
+    poLines.push({ rec, supplier: s?.id ?? "", ...foreign });
   });
 
   // ---- a fresh list of open orders: what it no longer names may be finished, or may just not be in the file
@@ -477,31 +644,66 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
 
   // ---- parts lists, machines, routes
   const makes = new Map<string, NonNullable<Dataset["production_sources"]>[number]>();
+  const batched = (file: Reading) => [file.columns.output, file.columns.qty].some((c) => c !== undefined && /batch|lot/i.test(file.headers[c]));
+  /** How many of the product a parts list's quantities are for: a column of its own, or its heading ("Qty per 100 kg"). */
+  const madeBy = (r: Row, p: Prod, file: Reading): number | string => {
+    if (r.get("output")) {
+      const n = count(r, "output", p, file);
+      return typeof n === "number" && n > 0 ? n : typeof n === "string" ? n : `“${r.get("output")}” is not how many it makes`;
+    }
+    const per = r.head("qty")?.per;
+    if (!per) return 1;
+    if (/^(batch|lot)$/.test(per.word)) {
+      const n = Number(said$("batch", p.id) || NaN);
+      ask({ id: "batch", subject: p.id, ask: `How many ${unitWord(p.base_uom || "EA")} of ${p.name} does one batch make?`, why: `“${file.headers[file.columns.qty!]}” is for a batch.`, value: n > 0 ? String(n) : "", unit: unitWord(p.base_uom || "EA") });
+      return n > 0 ? n : "the quantities are for a batch, and nothing says how many one batch makes";
+    }
+    const size = per.unit && per.unit.name !== "EA" ? each$(per.unit.name, p) : 1;
+    return typeof size === "string" ? size : tidyNumber(per.qty * size);
+  };
+  /** Scrap as a share. Under “Scrap %”, 0.5 is half a percent; under “Scrap” alone it is asked. */
+  const shareOf = (r: Row, file: Reading): number | undefined => {
+    const t = r.get("scrap"), h = r.head("scrap");
+    if (!t || !h) return undefined;
+    const percent = h.unit?.of === "percent" || /percent|pct/.test(h.full) || file.grid.slice(1).some((x) => (readNumber(x[file.columns.scrap!] ?? "") ?? 0) > 1);
+    let v = readShare(t, percent);
+    if (v === "unclear") {
+      const n = readNumber(t)!, as = said$("share", file.name) ?? "share";
+      ask({ id: "share", subject: file.name, ask: `“${file.headers[file.columns.scrap!]}” ${t} in ${file.name}: is it ${tidyNumber(n * 100)} % or ${n} %?`, value: as, choices: [{ value: "share", label: `${tidyNumber(n * 100)} %` }, { value: "percent", label: `${n} %` }] });
+      v = as === "share" ? n : n / 100;
+    }
+    if (v === null || v < 0 || v >= 1) { file.changed.push({ line: r.line, what: `scrap “${t}”: left empty` }); return undefined; }
+    return tidyNumber(v);
+  };
   each(["parts"], (r, file) => {
     if (!r.get("parent") || !r.get("component")) return "no product or part";
-    const q = num(r, "qty");
-    if (q === undefined) return "no quantity";
-    if (typeof q === "string") return q;
-    if (q <= 0) return `quantity ${q}`;
-    const at = r.get("location") ? place(r.get("location"), "plant") : hubs.find((l) => l.type === "plant") ?? hub;
+    if (!r.get("qty")) return "no quantity";
+    const at = r.get("location") ? place(r.get("location"), "plant") : hubs.find((l) => l.type === "plant") ?? hub ?? unnamed(file, "plant");
     if (!at) return "the files name no place to make it at";
     const p = product(r.get("parent")), c = product(r.get("component")), key = `${at.id}|${p.id}`;
+    const q = count(r, "qty", c, file);
+    if (typeof q !== "number") return q ?? "no quantity";
+    if (q <= 0) return `quantity ${q}`;
+    const makes$ = madeBy(r, p, file);
+    if (typeof makes$ === "string") return makes$;
     let src = makes.get(key);
+    if (src && src.output_qty !== undefined && src.output_qty !== makes$) return `the rows above are for ${src.output_qty} ${p.base_uom} of ${p.id}, this one for ${makes$}`;
     if (!src) {
       const list = (ds.production_sources ??= []);
       const old = list.findIndex((x) => x.location === at.id && x.product === p.id);
-      src = { id: old >= 0 ? list[old].id : `MAKE-${p.id}`, location: at.id, product: p.id, components: [] } as unknown as NonNullable<Dataset["production_sources"]>[number];
+      // what the file does not say of it (its steps on the machines, its lead time) stays
+      src = { ...(old >= 0 ? list[old] : { id: `MAKE-${p.id}`, location: at.id, product: p.id, ...(makes$ !== 1 && !batched(file) ? { full_batches: false } : {}) }), components: [], output_qty: makes$ } as unknown as NonNullable<Dataset["production_sources"]>[number];
       if (old >= 0) list[old] = src; else list.push(src);
       makes.set(key, src);
     }
-    const scrap = optional(r, "scrap", file);
-    src.components!.push({ product: c.id, qty: q, ...(scrap ? { scrap: scrap > 1 ? scrap / 100 : scrap } : {}) } as NonNullable<typeof src.components>[number]);
+    const scrap = shareOf(r, file);
+    src.components!.push({ product: c.id, qty: q, ...(scrap ? { scrap } : {}) } as NonNullable<typeof src.components>[number]);
     stockAt(at.id, p.id); stockAt(at.id, c.id);
   });
   each(["machines"], (r, file) => {
     const id = r.get("id") || r.get("name");
     if (!id) return "no code or name";
-    const at = r.get("location") ? place(r.get("location"), "plant") : hubs.find((l) => l.type === "plant") ?? hub;
+    const at = r.get("location") ? place(r.get("location"), "plant") : hubs.find((l) => l.type === "plant") ?? hub ?? unnamed(file, "plant");
     if (!at) return "the files name no place it stands at";
     const hours = optional(r, "hours", file), units = optional(r, "units", file);
     if (hours === undefined || hours <= 0) return "no hours a day";
@@ -515,9 +717,9 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     if (old) { if (old.modes[0]) old.modes[0].transit_days = days; return; }
     lanes.push({ id, origin: from, destination: to, modes: [{ mode: "truck_ltl", transit_days: days, default: true }] } as unknown as (typeof lanes)[number]);
   };
-  each(["routes"], (r) => {
+  each(["routes"], (r, file) => {
     if (!r.get("origin") || !r.get("destination")) return "no from or to";
-    const d = num(r, "transit");
+    const d = num(r, "transit", file);
     if (d === undefined) return "no days in transit";
     if (typeof d === "string") return d;
     link(place(r.get("origin"), "dc").id, place(r.get("destination"), "dc").id, Math.max(0, d), r.get("id") || undefined);
@@ -539,7 +741,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     const t = { ...terms.get(src.supplier), ...Object.fromEntries(Object.entries(terms.get(`${src.supplier}|${src.product}`) ?? {}).filter(([, v]) => v !== undefined)) } as Terms;
     if (t.lead !== undefined) src.lead_time_days = t.lead;
     if (t.moq !== undefined) src.moq = t.moq;
-    if (t.cost !== undefined) src.price = t.cost;
+    if (t.cost !== undefined) { src.price = t.cost; if (t.cur) src.currency = t.cur; }
   }
   const leadAsked = new Set<string>(), noPrice: string[] = [], noSupplier: string[] = [], noLead: string[] = [];
   if (hub) for (const p of prods) {
@@ -554,16 +756,25 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
       questions.push({ id: "leadTime", subject: sid, ask: `How many days does ${s.name} take to deliver?`, value: lead === undefined ? "" : String(lead) });
     }
     if (lead === undefined) { noLead.push(p.name); continue; }
-    const price = own1.cost ?? all.cost ?? poLines.find((x) => x.rec.product === p.id && x.rec.price != null)?.rec.price ?? p.standard_cost;
+    const lastPo = poLines.find((x) => x.rec.product === p.id && x.rec.price != null);
+    const [price, cur] = own1.cost !== undefined ? [own1.cost, own1.cur] : all.cost !== undefined ? [all.cost, all.cur] : lastPo ? [lastPo.price, lastPo.cur] : [p.standard_cost, ""];
     if (price == null) noPrice.push(p.name);
     const at = supplyAt.get(`${sid}|${p.id}`) ?? hub.id, moq = own1.moq ?? all.moq;
-    sources.push({ id: `BUY-${p.id}`, supplier: sid, product: p.id, location: at, price: price ?? 0, lead_time_days: lead, ...(moq ? { moq } : {}) } as (typeof sources)[number]);
+    sources.push({ id: `BUY-${p.id}`, supplier: sid, product: p.id, location: at, price: price ?? 0, ...(cur ? { currency: cur } : {}), lead_time_days: lead, ...(moq ? { moq } : {}) } as (typeof sources)[number]);
     stockAt(at, p.id);
   }
   if (noSupplier.length) gaps.push(`${some(noSupplier)} ${noSupplier.length === 1 ? "has" : "have"} no supplier or parts list, so the plan can't replenish ${noSupplier.length === 1 ? "it" : "them"}.`);
   if (noLead.length) gaps.push(`${some(noLead)} can't be bought until the supplier's lead time is known.`);
   if (noPrice.length) gaps.push(`No purchase price for ${some(noPrice)}: orders and stock will show no cost until you add one.`);
-  for (const { rec, supplier } of poLines) { const src = sources.find((s) => s.product === rec.product && s.supplier === supplier && s.location === rec.location); if (src) rec.source = src.id; }
+  for (const { rec, supplier, price, cur } of poLines) {
+    const src = sources.find((s) => s.product === rec.product && s.supplier === supplier && s.location === rec.location);
+    if (!src) continue;
+    if (!had.has(rec)) rec.source = src.id;
+    // an order line's price is in its supplier's money
+    if (cur && src.currency === cur && rec.price != null) rec.price = price;
+  }
+  const rates = Object.fromEntries([...asked].filter((k) => k.startsWith("rate|")).map((k) => k.slice(5)).flatMap((c) => { const n = Number(said$("rate", c) || NaN); return n > 0 ? [[c, n]] : []; }));
+  if (Object.keys(rates).length) Object.assign(ds.settings, { fx_rates: { ...(ds.settings as { fx_rates?: Record<string, number> }).fx_rates, ...rates } });
 
   // ---- how it reaches the places that sell it
   const comesIn = new Map<string, string>();
@@ -600,11 +811,9 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   if (askedOf.size && [...askedOf].every((id) => prods.find((p) => p.id === id)?.price == null)) gaps.push("No selling prices: revenue and margin will be empty.");
 
   return {
-    files: readings.map(({ grid: _g, ...r }: FileReading & { grid?: Grid }) => r), questions, gaps, currency, dataset: ds,
+    files: readings.map(({ grid: _g, lines: _l, heads: _h, ...r }) => r), questions, gaps, currency, dataset: ds,
     added: { places: [...addedPlaces].map((id) => { const l = locs.find((x) => x.id === id)!; return { id, name: l.name, type: l.type as PlaceType }; }), products: [...addedProducts] },
   };
-
-  function onlyPlace(): string { const o = locs.filter((l) => l.type !== "supplier" && l.type !== "customer"); return o.length === 1 ? o[0].id : ""; }
 }
 
 // ---- what saving would change --------------------------------------------------------------------------------------
@@ -615,7 +824,7 @@ export function changesOf(before: Dataset, after: Dataset): Change[] {
   const lists: [keyof Dataset, string, (x: Record<string, unknown>) => string][] = [
     ["products", "Products", (x) => String(x.id)], ["locations", "Places, suppliers and customers", (x) => String(x.id)],
     ["location_products", "Products at places", (x) => `${x.location}|${x.product}`], ["history", "Past sales", (x) => `${x.location}|${x.product}|${x.date}`],
-    ["demand", "Forecast and customer orders", (x) => String(x.id ?? `${x.location}|${x.product}|${x.date}`)], ["receipts", "Open orders", (x) => String(x.id)],
+    ["demand", "Forecast and customer orders", (x) => String(x.id ?? `${x.location}|${x.product}|${x.date}`)], ["sales_orders", "Customers' order numbers", (x) => String(x.id)], ["receipts", "Open orders", (x) => String(x.id)],
     ["purchasing_sources", "Who supplies what", (x) => String(x.id)], ["production_sources", "What is made, and from what", (x) => String(x.id)],
     ["lanes", "Routes", (x) => String(x.id)], ["resources", "Machines", (x) => String(x.id)],
   ];
