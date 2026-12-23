@@ -1,7 +1,7 @@
 // Where a product comes from and what it is made of.
 import { useMemo, useState } from "react";
 import type { Dataset, PlanResult, ProductionSource } from "../../api/types";
-import { Badge, Panel, PickRow } from "../../components/ui";
+import { CardTable, Badge, Panel, PickRow } from "../../components/ui";
 import { day, qty } from "../../lib/format";
 import { useNames } from "../../lib/names";
 import { href } from "../../lib/router";
@@ -16,7 +16,7 @@ export function Sources({ ds, prod, loc, plan }: { ds: Dataset; prod: string; lo
     <Panel title="How it is got here" actions={<a className="btn sm" href={href("setup", "product", prod, loc)}>Change in the setup wizard</a>}>
       {none ? <p className="muted">It is not made, bought or shipped here yet.</p> : (
         <div className="table-wrap">
-          <table className="t">
+          <CardTable>
             <thead><tr><th>Way</th><th>Details</th><th>Lead time</th><th>Priority · share</th><th>Valid</th></tr></thead>
             <tbody>
               {w.makes.map((ps) => <tr key={ps.id}><td><a href={href("data", "production_sources", ps.id)}>Made here</a> <span className="faint small">{ps.id}</span></td>
@@ -37,7 +37,7 @@ export function Sources({ ds, prod, loc, plan }: { ds: Dataset; prod: string; lo
                 <td className="small">{qty(ln.modes?.[0]?.transit_days ?? 0)} days in transit</td>
                 <td className="small">{ln.priority ?? 1}{ln.quota != null ? ` · ${qty(ln.quota * 100)}%` : ""}</td><td /></tr>)}
             </tbody>
-          </table>
+          </CardTable>
         </div>
       )}
       {node?.lead_time_days != null && <p className="small muted">The plan uses about {qty(Math.round(node.lead_time_days * 10) / 10)} days to get more (first way, including goods-receipt time).</p>}
@@ -94,7 +94,7 @@ export function Structure({ ds, prod, loc }: { ds: Dataset; prod: string; loc: s
       <Panel title="How it is made" actions={<a className="btn sm" href={href("setup", "product", prod, loc)}>Add or change</a>}>
         {!versions.length ? <p className="muted">It is not made here (no Production Version defined).</p> : (
           <div className="table-wrap">
-            <table className="t">
+            <CardTable>
               <thead><tr><th>Recipe</th><th>Makes per run</th><th>Parts and steps</th><th>Also yields</th><th>Priority · share</th><th>Batch size</th><th>Valid</th></tr></thead>
               <tbody>{versions.map((v) => (
                 <PickRow key={v.id} selected={ps?.id === v.id} onPick={() => setVid(v.id)}>
@@ -108,7 +108,7 @@ export function Structure({ ds, prod, loc }: { ds: Dataset; prod: string; loc: s
                   <td className="small">{v.min_lot ? `min ${qty(v.min_lot)}` : ""}{v.max_lot ? ` max ${qty(v.max_lot)}` : ""}{!v.min_lot && !v.max_lot ? "any size" : ""}</td>
                   <td className="small">{validity(v.valid_from, v.valid_to)}</td>
                 </PickRow>))}</tbody>
-            </table>
+            </CardTable>
           </div>
         )}
       </Panel>

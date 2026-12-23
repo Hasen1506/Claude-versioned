@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { call, Person, start, stop, type Json } from "./app.ts";
 import { ordered, plant } from "./plant.ts";
+import { unsealAll } from "../../server/sealed.ts";
+import { getCompany } from "../../server/company/records.ts";
 import { applyPortalAction, buildPortalView } from "../../server/engine/portal.ts";
 
 let owner: Person, viewer: Person, id: string, key: string;
@@ -139,4 +141,23 @@ test("an action sent twice is done once, and one worked out on older data is ref
   assert.equal((await owner.do("POST", url, { ...count, id: "count-00002" })).status, 409, "older data");
   assert.equal((await owner.do("POST", url, { ...count, id: "count-00003", base_revision: meta.revision + 1, kind: "stock", action: "vanish" })).status >= 400, true);
   assert.equal(await stock(), 47);
+});
+
+test("the password of a scheduled import is locked where it is kept, and still sent as it was entered", async () => {
+  const was = process.env.SCP_STORE_PASSWORD, secret = "Bearer the-other-systems-key";
+  try {
+    process.env.SCP_STORE_PASSWORD = "a password of the host itself";
+    const cid = await owner.company(plant());
+    const job = { name: "Stock", kind: "stock", source_type: "url", source: "https://erp.example.com/stock.csv", headers: { Authorization: secret }, format: "csv", every: "day", at: "06:00", enabled: false };
+    const made = await owner.do("POST", `/api/companies/${cid}/imports`, job);
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    const kept = () => getCompany(cid)!.importJobs[0].headers;
+    assert.ok(!JSON.stringify(kept()).includes("the-other-systems-key"));
+    assert.deepEqual(unsealAll(kept()), { Authorization: secret });
+    const { headers: _, ...same } = job;
+    assert.equal((await owner.do("PUT", `/api/companies/${cid}/imports/${made.body.jobs[0].id}`, { ...same, at: "07:00" })).status, 200);
+    assert.deepEqual(unsealAll(kept()), { Authorization: secret }, "kept when only the time changes");
+    process.env.SCP_STORE_PASSWORD = "another password of the host";
+    assert.throws(() => unsealAll(kept()), /Enter the header again/);
+  } finally { if (was === undefined) delete process.env.SCP_STORE_PASSWORD; else process.env.SCP_STORE_PASSWORD = was; }
 });

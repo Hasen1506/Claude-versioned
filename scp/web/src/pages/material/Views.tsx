@@ -1,7 +1,7 @@
 // The tabs with a product's own data: basic, purchasing, work scheduling, costing.
 import { useState } from "react";
 import type { Dataset, LocationProduct, Product, PurchasingSource } from "../../api/types";
-import { Edits, Empty, Panel } from "../../components/ui";
+import { CardTable, Edits, Empty, Panel } from "../../components/ui";
 import { money, plural, qty, TYPE_LABEL } from "../../lib/format";
 import { useNames } from "../../lib/names";
 import { href } from "../../lib/router";
@@ -143,7 +143,7 @@ export function PurchasingView({ ds, prod, loc }: { ds: Dataset; prod: string; l
           </Empty>
         ) : (
           <div className="table-wrap">
-            <table className="t">
+            <CardTable>
               <thead>
                 <tr>
                   <th>Price record</th>
@@ -188,7 +188,7 @@ export function PurchasingView({ ds, prod, loc }: { ds: Dataset; prod: string; l
                   );
                 })}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         )}
       </Panel>
@@ -217,7 +217,7 @@ export function PurchasingView({ ds, prod, loc }: { ds: Dataset; prod: string; l
           <p className="muted small">No contract covers {nm.prod(prod)} at {nm.loc(loc)}.</p>
         ) : (
           <div className="table-wrap">
-            <table className="t">
+            <CardTable>
               <thead><tr><th>Contract</th><th>Supplier</th><th>Valid</th><th className="num">Price</th><th className="num">Agreed quantity</th></tr></thead>
               <tbody>
                 {contracts.map((c) => {
@@ -233,7 +233,7 @@ export function PurchasingView({ ds, prod, loc }: { ds: Dataset; prod: string; l
                   );
                 })}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         )}
       </Panel>
@@ -285,7 +285,7 @@ export function WorkSchedulingView({ ds, prod, loc, lp }: { ds: Dataset; prod: s
           <p className="muted">No in-house routing steps at {nm.loc(loc)} — this material is purchased or transferred.</p>
         ) : (
           <div className="table-wrap">
-            <table className="t">
+            <CardTable>
               <thead>
                 <tr>
                   <th>Version</th>
@@ -315,7 +315,7 @@ export function WorkSchedulingView({ ds, prod, loc, lp }: { ds: Dataset; prod: s
                   )),
                 )}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         )}
       </Panel>
@@ -332,7 +332,7 @@ export function WorkSchedulingView({ ds, prod, loc, lp }: { ds: Dataset; prod: s
           </p>
         ) : (
           <div className="table-wrap">
-            <table className="t">
+            <CardTable>
               <thead><tr><th>Machine</th><th>From Setup Group</th><th>To Setup Group</th><th className="num">Changeover (h)</th></tr></thead>
               <tbody>
                 {changeovers.map((c, idx) => (
@@ -344,7 +344,7 @@ export function WorkSchedulingView({ ds, prod, loc, lp }: { ds: Dataset; prod: s
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         )}
       </Panel>

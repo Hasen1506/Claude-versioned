@@ -6,6 +6,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import { Refused } from "../refused.ts";
+import { sealAll, unsealAll } from "../sealed.ts";
 import type { Dataset } from "../types.ts";
 import { takeAcknowledgements, takeOrders, takePostings, takeRecords, takeStock, type ItemResult, type Row, type Taken } from "./incoming.ts";
 import { columnsOf, FIELDS, KINDS, recordsIn, rowsFor, type Mapping } from "./reading.ts";
@@ -176,11 +177,11 @@ function jobFrom(input: Row, was: ImportJob | null, runAs: string): ImportJob {
   const url = source ? readable(source.replace("{since}", "2026-01-01T00:00:00Z")) : null;
   // a header kept from before is only ever sent to the place it was given for
   const sameSite = was && url && new URL(was.source.replace("{since}", "x")).origin === url.origin;
-  const headers = isRow(input.headers) ? Object.fromEntries(Object.entries(input.headers).map(([k, v]) => [k, String(v)])) : sameSite ? was.headers : {};
+  const headers = isRow(input.headers) ? Object.fromEntries(Object.entries(input.headers).map(([k, v]) => [k, String(v)])) : {};
   for (const [k, v] of Object.entries(headers)) if (!/^[A-Za-z0-9-]{1,60}$/.test(k) || !/^[\x20-\x7e]{0,4000}$/.test(v) || /^(host|content-length|connection|transfer-encoding)$/i.test(k)) throw new Refused(`The header ${k} can't be sent.`, 422);
   const mapping = isRow(input.mapping) && (isRow(input.mapping.fields) && Object.keys(input.mapping.fields).length || input.mapping.items) ? input.mapping as Mapping : null;
   rowsFor(kind, [], mapping, true);
-  return { id: was?.id ?? newId("imp"), name: String(input.name ?? "").trim().slice(0, 60) || "Import", kind, source_type: type, source, headers, format: type === "api" || input.format === "json" ? "json" : "csv",
+  return { id: was?.id ?? newId("imp"), name: String(input.name ?? "").trim().slice(0, 60) || "Import", kind, source_type: type, source, headers: isRow(input.headers) ? sealAll(headers) : sameSite ? was.headers : {}, format: type === "api" || input.format === "json" ? "json" : "csv",
     day_first: input.day_first !== false, every, at, weekday, enabled: input.enabled !== false, mapping, run_as: runAs, since: sameSite && was.kind === kind ? was.since : null,
     last_run: was?.last_run ?? null, last_status: was?.last_status ?? "", last_summary: was?.last_summary ?? "", next_run: null };
 }
@@ -207,7 +208,7 @@ const addressOf = (j: ImportJob) => j.source.replace("{since}", encodeURICompone
 export async function tryImport(c: Company, actor: Actor, input: Row, content: string | null, id?: string) {
   const job = jobFrom(input, id ? jobOf(c, id) : null, actor.id);
   try {
-    const text = content?.trim() ? content : await fetchText(addressOf(job), job.headers);
+    const text = content?.trim() ? content : await fetchText(addressOf(job), unsealAll(job.headers));
     const found = recordsIn(text, job.format, job.kind, job.mapping), rows = rowsFor(job.kind, found, job.mapping, job.day_first);
     const { message } = receive(c, actor, job.kind, rows, { source: content?.trim() ? "pasted" : job.source, sample: text, dryRun: true });
     return { messages: [message], columns: columnsOf(found, job.mapping?.each), rows: rows.slice(0, 20) };
@@ -216,7 +217,7 @@ export async function tryImport(c: Company, actor: Actor, input: Row, content: s
     return { messages: [rowOf(c, failure(actor, job, e.message, true))], columns: [], rows: [] };
   }
 }
-export const dryRunImport = (c: Company, actor: Actor, id: string) => { const j = jobOf(c, id); return tryImport(c, actor, { ...j }, null, id); };
+export const dryRunImport = (c: Company, actor: Actor, id: string) => { const j = jobOf(c, id); return tryImport(c, actor, { ...j, headers: undefined }, null, id); };
 
 const running = new Set<string>();
 export async function runImport(c: Company, actor: Actor, id: string): Promise<MessageRow[]> {
@@ -226,7 +227,7 @@ export async function runImport(c: Company, actor: Actor, id: string): Promise<M
   let row: MessageRow;
   try {
     try {
-      const text = await fetchText(addressOf(job), job.headers);
+      const text = await fetchText(addressOf(job), unsealAll(job.headers));
       const messageId = `${job.kind} ${crypto.createHash("sha256").update(text).digest("hex").slice(0, 24)}`;   // the same file is not taken twice
       row = receive(c, actor, job.kind, rowsFor(job.kind, recordsIn(text, job.format, job.kind, job.mapping), job.mapping, job.day_first), { messageId, source: job.source, sample: text }).message;
     } catch (e) {
@@ -234,7 +235,7 @@ export async function runImport(c: Company, actor: Actor, id: string): Promise<M
       row = logMessage(c, failure(actor, job, e.message, false));
     }
     change(c, () => {
-      c.importJobs = c.importJobs.map((j) => (j.id !== id ? j : { ...j, last_run: started.toISOString(), last_status: row.status, last_summary: row.summary,
+      c.importJobs = c.importJobs.map((j) => (j.id !== id ? j : { ...j, headers: sealAll(j.headers), last_run: started.toISOString(), last_status: row.status, last_summary: row.summary,
         since: row.status === "failed" ? j.since : started.toISOString(), next_run: j.enabled ? nextRun(j, new Date(), timezoneOf(c)).toISOString() : null }));
     });
     return [row];

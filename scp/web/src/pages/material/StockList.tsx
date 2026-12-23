@@ -1,7 +1,7 @@
 // Stock and requirements, line by line, with the chart above them.
 import { useMemo, useState } from "react";
 import type { Dataset, PlanResult } from "../../api/types";
-import { Badge, Empty, Panel, useTooltip } from "../../components/ui";
+import { CardTable, Badge, Empty, Panel, useTooltip } from "../../components/ui";
 import { useWidth } from "../../components/charts";
 import { day, plural, qty } from "../../lib/format";
 import { useNames } from "../../lib/names";
@@ -337,7 +337,7 @@ export function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResu
         }
       >
         <div className="table-wrap">
-          <table className="t md04-table" data-testid="md04-ledger-table">
+          <CardTable className="md04-table" testId="md04-ledger-table">
             <thead>
               <tr>
                 <th>Date</th>
@@ -378,7 +378,7 @@ export function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResu
                     <td className={`num mono small ${r.netVsSafety < -1e-6 ? "warnc" : "faint"}`}>
                       {summary.safetyStock > 0 ? `${r.netVsSafety >= 0 ? "+" : ""}${qty(r.netVsSafety)}` : "—"}
                     </td>
-                    <td className="small">
+                    <td className={r.exceptionCode ? "small" : "small none"}>
                       {r.exceptionCode ? (
                         <span className={`md04-ex-msg ${r.exceptionSeverity ?? "warning"}`}>
                           <b className="mono">{r.exceptionCode}</b> {r.exceptionText}
@@ -391,7 +391,7 @@ export function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResu
                 );
               })}
             </tbody>
-          </table>
+          </CardTable>
         </div>
       </Panel>
 
@@ -402,7 +402,7 @@ export function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResu
             What is made or bought for one sales order is kept apart from the free stock above. No other customer can take it.
           </p>
           <div className="table-wrap">
-            <table className="t md04-table">
+            <CardTable className="md04-table">
               <thead>
                 <tr>
                   <th>Sales order</th>
@@ -436,7 +436,7 @@ export function StockList({ ds, plan, prod, loc }: { ds: Dataset; plan: PlanResu
                   )),
                 )}
               </tbody>
-            </table>
+            </CardTable>
           </div>
         </Panel>
       )}

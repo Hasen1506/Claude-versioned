@@ -1,5 +1,5 @@
 import { addDays } from "./core.ts";
-import { nameOf } from "./say.ts";
+import { isDay, nameOf } from "./say.ts";
 import { sendBack } from "./buying.ts";
 import { purchaseLines } from "./purchases.ts";
 import { Refused } from "../refused.ts";
@@ -117,6 +117,8 @@ export interface QmDecisionInput {
   rework_qty?: number;
   scrap_qty?: number;
   return_qty?: number;
+  /** The day the reworked goods are expected back; three days on when nobody says. */
+  rework_ready?: string | null;
   defect_code?: string;
   inspector?: string;
   date?: string | null;
@@ -426,6 +428,8 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
   if (!next.movements) next.movements = [];
   const movements: string[] = [], left = lot.remaining_qty, { location, product } = lot;
   let reworkOrderId: string | null = null;
+  const reworkReady = input.rework_ready || addDays(asOf, 3);
+  if (reworkQty > 0 && (!isDay(reworkReady) || addDays(reworkReady, 0) !== reworkReady || reworkReady < asOf)) return { ok: false, message: `Say on which day the rework is ready, ${asOf} or later.`, lot, movements: [], dataset: ds, view: buildQmView(ds) };
   const line = { date: asOf, location, product, reference: lot.id };
   const from = (): TakeOptions => ({ from: ["quality"], lot: lot.id, expired: true, on: asOf, batch: lotsAt(next, location, product, asOf).some((l) => l.stock_type === "quality" && l.batch && l.batch === lot.batch) ? lot.batch : null });
   const held = (kind: Kind, qty: number, note: string) => {
@@ -439,7 +443,7 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
     if (reworkQty > 0) {
       reworkOrderId = nextReworkId(next);
       (next.receipts ??= []).push({
-        id: reworkOrderId, kind: "production", location, product, qty: reworkQty, ordered_qty: reworkQty, due_date: addDays(asOf, 3), start_date: asOf, source: lot.order_ref ?? null,
+        id: reworkOrderId, kind: "production", location, product, qty: reworkQty, ordered_qty: reworkQty, due_date: reworkReady, start_date: asOf, source: lot.order_ref ?? null,
         note: `Rework from inspection ${lot.id}${input.defect_code ? ` [${input.defect_code}]` : ""}`,
       } as unknown as NonNullable<Dataset["receipts"]>[number]);
       held("blocked", reworkQty, `To be reworked (${reworkOrderId}), from inspection ${lot.id}`);

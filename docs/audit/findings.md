@@ -227,3 +227,13 @@ Severity where it was graded at the time. The pull request has the detail and th
 | CQ-03 | High | None of the 201 old browser tests that ran could pass: they were written for the Python server and screens that are gone. Replaced by journeys that run in CI | [#75](https://github.com/Hasen1506/Claude-versioned/pull/75), [#88](https://github.com/Hasen1506/Claude-versioned/pull/88) |
 | CQ-04 | Medium | Tests that searched the source for words instead of checking what the app does | [#75](https://github.com/Hasen1506/Claude-versioned/pull/75) |
 | CQ-05 | Medium | Several tests took their expected value from the engine's own output, so they agreed with its mistakes. New planning tests carry their working by hand | [#76](https://github.com/Hasen1506/Claude-versioned/pull/76) |
+
+## Closed last
+
+| ID | Severity | What was wrong | Pull request |
+|---|---|---|---|
+| SE-GAP-1 | Medium | Passwords for scheduled imports were stored as plain text. They are locked with the host's own password when it has one | [#94](https://github.com/Hasen1506/Claude-versioned/pull/94) |
+| BU-GAP-1 | High | A blocked supplier invoice could still be paid by saving the payment instead of using the button (rest of BU-03) | [#94](https://github.com/Hasen1506/Claude-versioned/pull/94) |
+| BU-GAP-2 | Medium | The record of who released an order could be wiped by a save while the order stayed released | [#94](https://github.com/Hasen1506/Claude-versioned/pull/94) |
+| PL-GAP-1 | Medium | Rework was planned three days on without saying so. The inspector now enters the day; three days is marked as a guess | [#94](https://github.com/Hasen1506/Claude-versioned/pull/94) |
+| UI-GAP-1 | Medium | On a phone the Schedule and Material tables were cut off. Rows are now cards with every value labelled | [#94](https://github.com/Hasen1506/Claude-versioned/pull/94) |

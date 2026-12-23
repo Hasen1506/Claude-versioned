@@ -50,3 +50,29 @@ test("an owner may bring in orders that were released in another system; a plann
   assert.equal((await owner.save(cid, load)).status, 200);
   assert.equal((await orderNow(cid)).id, po);
 });
+
+test("a release stays on record: it can't be taken off an order that stays released", async () => {
+  const cid = await owner.company(company(), [[lead, "planner"], [boss, "planner"]]);
+  assert.equal((await lead.save(cid, (ds) => { ds.purchase_orders![0].approvals = [release("Lead", lead.email)]; })).status, 200);
+  assert.equal((await boss.save(cid, (ds) => { const p = ds.purchase_orders![0]; Object.assign(p, { approved: true, approvals: [...p.approvals!, release("Director", boss.email)] }); })).status, 200);
+  no(await lead.save(cid, (ds) => { ds.purchase_orders![0].approvals = []; }), /was released by/);
+  no(await lead.save(cid, (ds) => { ds.purchase_orders![0].approvals!.pop(); }), new RegExp(`was released by ${boss.email}`));
+  assert.equal((await orderNow(cid)).approvals!.length, 2);
+  assert.equal((await lead.save(cid, (ds) => { Object.assign(ds.purchase_orders![0], { approved: false, approvals: [] }); })).status, 200, "taking the whole release back is allowed");
+});
+
+test("a blocked supplier invoice can't be paid by saving the payment", async () => {
+  // Ordered at 10 and billed at 20, before any of the 30 came in: blocked for the price and for the quantity.
+  const { ds, line } = ordered();
+  const bill = { id: "SI-00001", supplier: "ACME", kind: "invoice", date: "2026-01-06", currency: "INR", reference: "A-1", lines: [{ order: line, qty: 30, price: 20, tax: 0 }], payments: [] as unknown[] };
+  const cid = await owner.company({ ...ds, supplier_invoices: [bill] } as unknown as Dataset, [[lead, "planner"]]);
+  const pay = (d: Dataset) => { d.supplier_invoices![0].payments = [{ date: "2026-01-07", amount: 600, reference: "", discount: 0, bank_account: null }]; };
+  for (const who of [lead, owner]) {
+    const r = await who.save(cid, pay);
+    assert.equal(r.status, 422, JSON.stringify(r.body));
+    assert.match(JSON.stringify(r.body), /SI-00001 is blocked for payment/);
+  }
+  assert.deepEqual((await owner.open(cid)).dataset.supplier_invoices![0].payments, []);
+  assert.equal((await lead.save(cid, (d) => { Object.assign(d.supplier_invoices![0], { released_by: "x", released_on: "2026-01-07" }); })).status, 200);
+  assert.equal((await lead.save(cid, pay)).status, 200, "released, it can be paid");
+});
