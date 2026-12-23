@@ -10,7 +10,7 @@ import { balances } from "../../server/engine/journal.ts";
 import { runTower } from "../../server/engine/tower.ts";
 import { journalLines } from "../../scp/web/src/lib/movements.ts";
 import { base, dem, lp, res, route, T } from "./fixtures.ts";
-import { company, dice, inUse } from "./random.ts";
+import { company, dice, inUse, mixed, twoStages } from "./random.ts";
 
 const file = (f: string) => JSON.parse(readFileSync(new URL(f, import.meta.url), "utf8"));
 const day = (iso: string, add: number) => new Date(Date.parse(iso) + add * 864e5).toISOString().slice(0, 10);
@@ -64,6 +64,29 @@ test("BOTH-63-RANDOM one line with any shifts, days off and changes ends the sam
     const [plan, schedule] = ready(ds);
     assert.equal(schedule, plan, `seed ${seed}`);
   }
+});
+
+// ---- how busy a machine is (seen while checking 63). Over one week, Mon 28 Dec to Sun 3 Jan, the line works 5 days of 8 hours: 40. A run of 600 at 0.08 h takes 48
+// hours, 40 of them that week: 100% in use. It said 120%, with the 8 hours of the Monday after counted and that Monday's hours not. 250 take 20 of the 40: 50%.
+const week = (ds: any) => ({ ...ds, scheduling: { ...ds.scheduling, horizon_days: 7 } });
+T("BOTH-63-BUSY a machine is never busier than the hours it has", [1, 0.5], () => [600, 250].map((q) => runSchedule(week(oneLine(q))).resources[0].utilization));
+test("BOTH-63-BUSY-RANDOM the work of the period fits in its hours, whatever the companies make, and is what the chart shows", () => {
+  let busy = 0;
+  for (let seed = 1; seed <= 150; seed++) {
+    const ds = (seed % 2 ? mixed : twoStages)(seed); ds.scheduling = { ...ds.scheduling, horizon_days: 7, overtime: false };
+    const r = runSchedule(ds), until = ds.scheduling.horizon_days * 24;
+    for (const m of r.resources) {
+      if (!m.finite || m.units !== 1 || m.kind === "labor" || m.kind === "tool") continue;
+      // the hours of its steps that lie in its shifts, against the hours of those shifts
+      const wins = m.windows.filter(([a]) => a < until), has = wins.reduce((t, [a, b]) => t + b - a, 0);
+      if (!has || m.windows.length === wins.length) continue;
+      const used = r.ops.filter((o) => o.resource === m.id).reduce((t, o) => t + wins.reduce((x, [a, b]) => x + Math.max(0, Math.min(b, o.end) - Math.max(a, o.setup_start)), 0), 0);
+      assert.ok(m.utilization <= 1.001, `seed ${seed} ${m.id}: ${m.utilization}`);
+      assert.ok(Math.abs(m.utilization - used / has) < 0.01, `seed ${seed} ${m.id}: ${m.utilization} and ${used / has}`);
+      if (m.utilization > 0.95) busy++;
+    }
+  }
+  assert.ok(busy > 10, `${busy} busy machines`);
 });
 
 // ---- 64: the online shop may have 1,500 kettles until 1 Nov, 1,800 in November. 900 are ordered for 9 Oct and 800 for 20 Oct: 600 of those are in time. The other

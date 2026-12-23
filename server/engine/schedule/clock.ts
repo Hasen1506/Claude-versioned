@@ -21,6 +21,8 @@ export interface MachineClock {
   unit: (n: number) => MachineClock;
   otRate: number;
   availableRegularHours: number;
+  /** The hour the period those hours are counted over ends: the last shift that begins in it. */
+  periodEnd: number;
 }
 
 /** A machine's hours as the plan counts them: its shifts, its calendar and its changes of capacity, day by day. The hours
@@ -35,7 +37,7 @@ export function buildResourceClock(
   const r = data.resourceById.get(res.id)!, cal = resourceCalendar(data, res.id);
   const totalDays = horizonDays + 60; // extra buffer so late jobs always complete cleanly
   const windows: (ShiftWindow & { units: number })[] = [];
-  let availReg = 0, units = Math.max(1, Math.round(r.units));
+  let availReg = 0, periodEnd = horizonDays * 24, units = Math.max(1, Math.round(r.units));
   for (let d = 0; d < totalDays; d++) {
     const day = dayCapacity(r, cal, origin + d, dayStartHour), next = dayCapacity(r, cal, origin + d + 1, dayStartHour).windows[0]?.[0] ?? 24;
     if (d < horizonDays) availReg += day.productiveHours;
@@ -46,11 +48,12 @@ export function buildResourceClock(
       if (end <= from + 1e-9) return;
       const last = n === day.windows.length - 1;
       windows.push({ start: from, end, overtimeEnd: last ? Math.max(end, Math.min((d + 1) * 24 + next, end + Math.max(0, r.overtime_hours_per_day))) : end, rate: Math.max(0.1, day.efficiency), units: Math.round(day.units) });
+      if (d < horizonDays) periodEnd = Math.max(periodEnd, windows.at(-1)!.overtimeEnd);
     });
   }
   const own = new Map<number, MachineClock>(), all = windows.every((w) => w.units >= units);
   const clock: MachineClock = {
-    resourceId: res.id, units, finite: res.finite !== false, windows, otRate: overtimeExtra(res), availableRegularHours: Math.round(availReg * 100) / 100,
+    resourceId: res.id, units, finite: res.finite !== false, windows, otRate: overtimeExtra(res), availableRegularHours: Math.round(availReg * 100) / 100, periodEnd,
     unit: (n) => {
       if (all) return clock;
       if (!own.has(n)) own.set(n, { ...clock, windows: windows.filter((w) => w.units > n) });

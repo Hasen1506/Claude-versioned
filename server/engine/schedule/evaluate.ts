@@ -67,6 +67,7 @@ export function evaluateSequence(
   const unitLastGroup = new Map<string, (string | null)[]>();
   const resBusy = new Map<string, number>();
   const resSetup = new Map<string, number>();
+  const resInPeriod = new Map<string, number>();   // of that, what is done in the days whose hours are counted
   const resChangeovers = new Map<string, number>();
   const resSeq = new Map<string, string[]>();
   const otHoursByRes: Record<string, number> = {};
@@ -308,6 +309,10 @@ export function evaluateSequence(
       }
 
       const chosen = bestChoice!;
+      const inPeriod = (id: string, work: number) => {
+        const clk = clocks.get(chosen.rId), until = clocks.get(id)?.periodEnd ?? Infinity;
+        resInPeriod.set(id, (resInPeriod.get(id) ?? 0) + work * shareDone(clk, chosen.setupStart, chosen.endHr, until, allowOvertime));
+      };
       partsReady = Math.max(partsReady, chosen.partsHr);
       const key = `${spec.id}:${st.seq}`;
       ops.push({
@@ -337,6 +342,7 @@ export function evaluateSequence(
         toolIntervals.get(tId)!.push([chosen.setupStart, chosen.endHr]);
         if (resBusy.has(tId)) {
           resBusy.set(tId, (resBusy.get(tId) ?? 0) + chosen.runH + chosen.setupH);
+          inPeriod(tId, chosen.runH + chosen.setupH);
           resSeq.get(tId)?.push(key);
         }
       }
@@ -352,6 +358,7 @@ export function evaluateSequence(
         if (pool) {
           addLaborLoad(pool.id, chosen.runStart, chosen.endHr, st.laborHours);
           resBusy.set(pool.id, (resBusy.get(pool.id) ?? 0) + st.laborHours);
+          inPeriod(pool.id, st.laborHours);
         }
       }
 
@@ -360,6 +367,7 @@ export function evaluateSequence(
       unitLastGroup.get(chosen.rId)![chosen.unitIdx] = spec.group;
       resBusy.set(chosen.rId, (resBusy.get(chosen.rId) ?? 0) + chosen.runH);
       resSetup.set(chosen.rId, (resSetup.get(chosen.rId) ?? 0) + chosen.setupH);
+      inPeriod(chosen.rId, chosen.runH + chosen.setupH);
       if (chosen.setupH > 1e-6) {
         resChangeovers.set(chosen.rId, (resChangeovers.get(chosen.rId) ?? 0) + 1);
         totalChangeovers += 1;
@@ -497,7 +505,7 @@ export function evaluateSequence(
       busy_hours: busy,
       setup_hours: setup,
       available_hours: avail,
-      utilization: avail > 0 ? Math.round(((busy + setup) / avail) * 1000) / 1000 : 0,
+      utilization: avail > 0 ? Math.round(((resInPeriod.get(r.id) ?? 0) / avail) * 1000) / 1000 : 0,
       changeovers: resChangeovers.get(r.id) ?? 0,
       sequence: seq,
     };
