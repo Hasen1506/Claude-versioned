@@ -137,12 +137,13 @@ function OrdersAhead({ ds }: { ds: Dataset }) {
   const use = () => {
     if (!data) return;
     const inView = (o: { date: string }) => data.weeks.some((w) => o.date >= w.start && o.date <= w.end);
-    store.update((d) => {
+    const kept = store.update((d) => {
       d.overrides = [
         ...(d.overrides ?? []).filter((o) => !(o.reason?.startsWith(FROM_ORDERS) && inView(o))),
         ...data.changes.map((c) => ({ ...c, change: null, author: me })),
       ];
     });
+    if (!kept) return;
     void store.run("forecast");
     setDone(`${plural(data.changes.length, "number")} in the forecast changed. Undo takes ${data.changes.length === 1 ? "it" : "them"} back.`);
   };

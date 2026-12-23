@@ -17,6 +17,21 @@ test("a posted invoice can't be deleted from master data", async ({ page }) => {
   expect((await kept(page)).invoices).toHaveLength(1);
 });
 
+test("a refused upload doesn't say it worked, and keeps the file", async ({ page }) => {
+  const ds = await (await page.request.get("/api/examples/chennai_port_pumps")).json(), lp = ds.location_products[0];
+  ds.movements = [{ id: "MOV-00001", type: "receipt", date: ds.settings.planning_start, location: lp.location, product: lp.product, qty: 10, reference: "PO-1", note: "" }];
+  await page.addInitScript((d) => { if (!localStorage.getItem("scp.dataset.v1")) localStorage.setItem("scp.dataset.v1", d); }, JSON.stringify(ds));
+  await page.goto("/#/data/movements");
+  await page.getByRole("button", { name: /^Upload/ }).first().click();
+  const file = (qty: number, id = "MOV-00001") => ({ name: "moves.csv", mimeType: "text/csv", buffer: Buffer.from(`id,type,date,location,product,qty,reference\n${id},receipt,${ds.settings.planning_start},${lp.location},${lp.product},${qty},PO-1`) });
+  await page.getByLabel("Choose a file").setInputFiles(file(99));
+  await page.getByTestId("import-commit-btn").click();
+  await expect(page.getByTestId("import-panel").getByRole("alert")).toContainText("Nothing was imported");
+  await expect(page.getByTestId("import-done-banner")).toHaveCount(0);
+  await expect(page.getByTestId("import-commit-btn")).toBeVisible();   // the file is still there to be put right
+  expect((await kept(page)).movements.map((m: { qty: number }) => m.qty)).toEqual([10]);
+});
+
 test("a new company from your files is a new one, not an update of the one that is open", async ({ page }) => {
   await openExample(page, "single_product_plant", "home");
   await page.getByTestId("twin-switcher-btn").click();

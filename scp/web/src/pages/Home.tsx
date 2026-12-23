@@ -2,6 +2,7 @@
 // they need, what do I do this week, what does it cost, what is off track) from the results "Plan
 // everything" calculates, and links each answer to the page where you act on it.
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { localToday } from "../lib/today";
 import { Edits } from "../components/ui";
 import { api } from "../api/client";
 import type { Dataset, Kpi, PlannedOrder } from "../api/types";
@@ -168,7 +169,7 @@ export function Home({ ds }: { ds: Dataset }) {
   const planned = planFreshness(s);
   const loading = (key: RunKey) => !s.runs[key].data;
   const cur = ds.settings.currency;
-  const start = ds.settings.planning_start || new Date().toISOString().slice(0, 10);
+  const start = ds.settings.planning_start || localToday();
   const horizonDays = Number(ds.settings.horizon_days) > 0 ? Number(ds.settings.horizon_days) : 84;
   const end = addDays(start, horizonDays - 1);
   const year = new Date(start + "T00:00:00").getFullYear();

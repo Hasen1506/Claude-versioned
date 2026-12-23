@@ -3,6 +3,7 @@
 // the files leave open (is 01/07 the first of July? where do purchases arrive?) comes back as a question with the answer
 // assumed so far, for the planner to confirm or change before anything is saved.
 import type { Dataset } from "../api/types";
+import { localToday } from "./today";
 import { canCount, DUE, FAR_MORE, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY, PERIOD, plain, PLACE, QTY, readBatch, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
   unitsIn, unpivotPeriods, UOM, type Heading } from "./columns";
 import type { Grid, WorkbookSheet } from "./tabular";
@@ -216,7 +217,7 @@ const placeType = (text: string, otherwise: PlaceType): PlaceType =>
   /suppl|vendor/i.test(text) ? "supplier" : /customer|client/i.test(text) ? "customer" : /plant|factory|works|mfg|mill/i.test(text) ? "plant"
     : /\b(dc|cfa)\b|warehouse|depot|godown|hub|distribution|(^|[^a-z])dc([^a-z]|$)/i.test(text) ? "dc" : /store|shop|outlet|retail/i.test(text) ? "store" : otherwise;
 
-export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: Answers = {}, today = new Date().toISOString().slice(0, 10)): WorkbookReading {
+export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: Answers = {}, today = localToday()): WorkbookReading {
   const ds = JSON.parse(JSON.stringify(base)) as Dataset;
   if (answers.replace) {
     // a fresh start: nothing of the old company stays except its name, calendar and settings

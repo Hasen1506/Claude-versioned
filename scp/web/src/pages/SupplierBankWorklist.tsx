@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { localToday } from "../lib/today";
 import type { Dataset, PayablesView, SupplierInvoiceView } from "../api/types";
 import { Badge, Edits, Panel } from "../components/ui";
 import { day, exactMoney, moneyDigits } from "../lib/format";
@@ -8,7 +9,7 @@ import { CamtStatementImport } from "./CamtStatementImport";
 import { CarrierBankAccounts, minorUnits } from "./CarrierBankAccounts";
 import { SupplierPaymentInstructions } from "./SupplierPaymentInstructions";
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = localToday;
 
 type ClearingEvent = Extract<CarrierBankEvent, { kind: "clear_supplier_statement" }>;
 type ReturnEvent = Extract<CarrierBankEvent, { kind: "return_supplier_statement" }>;

@@ -42,7 +42,7 @@ export function HistoryCleanPanel({
   const apply = () => {
     if (preview.changes.length === 0) return;
     const count = preview.changes.length;
-    store.update((d) => applyHistoryCleaning(d, preview));
+    if (!store.update((d) => applyHistoryCleaning(d, preview))) return;
     setDone(`${count} change${count === 1 ? "" : "s"} made to the sales history; the forecast is being worked out again. Undo brings the old history back.`);
     void store.run("forecast");
     onApplied?.(count);

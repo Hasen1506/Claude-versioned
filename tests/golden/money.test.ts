@@ -112,6 +112,19 @@ test("MONEY-07 a what-if that costs more and serves less has no price per point 
   assert.equal(better.cost_per_service_point, null);   // the other way round is better at both: no price either
 });
 
+test("MONEY-09 today can be posted at 1 AM in India, tomorrow can't", (t) => {
+  // 1:00 on 20 January in Pune is 19:30 on the 19th in London (India is 5:30 ahead). The plan started on the 4th, so its
+  // first week ended on the 10th: only today's own date decides. The 20th has begun, the 21st has not.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-19T19:30:00Z") });
+  const at = (timezone: string | undefined, date: string) => postActual(std({ settings: { ...std({}).settings, ...(timezone ? { timezone } : {}) }, location_products: [lp({ on_hand: 100 })] }),
+    { action: "count", date, location: "P", product: "FG", qty: 60 } as never).report.ok;
+  assert.deepEqual(["2027-01-20", "2027-01-21"].map((d) => at("Asia/Kolkata", d)), [true, false]);
+  // a company that never said where it is: the 20th has begun somewhere, the 21st nowhere
+  assert.deepEqual(["2027-01-20", "2027-01-21"].map((d) => at(undefined, d)), [true, false]);
+  // in London it is still the 19th
+  assert.deepEqual(["2027-01-19", "2027-01-20"].map((d) => at("Europe/London", d)), [true, false]);
+});
+
 test("MONEY-08 stock can't be counted, received or issued on a day still to come", () => {
   const ds = std({ location_products: [lp({ on_hand: 100 })] });
   for (const [action, r] of [["count", { location: "P", product: "FG", qty: 60 }], ["scrap", { location: "P", product: "FG", qty: 5 }]] as const) {

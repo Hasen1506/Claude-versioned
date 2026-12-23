@@ -2,6 +2,7 @@
 // place's rules, waves of deliveries picked together with one pick list in walk order, and the open warehouse
 // tasks. The phone page (Scan.tsx) confirms the same tasks with a scanner. Engine: scp/warehouse.
 import { useEffect, useMemo, useState } from "react";
+import { localToday } from "../lib/today";
 import { api } from "../api/client";
 import type { Dataset, PickList, PutawayProposal, RefillProposal, WarehouseAction, WarehouseTask, WarehouseView } from "../api/types";
 import { Badge, Edits, Empty, Panel, StageHeader, StatTile, Tabs } from "../components/ui";
@@ -88,7 +89,7 @@ export function Warehouse({ route }: { route: string[] }) {
     [ds],
   );
   const autoGenerateBins = (targetLoc: string) => {
-    const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
+    const start = ds.settings?.planning_start ?? localToday();
     const lps = (ds.location_products ?? []).filter((lp) => lp.location === targetLoc);
     store.update((d) => {
       d.storage_types = d.storage_types ?? [];

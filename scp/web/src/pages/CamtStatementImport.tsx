@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { localToday } from "../lib/today";
 import type { Dataset } from "../api/types";
 import { Edits } from "../components/ui";
 import type { CarrierBankEvent } from "../state/settlement";
@@ -16,7 +17,7 @@ export function CamtStatementImport({ ds, editable, pending, originals, setOrigi
 
   function submit() {
     if (!selected || !originals?.length) return;
-    const date = new Date().toISOString().slice(0, 10);
+    const date = localToday();
     const linked = selected.camt_source;
     return record(originals.length === 1
       ? { kind: linked ? "import_camt" : "link_camt_source", account: selected.id, xml: originals[0] }

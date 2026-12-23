@@ -2,6 +2,7 @@
 // spreadsheet, or release a forecast into it. A forecast record that covers several weeks (a monthly bucket) is shown
 // spread over its working days, as planning spreads it; editing one of its weeks splits it into weekly records first, so nothing is lost.
 import { useMemo, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { localToday } from "../lib/today";
 import type { Dataset, DemandRecord } from "../api/types";
 import { ImportPanel } from "../components/Import";
 import { Badge, Edits, Empty, MoreRows, Panel } from "../components/ui";
@@ -20,7 +21,7 @@ const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
 
 /** Monday (or the company's week start) on or before the planning start, then one column per week to the horizon end. */
 export function weeks(ds: Dataset): string[] {
-  const startIso = ds.settings.planning_start || new Date().toISOString().slice(0, 10);
+  const startIso = ds.settings.planning_start || localToday();
   const start = toDate(startIso);
   const ws = ds.settings.week_start ?? 0;
   const dow = (new Date(start).getUTCDay() + 6) % 7;         // 0 = Monday

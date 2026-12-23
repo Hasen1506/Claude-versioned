@@ -4,6 +4,7 @@
 // saved to the customer's company at once. The secret goes in the X-Portal-Token header, never in a URL the server
 // sees. Engine: scp/portal, scp/api/portal.py.
 import { useCallback, useEffect, useState } from "react";
+import { localToday } from "../lib/today";
 import type { ConfirmLine, NoticeLineInput, PortalLine, SupplierAnswer, SupplierView } from "../api/types";
 import { Badge, Empty, Panel, ThemeSwitch } from "../components/ui";
 import { day, exactMoney, qty } from "../lib/format";
@@ -159,7 +160,7 @@ function Lines({ v, busy, step, token }: { v: SupplierView; busy: boolean; step:
 }
 
 function Dispatch({ v, lines, busy, step }: { v: SupplierView; lines: PortalLine[]; busy: boolean; step: (p: string, b: unknown) => Promise<boolean> }) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localToday();
   const [send, setSend] = useState<Record<string, { on: boolean; qty: string; batch: string; exp: string }>>({});
   const [shipped, setShipped] = useState(v.as_of > today ? v.as_of : today);
   const [arrives, setArrives] = useState("");

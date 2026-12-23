@@ -1012,7 +1012,7 @@ export const store = {
       throw new Error("Nothing was changed: the working data changed while this action was running. Review the current company and try again.");
     }
     if (!state.dataset) return;
-    commit(next);
+    if (!commit(next)) throw new Error("Nothing was changed: you can read this company, not change it.");
   },
 
   undo() {

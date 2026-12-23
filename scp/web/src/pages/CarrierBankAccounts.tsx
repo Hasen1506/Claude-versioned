@@ -1,10 +1,11 @@
 import { useState } from "react";
+import { localToday } from "../lib/today";
 import type { Dataset, PayablesView } from "../api/types";
 import { Badge, Edits } from "../components/ui";
 import { day, exactMoney, moneyDigits } from "../lib/format";
 import type { CarrierBankEvent } from "../state/settlement";
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = localToday;
 type Accounts = NonNullable<Dataset["carrier_bank_accounts"]>;
 type Periods = PayablesView["carrier_bank"]["periods"];
 

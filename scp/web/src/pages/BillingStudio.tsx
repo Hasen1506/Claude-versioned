@@ -7,6 +7,7 @@
  * - 1-click Tally Prime <ENVELOPE> XML export & GSTR-1 B2B/B2C Sales Register CSV export
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { localToday } from "../lib/today";
 import { api } from "../api/client";
 import type { Dataset, SalesActionInput } from "../api/types";
 import { Badge, Empty, Panel, StageHeader } from "../components/ui";
@@ -72,7 +73,7 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
 
   // Quick GST Invoice form state
   const [custId, setCustId] = useState<string>(() => customers[0]?.id ?? "");
-  const [invDate, setInvDate] = useState<string>(() => ds.settings.planning_start || new Date().toISOString().slice(0, 10));
+  const [invDate, setInvDate] = useState<string>(() => ds.settings.planning_start || localToday());
   const [invNote, setInvNote] = useState<string>("");
   const blank = (): DraftLine => ({ product: finishedProducts[0]?.id ?? "", qty: 1, price: null });
   const [lines, setLines] = useState<DraftLine[]>(() => [blank()]);
