@@ -10,8 +10,9 @@ import { buildAccountingView } from "../../server/engine/commercial.ts";
 import { computePlanBundle } from "../../server/engine/core.ts";
 import { postActual } from "../../server/engine/execution.ts";
 import { firmOrders } from "../../server/engine/orders.ts";
-import { applySchedule } from "../../server/engine/schedule.ts";
+import { applySchedule, runSchedule } from "../../server/engine/schedule.ts";
 import { buildSalesView } from "../../server/engine/selling.ts";
+import { outcome } from "../../scp/web/src/pages/schedule/shared.ts";
 
 const press = (ds: any, days = 9999): any => firmOrders(ds, { within_days: days, plan_sha256: computePlanBundle(ds).plan.firming_sha256 }).dataset!; // "Make orders firm", nothing changed
 const partsLate = (ds: any) => computePlanBundle(ds).plan.exceptions.filter((e) => e.code === "FIRM_PARTS_LATE").map((e) => `${e.product}: ${e.message.split(": ")[1].split(". ")[0]}`);
@@ -135,3 +136,28 @@ T("NEXT-138 an order due at a depot leaves from the depot on its day, not from t
     demand: [{ id: "SO-1", kind: "sales_order", location: "DC", product: "FG", qty: 20, date: "2027-01-08" }, { id: "SO-2", kind: "sales_order", location: "C", product: "FG", qty: 10, date: "2027-01-08" }] });
   return ["2027-01-04", "2027-01-05"].map((day) => buildSalesView(ds, day).to_deliver.map((t) => [t.order, t.ship_from, t.ship_date, t.available]));
 });
+
+// ---- 142: a step moved on the Schedule goes where it is put. The lists of the other machines, sent along as they were, don't keep it back: a run goes over all its machines in one turn.
+T("NEXT-142 a step dragged to another place in its machine's list is in that place", [], () => {
+  const wrong: string[] = [];
+  for (const name of ["chennai_port_pumps", "kitchenware_network", "auto_tier1_ev", "semicon_electronics"]) {
+    const ds = examples().find(([n]) => n === name)![1], was = runSchedule(ds), sequence = Object.fromEntries(was.resources.map((r) => [r.id, r.sequence]));
+    for (const [machine, list] of Object.entries(sequence).filter(([, l]) => l.length > 2)) for (const [from, to] of [[0, 2], [list.length - 1, 0], [1, list.length - 1]]) {
+      const wanted = list.filter((_, i) => i !== from);
+      wanted.splice(to, 0, list[from]);
+      const now = runSchedule(ds, { sequence: { ...sequence, [machine]: wanted }, hold: was.holds, asRun: was.as_run });
+      if (now.resources.find((r) => r.id === machine)!.sequence.join() !== wanted.join()) wrong.push(`${name} ${list[from]} to place ${to + 1} on ${machine}`);
+    }
+  }
+  return wrong;
+});
+// The page says what became of it. A and B are on the line, B is put first: it starts on Mon 4 Jan at 06:00 instead of 08:00, still at 08:00, or not before A.
+T("NEXT-142 the page says where a moved step is and when it starts", ["It starts on Mon 04 Jan 06:00.", "It still starts on Mon 04 Jan 08:00: it was not the order on this machine that held it.", "It could not go there: A still runs before it. It still starts on Mon 04 Jan 08:00."], () => {
+  const lane = (list: string[], b: number): any => ({ origin: "2027-01-04", resources: [{ id: "LINE", sequence: list }], ops: [{ key: "A:10", setup_start: 6 }, { key: "B:10", setup_start: b }] }), was = lane(["A:10", "B:10"], 8), wanted = ["B:10", "A:10"];
+  return [lane(wanted, 6), lane(wanted, 8), was].map((now) => outcome(was, now, "B:10", "LINE", wanted));
+});
+// The dates sent to the plan are the Schedule's own. Scheduled again, no more is late than when they were sent.
+T("NEXT-SENT what was sent is as late as it was when it is scheduled again", [], () => examples().filter(([n]) => ["chennai_port_pumps", "kitchenware_network", "cpg_fresh_dairy", "pharma_cold_chain"].includes(n)).flatMap(([n, ds]) => {
+  const was = runSchedule(ds), again = runSchedule(applySchedule(ds, { asRun: was.as_run }).dataset!);
+  return again.kpis.late_qty > was.kpis.late_qty + 1e-6 ? [`${n}: ${was.kpis.late_qty} late, then ${again.kpis.late_qty}`] : [];
+}));

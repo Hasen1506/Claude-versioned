@@ -2598,7 +2598,7 @@ class Planner {
   private piecesOf(r: Req, used = this.usedOn(r)): Piece[] {
     if (r.parent_order === null) return this.promisedOf(r);
     const o = this.orderById.get(r.parent_order), parent = this.parentOf(r), served = this.together(this.serves.get(r.parent_order) ?? []);
-    const size = Math.max(parent?.qty ?? 0, sum(served, (p) => p.need)), rc = o ? undefined : this.firm.get(r.parent_order);
+    const size = Math.max(parent?.qty ?? 0, sum(served, (p) => p.need));
     const wants = served.length ? [...served].sort((a, b) => a.wanted - b.wanted || a.priority - b.priority || a.on - b.on).map((p) => ({ ...p, need: (p.need / size) * r.qty })) : [];
     const rest = r.qty - sum(wants, (p) => p.need);
     if (rest > EPS || !wants.length) wants.push({ r, on: r.date, by: r.date, need: rest, wanted: this.b.end + (parent?.need_date ?? r.date), priority: r.priority });
@@ -2613,7 +2613,6 @@ class Planner {
         // part of a load can leave later and still be in time for what is needed later
         const on = used[k][0], due = want.wanted < this.b.end;
         let by = o?.kind === "transfer" && due ? Math.max(on, schedule(this.ds, this.optOf(o), o.qty, { available: want.by }).start_date) : on;
-        if (rc && due) by = Math.max(on, want.by - (this.receiptDate(rc) - r.date)); // a firm order with days to spare can wait for them too
         if (this.timely && o && due) {
           // a load or run that is late already gains nothing by having its goods in time; one with days to spare can wait for them
           if (o.kind === "transfer" && o.available_date > want.by && !want.kept) by = this.start - 1;
