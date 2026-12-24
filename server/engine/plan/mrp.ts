@@ -3730,11 +3730,13 @@ const oneShift = (ds: Data): Data => {
 export function planData(ds: Data): Planned {
   const first = new Planner(ds, buildGraph(ds));
   let best = first.run(), now = best.now, so: ConstructorParameters<typeof Planner>[2] = {}; // `so`: the ways that made it better
-  const tryToo = (way: ConstructorParameters<typeof Planner>[2], by = ds) => {
+  const tryToo = (way: ConstructorParameters<typeof Planner>[2], by = ds, ways = so) => {
     if (now.late <= EPS) return;
-    const other = new Planner(by, buildGraph(by), { ...so, ...way }).run((half) => !way!.ordersFirst && !isBetter(half, best.halfway)), then = other.now;
+    const other = new Planner(by, buildGraph(by), { ...ways, ...way }).run((half) => !way!.ordersFirst && !way!.real && !isBetter(half, best.halfway));
+    if (way!.real) other.chain();
+    const then = other.now;
     if (way!.ordersFirst ? !isBetter(then.orders!, now.orders!) : !isBetter(then, now) || (then.orders!.late > now.orders!.late + EPS && then.broken! > now.broken! - 1e-6)) return;
-    [best, now, so] = [other, then, { ...so, ...way }];
+    [best, now, so] = [other, then, { ...ways, ...way }];
   };
   // a customer's order goes before a forecast for the hours of a machine too, when both want the same ones
   if (ds.settings.capacity_constrained && now.orders!.late > EPS) tryToo({ ordersFirst: true });
@@ -3754,6 +3756,8 @@ export function planData(ds: Data): Planned {
   for (const ordersFirst of [so!.ordersFirst ?? false, true]) if (now.broken! > 1e-6) tryToo({ toPromise: false, asAsked: true, ordersFirst, postponed: best.lateForecasts() });
   // more hours let every run start sooner, and a run that takes the parts sooner can take them from one that needed them more. A
   // plan for one shift is a plan for two as well, so a second shift never leaves more late than one did
-  if (ds.settings.capacity_constrained && ds.resources.some(isLong)) tryToo({ real: ds }, oneShift(ds));
-  return best.chain().finish();
+  now = best.chain().now;
+  // (the ways that made this plan better need not suit the one for one shift)
+  if (ds.settings.capacity_constrained && ds.resources.some(isLong)) for (const ways of Object.keys(so!).length ? [so, {}] : [so]) tryToo({ real: ds }, oneShift(ds), ways);
+  return best.finish();
 }
