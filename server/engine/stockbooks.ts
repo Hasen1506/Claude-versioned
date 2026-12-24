@@ -367,25 +367,26 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
   interface Event { date: string; rank: number; at?: number; n: number; on: { order: string; product: string }[]; bill?: string; run: (at: number) => void }
   const inTurn = (a: Event, b: Event) => a.date.localeCompare(b.date) || a.rank - b.rank || (a.at ?? -1) - (b.at ?? -1) || a.n - b.n;
   const about = (i: (typeof bills)[number]) => ({ on: (i.lines ?? []).map((l) => ({ order: l.order, product: l.product })), bill: i.id });
-  let newest: Event | undefined;
-  const entries = bills.map((i, n): Event => {
+  /** Bills and cancellations in the order they were entered, each with whether its place among the postings was kept then. */
+  const inOrder = [...bills.map((i, n): { e: Event; kept: boolean } => {
     const run = () => invoice(i), after = i.booked_after ? place.get(i.booked_after) : i.booked_after === "" ? { date: "", at: -1 } : undefined;   // after what had been posted when it was entered
-    const own: Event = !after ? { date: bookedOn(i), rank: 1, n, ...about(i), run } : { date: i.lines.some((l) => direct.has(l.order)) && bookedOn(i) > after.date ? bookedOn(i) : after.date, rank: 0, at: after.at + 0.4, n, ...about(i), run };
-    const e = after && newest && inTurn(own, newest) < 0 ? { ...own, date: newest.date, rank: newest.rank, at: newest.at } : own;   // and after the bills there were, those from before its place was kept too
-    if (!newest || inTurn(newest, e) < 0) newest = e;
-    return e;
-  });
-  const cancellations = bills.flatMap((i, k): Event[] => {
+    return { kept: !!after, e: !after ? { date: bookedOn(i), rank: 1, n, ...about(i), run } : { date: i.lines.some((l) => direct.has(l.order)) && bookedOn(i) > after.date ? bookedOn(i) : after.date, rank: 0, at: after.at + 0.4, n, ...about(i), run } };
+  }), ...bills.flatMap((i, k): { e: Event; kept: boolean }[] => {
     if (!i.cancelled) return [];
     const e = i.cancelled_entry, after = e?.movement ? place.get(e.movement) : e?.movement === "" ? { date: "", at: -1 } : undefined, on = i.cancelled_on!, run = cancel(i);
     const n = !e || !after ? k + 0.5 : bills.findIndex((x) => x.id === e.invoice) + 0.5 + (e.no ?? 0) * 1e-4;   // after the bills there were then, and what was cancelled before
     // without its place: on its day, ahead of the bills that were entered after it, the right one most likely
-    const own: Event = !e || !after ? { date: on, rank: 1, n, ...about(i), run } : { date: i.lines.some((l) => direct.has(l.order)) && on > after.date ? on : after.date, rank: 0, at: after.at + 0.4, n, ...about(i), run };
-    // a bill from before its place was kept stands on its day, which can be later than the last goods: it is in the books first
-    return [inTurn(own, entries[k]) < 0 ? { ...entries[k], n: Math.max(n, k + 0.5), run } : own];
+    return [{ kept: !!after, e: !e || !after ? { date: on, rank: 1, n, ...about(i), run } : { date: i.lines.some((l) => direct.has(l.order)) && on > after.date ? on : after.date, rank: 0, at: after.at + 0.4, n, ...about(i), run } }];
+  })].sort((a, b) => a.e.n - b.e.n);
+  // those from before their place was kept stand on their day, which can be later than the last goods: what was entered since comes after all of them
+  let newest: Event | undefined;
+  const entries = inOrder.map(({ e, kept }): Event => {
+    const x = kept && newest && inTurn(e, newest) < 0 ? { ...e, date: newest.date, rank: newest.rank, at: newest.at } : e;
+    if (!newest || inTurn(newest, x) < 0) newest = x;
+    return x;
   });
   const moved = moves.map((m, n): Event => ({ ...place.get(m.id)!, rank: 0, n, on: [{ order: m.reference ?? "", product: m.product }], run: () => move(m) }));
-  const events = [...[...outside, ...revaluations].map((x, n): Event => ({ ...x, n })), ...moved, ...entries, ...cancellations].sort(inTurn);
+  const events = [...[...outside, ...revaluations].map((x, n): Event => ({ ...x, n })), ...moved, ...entries].sort(inTurn);
   events.forEach((e, at) => e.run(at));
   const totals = [...now.totals.values()].reduce((t, x) => ({ sales: t.sales + x.sales, cost: t.cost + x.cost }), { sales: 0, cost: 0 });
   return { control: fallback, opening, postings, stock: now.state, openFor, shipped: now.shipped, in_transit: round([...now.transit.values()].reduce((s, t) => s + t.qty * t.price, 0)), intercompany_sales: round(totals.sales), intercompany_cost: round(totals.cost) };
