@@ -174,3 +174,15 @@ T("NEXT-141 a customer who waits does not get goods that go off on the way", { "
     demand: [{ id: "SO", kind: "sales_order", location: "C", product: "FG", qty: 30, date: "2027-01-06" }] });
   return [last, [bought(ds), computePlanBundle(ds).plan.orders.find((o) => o.location === "C")!.projected_available_date]];
 })));
+
+// ---- 137: a firm run whose machine stands still on its days
+// 16 units of an hour each, 8 hours a day from 06:00. Firm for Mon 11 and Tue 12 Jan, the customer wants them on Wed 13, and the machine is repaired from Mon 11 to
+// Fri 15. The last 16 hours before that are Thu 7 (hour 78 of the plan) and Fri 8 Jan (until hour 110). After it they would come on Tue 19. A second run of 8
+// for the 12th goes before the first or after it: Wed 6 to Fri 8 for both, from hour 54. Without the repair the run keeps its day: Mon 11 (174) and Tue 12 (206).
+T("NEXT-137 it runs before the stop when it would be late after it", [[[78, 110]], [54, 110, 0], [[174, 206]]], () => {
+  const ds = (stop: boolean, second = 0) => base({ settings: { capacity_constrained: true }, location_products: [lp()], production_sources: [{ id: "MK", location: "P", product: "FG", components: [], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 1 }] }],
+    resources: [res({ capacity_changes: stop ? [{ valid_from: "2027-01-11", valid_to: "2027-01-15", units: 0 }] : [] })], demand: [{ id: "SO", kind: "sales_order", location: "P", product: "FG", qty: 16 + second, date: "2027-01-13" }],
+    receipts: [["WO-1", 16, "2027-01-11"], ...(second ? [["WO-2", second, "2027-01-12"]] : [])].map(([id, qty, start_date]) => ({ id, kind: "production", location: "P", product: "FG", qty, source: "MK", start_date, due_date: "2027-01-12" })) });
+  const ops = (x: any) => runSchedule(x).ops.map((o) => [o.setup_start, o.end]), two = runSchedule(ds(true, 8));
+  return [ops(ds(true)), [Math.min(...two.ops.map((o) => o.setup_start)), Math.max(...two.ops.map((o) => o.end)), two.kpis.late_qty], ops(ds(false))];
+});

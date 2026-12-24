@@ -252,12 +252,13 @@ export function runLocalSearch(
     more = false;
     const at = new Map(bestOrder.map((s, i) => [s.id, i])), late = bestEval.orders.filter((o) => o.tardy && !bestOrder[at.get(o.id)!].frozen);
     for (const o of late.sort((x, y) => x.due - y.due || (x.id < y.id ? -1 : 1))) {
-      for (const before of gapsFor(bestEval, o.id)) {
-        const cand = bestOrder.filter((s) => s.id !== o.id), to = cand.findIndex((s) => s.id === before);
+      const run = bestOrder[at.get(o.id)!];
+      // (a firm run whose machine stands still on its day: in its own place too, only sooner)
+      for (const before of [...(run.firm && run.couldHr < run.releaseHr ? [o.id] : []), ...gapsFor(bestEval, o.id)]) {
+        const cand = bestOrder.filter((s) => s.id !== o.id), to = before === o.id ? at.get(o.id)! : cand.findIndex((s) => s.id === before);
         const key = `${o.id}|${before}|${trace.length}`;
-        if (to < 0 || cand[to].frozen || tried.has(key) || left <= 0) continue;
+        if (to < 0 || cand[to]?.frozen || tried.has(key) || left <= 0) continue;
         tried.add(key);
-        const run = bestOrder[at.get(o.id)!];
         cand.splice(to, 0, { ...run, releaseHr: run.couldHr, early: true }); // late, it may start before its release
         left -= 1;
         movesTried += 1;
