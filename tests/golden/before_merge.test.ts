@@ -186,3 +186,17 @@ T("NEXT-137 it runs before the stop when it would be late after it", [[[78, 110]
   const ops = (x: any) => runSchedule(x).ops.map((o) => [o.setup_start, o.end]), two = runSchedule(ds(true, 8));
   return [ops(ds(true)), [Math.min(...two.ops.map((o) => o.setup_start)), Math.max(...two.ops.map((o) => o.end)), two.kpis.late_qty], ops(ds(false))];
 });
+
+// ---- 134: one machine makes the part and the product
+// One line of 8 hours. A motor is 0.1 h, the fan made of it 0.04 h. The wire is ordered on Mon 4 Jan and is there 10 days later, Thu 14; motors start on Fri 15.
+// The 40 of SO-1, wanted first, by the 6th and the only ones of priority 1: 4 h of motors and 1.6 h of fans, 5.6 of the 8 hours of Fri 15 Jan. The motors for later
+// orders (1,140 of them, 114 h) can all wait those 1.6 hours.
+T("NEXT-134 an urgent order does not wait for the parts of later ones", ["2027-01-15", 0], () => {
+  const step = (h: number) => [{ seq: 10, resource: "L", setup_hours: 0, run_hours_per_unit: h }], make = (id: string, product: string, h: number, part: string) => ({ id, location: "P", product, operations: step(h), components: [{ product: part, qty: 1 }] });
+  const b = computePlanBundle(base({ settings: { horizon_days: 84, capacity_constrained: true }, resources: [res({ id: "L" })],
+    products: [{ id: "FG", type: "FG" }, { id: "M", type: "SFG" }, { id: "W", type: "RM" }], location_products: [lp(), lp({ product: "M" }), lp({ product: "W" })],
+    production_sources: [make("MF", "FG", 0.04, "M"), make("MM", "M", 0.1, "W")], purchasing_sources: [{ id: "B", product: "W", location: "P", supplier: "SUP", lead_time_days: 10, price: 1 }],
+    demand: [[40, "2027-01-06"], [320, "2027-01-18"], [280, "2027-01-22"], [280, "2027-01-29"], [260, "2027-02-05"]].map(([qty, date], i) => ({ id: `SO-${i + 1}`, kind: "sales_order", location: "P", product: "FG", qty, date, priority: i ? 5 : 1 })) }));
+  const got = [...b.reqCoverage].find(([id]) => id.includes("SO-1"))![1];
+  return [got.availDate, got.onTimeQty];
+});

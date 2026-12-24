@@ -1616,7 +1616,9 @@ class Planner {
     const { rid, setup, hours, daily, readyOn, share, cal, ps } = run, limited = this.ds.settings.capacity_constrained && this.ds.resourceById.get(rid)!.finite;
     const planned = new Map(daily), first = daily[0][0], lastPlanned = daily[daily.length - 1][0], end = this.b.end + 31;
     const uses = limited ? this.usesOf(run) : [];
-    if (limited && holds) this.release(run);
+    const kept = this.kept.get(o.id), book: [string, number][] = [];
+    if (kept) for (const [k, h] of kept) add(this.taken, k, -h);
+    else if (limited && holds && !this.behind.has(o.id)) this.release(run);
     const free = (d: Day) => {
       if (!limited) return cal.isWorkday(d) ? Math.max(this.cap(rid, d) * share, planned.get(d) ?? 0) : 0;
       return Math.max(0, Math.min(...uses.map(([r, per]) => (Math.max(this.cap(r, d), this.resDaily.get(r)?.get(d) ?? 0) - (this.taken.get(`${r}\u0002${d}`) ?? 0)) / per)));
@@ -1633,7 +1635,10 @@ class Planner {
       due += planned.get(d) ?? 0;
       const has = partsBy(d), may = Math.min(due, has > 1e-9 ? setup + has * (hours - setup) : 0);
       const work = may - done > 1e-9 ? Math.min(may - done, free(d)) : 0;
-      for (const [r, per] of uses) add(this.taken, `${r}\u0002${d}`, work * per);
+      for (const [r, per] of uses) {
+        add(this.taken, `${r}\u0002${d}`, work * per);
+        if (work > 0) book.push([`${r}\u0002${d}`, work * per]);
+      }
       done += work;
       behind ||= done < due - 1e-9;
       if (work <= 1e-9) continue;
@@ -1652,6 +1657,7 @@ class Planner {
       made = good;
     }
     if (o.qty - made > 1e-9) out.push([this.b.end + 3650, o.qty - made]);
+    this.kept.set(o.id, book);
     return out.sort((a, b) => a[0] - b[0]);
   }
   /** The limited machines, people and tools a last step takes, per hour of its machine. */
@@ -1663,10 +1669,16 @@ class Planner {
   private taken = new Map<string, number>();
   /** Every run but those that wait keeps the hours it was planned on; else all of them line up again. */
   private keepSlots = true;
+  /** What is made of parts keeps its hours as soon as those are lined up, before parts that are needed later. */
+  private chained = false;
+  private behind = new Set<string>(); // the runs that are late as it is: they give their hours back, all of them, before they line up
+  private kept = new Map<string, [string, number][]>(); // the hours a run has in the line
   private lineUp(): void {
     this.taken.clear();
+    this.kept.clear();
     for (const [r, days] of this.resDaily) for (const [d, h] of days) this.taken.set(`${r}\u0002${d}`, h);
-    if (this.ds.settings.capacity_constrained && !this.keepSlots) for (const at of this.runs.values()) {
+    if (this.ds.settings.capacity_constrained && (!this.keepSlots || this.behind.size)) for (const [id, at] of this.runs) {
+      if (this.keepSlots && !this.behind.has(id)) continue;
       const run = this.lastStep(at.opt, at.sch, at.placed);
       if (run && this.ds.resourceById.get(run.rid)!.finite) this.release(run);
     }
@@ -2765,6 +2777,35 @@ class Planner {
         this.chunks.set(p, got);
       }
     };
+    // One machine that makes the part and the product: as soon as all a run needs is lined up it takes its hours, ahead of whatever is
+    // needed later than it. (Only the hours: when it comes is worked out in its own turn.)
+    const parents = (id: string) => new Set((this.pegsOfSupply.get(id) ?? []).flatMap((p) => this.reqById.get(p.requirement_id)?.parent_order ?? []));
+    const open = new Map<string, number>(), ready: Order[] = [], placed = new Set<string>();
+    const enqueue = (o: Order) => {
+      let i = ready.length;
+      while (i > 0 && (ready[i - 1].need_date - o.need_date || ready[i - 1].start_date - o.start_date) < 0) i--;
+      ready.splice(i, 0, o); // most urgent last
+    };
+    const lined = (id: string) => {
+      if (placed.has(id)) return;
+      placed.add(id);
+      for (const by of parents(id)) {
+        open.set(by, open.get(by)! - 1);
+        if (open.get(by) === 0 && this.orderById.has(by)) enqueue(this.orderById.get(by)!);
+      }
+    };
+    if (this.chained) {
+      for (const o of this.orders) for (const by of parents(o.id)) add(open, by, 1);
+      for (const o of this.orders) if (!open.has(o.id)) enqueue(o);
+    }
+    const ahead = (before: Day, level: number) => {
+      for (let o = ready[ready.length - 1]; o && o.need_date <= before; o = ready[ready.length - 1]) {
+        ready.pop();
+        if (placed.has(o.id) || this.net.llc.get(nodeKey(o.location, o.product))! >= level) continue;
+        handOut(o.id, this.wholeUnits(o.product, orderProfile(o)));
+        lined(o.id);
+      }
+    };
     const given = new Map<string, Chunk[]>(); // what the firm orders draw, and when it is there
     for (const [, nodes] of [...group([...this.net.order], (n) => String(this.net.llc.get(n)!))].sort((a, b) => +b[0] - +a[0])) {
       const comes = new Map<string, Chunk[]>();
@@ -2781,9 +2822,12 @@ class Planner {
       // orders on one machine wait for their parts in the order they are needed
       const orders = nodes.flatMap((n) => this.state.get(n)!.supplies.filter((s) => s.kind === "order").map((s) => this.orderById.get(s.id)!))
         .sort((a, b) => a.need_date - b.need_date || a.start_date - b.start_date || this.rank.get(a.product)! - this.rank.get(b.product)! || cmp(a.id, b.id));
+      if (this.chained) for (const [id, prof] of comes) handOut(id, prof);
       for (const o of orders) {
+        if (this.chained) ahead(o.need_date, this.net.llc.get(nodeKey(o.location, o.product))!);
         const prof = this.wholeUnits(o.product, orderProfile(o)), keeps = o.kind === "transfer" ? null : this.goesOff(o.product);
         comes.set(o.id, keeps === null || keeps === Infinity ? prof : prof.map(([d, q]): Chunk => [d, q, d + keeps]));
+        if (this.chained) (handOut(o.id, comes.get(o.id)!), lined(o.id));
       }
       for (const [id, prof] of comes) handOut(id, prof);
       for (const node of nodes) this.swap(node, on);
@@ -3187,7 +3231,9 @@ class Planner {
       this.back(was);
       return false;
     };
-    if (now.late > EPS && this.ds.settings.capacity_constrained && [...this.orderById.values()].some((o) => o.kind === "make" && o.projected_available_date !== o.available_date)) {
+    const behind = new Set([...this.orderById.values()].filter((o) => o.kind === "make" && o.projected_available_date !== o.available_date).map((o) => o.id));
+    const waits = now.late > EPS && this.ds.settings.capacity_constrained && behind.size > 0;
+    if (waits) {
       // runs that wait for parts can take the hours left over, or all runs line up again in the order they are needed
       this.keepSlots = false;
       this.keepSlots = !better();
@@ -3195,6 +3241,17 @@ class Planner {
     // who is late anyway gives way to who can still be in time; what that moves can move more, so a few times over
     this.timely = true;
     for (let n = 0; n < 4 && now.late > EPS && better(); n++);
+    // and a product takes its hours before the parts of what is needed later, where all in all nobody is the worse for it
+    if (waits) for (const keep of [true, false]) {
+      const [was, before, kept] = [this.standing(), now, this.keepSlots];
+      [this.chained, this.keepSlots, this.behind] = [true, keep, keep ? behind : new Set()];
+      this.propagate();
+      now = this.lateness();
+      for (let n = 0; n < 4 && now.late > EPS && better(); n++);
+      if (isBetter(now, before) && now.wait < before.wait + EPS && now.late < before.late * 1.1) continue;
+      this.back(was);
+      [now, this.keepSlots] = [before, kept];
+    }
     if (this.ds !== this.real) (this.ds = this.real, this.caps.clear());
     const plan = this.result();
     const coverage = () => new Map([...this.state.values()].flatMap((st) => [...st.reqs, ...this.refusedAt(st)].map((r) => [r.id, this.coverage(r)] as [string, Coverage])));
