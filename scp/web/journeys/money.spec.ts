@@ -109,3 +109,16 @@ test("a payment rate with a slipped decimal point is asked about before it is bo
   await page.getByRole("button", { name: "Change it" }).click();
   expect((await kept(page)).settings.fx_rates.USD).toBe(95.1);
 });
+
+test("107: the books say what is on the way", async ({ page }) => {
+  // 10 at 200 leave the plant for the depot and are not there yet: 2,000 of the 20,000 in the books is on the way
+  const ds = { schema_version: "1", settings: { company_name: "T", currency: "INR", planning_start: "2027-01-04", horizon_days: 56, bucket: "week" }, locations: [{ id: "P", name: "Plant", type: "plant" }, { id: "D", name: "Depot", type: "dc" }],
+    products: [{ id: "A", name: "A", type: "FG", standard_cost: 200 }], location_products: [{ location: "P", product: "A", on_hand: 100 }, { location: "D", product: "A", on_hand: 0 }],
+    lanes: [{ id: "PD", origin: "P", destination: "D", lead_time_days: 2 }], receipts: [{ id: "TO1", kind: "transfer", source: "PD", location: "D", product: "A", qty: 10, due_date: "2027-01-08" }], demand: [] };
+  const r = await (await page.request.post("/api/actuals/post", { data: { dataset: ds, action: "ship", order: "TO1", qty: 10, date: "2027-01-04" } })).json();
+  expect(r.report.ok, r.report.message).toBe(true);
+  await page.goto("/");
+  await page.evaluate((d) => localStorage.setItem("scp.dataset.v1", JSON.stringify(d)), r.dataset);
+  await page.goto("/#/accounts"); await page.reload();
+  await expect(page.getByText(/2,000 on the way/)).toBeVisible();
+});

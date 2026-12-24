@@ -53,12 +53,15 @@ test("an order goes from quotation to paid invoice, and a return to its credit n
   await page.getByLabel("Order line returned").selectOption({ value: `${order}/10` });
   await page.getByLabel("Why it comes back").fill("dented");
   await page.getByRole("button", { name: "Agree the return" }).click();
+  const later = new Date(Date.parse((await company(page)).settings.planning_start) + 2 * 864e5).toISOString().slice(0, 10);
+  await page.getByLabel("Date of the return or credit note").fill(later);   // 107
   await page.getByRole("button", { name: "Goods are back" }).click();
   await page.getByRole("button", { name: "Credit it" }).click();
   await done(page, /credit/i);
   const kept = await company(page);
   expect(kept.invoices.at(-1).kind).toBe("credit_note");
   expect(kept.returns.at(-1).credit_note).toBe(kept.invoices.at(-1).id);
+  expect([kept.returns.at(-1).received_on, kept.invoices.at(-1).date]).toEqual([later, later]);
 });
 
 test("a refused action says why and leaves the company as it was", async ({ page }) => {
