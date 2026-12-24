@@ -3252,8 +3252,8 @@ class Planner {
     return Math.max(0, ...kept.map((u) => (cum += u.need) - sum(chunks, ([d, q]) => (d <= u.by ? q : 0))));
   }
 
-  /** Lay the plan out; `finish` says what it is. It goes no further when `hopeless` says so halfway. */
-  run(hopeless: (now: Lateness) => boolean = () => false): this {
+  /** Lay the plan out; `finish` says what it is. It goes no further when `hopeless` says so halfway, nor when it waits longer than `near`. */
+  run(hopeless: (now: Lateness) => boolean = () => false, near = Infinity): this {
     this.prepare();
     if (this.ds.settings.capacity_constrained) this.takeTurns();
     else for (const node of this.net.order) {
@@ -3274,7 +3274,7 @@ class Planner {
     this.timely = true;
     this.halfway = this.now;
     if (!this.many() || !hopeless(this.now)) this.improve();
-    return this.many() ? this : this.chain();
+    return this.many() || this.now.wait > near ? this : this.chain();
   }
   halfway: Lateness = { late: 0, wait: 0 };
   /** What everybody gets and how late, as the plan stands. */
@@ -3735,8 +3735,8 @@ export function planData(ds: Data): Planned {
   let best = first.run(), now = best.now, so: ConstructorParameters<typeof Planner>[2] = {}; // `so`: the ways that made it better
   const tryToo = (way: ConstructorParameters<typeof Planner>[2], by = ds, ways = so) => {
     if (now.late <= EPS) return;
-    const other = new Planner(by, buildGraph(by), { ...ways, ...way }).run((half) => !way!.ordersFirst && !way!.real && !isBetter(half, best.halfway));
-    if (way!.real) other.chain();
+    const other = new Planner(by, buildGraph(by), { ...ways, ...way }).run((half) => !way!.ordersFirst && !way!.real && !isBetter(half, best.halfway), 3 * now.wait);
+    if (way!.real && other.now.wait < 3 * now.wait) other.chain();
     const then = other.now;
     if (way!.ordersFirst ? !isBetter(then.orders!, now.orders!) : !isBetter(then, now) || (then.orders!.late > now.orders!.late + EPS && then.broken! > now.broken! - 1e-6)) return;
     [best, now, so] = [other, then, { ...ways, ...way }];
