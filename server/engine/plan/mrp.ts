@@ -2581,7 +2581,7 @@ class Planner {
       swapped = true;
     }
     if (!swapped) return;
-    const many = this.orders.length > 300; // equal pieces are put together again, or a large plan is in more and more pieces after every round
+    const many = this.many(); // equal pieces are put together again, or a large plan is in more and more pieces after every round
     const pegs = new Map<string, Peg>(), got = new Map<Peg, Chunk[]>(), serves = new Map<string, Piece[]>();
     for (const { p: { supply_kind, supply_id }, d, u, q, last } of takes) {
       if (q <= EPS) continue;
@@ -3292,9 +3292,10 @@ class Planner {
     return false;
   }
   /** A few times over; a very large plan, where one round takes seconds, gets fewer. */
+  private many = (): boolean => this.orders.length > 300;
   private large = (): boolean => this.orders.length > 3000;
-  private improve(): void {
-    for (let n = 0; n < (this.large() ? 2 : 4) && this.now.late > EPS && this.better(); n++);
+  private improve(rounds = this.large() ? 2 : 4): void {
+    for (let n = 0; n < rounds && this.now.late > EPS && this.better(); n++);
   }
 
   /** A product takes its hours before the parts of what is needed later, where all in all nobody is the worse for it. */
@@ -3305,7 +3306,7 @@ class Planner {
       [this.chained, this.keepSlots, this.givesBack] = [true, keep, keep ? late : new Set()];
       this.propagate();
       this.now = this.lateness();
-      this.improve();
+      this.improve(this.many() ? 2 : 4);
       if (isBetter(this.now, before) && this.now.wait < before.wait + EPS && this.now.late < before.late * 1.1) continue;
       this.back(was);
       [this.now, this.keepSlots] = [before, kept];
