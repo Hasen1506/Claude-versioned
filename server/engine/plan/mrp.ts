@@ -1261,7 +1261,9 @@ class Planner {
   private partsThere(node: Node, qty: number, need: Day): Day {
     const st = this.state.get(node);
     if (!st) return need;
-    let left = qty - (this.isCustomer(node) ? 0 : st.lp.on_hand);
+    // (what a firm order has drawn by then is not there for anybody else)
+    const drawn = sum((this.reservedAt.get(node) ?? []).filter(([, rv]) => rv.date <= need), ([, rv]) => rv.qty);
+    let left = qty + drawn - (this.isCustomer(node) ? 0 : st.lp.on_hand);
     for (const [d, q] of (this.receiptsAt.get(node) ?? []).flatMap((rc) => expectedParts(rc).map(([d, q]): Chunk => [this.available(rc, d), q])).sort((a, b) => a[0] - b[0])) {
       if (left <= EPS) break;
       if ((left -= q) <= EPS) return d;

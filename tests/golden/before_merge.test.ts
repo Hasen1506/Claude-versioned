@@ -200,3 +200,15 @@ T("NEXT-134 an urgent order does not wait for the parts of later ones", ["2027-0
   const got = [...b.reqCoverage].find(([id]) => id.includes("SO-1"))![1];
   return [got.availDate, got.onTimeQty];
 });
+
+// ---- the rest of 127: as LAST-127, and 200 motors lie there, but 200 pumps are firm for Wed 6 Jan and take them that day. New motors take 28 days, to 1 Feb, so a new run
+// of 200 fans cannot come before the 100 on their way: SO-1 has 50 of those on Tue 12 Jan. Pumps firm for 28 Jan leave the motors for a run now
+// (200 x 0.02 h = 4 h: SO-1 on its day, Fri 8 Jan), and have the new ones on 1 Feb, 4 hours before the 5th.
+T("NEXT-127 motors a firm run takes are not there for a new run", { "2027-01-06": ["2027-01-12", 0], "2027-01-28": ["2027-01-08", 0] }, () => Object.fromEntries([["2027-01-06", "2027-01-08", "2027-01-11"], ["2027-01-28", "2027-02-04", "2027-02-05"]].map(([start_date, due_date, date]) => {
+  const ds = structuredClone(saved("n4-minimum-lot-open-order")), place = (product: string, on_hand: number) => ({ location: "P", product, on_hand });
+  Object.assign(ds, { products: [...ds.products, { id: "PUMP", type: "FG" }], location_products: [...ds.location_products.filter((x: any) => x.product !== "MOTOR"), place("MOTOR", 200), place("PUMP", 0)],
+    production_sources: [...ds.production_sources, { ...ds.production_sources[0], id: "M2", product: "PUMP" }], demand: [...ds.demand, { id: "SO-P", kind: "sales_order", location: "P", product: "PUMP", qty: 200, date }],
+    receipts: [...ds.receipts, { id: "WO-1", kind: "production", location: "P", product: "PUMP", qty: 200, source: "M2", start_date, due_date }] });
+  const cover = (id: string) => [...computePlanBundle(ds).reqCoverage].find(([k]) => k === `D:${id}`)![1];
+  return [start_date, [cover("SO-1").availDate, cover("SO-P").lateQty]];
+})));
