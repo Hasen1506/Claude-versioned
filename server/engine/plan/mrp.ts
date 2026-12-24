@@ -339,15 +339,16 @@ class Planner {
 
   /** A requirement by the last day its goods still have to be good on. Goods sent on have to last until they are used where they
    *  go, so this follows a transfer to what it is for; what it brings beyond that has to be good when it comes. */
-  private goodUntil(r: Req, depth = 0): [number, Day][] {
+  private goodUntil(r: Req, depth = 0, leaves = r.date): [number, Day][] {
     const o = this.orderById.get(r.parent_order ?? ""), rc = o ? undefined : this.firm.get(r.parent_order ?? "");
-    if ((o ?? rc)?.kind !== "transfer") return r.parent_order === null && r.kind !== "expiry" ? this.promisedOf(r).map((p) => [p.need, p.on]) : [[r.qty, r.date]];
-    const comes = o ? o.available_date : this.receiptDate(rc!), brings = Math.max((o ?? rc!).qty, EPS), out: [number, Day][] = [];
+    if ((o ?? rc)?.kind !== "transfer") return r.parent_order === null && r.kind !== "expiry" ? this.promisedOf(r).map((p) => [p.need, Math.max(p.on, leaves)]) : [[r.qty, leaves]];
+    // (goods that come after a load should have left are on the way that much later)
+    const comes = !o ? this.receiptDate(rc!) : leaves > r.date ? this.arrival(o, leaves) : o.available_date, brings = Math.max((o ?? rc!).qty, EPS), out: [number, Day][] = [];
     let left = brings;
     for (const p of depth > 8 ? [] : this.pegsOfSupply.get(r.parent_order!) ?? []) {
       const to = this.reqById.get(p.requirement_id)!;
       if (to.kind === "expiry") continue;
-      const parts = this.goodUntil(to, depth + 1), all = sum(parts, (x) => x[0]) || 1;
+      const parts = this.goodUntil(to, depth + 1, Math.max(to.date, comes)), all = sum(parts, (x) => x[0]) || 1;
       for (const [q, until] of parts) {
         const n = Math.min(left, (q / all) * p.qty);
         if (n > EPS) out.push([(n / brings) * r.qty, Math.max(comes, until)]);
@@ -2505,7 +2506,7 @@ class Planner {
         }
       }
     }
-    const inTime = (from: Take, u: Piece) => on(from.p.supply_id, u.r, from.d) <= u.by, keeps = (from: Take, u: Piece) => (from.last ?? Infinity) >= (u.until ?? u.on);
+    const inTime = (from: Take, u: Piece) => on(from.p.supply_id, u.r, from.d) <= u.by, keeps = (from: Take, u: Piece) => (from.last ?? Infinity) >= Math.max(u.until ?? u.on, u.r.kind === "expiry" ? -Infinity : from.d);
     const gives = (u: Piece) => (u.r.parent_order === null || this.ds.locationType(this.parentOf(u.r)?.location ?? "") === "customer");
     const never = (t: Take) => t.d >= this.b.end + 3650; // late is better than not at all
     let swapped = false;
@@ -2948,7 +2949,7 @@ class Planner {
       return parts.map(([q, until]) => ({ p, date: r.date, until, need: (q / all) * p.qty }));
     });
     const least = Math.min(...queue.map((c) => c[2] ?? Infinity));
-    if (wants.every((w) => w.until <= least)) return false;
+    if (wants.every((w) => w.until <= least) && queue.every((c) => (c[2] ?? Infinity) >= c[0])) return false;
     const got = new Map<Peg, Chunk[]>(wants.map((w) => [w.p, []]));
     for (const inTime of [true, false]) for (const w of wants.sort((a, b) => b.until - a.until || a.date - b.date)) {
       for (const c of [...queue].sort((a, b) => (inTime ? (a[2] ?? Infinity) - (b[2] ?? Infinity) : 0) || a[0] - b[0])) {

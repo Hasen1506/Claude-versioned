@@ -161,3 +161,16 @@ T("NEXT-SENT what was sent is as late as it was when it is scheduled again", [],
   const was = runSchedule(ds), again = runSchedule(applySchedule(ds, { asRun: was.as_run }).dataset!);
   return again.kpis.late_qty > was.kpis.late_qty + 1e-6 ? [`${n}: ${was.kpis.late_qty} late, then ${again.kpis.late_qty}`] : [];
 }));
+
+// ---- 141: goods past their last day are nobody's, however late the customer is served already
+// 30 wanted at C on Wed 6 Jan; 80 at the plant, two days from the depot, which is two days from C. Sent on Mon 4 Jan they are at the depot on the 6th
+// and at C on the 8th. Good until the 8th they will do. Good until the 7th they will not: 30 are bought on the 4th, there after 24 days on Thu 28 Jan,
+// at the depot on Sat 30, leave on Mon 1 Feb and are at C on Wed 3 Feb.
+T("NEXT-141 a customer who waits does not get goods that go off on the way", { "2027-01-08": [0, "2027-01-08"], "2027-01-07": [30, "2027-02-03"] }, () => Object.fromEntries(["2027-01-08", "2027-01-07"].map((last) => {
+  const lane = (origin: string, destination: string) => ({ id: `${origin}-${destination}`, origin, destination, modes: [{ mode: "road", transit_days: 2 }] });
+  const ds = base({ settings: { horizon_days: 56 }, products: [{ id: "FG", type: "FG", price: 100, shelf_life_days: 60 }],
+    location_products: [lp({ on_hand: 80 }), lp({ location: "DC" })], purchasing_sources: [buy({ lead_time_days: 24 })], lanes: [lane("P", "DC"), lane("DC", "C")],
+    batches: [{ id: "B1", product: "FG", made_on: "2026-12-01", expires_on: last }], movements: [{ id: "GM-1", date: "2027-01-01", type: "opening", location: "P", product: "FG", qty: 80, batch: "B1" }],
+    demand: [{ id: "SO", kind: "sales_order", location: "C", product: "FG", qty: 30, date: "2027-01-06" }] });
+  return [last, [bought(ds), computePlanBundle(ds).plan.orders.find((o) => o.location === "C")!.projected_available_date]];
+})));
