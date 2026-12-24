@@ -11,6 +11,7 @@ import { computePlanBundle } from "../../server/engine/core.ts";
 import { postActual } from "../../server/engine/execution.ts";
 import { firmOrders } from "../../server/engine/orders.ts";
 import { applySchedule } from "../../server/engine/schedule.ts";
+import { buildSalesView } from "../../server/engine/selling.ts";
 
 const press = (ds: any, days = 9999): any => firmOrders(ds, { within_days: days, plan_sha256: computePlanBundle(ds).plan.firming_sha256 }).dataset!; // "Make orders firm", nothing changed
 const partsLate = (ds: any) => computePlanBundle(ds).plan.exceptions.filter((e) => e.code === "FIRM_PARTS_LATE").map((e) => `${e.product}: ${e.message.split(": ")[1].split(". ")[0]}`);
@@ -124,4 +125,13 @@ const named = (ds: any) => computePlanBundle(ds).plan.exceptions.filter((e) => e
 T("NEXT-HOME what is late stays late when it is made firm, and the transfer is named too", [100, 100, [["STO-0001", "2027-01-21"], ["WO-0001", "2027-01-20"]], [["STO-0001", "2027-01-21"]]], () => {
   const late = (ds: any) => { const k = computePlanBundle(ds).plan.kpis; return k.independent_demand - k.on_time_qty; }, ds = waiting(), firm = press(ds);
   return [late(ds), late(firm), named(firm), named(applySchedule(firm).dataset)];
+});
+
+// ---- 138: SO-1 is due at the depot itself on Fri 8 Jan, two days on the road from the factory. It is picked up at the depot, from the 30 there, on the 8th; on the list for three
+// days ahead it stands from Tue 5 Jan on, not on the 4th. SO-2 goes to a customer a day from the depot: it leaves there on the 7th for the 8th, so it stands on the list on the 4th already.
+T("NEXT-138 an order due at a depot leaves from the depot on its day, not from the factory before it", [[["SO-2", "DC", "2027-01-07", 10]], [["SO-2", "DC", "2027-01-07", 10], ["SO-1", "DC", "2027-01-08", 20]]], () => {
+  const ds = base({ locations: [{ id: "P", type: "plant" }, { id: "DC", type: "dc" }, { id: "C", type: "customer" }], location_products: [lp({ on_hand: 500 }), lp({ location: "DC", on_hand: 30 })],
+    lanes: [{ id: "PD", origin: "P", destination: "DC", modes: [{ mode: "road", transit_days: 2 }] }, { id: "DC-C", origin: "DC", destination: "C", modes: [{ mode: "road", transit_days: 1 }] }],
+    demand: [{ id: "SO-1", kind: "sales_order", location: "DC", product: "FG", qty: 20, date: "2027-01-08" }, { id: "SO-2", kind: "sales_order", location: "C", product: "FG", qty: 10, date: "2027-01-08" }] });
+  return ["2027-01-04", "2027-01-05"].map((day) => buildSalesView(ds, day).to_deliver.map((t) => [t.order, t.ship_from, t.ship_date, t.available]));
 });
