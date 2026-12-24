@@ -201,8 +201,10 @@ test("the same stock brought in again can still start the plan today, and says w
 test("forty customers are answered for in one go", async ({ page }) => {
   const file = (name: string, text: string) => ({ name, mimeType: "text/csv", buffer: Buffer.from(text) }), who = Array.from({ length: 40 }, (_, i) => `C${i + 1}`);
   // the factory's goods get there in two days straight, and in four by way of the depot: who sends them matters
-  const day = new Date(), weekend = [1, 0, 0, 0, 0, 0, 2][day.getDay()], due = new Date(day.getTime() + (weekend + 2) * 864e5 - day.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  // (today as the browser has it: this machine can still be in yesterday)
   await page.goto("/#/start");
+  const day = new Date(await page.evaluate(() => { const d = new Date(); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()); }));
+  const weekend = [1, 0, 0, 0, 0, 0, 2][day.getUTCDay()], due = new Date(day.getTime() + (weekend + 2) * 864e5).toISOString().slice(0, 10);
   await page.getByLabel("Files to bring in").setInputFiles([
     file("stock.csv", "Item,Plant,Qty\nMG,Pune Plant,900\nMG,Delhi Depot,5"),
     file("suppliers.csv", "Supplier,Item,Plant,Lead Time (Days),Price\nSteel Co,MG,Pune Plant,30,100"),
