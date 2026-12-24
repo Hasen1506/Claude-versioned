@@ -212,3 +212,18 @@ T("NEXT-127 motors a firm run takes are not there for a new run", { "2027-01-06"
   const cover = (id: string) => [...computePlanBundle(ds).reqCoverage].find(([k]) => k === `D:${id}`)![1];
   return [start_date, [cover("SO-1").availDate, cover("SO-P").lateQty]];
 })));
+
+// ---- 136: whether somebody less urgent may go first
+// The part is ordered on Mon 4 Jan and is there on Wed 20. A line of 8 hours, 1 h to set up and 0.04 h a fan. SO-1: 160 for the 5th, priority 9. SO-2: 30 for the 13th,
+// priority 3. SO-3: for the 20th, priority 5. The runs, in the order they were wanted: 160 (7.4 h) on Wed 20, 30 (2.2 h) on Thu 21, then SO-3's.
+//   SO-3 wants 210 (9.4 h, done on Fri 22). As they stand all 400 are late: 160 x 15 + 30 x 8 + 210 x 2 = 3,060 unit-days. With Wednesday's 160 for SO-3 only its last
+//   50 are late, and SO-1 waits until Fri 22: 160 x 17 + 30 x 8 + 50 x 2 = 3,060 as well. 160 fewer late, though SO-3 goes before the 30 of SO-2 (30 x 3 = 90).
+//   SO-3 wants 60 (3.4 h, done on Thu 21 with the 30: 5.6 h). Now it would be 60 fewer late for the same 30 that are passed, less than 90: nobody goes first.
+T("NEXT-136 a less urgent order goes first where that keeps far more on time, and not for a few", [[["2027-01-22", 160], ["2027-01-21", 30], ["2027-01-22", 50]], [["2027-01-20", 160], ["2027-01-21", 30], ["2027-01-21", 60]]], () => [210, 60].map((last) => {
+  const b = computePlanBundle(base({ settings: { horizon_days: 70, capacity_constrained: true }, resources: [res({ id: "L" })],
+    products: [{ id: "FG", type: "FG" }, { id: "RM", type: "RM" }], location_products: [lp(), lp({ product: "RM" })],
+    production_sources: [{ id: "MF", location: "P", product: "FG", operations: [{ seq: 10, resource: "L", setup_hours: 1, run_hours_per_unit: 0.04 }], components: [{ product: "RM", qty: 1 }] }],
+    purchasing_sources: [{ id: "B", product: "RM", location: "P", supplier: "SUP", lead_time_days: 16, price: 1 }],
+    demand: [[160, "2027-01-05", 9], [30, "2027-01-13", 3], [last, "2027-01-20", 5]].map(([qty, date, priority], i) => ({ id: `SO-${i + 1}`, kind: "sales_order", location: "P", product: "FG", qty, date, priority })) }));
+  return [1, 2, 3].map((n) => { const c = [...b.reqCoverage].find(([id]) => id.includes(`SO-${n}`))![1]; return [c.availDate, c.lateQty]; });
+}));
