@@ -6,6 +6,7 @@ import { T, base, buy, dem, lp, res, route } from "./fixtures.ts";
 import { answers, examples, lateInPlan, promises, saved } from "./cases.ts";
 import { computePlanBundle } from "../../server/engine/core.ts";
 import { postActual } from "../../server/engine/execution.ts";
+import { commit, runEntry } from "../../server/engine/promise/run.ts";
 import { firmOrders } from "../../server/engine/orders.ts";
 import { buildSalesView, salesAction } from "../../server/engine/selling.ts";
 import { lenient, validateDataset } from "../../server/engine/validate.ts";
@@ -68,4 +69,15 @@ for (const [name, id] of [["cpg_fresh_dairy", "TO-0001-01"], ["auto_tier1_ev", "
   const ds = examples().find(([n]) => n === name)![1], plan = computePlanBundle(ds).plan;
   assert.equal(Math.round(lateInPlan(ds)), 0);
   assert.equal(Math.round(lateInPlan(firmOrders(ds, { ids: [id], plan_sha256: plan.firming_sha256 }).dataset!)), 0);
+});
+
+// ---- A promise that is saved is kept. 50 in stock and parts for 100, made at 0.4 h each: 20 a day, 100 by Fri 8 Jan. 60 are wanted on the 14th and 120 on the 15th: the 60 are in time,
+// 50 + 100 - 60 = 90 of the 120 as well. The last 30 wait for parts, ordered today and here on Mon 18 Jan: 20 that day, 10 on the 19th. Once these dates are saved the plan brings the same.
+T("WRONG-KEPT the plan after saving the promises brings what was promised", [["S1 60@2027-01-14", "S2 90@2027-01-15 20@2027-01-18 10@2027-01-19"], []], () => {
+  const ds = base({ settings: { capacity_constrained: true, horizon_days: 56 }, products: [{ id: "FG", type: "FG", price: 100 }, { id: "RM", type: "RM", price: 5 }], resources: [res()],
+    location_products: [lp({ on_hand: 50, lot_sizing: { policy: "FIXED", fixed_qty: 60 } }), lp({ product: "RM", on_hand: 200 })], purchasing_sources: [buy({ id: "B", product: "RM", lead_time_days: 14 })],
+    production_sources: [{ id: "MK", location: "P", product: "FG", components: [{ product: "RM", qty: 2 }], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.4 }] }],
+    demand: [dem(120, "2027-01-15", { id: "S2", priority: 5 }), dem(60, "2027-01-14", { id: "S1", priority: 1 })] });
+  const told = runEntry(ds).orders.map((o) => `${o.order} ${o.lines.map((l) => `${l.qty}@${l.ship_date}`).join(" ")}`).sort();
+  return [told, runEntry(commit(ds)[0]).orders.filter((o) => o.at_risk).map((o) => o.order)];
 });
