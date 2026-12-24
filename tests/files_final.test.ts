@@ -135,8 +135,8 @@ test("74: a count in a title is read whatever stands after it, or asked", () => 
   const d74 = dice(74), die = (n: number) => d74.int(0, n - 1), after = ["", " (5 HP)", " dt 12-12-2026", " 5 HP", " rev 3", " - 2027", " as on 12/12/2026", " [monoblock]", " in cast iron"], before = ["BOM for ", "Parts for ", "Batch size: ", "Material for "];
   for (const title of ["BOM for 100 pumps (5 HP)", "BOM for 100 pumps dt 12-12-2026"]) assert.deepEqual(recipe(read(files(title)).dataset), [["PUMP", 100, [["BODY", 100], ["BOLT", 800]]]], title);
   for (let run = 0; run < 80; run++) {
-    const n = 2 + die(99), title = `${before[die(4)]}${n} ${["pumps", "nos pump", "Nos", "sets"][die(4)]}${after[die(after.length)]}`, asked = /nos (pump|5 HP|in )/i.test(title);
-    // "7 nos pump" can be seven pumps or a set for seven: that is asked, and the answer is what counts
+    const n = 2 + die(99), title = `${before[die(4)]}${n} ${["pumps", "nos pump", "Nos", "sets"][die(4)]}${after[die(after.length)]}`, asked = /nos in /i.test(title) || (/nos (pump|5 HP)/i.test(title) && 100 % n > 0);
+    // "7 nos pump" can be seven pumps or a set for seven: that is asked, and the answer is what counts. Not when all goes in by that number: 100 and 800 for 50 pumps
     assert.equal(read(files(title)).questions.filter((q) => q.id === "batch").length, asked ? 1 : 0, title);
     assert.equal(read(files(title), MONDAY, undefined, asked ? { other: { "batch|PUMP": String(n) } } : {}).dataset.production_sources![0].output_qty, n, title);
   }
@@ -329,4 +329,37 @@ test("145: a net price has its discount taken off already", () => {
   for (const head of ["Net Price", "Net Rate", "Nett Price", "Net Unit Price", "Discounted Price", "Price after discount"]) assert.deepEqual(price(`${head},Discount %`, "90,10"), [90, 90, 90], head);
   for (const head of ["Price", "Rate", "List Price"]) assert.deepEqual(price(`${head},Discount %`, "90,10"), [81, 81, 81], head);
   assert.deepEqual(price("List Price,Discount %,Net Price", "100,10,90"), [90, 90, 90]);
+});
+// 100 bodies and 800 bolts for 100 pumps: 1 and 8 each. 60 pumps wanted: 60 and 480.
+const PUMP = { places: "Place,Type\nWorks,plant\nABC,customer", products: "Item code,Item name,Unit\nPUMP,Pump 5 HP,Nos\nFAN,Fan,Nos\nBODY,Body,Nos\nBOLT,Bolt,Nos", orders: "Order No,Customer,Item,Qty,Due Date\nSO1,ABC,PUMP,60,2027-02-20", vendors: "Vendor,Item,Price,Lead time days\nKOV,BODY,50,5\nKOV,BOLT,2,5", routes: "From,To,Transit days\nWorks,ABC,2" };
+const batchAsked = (r: ReturnType<typeof read>) => r.questions.filter((q) => q.id === "batch").map((q) => q.value);
+test("145: a title that counts the product is how many its recipe makes, and nothing is asked", () => {
+  const right = [["PUMP", 100, [["BODY", 100], ["BOLT", 800]]]], rows = "PUMP,BODY,100\nPUMP,BOLT,800";
+  for (const title of ["BOM for 100 nos pump", "BOM - 100 nos", "BOM 100 nos", "BOM (100 Nos)", "PUMP - 100 Nos", "Pump 5 HP - 100 pcs", "BOM PUMP 100 Nos.", "Batch Size,100,Nos", "Batch Size,,100,Nos", "Batch size:,100,pcs"]) {
+    const r = read({ ...PUMP, bom: `${title}\nProduct,Component,Qty\n${rows}` });
+    assert.deepEqual([recipe(r.dataset), batchAsked(r), planned(r.dataset, "buy")], [right, [], [["BODY", 60], ["BOLT", 480]]], title);
+    const ds = read(PUMP).dataset, up = upload(ds, "production_sources", `${title}\nLocation,Product,Component,Qty\n${rows.replace(/^/gm, "Works,")}`);
+    assert.deepEqual([up.missing, up.problems, recipe(ds)], [[], [], right], `upload ${title}`);
+  }
+  // one sheet, two recipes: each under its own title
+  const two = read({ ...PUMP, bom: `PUMP - 100 Nos\nProduct,Component,Qty\n${rows}\nFAN - 50 Nos\nProduct,Component,Qty\nFAN,BODY,50\nFAN,BOLT,200` });
+  assert.deepEqual([recipe(two.dataset), batchAsked(two)], [[...right, ["FAN", 50, [["BODY", 50], ["BOLT", 200]]]], []]);
+});
+test("145: a count that is no batch changes nothing, or is asked", () => {
+  const one = [["PUMP", 1, [["BODY", 1], ["BOLT", 8]]]], rows = "Product,Component,Qty\nPUMP,BODY,1\nPUMP,BOLT,8";
+  // 1 body goes into a pump: the 100 may be how many are wanted. What the 12 fasteners are nobody knows
+  for (const title of ["BOM for 100 nos pump", "PUMP - 100 Nos", "Fasteners - 12 nos"]) { const r = read({ ...PUMP, bom: `${title}\n${rows}` }); assert.deepEqual([recipe(r.dataset), batchAsked(r)], [one, ["1"]], title); }
+  // the count is of another product of the file, or a detergent's size
+  assert.deepEqual(recipe(read({ ...PUMP, bom: `FAN - 50 Nos\n${rows}\nFAN,BODY,50` }).dataset)[0], one[0]);
+  const size = read({ ...PUMP, bom: `Detergent - 500 g\n${rows}` });
+  assert.deepEqual([recipe(size.dataset), batchAsked(size)], [one, []]);
+});
+test("145: what was answered about a recipe is not asked again when the same file comes next week", () => {
+  const files = { ...PUMP, bom: "BOM for 100 nos pump\nProduct,Component,Qty\nPUMP,BODY,1\nPUMP,BOLT,8" };
+  for (const answer of ["1", "100"]) {
+    const first = read(files, MONDAY, undefined, { other: { "batch|PUMP": answer } }).dataset, next = read(files, "2027-01-11", structuredClone(first), { replace: false });
+    assert.deepEqual([batchAsked(next), recipe(next.dataset)], [[], [["PUMP", Number(answer), [["BODY", 1], ["BOLT", 8]]]]], answer);
+    // another recipe under the same title is another question
+    assert.deepEqual(batchAsked(read({ ...files, bom: files.bom.replace("BOLT,8", "BOLT,9") }, "2027-01-11", structuredClone(first), { replace: false })), ["1"], answer);
+  }
 });

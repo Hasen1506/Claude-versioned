@@ -7,7 +7,7 @@ import type { Dataset, DemandRecord } from "../api/types";
 import { settleForecasts } from "./forecasts";
 import { byKey, items, type CollectionKey } from "../model/collections";
 import { humanize, unwrap } from "../schema/SchemaForm";
-import { callsIt, canCount, roughly, COME_QTY, DONE_QTY, DUE, FAR_MORE, isOver, periodHeading, periodUnder, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, titleFits, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
+import { canCount, roughly, COME_QTY, DONE_QTY, DUE, FAR_MORE, isOver, periodHeading, periodUnder, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, titleFits, titleOf, surely, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
   tableIn, unitsIn, unpivotPeriods, UOM, type Heading, type Table } from "./columns";
 import type { Grid } from "./tabular";
 
@@ -283,7 +283,10 @@ export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionK
   // a share column counts in percent when its heading says so, or when one of its cells can be nothing else
   const inPercent = mapped.map((c, i) => !!c?.percent && (heads[i].unit?.of === "percent" || heads[i].words.includes("percentage") || body.some((r) => (readNumber(r[i] ?? "") ?? 0) > 1)));
   const productOf = (id: unknown) => (ds.products ?? []).find((p) => p.id === id);
-  const batchAt = (line: number) => (kind === "bom" ? [...(opt.under?.get(line) ?? []), ...(opt.above ?? [])].map(readBatch).find((x) => x) ?? null : null);
+  const cellOf = (cells: string[], path: string) => (cells[mapped.findIndex((c) => c?.path === path)] ?? "").trim(), named = (said: string) => { const id = lookup(ds, "product", said, []) ?? said; return `${id} ${productOf(id)?.name ?? ""}`; };
+  const batchAt = (line: number, cells: string[]) => (kind === "bom" ? titleOf([...(opt.under?.get(line) ?? []), ...(opt.above ?? [])], named(cellOf(cells, "product")), () => [...new Set(body.map((r) => cellOf(r, "product")))].map(named))?.batch ?? null : null);
+  /** What this recipe puts in by the piece. */
+  const piecesIn = (cells: string[]) => body.filter((r) => cellOf(r, "product") === cellOf(cells, "product") && ["piece", "pack", undefined].includes(readUnit(String(productOf(lookup(ds, "product", cellOf(r, "component"), []))?.base_uom || "EA"))?.of)).map((r) => readNumber(cellOf(r, "qty")) ?? 0);
   const byTitle = new Set<Obj>();
   const dateAt = PERIODS.has(ckey) ? mapped.findIndex((c) => c?.path === "date") : -1;
   const spread = dateAt < 0 ? "" : periodHeading(header[dateAt], body.map((r) => readDate(r[dateAt] ?? "", opt.dayFirst)).filter((d) => d !== null));
@@ -410,7 +413,7 @@ export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionK
       setPath(rec, c.path, price === n ? n : +price.toFixed(6));
     }
     if (kind === "bom") {
-      const h = heads[mapped.findIndex((c) => c?.path === "qty")], batch = batchAt(opt.lines?.[bi + 1] ?? bi + 2);
+      const h = heads[mapped.findIndex((c) => c?.path === "qty")], batch = batchAt(opt.lines?.[bi + 1] ?? bi + 2, cells);
       if (h?.per && rec.output_qty == null && !["unit", "each", "piece", "pc", "fg", "product", "ea", "nos", ""].includes(h.per.word) || (h?.per && h.per.qty !== 1 && rec.output_qty == null)) {
         const made = String(productOf(rec.product)?.base_uom || "EA"), f = h!.per!.unit ? unitsIn(h!.per!.unit.name, made) : /^(batch|lot)$/.test(h!.per!.word) ? null : 1;
         if (f === null) problems.push(`${header[mapped.findIndex((c) => c?.path === "qty")]}: say how many ${made} that makes, in a “makes” column`);
@@ -419,7 +422,7 @@ export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionK
         const made = String(productOf(rec.product)?.base_uom || "EA"), f = unitsIn(batch.unit.name, made), counted = ["piece", "pack", undefined].includes(readUnit(made)?.of);
         if (batch.word) {
           if (!counted) { /* "for 100 pumps" says nothing of the grease, which is weighed */ }
-          else if (callsIt(batch, `${rec.product} ${productOf(rec.product)?.name ?? ""}`)) { rec.output_qty = batch.qty; byTitle.add(rec); }
+          else if (surely(batch, `${rec.product} ${productOf(rec.product)?.name ?? ""}`, piecesIn(cells))) { rec.output_qty = batch.qty; byTitle.add(rec); }
           else problems.push(`the title says “${batch.qty} ${batch.word}”: say how many ${made} of ${rec.product} the recipe makes, in a “makes” column (1 if it is for 1)`);
         }
         // "for 100 kg" is not about a pouch in the same file: its quantities are for 1
