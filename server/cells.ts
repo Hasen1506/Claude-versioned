@@ -143,16 +143,18 @@ export function readBatch(title: string): Batch | null {
   const one = readUnit(/\bper\s+([a-z]+)\b/i.exec(title)?.[1] ?? "");
   if (one && COUNTED.has(one.of)) return { qty: 1, unit: one };
   const said = /\b(?:for|per|makes|making|yields?|output|basis|(?:batch|lot)(?:\s+(?:size|qty|quantity|weight|of))?|(?:base|std|standard)\s+(?:qty|quantity|batch))\s*[:=\u2013-]?\s*(?:of\s+|each\s+|every\s+)?(\d[\d,.]*)\s*([a-z]+)\b/gi;
-  // "for 500 ml bottle" is a size, unless what follows says it isn't; "100 nos pump" and "100 pumps 5 HP" can only be a count
+  // "for 500 ml bottle" is a size, unless what follows says it isn't
   const ends = /^\s*(?:batch|lot|mix|output|yield|product|finished|of\b|[^\sa-z0-9]|(?:dt|dtd|dated|date|as on|wef|rev|ref)\b|$)/i;
   const text = title.replace(/(\d\s*[a-z]+\s*)[([]/gi, "$1; ").replace(/[_()[\]]/g, " "), found = [said, /\b(\d[\d,.]*)\s*([a-z]+)\s+(?:batch|lot|mix)\b/gi].flatMap((re) => [...text.matchAll(re)]);
   for (const m of found) {
     const qty = readNumber(m[1].replace(/[.,]$/, "")), unit = readUnit(m[2]);
-    if (qty && qty > 0 && unit && COUNTED.has(unit.of) && (unit.of === "piece" || ends.test(text.slice(m.index + m[0].length)))) return { qty, unit };
+    if (qty && qty > 0 && unit && COUNTED.has(unit.of) && ends.test(text.slice(m.index + m[0].length))) return { qty, unit };
   }
   // "For 100 pumps", "for 10 sets": so many of whatever it is called
   for (const m of found) {
     const qty = readNumber(m[1].replace(/[.,]$/, "")), word = m[2].toLowerCase();
+    // "for 2 nos motor" can be a recipe of two or a panel for two motors, which no name settles: it is asked
+    if (qty && qty > 1 && Number.isInteger(qty) && readUnit(word)?.of === "piece") return { qty, unit: readUnit("EA")!, word: `${word} ${/^\s*([a-z0-9]*)/i.exec(text.slice(m.index + m[0].length))![1].toLowerCase()}` };
     if (qty && qty > 1 && Number.isInteger(qty) && word.length > 2 && !readUnit(word) && !NO_THING.test(word)) return { qty, unit: readUnit("EA")!, word };
   }
   return null;

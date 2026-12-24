@@ -10,7 +10,7 @@ import { postActual } from "../server/engine/execution.ts";
 import { lenient } from "../server/engine/validate.ts";
 import { buildSalesView } from "../server/engine/selling.ts";
 import { base, buy, dem, lp } from "./golden/fixtures.ts";
-import { company, dice, inUse, mixed, workshop } from "./golden/random.ts";
+import { company, dice, inUse, mixed, twoStages, workshop } from "./golden/random.ts";
 
 const seeds = (n: number) => [...Array(n).keys()].map((i) => i + 1);
 const shops = (n: number) => seeds(n).map((s): [string, any] => ["w" + s, workshop(s)]);
@@ -170,7 +170,7 @@ test("FINAL-114 the Schedule of no small workshop takes seconds", () => {
   assert.deepEqual(slow, []);
 });
 
-test("WRONG-90 what a firm run brings is there no sooner, and no later, than its parts allow", () => {
+test("WRONG-90 a firm run keeps its date, and is warned about when a part of it comes after the day it starts", () => {
   for (const n of seeds(300)) {
     const roll = dice(n).int, qty = 10 * roll(2, 20), names = ["A", "B", "C"].slice(0, roll(1, 3)), start = roll(0, 11), days = roll(1, 4);
     const working = (d: number) => d % 7 < 5, next = (d: number): number => (working(d) ? d : next(d + 1)), on = (d: number, k: number): number => (k ? on(next(d + 1), k - 1) : d);
@@ -182,11 +182,10 @@ test("WRONG-90 what a firm run brings is there no sooner, and no later, than its
       production_sources: [{ id: "MK", location: "P", product: "FG", fixed_lead_time_workdays: days, components: names.map((product) => ({ product, qty: 1 })) }],
       receipts: [{ id: "WO-1", kind: "production", location: "P", product: "FG", qty, ordered_qty: qty, start_date: day(first), due_date: day(due), source: "MK", reservations: names.map((product) => ({ location: "P", product, date: day(first), qty })) },
         ...loads.map((x, i) => ({ id: "PO-" + i, kind: "purchase", location: "P", product: x.p, qty: x.q, due_date: day(x.d) }))] });
-    // the units there are parts for by each day, one by one
-    const there = Array.from({ length: qty / 10 }, (_, i) => Math.max(...names.map((p) => { let sum = 0; return loads.filter((x) => x.p === p).sort((a, b) => a.d - b.d).find((x) => (sum += x.q) >= 10 * (i + 1))!.d; })))
-      .map((d) => (d <= first ? due : on(next(d), days)));
-    const [o] = orders(ds);
-    assert.deepEqual([o.onTimeQty, o.availDate], [10 * there.filter((d) => d <= due).length, day(Math.max(...there))], `${n}`);
+    // of each part, what comes after the morning the run starts
+    const after = Math.max(...names.map((p) => loads.filter((x) => x.p === p && x.d > first).reduce((t, x) => t + x.q, 0)));
+    const [o] = orders(ds), said = computePlanBundle(ds).plan.exceptions.filter((e) => e.code === "FIRM_PARTS_LATE").map((e) => [e.order_id, +e.message.split(" of ")[0].split(": ")[1].replace(",", "")]);
+    assert.deepEqual([o.onTimeQty, said], [qty, after ? [["WO-1", after]] : []], `${n}`);
   }
 });
 
@@ -247,4 +246,17 @@ test("WRONG-122 a planned order made firm as planned leaves the plan about as go
   }
   assert.ok(n.buy[0] > 100 && n.make[0] > 200 && n.transfer[0] > 30, JSON.stringify(n));
   assert.ok(n.buy[1] <= n.buy[0] * 0.05 && n.make[1] <= n.make[0] * 0.14 && n.transfer[1] <= n.transfer[0] * 0.14, `made firm, and worse for it: ${JSON.stringify(n)}`);
+});
+
+test("LAST-124 every order made firm in one press, as planned: whoever had everything on time still has", () => {
+  let companies = 0, made = 0;
+  for (const [name, ds] of [...all(150), ...seeds(60).map((n): [string, any] => [`twoStages ${n}`, twoStages(n)])]) {
+    const { plan } = computePlanBundle(ds);
+    if (Math.round(lateInPlan(ds))) continue;
+    const firm = firmOrders(ds, { within_days: 9999, plan_sha256: plan.firming_sha256 });
+    companies++;
+    made += firm.report.firmed.length;
+    assert.equal(Math.round(lateInPlan(firm.dataset!)), 0, name);
+  }
+  assert.ok(companies > 40 && made > 200, `${companies} companies, ${made} orders`);
 });

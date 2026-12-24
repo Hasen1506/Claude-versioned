@@ -375,28 +375,43 @@ test("BOOKS-120 what a bill put on top of goods that came later is taken off onc
 });
 
 test("BOOKS-118-RANDOM a bill that is cancelled leaves the stock and what is not billed as if it had never been entered", () => {
-  let cancelledAll = 0;
-  for (let seed = 1; seed <= 400; seed++) {
-    const d = dice(seed), pick = (n: number) => d.int(0, n - 1), qty = 10 + pick(40), say: string[] = [], several = seed % 4 === 0;   // with several bills the next one takes the goods a cancelled one leaves: there only the books are checked
+  // Several bills on an order, goods on their way to a depot and back out, goods sent back to the supplier, and bills from before the update: whatever happened, the
+  // stock everywhere, what is on its way and what is not billed are what they are without the cancelled bills.
+  let cancelledAll = 0, moved = 0, back = 0;
+  for (let seed = 1; seed <= 500; seed++) {
+    const d = dice(seed), pick = (n: number) => d.int(0, n - 1), qty = 10 + pick(40), say: string[] = [], several = seed % 2 === 0;
     let ds = castings(pick(3) * 25, qty), billed = 0, day = START;
-    for (let k = 0; k < 12; k++) {
+    ds.locations.push({ id: "D", name: "Depot", type: "dc" });
+    ds.location_products.push(lp({ location: "D", on_hand: 0, unit_cost: 100 }));
+    ds.lanes = [...(ds.lanes ?? []), { id: "L", origin: "P", destination: "D", modes: [{ mode: "truck_ltl", transit_days: 1, default: true }] }];
+    ds.receipts.push({ id: "TO1", kind: "transfer", source: "L", location: "D", product: "FG", qty: 60, due_date: "2027-01-20" });
+    for (let k = 0; k < 14; k++) {
       day = new Date(Date.parse(day) + pick(2) * 864e5).toISOString().slice(0, 10);
       ds = at(ds, day);
-      const what = pick(8), live = (ds.supplier_invoices ?? []).filter((i: any) => !i.cancelled), n = 1 + pick(15);
+      const what = pick(11), live = (ds.supplier_invoices ?? []).filter((i: any) => !i.cancelled), n = 1 + pick(15);
       try {
         if (what <= 1) { ds = must(ds, "receive", { order: "PO1", qty: Math.min(n, ds.receipts.find((r: any) => r.id === "PO1").qty), date: day }); say.push(`receive ${ds.movements.at(-1).qty}`); }
-        else if (what <= 3 && billed < qty && (several || !live.length)) { const q = Math.min(n, qty - billed), price = [100, 200, 110, 80][pick(4)], was = pick(3) === 0; ds = bill(ds, day, q, price); if (was) ds = old(ds); billed += q; say.push(`${was ? "old " : ""}bill ${q} at ${price}`); }
-        else if (what === 4) { ds = must(ds, "scrap", { location: "P", product: "FG", qty: n, date: day }); say.push(`scrap ${n}`); }
+        else if (what <= 3 && billed < qty && (several || !live.length)) {
+          const q = Math.min(n, qty - billed), price = [100, 200, 110, 80][pick(4)], was = pick(3) === 0;
+          ds = bill(ds, day, q, price, pick(3) ? {} : { delivery_costs: 40 });
+          if (was) ds = old(ds);
+          billed += q; say.push(`${was ? "old " : ""}bill ${q} at ${price}`);
+        } else if (what === 4) { ds = must(ds, "scrap", { location: pick(2) ? "P" : "D", product: "FG", qty: n, date: day }); say.push(`scrap ${n}`); }
         else if (what === 5 && ds.movements?.length) { const m = ds.movements[pick(ds.movements.length)]; ds = must(ds, "reverse", { movement: m.id, date: day }); say.push(`reverse ${m.id} (${m.type} ${m.qty})`); }
-        else if (what >= 6 && live.length) { const i = live[pick(live.length)]; ds = cancelBill(ds, day, i.id); billed -= i.lines[0].qty; say.push(`cancel ${i.id}`); }
+        else if (what === 6) { ds = must(ds, "ship", { order: "TO1", qty: n, date: day }); moved++; say.push(`send ${n}`); }
+        else if (what === 7) { ds = must(ds, "receive", { order: "TO1", qty: n, date: day }); say.push(`arrives ${n}`); }
+        else if (what === 8) { ds = goBack(ds, 1 + pick(5), pick(2) === 0, { date: day }); back++; say.push(`back to the supplier ${-ds.movements.at(-1).qty || ds.movements.at(-1).qty}`); }
+        else if (what >= 9 && live.length) { const i = live[pick(live.length)]; ds = cancelBill(ds, day, i.id); billed -= i.lines[0].qty; say.push(`cancel ${i.id}`); }
       } catch { continue; }   // refused: nothing happened
     }
     const about = `company ${seed}: ${say.join("; ")}`, without = { ...ds, supplier_invoices: (ds.supplier_invoices ?? []).filter((i: any) => !i.cancelled) };
     cancelledAll += (ds.supplier_invoices ?? []).length - without.supplier_invoices.length;
-    if (!several) for (const account of ["1400", "2110"]) { const [a, b] = [on(ds, account), on(without, account)]; assert.ok(Math.abs(a - b) <= 0.03, `${account}: ${a}, without the bill ${b}. ${about}`); }
-    near(books(ds).balances.reduce((t, b) => t + b.balance, 0), 0, `debits less credits, ${about}`);
+    for (const account of ["1400", "1410", "2110"]) { const [a, b] = [on(ds, account), on(without, account)]; assert.ok(Math.abs(a - b) <= 0.005, `${account}: ${a}, without the bill ${b}. ${about}`); }
+    // (goods that move at an average can leave a paisa or two over; the cancelling adds none)
+    const over = (x: any) => books(x).balances.reduce((t, b) => t + b.balance, 0);
+    near(over(ds), over(without), `debits less credits, ${about}`);
   }
-  assert.ok(cancelledAll > 200);
+  assert.ok(cancelledAll > 200 && moved > 100 && back > 50, `${cancelledAll} cancelled, ${moved} moved, ${back} sent back`);
 });
 
 test("BOOKS-96 a reversal is booked no earlier than what it reverses", () => {

@@ -7,7 +7,7 @@ import type { Dataset, DemandRecord } from "../api/types";
 import { settleForecasts } from "./forecasts";
 import { byKey, items, type CollectionKey } from "../model/collections";
 import { humanize, unwrap } from "../schema/SchemaForm";
-import { callsIt, canCount, roughly, DONE_QTY, DUE, FAR_MORE, isOver, periodHeading, periodUnder, STATE, stillOpen, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, titleFits, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
+import { callsIt, canCount, roughly, COME_QTY, DONE_QTY, DUE, FAR_MORE, isOver, periodHeading, periodUnder, STATE, stillOpen, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, titleFits, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
   tableIn, unitsIn, unpivotPeriods, UOM, type Heading, type Table } from "./columns";
 import type { Grid } from "./tabular";
 
@@ -185,7 +185,7 @@ export function matchHeaders(header: string[], cols: Col[]): (Col | null)[] {
     heads.forEach((h, i) => { if (!out[i] && PACK.includes(h.full)) give(i, used.has(LIST_COL.path) ? undefined : LIST_COL); });
   }
   if (used.has("qty") && cols.some((c) => c.path === "kind") && cols.some((c) => c.path === "due_date" || c.path === "priority")) {   // orders to come, and demand
-    heads.forEach((h, i) => { if (!out[i] && DONE_QTY.some((w) => says(h, w)) && canCount(h)) give(i, used.has(DONE_COL.path) ? undefined : DONE_COL); });
+    heads.forEach((h, i) => { if (!out[i] && (cols.some((c) => c.path === "due_date") ? COME_QTY : DONE_QTY).some((w) => says(h, w)) && canCount(h)) give(i, used.has(DONE_COL.path) ? undefined : DONE_COL); });
     heads.forEach((h, i) => { if (!out[i] && STATE.includes(h.full)) give(i, used.has(STATE_COL.path) ? undefined : STATE_COL); });
   }
   return out;
