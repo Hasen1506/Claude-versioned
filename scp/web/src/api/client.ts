@@ -535,16 +535,17 @@ export const api = {
     call<{ filename: string; sha256: string; xml: string }>(
       `/api/companies/${encodeURIComponent(id)}/supplier-payment-instructions/${encodeURIComponent(instruction)}/export`,
       { method: "POST", body: JSON.stringify(routing) }),
-  /** Save the working copy, whole (`dataset`) or as what changed since `baseRevision` (`patch`). */
-  saveCompany: (id: string, what: { dataset: Dataset } | { patch: Patch }, baseRevision: number, note = "") =>
-    call<SaveReport>(`/api/companies/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ ...what, base_revision: baseRevision, note }) }),
+  /** Save the working copy, whole (`dataset`) or as what changed since `baseRevision` (`patch`). `sent`: the numbers of the saves
+   *  there was no answer to, this one last. */
+  saveCompany: (id: string, what: { dataset: Dataset } | { patch: Patch }, baseRevision: number, sent: string[], note = "") =>
+    call<SaveReport>(`/api/companies/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ ...what, base_revision: baseRevision, sent, note }) }),
   /** Merge the working copy (whole, or a patch on `baseRevision`) with the saves made since. `base` defaults to that
    *  revision as the server keeps it; `choose` says whose version to keep per clash; `preview` saves nothing. */
   mergeCompany: (id: string, o: { base?: Dataset; dataset?: Dataset; patch?: Patch; baseRevision: number; cleanOnly?: boolean;
-    choose?: Record<string, "mine" | "theirs">; preview?: boolean }) =>
+    choose?: Record<string, "mine" | "theirs">; preview?: boolean; sent: string[] }) =>
     call<MergeResult>(`/api/companies/${encodeURIComponent(id)}/merge`, { method: "POST",
       body: JSON.stringify({ base: o.base, dataset: o.dataset, patch: o.patch, base_revision: o.baseRevision, clean_only: !!o.cleanOnly,
-        choose: o.choose ?? {}, preview: !!o.preview }) }),
+        choose: o.choose ?? {}, preview: !!o.preview, sent: o.sent }) }),
   deleteCompany: (id: string) => call<{ ok: boolean }>(`/api/companies/${encodeURIComponent(id)}`, { method: "DELETE" }),
   companyHistory: (id: string, before?: number) =>
     call<LogRow[]>(`/api/companies/${encodeURIComponent(id)}/history${before ? `?before=${before}` : ""}`),
