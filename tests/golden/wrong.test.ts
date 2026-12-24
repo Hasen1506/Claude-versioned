@@ -2,10 +2,11 @@
 // in the comment above it. 4 January 2027 is a Monday, the first day of the plan.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { T } from "./fixtures.ts";
-import { answers, promises, saved } from "./cases.ts";
+import { T, base, buy, dem, lp, res, route } from "./fixtures.ts";
+import { answers, examples, lateInPlan, promises, saved } from "./cases.ts";
 import { computePlanBundle } from "../../server/engine/core.ts";
 import { postActual } from "../../server/engine/execution.ts";
+import { firmOrders } from "../../server/engine/orders.ts";
 import { buildSalesView, salesAction } from "../../server/engine/selling.ts";
 import { lenient, validateDataset } from "../../server/engine/validate.ts";
 
@@ -44,4 +45,27 @@ const page = (ds: any) => { // as the client does: what the check sets aside as 
 T("WRONG-93 an order rule without its number costs the rule, not the stock", [{ SO1: [100, "2027-01-08"] }, [], ["lot_sizing.periods"]], () => {
   const ds = page(saved("order-rule-no-periods"));
   return [answers(lenient(ds).clean), computePlanBundle(ds).plan.orders.filter((o) => o.kind === "buy").map((o) => o.qty), validateDataset(ds).set_aside.map((a) => a.field)];
+});
+
+// ---- 122: 50 are wanted on Thu 14 Jan and 50 on Thu 21 Jan, bought in 3 days. The second purchase is made firm as planned, for the 21st. The first 50 are
+// still to be ordered: a new order can be there on the 14th, and hoping that the firm one comes a week early leaves the customer waiting.
+T("WRONG-122 a firm order is not counted on early when a new one can be in time", [{ S1: [50, "2027-01-14"], S2: [50, "2027-01-21"] }, 50], () => {
+  const ds = base({ location_products: [lp()], purchasing_sources: [buy({ lead_time_days: 3 })], demand: [dem(50, "2027-01-14", { id: "S1" }), dem(50, "2027-01-21", { id: "S2" })],
+    receipts: [{ id: "PO", kind: "purchase", location: "P", product: "FG", qty: 50, due_date: "2027-01-21", source: "PU" }] });
+  return [answers(ds), computePlanBundle(ds).plan.orders.reduce((t, o) => t + o.qty, 0)];
+});
+// The machine makes 8 a day, and the depot is a day away. There a customer wants 8 B on Wed 6 Jan, at priority 7: they leave on
+// Tuesday morning and have to be made today. The firm transfer takes 8 A on Tuesday to the depot, which has 8 and wants 16 in reserve. B goes first, and the
+// reserve comes a day later.
+T("WRONG-122-TURN new work for a firm order is only as urgent as what it is for", { SB: [8, "2027-01-06"] }, () => answers(base({
+  products: ["A", "B"].map((id) => ({ id, type: "FG", price: 100 })), resources: [res()], settings: { capacity_constrained: true },
+  production_sources: ["A", "B"].map((product) => route({ id: "M" + product, product })), lanes: [{ id: "L", origin: "P", destination: "DC", modes: [{ mode: "truck", transit_days: 1 }] }],
+  location_products: [lp({ product: "A" }), lp({ product: "B" }), lp({ location: "DC", product: "A", on_hand: 8, safety_stock: { method: "fixed", qty: 16 } }), lp({ location: "DC", product: "B" })],
+  receipts: [{ id: "TO", kind: "transfer", location: "DC", product: "A", qty: 8, start_date: "2027-01-05", due_date: "2027-01-06", source: "L", reservations: [{ location: "P", product: "A", date: "2027-01-05", qty: 8 }] }],
+  demand: [dem(8, "2027-01-06", { id: "SB", location: "DC", product: "B", priority: 7 })] })));
+// The two examples of the list: nothing is late in their plans, and one planned transfer made firm just as it was planned leaves it so.
+for (const [name, id] of [["cpg_fresh_dairy", "TO-0001-01"], ["auto_tier1_ev", "TO-0002-02"]] as const) test(`WRONG-122 ${name}: ${id} made firm as planned makes nobody late`, () => {
+  const ds = examples().find(([n]) => n === name)![1], plan = computePlanBundle(ds).plan;
+  assert.equal(Math.round(lateInPlan(ds)), 0);
+  assert.equal(Math.round(lateInPlan(firmOrders(ds, { ids: [id], plan_sha256: plan.firming_sha256 }).dataset!)), 0);
 });

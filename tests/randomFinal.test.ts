@@ -5,6 +5,7 @@ import test from "node:test";
 import { addDays, computePlanBundle } from "../server/engine/core.ts";
 import { applySchedule, runSchedule } from "../server/engine/planning.ts";
 import { commit, runEntry } from "../server/engine/promise/run.ts";
+import { firmOrders } from "../server/engine/orders.ts";
 import { postActual } from "../server/engine/execution.ts";
 import { lenient } from "../server/engine/validate.ts";
 import { buildSalesView } from "../server/engine/selling.ts";
@@ -228,4 +229,22 @@ test("WRONG-93 a planning rule without its number changes nothing but that rule"
     const seen = (d: any) => orders(d).map((o) => [o.id, o.onTimeQty, o.availDate]);
     assert.deepEqual(seen(half.clean), seen(lenient({ ...ds, location_products: without }).clean), `${name} ${JSON.stringify(rule)}`);
   }
+});
+
+// 122. A planned order made firm just as it was planned is the same order. The planner is not perfect, so another run can still take another turn on a machine,
+// but that is rare, and helps about as often.
+test("WRONG-122 a planned order made firm as planned leaves the plan about as good as it was", () => {
+  const late = (ds: any) => { const b = computePlanBundle(ds); return { b, late: b.requirements.reduce((t, r) => t + (r.kind === "sales_order" || r.kind === "forecast" ? b.reqCoverage.get(r.id)!.lateQty : 0), 0) }; };
+  const n = { buy: [0, 0], make: [0, 0], transfer: [0, 0] };
+  for (const make of [company, mixed, inUse, workshop]) for (const seed of seeds(40)) {
+    const ds = make(seed), was = late(ds), orders = was.b.plan.orders;
+    for (let k = 0; k < 4 && orders.length; k++) {
+      const o = orders[(seed * 7 + k * 13) % orders.length], out = firmOrders(ds, { ids: [o.id], plan_sha256: was.b.plan.firming_sha256 });
+      if (!out.dataset || !(out.report.firmed as unknown[]).length) continue;
+      n[o.kind as "buy"][0] += 1;
+      if (late(out.dataset).late > was.late + 0.01) n[o.kind as "buy"][1] += 1;
+    }
+  }
+  assert.ok(n.buy[0] > 100 && n.make[0] > 200 && n.transfer[0] > 30, JSON.stringify(n));
+  assert.ok(n.buy[1] <= n.buy[0] * 0.05 && n.make[1] <= n.make[0] * 0.14 && n.transfer[1] <= n.transfer[0] * 0.14, `made firm, and worse for it: ${JSON.stringify(n)}`);
 });
