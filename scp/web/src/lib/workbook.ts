@@ -5,7 +5,7 @@
 import type { Dataset } from "../api/types";
 import { settleForecasts } from "./forecasts";
 import { localToday } from "./today";
-import { callsIt, canCount, roughly, COME_QTY, DONE_QTY, DUE, FAR_MORE, isOver, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY, PERIOD, periodHeading, periodUnder, rhythm, plain, PLACE, QTY, readBatch, titleFits, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
+import { canCount, roughly, COME_QTY, DONE_QTY, DUE, FAR_MORE, isOver, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY, PERIOD, periodHeading, periodUnder, rhythm, plain, PLACE, QTY, readBatch, titleFits, titleOf, surely, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
   unitsIn, unpivotPeriods, UOM, type Heading } from "./columns";
 import type { Grid, WorkbookSheet } from "./tabular";
 
@@ -707,18 +707,24 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   const makes = new Map<string, NonNullable<Dataset["production_sources"]>[number]>();
   const batched = (file: Reading) => [file.columns.output, file.columns.qty].some((c) => c !== undefined && /batch|lot/i.test(file.headers[c]));
   const byTitle = new Set<string>();       // products whose recipe is for what its title says
-  /** The title a row stands under that says how much is made. */
-  const titled = (file: Reading, line: number) => {
-    const title = [...(file.under.get(line) ?? []), ...file.titles].find((t) => readBatch(t));
-    return { title, batch: title === undefined ? null : readBatch(title)! };
+  /** The title a row stands under that says how much of its product is made. */
+  const titled = (file: Reading, r: Row, p: Prod) => titleOf([...(file.under.get(r.line) ?? []), ...file.titles], `${p.id} ${p.name ?? ""}`, () => [...new Set(file.grid.slice(1).map((x) => x[file.columns.parent!] ?? ""))].map((x) => { const o = find(prods, x); return `${x} ${o?.name ?? ""}`; }));
+  /** What a parts file puts into a product: the part, how much, and in which unit. */
+  const partsOf = (file: Reading, parent: string) => file.grid.slice(1).flatMap((row) => {
+    const cell = (f: Field) => (file.columns[f] === undefined ? "" : (row[file.columns[f]!] ?? "").trim());
+    if (cell("parent").toLowerCase() !== parent.toLowerCase()) return [];
+    const amount = AMOUNT.exec(cell("qty")), c = find(prods, cell("component")), base = c?.base_uom || "EA", unit = cell("unit") || amount?.[2] || file.heads[file.columns.qty!]?.unit?.name || base, q = readNumber(amount?.[1] ?? cell("qty")) ?? 0;
+    return [{ id: c?.id ?? "", unit, qty: q, own: tidyNumber(q * (roughly(unit, base) ?? 1)), counted: ["piece", "pack"].includes(readUnit(base)?.of ?? "piece") }];
+  });
+  /** How many the company's recipe of it makes, when this file has the same one: that was answered when it first came. */
+  const settled = (product: string, now: { product: string; qty: number }[]): number | undefined => {
+    if (said$("batch", product) !== undefined) return undefined;
+    const was = base.production_sources?.find((x) => x.product === product && x.components?.length);
+    const same = was && was.components!.length === now.length && now.every((x) => was.components!.some((c) => c.product === x.product && Math.abs(c.qty - x.qty) < 1e-6));
+    return same ? was.output_qty ?? 1 : undefined;
   };
   /** How much goes into a product by a parts file, in this unit; what is not weighed or measured is left out. */
-  const goesInto = (file: Reading, parent: string, unit: string) => file.grid.slice(1).reduce((sum, row) => {
-    const cell = (f: Field) => (file.columns[f] === undefined ? "" : (row[file.columns[f]!] ?? "").trim());
-    if (cell("parent").toLowerCase() !== parent.toLowerCase()) return sum;
-    const amount = AMOUNT.exec(cell("qty")), of = cell("unit") || amount?.[2] || file.heads[file.columns.qty!]?.unit?.name || find(prods, cell("component"))?.base_uom || "EA";
-    return sum + (readNumber(amount?.[1] ?? cell("qty")) ?? 0) * (roughly(of, unit) ?? 0);
-  }, 0);
+  const goesInto = (file: Reading, parent: string, unit: string) => partsOf(file, parent).reduce((sum, x) => sum + x.qty * (roughly(x.unit, unit) ?? 0), 0);
   /** How many of the product a parts list's quantities are for: a column of its own, or its heading ("Qty per 100 kg"). */
   const madeBy = (r: Row, p: Prod, c: Prod, file: Reading): number | string => {
     if (r.get("output")) {
@@ -727,8 +733,9 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     }
     const per = r.head("qty")?.per;
     if (!per) {
-      const { title, batch } = titled(file, r.line);
-      if (!batch) return 1;
+      const at = titled(file, r, p);
+      if (!at) return 1;
+      const { title, batch } = at;
       const kindOf = (unit: string) => readUnit(unit)?.of, weighs = (of: string | undefined) => !!of && of !== "piece" && of !== "pack", weighed = batch.unit.of !== "piece" && batch.unit.of !== "pack", own = kindOf(p.base_uom || "EA");
       // a product no file gives a unit is counted in what goes into it, when that is about as much as the title says
       if (weighed && addedProducts.has(p.id) && !unitSeen.has(p.id.toLowerCase()) && !unitSeen.has((p.name ?? "").toLowerCase()) && own === "piece" && titleFits(goesInto(file, r.get("parent"), batch.unit.name), batch.qty) !== "no") p.base_uom = c.base_uom && kindOf(c.base_uom) === batch.unit.of ? c.base_uom : batch.unit.name;
@@ -737,7 +744,9 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
         return 1;
       }
       if (batch.word && weighs(own)) return 1;      // "for 100 pumps" says nothing of the grease, which is weighed
-      if (!callsIt(batch, `${p.id} ${p.name ?? ""}`)) {
+      if (!surely(batch, `${p.id} ${p.name ?? ""}`, partsOf(file, r.get("parent")).filter((x) => x.counted).map((x) => x.own))) {
+        const before = settled(p.id, partsOf(file, r.get("parent")).map((x) => ({ product: x.id, qty: x.own })));
+        if (before !== undefined) return before;
         const n = Number(said$("batch", p.id) || 1);
         ask({ id: "batch", subject: p.id, ask: `How many ${unitWord(p.base_uom || "EA")} of ${p.name} does this recipe make?`, why: `“${title}” may be about it. It is read as for ${tidyNumber(n)}.`, value: String(n), unit: unitWord(p.base_uom || "EA") });
         return n > 0 ? n : 1;
@@ -810,6 +819,8 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     const inside = tidyNumber(rows.reduce((t, x) => t + (x.qty ?? 0), 0)), src = makes.get(key)!, p = prods.find((x) => x.id === src.product)!, unit = p.base_uom!;
     const said = byTitle.has(p.id) ? src.output_qty ?? 1 : 1, fits = said === 1 ? (inside > FAR_MORE ? "no" : "yes") : titleFits(inside, said), rough = rows.some((x) => x.rough);
     if (fits === "yes" || (fits === "ask" && rough) || (inside < said && rows.some((x) => x.qty === null))) continue;
+    const before = settled(p.id, src.components ?? []);
+    if (before !== undefined) { src.output_qty = before; continue; }
     const n = Number(said$("batch", p.id) || (fits === "ask" ? said : NaN));
     ask({ id: "batch", subject: p.id, ask: `How many ${unit} of ${p.name} does this recipe make?`, why: said === 1 ? `It puts ${inside} ${unit} into 1 ${unit}. Answer 1 if that is right.` : `The title says ${said} ${unit}, and ${inside} ${unit} go into it.`, value: n > 0 ? String(n) : "", unit });
     if (n > 0) { src.output_qty = n; if (n !== 1) src.full_batches ??= false; continue; }
@@ -823,6 +834,8 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   for (const [key, n] of most) {
     const src = makes.get(key), p = prods.find((x) => x.id === src?.product), said = src?.output_qty ?? 1;
     if (!src || !p || n >= said) continue;
+    const before = settled(p.id, src.components ?? []);
+    if (before !== undefined) { src.output_qty = before; continue; }
     const value = Number(said$("batch", p.id) || said), unit = unitWord(p.base_uom || "EA");
     ask({ id: "batch", subject: p.id, ask: `How many ${unit} of ${p.name} does this recipe make?`, why: `The title says ${said}, and there are at most ${tidyNumber(n)} of any part in it.`, value: String(value), unit });
     if (value > 0) src.output_qty = value;
