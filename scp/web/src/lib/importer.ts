@@ -7,7 +7,7 @@ import type { Dataset, DemandRecord } from "../api/types";
 import { settleForecasts } from "./forecasts";
 import { byKey, items, type CollectionKey } from "../model/collections";
 import { humanize, unwrap } from "../schema/SchemaForm";
-import { callsIt, canCount, roughly, COME_QTY, DONE_QTY, DUE, FAR_MORE, isOver, periodHeading, periodUnder, STATE, stillOpen, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, titleFits, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
+import { callsIt, canCount, roughly, COME_QTY, DONE_QTY, DUE, FAR_MORE, isOver, periodHeading, periodUnder, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, titleFits, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
   tableIn, unitsIn, unpivotPeriods, UOM, type Heading, type Table } from "./columns";
 import type { Grid } from "./tabular";
 
@@ -171,20 +171,22 @@ export function matchHeaders(header: string[], cols: Col[]): (Col | null)[] {
     for (const by of ["full", "key"] as const) heads.forEach((h, i) => { if (!out[i] && h[by]) give(i, free((c) => pick(c).includes(h[by]) && (by === "full" || fits(h, c)))); });
   const past = cols.some((c) => c.path === "lost_qty");     // past sales are dated by their invoice; a demand by the day it is wanted
   const cost = cols.some((c) => c.path === "supplier");
+  const orders = cols.some((c) => c.path === "kind") && cols.some((c) => c.path === "due_date" || c.path === "priority");     // orders to come, and demand
   for (const c of cols) {
     if (used.has(c.path)) continue;
-    const words = c.path === "date" ? [...(past ? ["salesdate", "invoicedate", "billingdate", "orderdate", "day", ...PERIOD] : PERIOD), ...DUE]
+    const words = c.path === "qty" && orders ? ORDER_QTY : c.path === "date" ? [...(past ? ["salesdate", "invoicedate", "billingdate", "orderdate", "day", ...PERIOD] : PERIOD), ...DUE]
       : c.path === "price" && cost ? [...SYNONYMS.price, "cost", "purchaseprice", "unitcost"] : SYNONYMS[leaf(c)] ?? [];
     let at = -1;
     for (const w of words) if ((at = heads.findIndex((h, i) => !out[i] && says(h, w) && fits(h, c))) >= 0) break;
-    if (at < 0 && c.path === "qty") at = heads.findIndex((h, i) => !out[i] && /(qty|quantity)$/.test(h.key) && fits(h, c));
+    // an order's quantity is not what has gone of it, unless that is all the file has
+    if (at < 0 && c.path === "qty") for (const any of orders ? [false, true] : [true]) if ((at = heads.findIndex((h, i) => !out[i] && /(qty|quantity)$/.test(h.key) && fits(h, c) && (any || !DONE_QTY.some((w) => says(h, w))))) >= 0) break;
     if (at >= 0) give(at, c);
   }
   if (cols.some((c) => COUNTS.test(leaf(c))) && !cols.some((c) => c.path === "base_uom")) {
     heads.forEach((h, i) => { if (!out[i] && UOM.includes(h.full)) give(i, used.has(UNIT_COL.path) ? undefined : UNIT_COL); });
     heads.forEach((h, i) => { if (!out[i] && PACK.includes(h.full)) give(i, used.has(LIST_COL.path) ? undefined : LIST_COL); });
   }
-  if (used.has("qty") && cols.some((c) => c.path === "kind") && cols.some((c) => c.path === "due_date" || c.path === "priority")) {   // orders to come, and demand
+  if (used.has("qty") && orders) {
     heads.forEach((h, i) => { if (!out[i] && (cols.some((c) => c.path === "due_date") ? COME_QTY : DONE_QTY).some((w) => says(h, w)) && canCount(h)) give(i, used.has(DONE_COL.path) ? undefined : DONE_COL); });
     heads.forEach((h, i) => { if (!out[i] && STATE.includes(h.full)) give(i, used.has(STATE_COL.path) ? undefined : STATE_COL); });
   }
