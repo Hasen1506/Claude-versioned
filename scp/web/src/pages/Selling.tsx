@@ -643,6 +643,7 @@ function Returns({ res, ds }: { res: SalesView; ds: Dataset }) {
   const batches = [...new Set((ds.movements ?? []).filter((m) => m.type === "sale" && m.reference === line && m.batch).map((m) => m.batch!))];
   const [batch, setBatch] = useState("");
   const lot = batches.length > 1 ? (batches.includes(batch) ? batch : "") : batches[0] ?? "";
+  const [on, setOn] = useState(res.as_of);
   return <div className="stack">
     {banners}
     <Panel title="A customer sends goods back">
@@ -662,7 +663,8 @@ function Returns({ res, ds }: { res: SalesView; ds: Dataset }) {
             customer: pickd.o.customer, product: pickd.l.product, qty: n, order: pickd.l.id, reason, stock_type: stock, ...(lot ? { batch: lot } : {}) })}>Agree the return</button>
         </div></Edits>}
     </Panel>
-    <Panel flush title="Returns">
+    <Panel flush title="Returns" actions={res.returns.some((r) => r.status !== "credited") ? <Edits><label className="row small">Back or credited on
+      <input type="date" value={on} style={{ width: 150 }} onChange={(e) => setOn(e.target.value)} aria-label="Date of the return or credit note" /></label></Edits> : undefined}>
       {res.returns.length === 0 ? <p className="faint" style={{ padding: "8px 12px" }}>No returns.</p> :
         <div className="table-wrap"><CardTable>
           <thead><tr><th>Return</th><th>Customer</th><th>Product</th><th className="num">Quantity</th><th className="num">Value</th><th>Status</th><th /></tr></thead>
@@ -671,8 +673,8 @@ function Returns({ res, ds }: { res: SalesView; ds: Dataset }) {
               <td><b>{r.id}</b>{r.order && <div className="faint small">{r.order}</div>}</td><td><Loc id={r.customer} /></td><td><Prod id={r.product} /></td>
               <td className="num">{qty(r.received_qty ?? r.qty)}</td><td className="num">{exactMoney(r.value, res.currency)}</td>
               <td><Badge sev={r.status === "credited" ? "ok" : "info"}>{r.status}</Badge>{r.credit_note && <> <a href={href("selling", "bill", r.credit_note)}>{r.credit_note}</a></>}</td>
-              <td><Edits>{r.status === "expected" ? <button className="btn sm" disabled={busy} onClick={() => run("receive_return", { id: r.id })}>Goods are back</button>
-                : r.status === "received" ? <button className="btn sm accent" disabled={busy} onClick={() => run("credit_return", { id: r.id })}>Credit it</button> : null}</Edits></td>
+              <td><Edits>{r.status === "expected" ? <button className="btn sm" disabled={busy || !on} onClick={() => run("receive_return", { id: r.id, date: on })}>Goods are back</button>
+                : r.status === "received" ? <button className="btn sm accent" disabled={busy || !on} onClick={() => run("credit_return", { id: r.id, date: on })}>Credit it</button> : null}</Edits></td>
             </tr>))}
           </tbody>
         </CardTable></div>}

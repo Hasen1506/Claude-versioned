@@ -117,6 +117,8 @@ export interface QmDecisionInput {
   rework_qty?: number;
   scrap_qty?: number;
   return_qty?: number;
+  /** The purchase order line goods from stock go back on; "" when they came on none. */
+  return_order?: string | null;
   /** The day the reworked goods are expected back; three days on when nobody says. */
   rework_ready?: string | null;
   defect_code?: string;
@@ -213,6 +215,14 @@ export function attachQmLotInPlace(ds: Dataset, input: QmCreateInput): QmInspect
   return lot;
 }
 
+/** The purchase order lines goods held out of stock can have come on, the latest first: only on one of them is a credit due. */
+function boughtOn(ds: Dataset, lot: QmInspectionLot): string[] {
+  if (lot.order_ref || lot.origin !== "stock_audit") return [];
+  const lines = purchaseLines(ds);
+  return [...new Set((ds.movements ?? []).filter((m) => m.type === "receipt" && m.location === lot.location && m.product === lot.product && (!lot.batch || m.batch === lot.batch))
+    .sort((a, b) => b.date.localeCompare(a.date)).flatMap((m) => (m.reference && (lines.get(m.reference)?.received ?? 0) > 1e-6 ? [m.reference] : [])))];
+}
+
 export function buildQmView(ds: Dataset): QmView {
   const asOf = ds.settings?.planning_start || new Date().toISOString().slice(0, 10);
   const currency = ds.settings?.currency || "INR";
@@ -231,6 +241,7 @@ export function buildQmView(ds: Dataset): QmView {
         product_name: prodNames.get(lot.product) ?? lot.product,
         unit_cost: round2(unitCost),
         qa_value: qaVal,
+        ...(lot.status === "closed" ? {} : { return_orders: boughtOn(ds, lot) }),
       };
     })
     .sort((a, b) => {
@@ -456,7 +467,9 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
       } as unknown as NonNullable<Dataset["receipts"]>[number]);
     }
     if (scrapQty > 0) leaves("scrap", scrapQty, `Scrapped in inspection ${lot.id}${input.defect_code ? ` · ${input.defect_code}` : ""}`);
-    const bought = returnQty > 0 && lot.order_ref && purchaseLines(next).has(lot.order_ref) ? lot.order_ref : null;
+    const could = returnQty > 0 ? boughtOn(next, lot) : [], chosen = lot.order_ref || (input.return_order ?? (could.length === 1 && purchaseLines(next).get(could[0])!.received >= returnQty - 1e-6 ? could[0] : could.length > 1 ? null : ""));
+    if (chosen === null || (chosen && !lot.order_ref && !could.includes(chosen))) throw new Refused(`These goods came on ${could.join(", ")}: say on which order they go back, so that its credit is asked for.`);
+    const bought = returnQty > 0 && chosen && purchaseLines(next).has(chosen) ? chosen : null;
     if (bought) movements.push(...sendBack(next, { order: bought, qty: returnQty }, { day: asOf, reason: input.note || `Rejected in inspection ${lot.id}${input.defect_code ? ` (${input.defect_code})` : ""}`, replace: false, stock_type: "quality", take: from() }).movements);
     else if (returnQty > 0) leaves("return", returnQty, `Returned to ${lot.counterparty || "the supplier"} from inspection ${lot.id}${input.defect_code ? ` · ${input.defect_code}` : ""}`);
   } catch (e) {

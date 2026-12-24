@@ -869,5 +869,8 @@ function rollBack(ds: Dataset, to: string): S["RollResponse"] {
   if (lost || first > to) warnings.push(`${lost ? `The forecast of ${lost} ${lost === 1 ? "period" : "periods"} that ended before ${from}` : `Any forecast for the days before ${first}`} is not kept any more. Forecast again, or type it, to plan with it.`);
   const again = first < to ? rollForward(next, to) : null;
   const report: S["RollReport"] = again?.report ?? { ok: true, from_date: from, to_date: to, stock: [], orders: [], closed: [], accuracy: [], forecast_dropped: 0, forecast_prorated: 0, history_added: 0, confirmations_trimmed: 0, warnings: [], firmed: [], purchase_orders: [] };
-  return { dataset: again?.dataset ?? next, patch: null, report: { ...report, from_date: from, to_date: to, forecast_back: Math.max(0, back - (again?.report.forecast_dropped ?? 0)), forecast_dropped: 0, warnings: [...warnings, ...report.warnings] } };
+  // a period under way that goes back to more of its days has more left of it: 28.6 of a week's 40 are 40 again
+  const key = (d: Demand) => `${d.location}\u0001${d.product}\u0001${addDays(d.date, Math.max(1, d.period_days ?? 1))}`, was = new Map((ds.demand ?? []).filter((d) => d.kind === "forecast").map((d) => [key(d), d.qty]));
+  const forecast_regrown = ((again?.dataset ?? next).demand ?? []).filter((d) => d.kind === "forecast" && Math.abs(d.qty - (was.get(key(d)) ?? d.qty)) > 1e-6).length;
+  return { dataset: again?.dataset ?? next, patch: null, report: { ...report, from_date: from, to_date: to, forecast_regrown, forecast_back: Math.max(0, back - (again?.report.forecast_dropped ?? 0)), forecast_dropped: 0, warnings: [...warnings, ...report.warnings] } };
 }

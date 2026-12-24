@@ -18,7 +18,8 @@ export async function withDaysOver(was: Dataset, next: Dataset): Promise<{ datas
 function startSays(r: RollReport): string {
   if (r.to_date < r.from_date) {
     const kept = r.warnings.find((w) => w.includes("is not kept any more"));
-    return [r.forecast_back ? `${plural(r.forecast_back, "forecast period")} from before ${day(r.from_date)} ${r.forecast_back === 1 ? "comes" : "come"} back into the plan.` : "", kept ?? ""].filter(Boolean).join(" ") || "No forecast changes.";
+    return [r.forecast_back ? `${plural(r.forecast_back, "forecast period")} from before ${day(r.from_date)} ${r.forecast_back === 1 ? "comes" : "come"} back into the plan.` : "",
+      r.forecast_regrown ? `${plural(r.forecast_regrown, "forecast period")} under way ${r.forecast_regrown === 1 ? "is" : "are"} counted from the earlier day again, with what belongs to those days.` : "", kept ?? ""].filter(Boolean).join(" ") || "No forecast changes.";
   }
   const over = r.forecast_dropped, cut = r.forecast_prorated;
   if (!over && !cut) return `The days before ${day(r.to_date)} are over. No forecast is dropped.`;

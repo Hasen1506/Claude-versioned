@@ -121,7 +121,7 @@ function Cash({ c, cur }: { c: CashView; cur: string }) {
       <StatTile label="Overdue" value={money(c.overdue_in - c.overdue_out, cur)} sub={`${money(c.overdue_in, cur)} owed to us, ${money(c.overdue_out, cur)} by us`} />
     </div>
     {c.notes.map((n) => <div key={n} className="banner info" role="note"><span>{n}</span></div>)}
-    <Panel flush title="Cash by week">
+    <Panel flush title="Cash by week" actions={<span className="faint small">with the tax that is billed</span>}>
       <div className="table-wrap"><table className="t" aria-label="Cash by week">
         <thead><tr><th>Week of</th><th className="num">In</th><th className="num">Out</th><th className="num">Net</th><th className="num">Running total</th><th>What</th></tr></thead>
         <tbody>{c.weeks.map((w) => <tr key={w.start} className={w.cumulative < 0 ? "warn" : ""}>

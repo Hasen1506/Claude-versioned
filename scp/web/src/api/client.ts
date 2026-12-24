@@ -752,6 +752,8 @@ export interface QmLotClient {
   defect_code?: string;
   unit_cost: number;
   qa_value: number;
+  /** For goods held out of stock: the purchase orders they can have come on. */
+  return_orders?: string[];
   characteristics: QmCharacteristicClient[];
   decisions: {
     date: string;

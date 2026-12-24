@@ -141,6 +141,7 @@ export const stillToCome = (r: Pick<Receipt, "qty"> & Partial<Pick<Receipt, "ord
 export function replacementsDue(ds: Dataset): Map<string, number> {
   const due = new Map<string, number>(), wants = (ds.supplier_returns ?? []).filter((r) => r.replace);
   if (!wants.length) return due;
+  const open = new Set((ds.receipts ?? []).map((r) => r.id)), over = new Set((ds.closed_orders ?? []).flatMap((c) => (open.has(c.id) ? [] : [c.id])));
   const back = new Set((ds.movements ?? []).flatMap((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1] ?? []));
   for (const m of ds.movements ?? []) {
     if (back.has(m.id)) continue;
@@ -154,6 +155,8 @@ export function replacementsDue(ds: Dataset): Map<string, number> {
       came -= q;
     }
   }
+  // an order closed before all of it was replaced brings no more
+  for (const r of wants) if (over.has(r.order)) due.delete(r.id);
   return due;
 }
 

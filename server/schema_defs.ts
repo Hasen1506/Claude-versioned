@@ -944,6 +944,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
       location: { type: "string", "x-ref": "location", title: "Location", description: "Plant or warehouse whose inventory changes." },
       product: { type: "string", "x-ref": "product", title: "Product", description: "Product moved." },
       qty: { type: "number", default: 0, title: "Quantity", description: "Quantity posted (positive adds stock; negative issues/reduces stock)." },
+      fx_rate: { anyOf: [{ type: "number", exclusiveMinimum: 0 }, { type: "null" }], title: "Exchange rate", description: "The rate goods received before their currency had one were booked at once it was known." },
       reference: { type: "string", default: "", title: "Order reference", description: "Linked PO, Sales Order, or Production Order ID." },
       counterparty: { type: "string", default: "", title: "Customer or supplier", description: "External partner involved in the movement." },
       note: { type: "string", default: "", title: "Note", description: "Reason code or warehouse remarks." },

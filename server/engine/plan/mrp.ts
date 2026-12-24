@@ -673,7 +673,7 @@ class Planner {
     if (lp.lot_sizing.policy === "EOQ") {
       eoqQty = rates.eoqQty(ds, this.net, node, this.rate(node, st), this.val.unitValue.get(node) ?? 0);
       if (eoqQty === null) {
-        this.exc("EOQ_FALLBACK", "info", "EOQ undefined (no ordering cost, value or demand): lot-for-lot used", { node });
+        this.exc("EOQ_FALLBACK", "info", "No economic order quantity can be worked out: it needs an ordering cost, a unit value and demand. Each order is for just what is needed.", { node });
       }
     }
     let fresh: Shelf | null = null;
@@ -1177,7 +1177,7 @@ class Planner {
       const h = ((this.val.unitValue.get(node) ?? 0) * rates.holdingRate(this.ds, lp)) / 365;
       this.lotCosts.set(node, (costs = [s, h]));
       if (s <= 0 || h <= 0) {
-        this.exc("EOQ_FALLBACK", "info", `${lp.lot_sizing.policy} lot size undefined (no ordering cost or value): lot-for-lot used`, { node });
+        this.exc("EOQ_FALLBACK", "info", "No economic lot size can be worked out: it needs an ordering cost and a unit value. Each order is for just what is needed.", { node });
       }
     }
     const [s, h] = costs;

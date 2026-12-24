@@ -1976,6 +1976,7 @@ export interface components {
       "standard_price"?: (number | null);
       "transfer_price"?: (number | null);
       "opening_standards": Record<string, Record<string, number>>;
+      "fx_rate"?: (number | null);
       "reference"?: (string | null);
       "counterparty"?: (string | null);
       "final": boolean;
@@ -4444,6 +4445,7 @@ export interface components {
       "accuracy": (components["schemas"]["AccuracyRecord"])[];
       "forecast_dropped": number;
       "forecast_back"?: number;
+      "forecast_regrown"?: number;
       "forecast_prorated": number;
       "history_added": number;
       "confirmations_trimmed": number;

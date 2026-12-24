@@ -35,27 +35,55 @@ function bySuggestion(base: Doc, side: Doc): Map<string, Rec> {
 }
 const orderedOn = (r: Rec) => Number(r.ordered_qty ?? r.qty ?? 0);
 
+/** The lines of a purchase or sales order, also those closed since, as they were ordered. */
+const linesOf = (doc: Doc, name: string, id: string) => [...rows(doc, name === "purchase_orders" ? "receipts" : "demand"), ...rows(doc, "closed_orders")]
+  .filter((r) => (name === "purchase_orders" ? r.po === id : String(r.id).startsWith(`${id}/`))).map((r) => JSON.stringify([r.id, place(r), orderedOn(r), r.due_date ?? r.date]));
+/** Whether an order both have under one number, with the same head, is two orders: nothing on it is the same. An order
+ *  that reads the same throughout is one that was sent twice, unless a purchase is by somebody else (`others`). */
+export function twoOrders(mine: Doc, theirs: Doc, name: string, id: string, others: boolean): boolean {
+  if (name !== "purchase_orders" && name !== "sales_orders") return false;
+  const [m, t] = [linesOf(mine, name, id), new Set(linesOf(theirs, name, id))];
+  return m.length > 0 && t.size > 0 && ((others && name === "purchase_orders") || !m.some((l) => t.has(l)));
+}
+
+/** The number of a day's week, as the company starts its weeks. */
+export function weekOf(doc: Doc): (day: unknown) => number {
+  const first = Number((doc.settings as Rec | undefined)?.week_start ?? 0);
+  return (day) => Math.floor((Math.floor(Date.parse(String(day)) / 864e5) + 3 - first) / 7);
+}
+
 /** `mine` without the orders `theirs` already holds for the same suggestions (`left`), and what both ordered where that
- *  can't be told, for another day or without a suggestion (`also`): both stand, and the page says so. */
-export function orderedOnce(base: Doc, mine: Doc, theirs: Doc): { mine: Doc; left: string[]; also: string[] } {
+ *  can't be told, for another day or without a suggestion (`also`): both stand, and the page says so. A plan that changed
+ *  meanwhile may have the same goods on another day, or in other lots: those are `moved`, and left out when they are named
+ *  in `again`, once the plan of the two together has shown that it does not ask for them any more. */
+export function orderedOnce(base: Doc, mine: Doc, theirs: Doc, others = false, again: ReadonlySet<unknown> = new Set()): { mine: Doc; left: string[]; also: string[]; moved: Rec[] } {
+  const suggested = bySuggestion(base, mine), moved: Rec[] = [];
   const taken = bySuggestion(base, theirs), gone = new Set<Rec>(), used = new Set<unknown>(), left: string[] = [], also: string[] = [], kept: Rec[] = [];
   // an order of yours that went to the supplier, or that goods or a bill came on, can't be left out any more
   const sent = new Set(rows(mine, "purchase_orders").filter((p) => p.sent_on).map((p) => p.id)), acted = new Set([...added(base, mine, "movements").map((m) => m.reference), ...added(base, mine, "supplier_invoices").flatMap((i) => rows(i, "lines").map((l) => l.order))]);
-  for (const [key, own] of bySuggestion(base, mine)) {
-    const first = taken.get(key);
-    if (!first || sent.has(own.po) || acted.has(own.id)) { kept.push(own); continue; }
+  for (const [key, own] of suggested) {
+    const fixed = sent.has(own.po) || acted.has(own.id);
+    let first = taken.get(key);
+    if (!first && !fixed) {
+      const like = [...taken].filter(([, x]) => x.kind === own.kind && place(x) === place(own));
+      first = (like.find(([k]) => !suggested.has(k)) ?? like.at(-1))?.[1];
+      if (first) moved.push(own);
+      if (!again.has(own.id)) first = undefined;
+    }
+    if (!first || fixed) { kept.push(own); continue; }
     const [a, b] = [orderedOn(first), orderedOn(own)];
     gone.add(own);
     used.add(first.id);
     left.push(`${String(own.product)}, on ${String(first.po ?? first.id)}${Math.abs(a - b) > EPS ? ` (${a} ordered there, ${b} in yours)` : ""}`);
   }
+  kept.push(...ordered(base, mine).filter((r) => !r.planned_as && r.kind === "purchase"));
   for (const r of kept) {
-    const more = ordered(base, theirs).filter((x) => !used.has(x.id) && x.kind === r.kind && place(x) === place(r));
+    const more = ordered(base, theirs).filter((x) => !used.has(x.id) && x.kind === r.kind && place(x) === place(r) && (others || !same(x, r)));
     if (more.length) also.push(`${String(r.product)}: ${r3(more.reduce((s, x) => s + orderedOn(x), 0))} due ${[...new Set(more.map((x) => String(x.due_date)))].join(", ")} on ${[...new Set(more.map((x) => String(x.po ?? x.id)))].join(", ")}, and yours of ${orderedOn(r)} due ${String(r.due_date)}`);
   }
-  if (!gone.size) return { mine, left, also };
+  if (!gone.size) return { mine, left, also, moved };
   const receipts = rows(mine, "receipts").filter((r) => !gone.has(r)), orders = new Set([...gone].map((r) => r.po).filter(Boolean)), still = new Set(receipts.map((r) => r.po)), before = new Set(rows(base, "purchase_orders").map((p) => p.id));
-  return { left, also, mine: { ...mine, receipts, ...(mine.purchase_orders ? { purchase_orders: rows(mine, "purchase_orders").filter((p) => before.has(p.id) || !orders.has(p.id) || still.has(p.id)) } : {}) } };
+  return { left, also, moved, mine: { ...mine, receipts, ...(mine.purchase_orders ? { purchase_orders: rows(mine, "purchase_orders").filter((p) => before.has(p.id) || !orders.has(p.id) || still.has(p.id)) } : {}) } };
 }
 
 /** What a side counted: the place, the product and the batch, or no batch when all of it was counted together. */

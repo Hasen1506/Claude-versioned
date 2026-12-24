@@ -14,7 +14,7 @@ export const POSTED: Record<string, Kind> = {
   intercompany_invoices: { name: "inter-company invoice", id: (r) => String(r.id ?? ""), how: "Cancel it under Group companies.", to: ["group", "invoices"],
     book: ["kind", "seller", "buyer", "ship_from", "ship_to", "date", "lines", "split"], once: [] },
   movements: { name: "goods movement", id: (r) => String(r.id ?? ""), how: "Reverse it in the movement journal.", to: ["execution", "journal"],
-    book: ["type", "date", "location", "product", "qty", "reference", "reversal_of"], once: ["unit_cost", "standard_price", "opening_standards"] },
+    book: ["type", "date", "location", "product", "qty", "reference", "reversal_of"], once: ["unit_cost", "fx_rate", "standard_price", "opening_standards"] },
 };
 
 const empty = (v: unknown) => v === null || v === undefined || v === "" || v === 0 || v === false;
@@ -66,8 +66,9 @@ export function pastMoves(before: Dataset, after: Dataset): boolean {
   const a = before as unknown as Record<string, Rec[] | undefined>, b = after as unknown as Record<string, Rec[] | undefined>, moves = a.movements ?? [];
   const bare = (a.supplier_invoices ?? []).some((i) => i.currency && !i.fx_rate) || (a.third_party_orders ?? []).some((o) => o.currency && !((o.shipments as Rec[] | undefined)?.every((s) => s.fx_rate)))
     || moves.some((m) => !m.standard_price && m.type !== "status") || (moves.length > 0 && !moves.some((m) => m.opening_standards));
+  // goods that came before their currency had a rate wait for one, whatever else they were saved with
+  if (flat(before.settings?.fx_rates) !== flat(after.settings?.fx_rates) && (bare || moves.some((m) => m.reference && !m.fx_rate && (m.type === "receipt" || m.type === "return")))) return true;
   if (!bare) return false;
-  if (flat(before.settings?.fx_rates) !== flat(after.settings?.fx_rates)) return true;
   const of = (rows: Rec[] | undefined, fields: string[]) => (rows ?? []).map((r) => fields.map((f) => r[f] ?? "").join("\u0001")).join("\n");
   return LEANS.some(([list, fields]) => a[list] !== b[list] && of(a[list], fields) !== of(b[list], fields));
 }
