@@ -5,6 +5,7 @@ import test from "node:test";
 import { addDays, computePlanBundle } from "../server/engine/core.ts";
 import { applySchedule, runSchedule } from "../server/engine/planning.ts";
 import { commit, runEntry } from "../server/engine/promise/run.ts";
+import { base, buy, dem, lp } from "./golden/fixtures.ts";
 import { company, inUse, mixed, workshop } from "./golden/random.ts";
 
 const seeds = (n: number) => [...Array(n).keys()].map((i) => i + 1);
@@ -137,6 +138,20 @@ test("FINAL-113 an only order that is wanted a day later never gets less on time
   }
   // once in 2,000 it does by a few units, where a part goes into both the product and what the product is made of; on main 18 times
   assert.ok(less.length <= 0.001 * tries, `${less.length} of ${tries}: ${less}`);
+});
+
+test("FINAL-FRESH with goods that go off and can be bought any day, no order is left without", () => {
+  let off = 0;
+  for (const n of seeds(400)) {
+    const any = (from: number, to: number, k: number) => from + ((n * 7919 + k * 104729) % 1009) % (to - from + 1);
+    const demand = [...Array(any(2, 8, 1)).keys()].map((i) => dem(any(1, 12, 10 + i) * 10, addDays("2027-01-04", any(0, 35, 20 + i)), { id: "SO-" + (i + 1), priority: any(1, 5, 30 + i) }));
+    const ds = base({ products: [{ id: "FG", type: "FG", price: 100, shelf_life_days: any(2, 9, 2) }], purchasing_sources: [buy({ lead_time_days: any(1, 3, 3), moq: any(5, 20, 4) * 10 })],
+      location_products: [lp({ on_hand: any(0, 10, 5) * 10 })], calendars: [{ id: "W", workdays: any(0, 1, 6) ? [0, 1, 2, 3, 4] : [0, 1, 2, 3, 4, 5, 6] }], demand });
+    off += computePlanBundle(ds).requirements.filter((r) => r.kind === "expiry").length;
+    // the longest wait there can be: ordered today or, on a weekend, for the next working day
+    for (const o of orders(ds)) assert.ok(o.availDate! <= addDays(o.date > "2027-01-04" ? o.date : "2027-01-04", 5), `${n} ${o.id} wanted ${o.date} comes ${o.availDate}`);
+  }
+  assert.ok(off > 200, `${off} lots went off`); // or the test shows nothing
 });
 
 test("FINAL-114 the Schedule of no small workshop takes seconds", () => {

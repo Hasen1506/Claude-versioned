@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { applySchedule, runSchedule } from "../../server/engine/planning.ts";
 import { commit, runEntry } from "../../server/engine/promise/run.ts";
-import { T } from "./fixtures.ts";
+import { base, buy, dem, lp, T } from "./fixtures.ts";
 import { answers, promises, saved } from "./cases.ts";
 
 /** What the Schedule shows: product, quantity, day it is started and day it is done (1 is the first day of the plan). */
@@ -51,6 +51,14 @@ T("FINAL-113 what is made on Friday is there on Saturday, though the rest waits 
 // days, Mon to Fri, are there on Sat 9 Jan and with the customer, a day away, on the 10th.
 T("FINAL-87 what a firm transfer takes is not there for another order", { SO1: [10, "2027-01-10"], FC3: [30, "2027-01-07"] }, () => answers(saved("two-orders-firm")));
 T("FINAL-87-PROMISE nor on Promise dates", [["2027-01-08", 10], ["2027-01-10", 20]], () => promises(saved("two-orders-firm")).SO1);
+
+// ---- Not on the list, found by comparing the examples with main: goods that go off. They keep 3 days and at least 160 are bought, there a day after
+// they are ordered, on a working day. For the 80 of Sun 10 Jan they are ordered on Fri 8 Jan and come on Sat 9 Jan: good until Tue 12 Jan. So the 80
+// left are no use to SO-2, who wants 50 on Wed 13 Jan, and 160 new ones come that day. The plan counted the three days from the 10th, gave SO-2 what
+// had gone off the day before, and said it would never come.
+T("FINAL-FRESH goods go off counted from the day they come", { "SO-1": [80, "2027-01-10"], "SO-2": [50, "2027-01-13"] }, () => answers(base({
+  products: [{ id: "FG", type: "FG", price: 100, shelf_life_days: 3 }], purchasing_sources: [buy({ lead_time_days: 1, moq: 160 })], location_products: [lp()],
+  demand: [dem(80, "2027-01-10", { id: "SO-1" }), dem(50, "2027-01-13", { id: "SO-2" })] })));
 
 // ---- 114: 20 orders for 7 products took 10 to 12 seconds of computer time, and now about one. Counted in time of this process alone.
 

@@ -9,15 +9,15 @@
     },
     {
       "label": "Monsoon at the port",
-      "on_time": 83.6,
-      "late_units": 609,
-      "late_value": 24649100
+      "on_time": 82.6,
+      "late_units": 646,
+      "late_value": 25333600
     },
     {
       "label": "Monsoon + third shift",
-      "on_time": 91,
-      "late_units": 333,
-      "late_value": 15380433
+      "on_time": 89.4,
+      "late_units": 394,
+      "late_value": 15970433
     }
   ],
   "order": {

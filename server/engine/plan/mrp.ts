@@ -776,7 +776,7 @@ class Planner {
       avail += got;
       if (fresh) {
         for (const o of this.orders.slice(first)) {
-          const last = Math.max(d, o.available_date) + (o.kind === "transfer" ? shelf! : this.shelf(node)!);
+          const last = o.available_date + (o.kind === "transfer" ? shelf! : this.shelf(node)!);
           fresh.add(last, o.qty, o.id);
           st.supplies.find((s) => s.id === o.id && s.kind === "order")!.last = last;
         }
@@ -2166,6 +2166,8 @@ class Planner {
     const morning = (r: Req) => (r.parent_order === null ? 1 : 0);
     const reqs = [...(st.netted ?? st.reqs)]
       .sort((a, b) => a.date - b.date || waits(a) - waits(b) || a.priority - b.priority || morning(a) - morning(b) || this.tie(a, b));
+    const until = Math.max(0, ...reqs.map((r) => r.date));
+    st.barred ||= supplies.some((s) => s.last !== undefined && s.last < until); // it matters which goods go to whom
     if (st.barred) this.byBatch(node, supplies);
     const left = supplies.map((s) => s.qty);
     let i = 0;
@@ -2275,6 +2277,7 @@ class Planner {
 
   /** The pieces of a requirement with how long the goods of each have to be good. */
   private untilOf(r: Req, pieces: Piece[]): Piece[] {
+    if (r.kind === "expiry") return pieces.map((p) => ({ ...p, until: -Infinity })); // what is thrown away need not be good any more
     const parts = [...(this.untilMemo.get(r.id) ?? [])].sort((a, b) => a[1] - b[1]).map((x) => ({ qty: x[0], until: x[1] })), out: Piece[] = [];
     for (const p of [...pieces].sort((a, b) => a.wanted - b.wanted || a.on - b.on)) {
       let need = p.need;
@@ -2669,7 +2672,7 @@ class Planner {
         const got: Chunk[] = [];
         while (need > 1e-9 && queue.length) {
           const take = Math.min(need, queue[0][1]);
-          got.push([queue[0][0], take]);
+          got.push([queue[0][0], take, queue[0][2]]);
           need -= take;
           queue[0][1] -= take;
           if (queue[0][1] <= 1e-9) queue.shift();
@@ -2756,7 +2759,7 @@ class Planner {
    *  them longest chooses first, and takes the first to expire that will do. Says whether it made a difference. */
   private handOutDated(id: string, queue: Chunk[], beyond: Day): boolean {
     const wants = (this.pegsOfSupply.get(id) ?? []).flatMap((p) => {
-      const r = this.reqById.get(p.requirement_id)!, parts = r.kind === "expiry" ? [[r.qty, r.date] as [number, Day]] : this.goodUntil(r), all = sum(parts, (x) => x[0]) || 1;
+      const r = this.reqById.get(p.requirement_id)!, parts = r.kind === "expiry" ? [[r.qty, -Infinity] as [number, Day]] : this.goodUntil(r), all = sum(parts, (x) => x[0]) || 1;
       return parts.map(([q, until]) => ({ p, date: r.date, until, need: (q / all) * p.qty }));
     });
     const least = Math.min(...queue.map((c) => c[2] ?? Infinity));
