@@ -4,7 +4,7 @@ import { Refused } from "../refused.ts";
 import type { Dataset, S } from "../types.ts";
 import { addDays, computePlanBundle, diffDays, runPlan, sellingPriceOf } from "./core.ts";
 import { createPurchaseOrders } from "./buying.ts";
-import { reversedMoves } from "./execution.ts";
+import { promisedFor, reversedMoves } from "./execution.ts";
 import { freeNumber, reservationsOf } from "./firm.ts";
 import { suggested } from "./suggestions.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
@@ -148,7 +148,7 @@ export const nextLine = (ds: Dataset, order: string) => `${order}/${Math.max(0, 
 /** `rest` with the line logged as closed: what was delivered, and that the remainder was cancelled. */
 function cancelled(rest: Dataset, ds: Dataset, d: Demand, on: string): Dataset {
   const ordered = orderedQty(ds, d);
-  const closed = { kind: "sales", id: d.id, location: d.location, product: d.product, counterparty: null, ordered_qty: ordered, delivered_qty: deliveredOn(ds, d.id!), due_date: d.date,
+  const closed = { kind: "sales", id: d.id, location: d.location, product: d.product, counterparty: null, ordered_qty: ordered, delivered_qty: deliveredOn(ds, d.id!), due_date: d.date, ...promisedFor(d),
     closed_on: on, cancelled: true, price: d.price ?? null, source_order: d } as unknown as NonNullable<Dataset["closed_orders"]>[number];
   return { ...rest, closed_orders: [...(rest.closed_orders ?? []), closed] };
 }

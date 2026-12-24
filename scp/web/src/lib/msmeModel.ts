@@ -91,6 +91,10 @@ const bankKey = (companyName: string, whose: string) => BANK_KEY_PREFIX + (whose
 export function loadBankDetails(companyName: string, whose = ""): CompanyBankDetails {
   try {
     let raw = localStorage.getItem(bankKey(companyName, whose));
+    if (!raw && whose && !whose.includes(":")) {   // a person's own copy of a company on the server: what they entered there
+      const same = new Set(Object.keys(localStorage).filter((k) => k.startsWith(BANK_KEY_PREFIX) && k.endsWith(`:${whose}:${(companyName || "default").toLowerCase()}`)).map((k) => localStorage.getItem(k)));
+      if (same.size === 1) raw = [...same][0];
+    }
     if (!raw && whose) {   // kept under the name alone before: it goes to the first who opens the company, and to nobody after
       raw = localStorage.getItem(bankKey(companyName, ""));
       if (raw) { localStorage.setItem(bankKey(companyName, whose), raw); localStorage.removeItem(bankKey(companyName, "")); }

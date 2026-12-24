@@ -49,9 +49,12 @@ export function SaveChip() {
     <span className="save-dot" aria-hidden />{label(text, short)}</a>;
 }
 
-/** "Saved", "Posted" or "Done" beside a note on the page: said only once the server has the change. */
+/** "Saved", "Posted" or "Done" beside a note on the page: said only once the change is kept where the company is. */
 export function Kept({ children }: { children: string }) {
-  const dirty = useStore(unsaved), status = useStore((s) => s.save.status);
+  const dirty = useStore(unsaved), { status, waiting, localError } = useStore((s) => s.save), company = useStore((s) => s.company);
+  if (company && !company.live) return localError ? <Badge sev="error">Not saved yet</Badge> : <Badge>Only in the open version</Badge>;
+  if (!company && localError) return <Badge sev="error">Not saved: storage full</Badge>;
+  if (!dirty && waiting) return <Badge sev="warning">Waits for approval</Badge>;
   return !dirty ? <Badge sev="ok">{children}</Badge> : status === "failed" || status === "conflict" ? <Badge sev="error">Not saved yet</Badge> : <Badge>Saving…</Badge>;
 }
 

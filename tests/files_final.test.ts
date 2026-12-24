@@ -137,3 +137,31 @@ test("74: a count in a title is read whatever stands after it, or asked", () => 
   const ask = (title: string) => read(files(title)).questions.filter((q) => q.id === "batch").length;
   assert.deepEqual(["BOM for 100 centrifugal pieces", "BOM for 5 HP pump", "BOM for 3 phase pump"].map(ask), [1, 0, 0]);
 });
+
+// 72: the rest. A total by the name of what it adds up is no item, "Overall" and "Colgate Total" are one when the numbers say so.
+const TOTALS = ["Page Total", "Factory Total", "Total for Factory", "Overall", "Sum", "Plant-wise Total", "Total of Pune Plant", "MG Total", "Warehouse Sub Total", "Overall:", "Sum Total"];
+test("72: page, factory and overall totals are no items", () => {
+  for (const name of TOTALS) {
+    const r = read({ "stock.csv": `Item,Plant,Qty\nMG,Pune Plant,10\nTS,Pune Plant,25\n${name},,35` });
+    assert.deepEqual(r.dataset.products!.map((p) => p.id), ["MG", "TS"], name);
+    assert.match(r.files[0].skipped[0].why, /total/i, name);
+  }
+  // items with such names: their number is no sum of the rows above
+  for (const name of ["Overall", "Colgate Total", "Overall XL", "Factory Lamp", "Page Marker", "Total for Men"])
+    assert.equal(read({ "stock.csv": `Item,Plant,Qty\nMG,Pune Plant,10\nTS,Pune Plant,25\n${name},Pune Plant,60` }).dataset.products!.length, 3, name);
+});
+test("72: 150 random sheets with totals under each plant and at the end: the items and their stock are what was written", () => {
+  for (let seed = 1; seed <= 150; seed++) {
+    const d = dice(seed), rows = ["Item,Plant,Qty"], want = new Map<string, number>();
+    let all = 0;
+    for (const plant of ["Pune", "Delhi", "Goa"].slice(0, d.int(1, 3))) {
+      let part = 0;
+      for (let k = 0; k < d.int(2, 5); k++) { const id = `${plant[0]}-${k}`, q = d.int(1, 400); rows.push(`${id},${plant},${q}`); want.set(id, q); part += q; }
+      if (d.chance(0.7)) rows.push(`${d.pick([`${plant} Total`, `Total for ${plant}`, "Page Total", "Sub-Total", "Overall"])},,${part}`);
+      all += part;
+    }
+    rows.push(`${d.pick(TOTALS.filter((x) => !/MG|Pune/.test(x)))},,${all}`);
+    const { dataset } = read({ "stock.csv": rows.join("\n") });
+    assert.deepEqual(Object.fromEntries(dataset.location_products!.map((l) => [l.product, l.on_hand])), Object.fromEntries(want), `sheet ${seed}\n${rows.join("\n")}`);
+  }
+});

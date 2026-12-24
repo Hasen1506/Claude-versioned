@@ -308,7 +308,7 @@ export function Home({ ds }: { ds: Dataset }) {
             <span className="num">{fmtKpi(k, k.value, cur)}</span><span className="faint small">{targetText(k, cur)}</span></li>
         ))}
       </ul>}
-      <p className="muted">{open === 0 ? "Nothing on the follow-up list." : `${plural(open, "item")} on the follow-up list.`}</p>
+      <p className="muted">{tow.records_away ? "The follow-up list can't be read just now." : open === 0 ? "Nothing on the follow-up list." : `${plural(open, "item")} on the follow-up list.`}</p>
     </>);
   }
 

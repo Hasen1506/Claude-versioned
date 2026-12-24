@@ -999,9 +999,9 @@ function measures(ds: Dataset, items: WorkItem[], previous?: PreviousPlan): Kpi[
 
 // ---- the page -------------------------------------------------------------------------------------------------------
 /** `record`: write this run into `records` (someone who may only read gets them as they are). */
-export interface TowerOptions { records?: ItemRecords; record?: boolean; previous?: PreviousPlan }
+export interface TowerOptions { records?: ItemRecords; record?: boolean; previous?: PreviousPlan; away?: boolean }
 
-/** Without `records`, every problem shows as first seen today. */
+/** Without `records`, every problem shows as first seen today. `away`: there are records, and they can't be read now. */
 export function runTower(ds: Dataset, options: TowerOptions = {}): TowerResult {
   const cleared = options.records && options.record !== false ? recordProblems(ds, options.records) : [];
   const { plan, items } = pricedItems(ds, options.records);
@@ -1021,7 +1021,7 @@ export function runTower(ds: Dataset, options: TowerOptions = {}): TowerResult {
   const { issues } = validateDataset(ds);
   const byCode = [...groupBy(issues, (i) => i.code)];
   return {
-    ok: plan.ok, company: ds.settings.company_name ?? "", as_of: ds.settings.planning_start,
+    ...(options.away ? { records_away: true } : {}), ok: plan.ok, company: ds.settings.company_name ?? "", as_of: ds.settings.planning_start,
     kpis: measures(ds, items, options.previous),
     worklist: [...items].sort((a, b) => order[a.status] - order[b.status] || Number(b.breached) - Number(a.breached) || severity[a.severity] - severity[b.severity] || b.age_days - a.age_days || (a.key < b.key ? -1 : 1)),
     cleared: cleared.map((r) => workItem(ds, r.problem, r)),

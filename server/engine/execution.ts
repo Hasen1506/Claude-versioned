@@ -25,6 +25,8 @@ export { PostingRefused };
 // ---------------------------------------------------------------------------
 
 type OpenReceipt = NonNullable<Dataset["receipts"]>[number];
+type Demand = NonNullable<Dataset["demand"]>[number];
+type Confirmation = NonNullable<Dataset["confirmations"]>[number];
 type Moves = NonNullable<Dataset["movements"]>;
 
 /** Where a transfer leaves from: its reservation at the origin, else its lane, else the place it names. */
@@ -378,11 +380,14 @@ function post(
     const rem = Math.max(0, Math.round((dem.qty - shipQty) * 1000) / 1000);
     // the promise is kept for what left, from that place first, then the earliest: the rest of it still holds
     let gone = rem <= 1e-6 || req.final ? Infinity : shipQty;
+    const met: Confirmation[] = [];
     next.confirmations = (next.confirmations ?? []).filter((c) => c.order === dem.id).sort((a, b) => Number(b.ship_from === shipFrom) - Number(a.ship_from === shipFrom) || a.ship_date.localeCompare(b.ship_date)).reduce((all, c) => {
       const off = Math.min(gone, c.qty);
       gone -= off;
+      if (off > 1e-6) met.push({ ...c, qty: r3(off) });
       return off <= 1e-6 ? all : all.flatMap((x) => (x !== c ? [x] : c.qty - off > 1e-6 ? [{ ...c, qty: r3(c.qty - off) }] : []));
     }, next.confirmations ?? []);
+    if (met.length) dem.fulfilled_confirmations = [...(dem.fulfilled_confirmations ?? []), ...met];   // deliveries are measured against it
     if (rem <= 1e-6 || req.final) {
       if (!next.closed_orders) next.closed_orders = [];
       next.closed_orders.push({
@@ -394,6 +399,7 @@ function post(
         ordered_qty: dem.ordered_qty ?? r3(dem.qty + earlier),
         delivered_qty: r3(shipQty + earlier),
         due_date: dem.date,
+        ...promisedFor(dem),
         last_delivery: postDate,
         closed_on: postDate,
         source_order: { ...dem, qty: rem },
@@ -688,12 +694,28 @@ function reopen(ds: Dataset, m: Moves[number]): void {
   if ((sale || m.type === "receipt") && main(order)) order.qty = r3(order.qty + m.qty - extra);
   else if (!sale && m.type !== "receipt") drawReservation(order, m.location, m.product, -m.qty);
   if (sale) {
-    const ship_date = m.date;
-    ds.confirmations = [...(ds.confirmations ?? []), { order: m.reference, ship_from: m.location, ship_date, date: addDays(ship_date, daysThere(ds, m.location, (order as { location: string }).location, m.product)), qty: m.qty, method: "atp", goods_issue: ship_date }];
+    // what was confirmed for these goods stays confirmed for the day it was: only the goods are back
+    const ship_date = m.date, d = order as unknown as Demand, left: Confirmation[] = [];
+    let was: string | null = null, back = m.qty;
+    for (const c of [...(d.fulfilled_confirmations ?? [])].reverse()) {
+      const off = Math.min(back, c.qty);
+      if (off > 1e-6 && (!was || c.date > was)) was = c.date;
+      back -= off;
+      if (c.qty - off > 1e-6) left.unshift({ ...c, qty: r3(c.qty - off) });
+    }
+    if (was) { if (left.length) d.fulfilled_confirmations = left; else delete d.fulfilled_confirmations; }
+    ds.confirmations = [...(ds.confirmations ?? []), { order: m.reference, ship_from: m.location, ship_date, date: was ?? addDays(ship_date, daysThere(ds, m.location, d.location, m.product)), qty: m.qty, method: "atp", goods_issue: ship_date }];
     const row = (ds.history ?? []).filter((h) => h.from_journal && h.location === (order as { location: string }).location && h.product === m.product && h.date === m.date && h.qty + 1e-6 >= m.qty).pop();
     if (row && row.qty <= m.qty + 1e-6) ds.history!.splice(ds.history!.indexOf(row), 1);
     else if (row) row.qty = r3(row.qty - m.qty);
   }
+}
+
+/** What a sales order line was confirmed for, as kept with it when it closes: the day all of it was to be there, and how
+ *  much of it by the day the customer asked for. */
+export function promisedFor(d: Demand): { promised_date?: string; confirmed_on_time_qty?: number } {
+  const all = d.fulfilled_confirmations ?? [];
+  return all.length ? { promised_date: all.map((c) => c.date).sort().at(-1)!, confirmed_on_time_qty: r3(all.filter((c) => c.date <= d.date).reduce((t, c) => t + c.qty, 0)) } : {};
 }
 
 /** Post what happened in the warehouse or on the line. What cannot be true (more taken than is there) is refused whole. */

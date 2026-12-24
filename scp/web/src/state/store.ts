@@ -169,6 +169,7 @@ const STORAGE_KEY = "scp.dataset.v1";
 const VERSION_KEY = "scp.version.v1";
 const SESSION_KEY = "scp.session.v1";
 const OWNER_KEY = "scp.dataset.of.v1";   // the company the kept data belongs to
+const MADE_OF_KEY = "scp.dataset.made_of.v1", OWN_COPY_KEY = "scp.dataset.own.v1";   // see keepOverReload
 const PERSON_KEY = "scp.dataset.person.v1";   // the person whose kept copy the kept data is
 const COMPANY_KEY = "scp.company.v1";
 const BASE_KEY = "scp.company.base.v2";   // the save the working copy was made from, and its revision: saves send what
@@ -316,6 +317,8 @@ function persist(ds: Dataset | null, owner = ownerOf(state.company)) {
     else {
       localStorage.setItem(OWNER_KEY, owner);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(ds));
+      madeOf = Object.fromEntries(Object.entries({ ...madeOf, [PAGE]: (madeOf[PAGE] ?? 0) + 1 }).slice(-40));
+      localStorage.setItem(MADE_OF_KEY, JSON.stringify(madeOf));
     }
     keptEpoch = loadEpoch;
     if (state.save.localError) set({ save: { ...state.save, localError: null } });
@@ -329,6 +332,29 @@ function persist(ds: Dataset | null, owner = ownerOf(state.company)) {
     if (state.save.localError !== localError) set({ save: { ...state.save, localError } });
   }
 }
+
+/** Windows of one browser share the one kept copy, and the last to write has it. Each copy says which windows' writes it was
+ *  made from, so a window can tell that its own changes are not in it, and then keeps them itself while it reloads. */
+const PAGE = Math.random().toString(36).slice(2, 10);
+let madeOf: Record<string, number> = {};
+const madeOfKept = () => { try { return JSON.parse(localStorage.getItem(MADE_OF_KEY) ?? "{}") as Record<string, number>; } catch { return {}; } };
+interface OwnCopy { owner: string; user: string | null; copyOf: string | null; madeOf: Record<string, number>; dataset: Dataset }
+function keepOverReload() {
+  const c = state.company, ds = state.dataset, kept = madeOfKept();
+  if (!ds || (c?.live ? !unsaved(state) || rowsOf(ds) > LOCAL_ROWS : untouchedExample) || Object.entries(madeOf).every(([page, n]) => (kept[page] ?? 0) >= n)) return;
+  const own: OwnCopy = { owner: ownerOf(c), user: state.session?.user.id ?? null, copyOf: state.copyOf, madeOf, dataset: ds };
+  try { sessionStorage.setItem(OWN_COPY_KEY, JSON.stringify(own)); } catch { /* no room: the shared copy is all there is */ }
+}
+/** This window's own changes from before it was reloaded, when the shared copy did not have them. */
+function takeOwnCopy(open: OpenCompany | null): OwnCopy | null {
+  const raw = sessionStorage.getItem(OWN_COPY_KEY);
+  sessionStorage.removeItem(OWN_COPY_KEY);
+  const own = raw ? JSON.parse(raw) as OwnCopy : null;
+  if (!own || (own.user === (state.session?.user.id ?? null) && (!own.owner || own.owner === ownerOf(open)))) return own;
+  void shelve(own.dataset, own.user ?? undefined).catch(() => undefined);   // somebody else signed in, or out, meanwhile
+  return null;
+}
+if (typeof window !== "undefined") window.addEventListener("pagehide", keepOverReload);
 
 /** Which company is open: this window's own, so that two windows on two companies each come back to theirs. */
 function persistCompany() {
@@ -462,15 +488,19 @@ async function saveNow(note = ""): Promise<void> {
       set({ company: { ...state.company, revision: r.meta.revision, name: r.meta.name, role: r.meta.role, savedRevision: rev, ...fromMeta(r.meta) },
         save: { ...state.save, status: "saved", at: now(), error: null, newer: null, waiting: null } });
       persistCompany();
-    } catch (e) {
+    } catch (failed) {
       if (epoch !== loadEpoch || !store.currentContext(context) || state.company?.id !== c.id) return;
-      if (e instanceof ApiError && e.status === 409 && typeof e.body.revision === "number") {
-        const merged = await mergeQuietly(c, ds, rev);
-        if (merged === true) return;
-        if (!store.currentContext(context)) return;
+      let e = failed, merged: boolean | string = false;
+      const conflict = e instanceof ApiError && e.status === 409 && typeof e.body.revision === "number" ? e : null, saved = Number(conflict?.body.revision);
+      if (conflict) {
+        try { merged = await mergeQuietly(c, ds, rev); } catch (away) { e = away; }   // not merged for now: the save is tried again
+        if (merged === true || !store.currentContext(context) || state.company?.id !== c.id) return;
+      }
+      if (conflict && e === conflict) {
+        const e = conflict;
         set({ save: { ...state.save, status: "conflict", error: e.message, newer: null,
           conflict: { by: e.body.self ? "You (in another window)" : String(e.body.updated_by ?? "someone"),
-            at: String(e.body.updated_at ?? ""), revision: e.body.revision, ...(merged ? { cannot: merged } : {}) } } });
+            at: String(e.body.updated_at ?? ""), revision: saved, ...(merged ? { cannot: merged } : {}) } } });
       } else if (e instanceof ApiError && e.status === 401) {
         signInEnded();
       } else if (e instanceof ApiError && (e.status === 403 || e.status === 404)) {
@@ -479,7 +509,7 @@ async function saveNow(note = ""): Promise<void> {
       } else {
         // the server's own reason when it gave one; what it will not take as it is, is not sent again until it is changed
         const said = e instanceof ApiError ? e.message.replace(/\.$/, "") : e instanceof SchemaRejected ? "Some records are not filled in the way the server can read" : null;
-        const again = !(e instanceof SchemaRejected) && !(e instanceof ApiError && e.status < 500 && e.status !== 408 && e.status !== 429);
+        const again = passing(e);
         set({ save: { ...state.save, status: "failed", error: `${said ?? "The server could not be reached"}${again ? `${said ? ". Trying" : "; trying"} again shortly` : ""}` } });
         clearTimeout(saveTimer);
         if (again) saveTimer = setTimeout(() => { void saveNow(); }, RETRY_DELAY);
@@ -507,9 +537,13 @@ function noBase(e: unknown): never {
   throw e;
 }
 
+/** A failure that may be over in a moment: the server or its database is not within reach. */
+const passing = (e: unknown) => !(e instanceof SchemaRejected) && !(e instanceof ApiError && e.status < 500 && e.status !== 408 && e.status !== 429);
+
 /** A save refused because a colleague saved first: merge the two when no record was changed by both (the server
  *  refuses otherwise, and the planner chooses), save that, and carry on from it. Edits made while the merge ran are
- *  merged onto its result the same way. False when it could not merge, or the reason when the two can't both be. */
+ *  merged onto its result the same way. False when it could not merge, or the reason when the two can't both be; it
+ *  throws when the server could not be asked. */
 async function mergeQuietly(c: OpenCompany, ds: Dataset, rev: number): Promise<boolean | string> {
   const context = store.captureContext();
   try {
@@ -537,6 +571,7 @@ async function mergeQuietly(c: OpenCompany, ds: Dataset, rev: number): Promise<b
     adopt(r.dataset as unknown as Dataset, r.meta, note, r.held ? heldNote(r.held.summary) : null);
     return true;
   } catch (e) {
+    if (passing(e)) throw e;
     return e instanceof ApiError && typeof e.body.cannot === "string" ? e.body.cannot : false;
   }
 }
@@ -1191,15 +1226,16 @@ export const store = {
       /* ignore */
     }
     try {
-      let raw = localStorage.getItem(STORAGE_KEY);
-      const open = state.session ? keptCompany() : null;
-      if (raw && open?.live) {
+      const last = state.session ? keptCompany() : null, own = takeOwnCopy(last), open = own && !own.owner ? null : last;
+      let raw = own ? JSON.stringify(own.dataset) : localStorage.getItem(STORAGE_KEY);
+      madeOf = own ? own.madeOf : madeOfKept();
+      if (raw && !own && open?.live) {
         // the kept data is another company's (this one did not fit, or another window opened a second company)
         const owner = localStorage.getItem(OWNER_KEY);
         const same = owner === null ? (JSON.parse(raw) as Dataset).settings?.company_name === open.name : owner === ownerOf(open);
         if (!same) raw = null;
       }
-      const person = localStorage.getItem(PERSON_KEY);
+      const person = own ? own.copyOf : localStorage.getItem(PERSON_KEY);
       if (raw && person && person !== state.session?.user.id) {   // somebody's kept copy, and they are not here: back on the shelf
         void shelve(JSON.parse(raw) as Dataset, person).catch(() => undefined);
         localStorage.removeItem(STORAGE_KEY);

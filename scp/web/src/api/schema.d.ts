@@ -5683,6 +5683,8 @@ export interface components {
       "saving_vs_current": number;
     };
     "TowerResult": {
+      /** Who follows a problem up, its age and what is closed can't be read now: the list is what the plan shows alone. */
+      "records_away"?: boolean;
       "ok": boolean;
       "company": string;
       "as_of": string;
