@@ -189,19 +189,22 @@ export const isWorth = (h: Heading) => h.words.some((w) => WORTH.test(w)) || (h.
 export const canCount = (h: Heading) => !isWorth(h) && !h.words.some((w) => PRICED.test(w) || /^(days|day|code|name|type|group|category|person|office|status|date|age|cover|uom)$/.test(w)) && !["money", "time", "percent"].includes(h.unit?.of ?? "");
 
 // ---- totals --------------------------------------------------------------------------------------------------------
-const OF_WHAT = "(?:qty|quantity|stocks?|value|amount|amt|pcs|nos|units?|pieces|items?|products?|skus?|balance|closing|opening|on hand|sales|orders?|kgs?|rs|inr|in|of|no|count)(?![a-z])|[:=.()-]|\\d[\\d,.]*";
+const OF_WHAT = "(?:qty|quantity|stocks?|value|amount|amt|pcs|nos|units?|pieces|items?|products?|skus?|balance|closing|opening|on hand|sales|orders?|kgs?|rs|inr|in|of|no|count|[cb]\\s*/?\\s*f|(?:carried|brought)(?: forward| over| down)?)(?![a-z])|[:=.()-]|\\d[\\d,.]*";
 const TOTAL = new RegExp(`^(?:(?:g|gr|grand|sub|net|overall|all|final|report|sum)\\b[.]?|(?:${OF_WHAT})\\s)?[\\s-]*(?:sum[\\s-]*)?totals?(?![a-z])(?:\\s*(?:${OF_WHAT}))*\\s*$`, "i");
 export const isTotalHeading = (text: string) => TOTAL.test(text.trim()) || /\btotals?$|^(?:grand |sub[- ]?)?totals?\b/i.test(text.trim()) || /^(average|avg)$/i.test(text.trim());
 // "Page Total" and "Factory Total" name what is added up, never an item; "Overall" and "Colgate Total" can be a product's name, so there the numbers decide
 const PART = "(?:page|sheet|report|table|section|factory|plant|works|unit|warehouse|depot|dc|godown|branch|store|shop|site|location|place|region|zone|area|city|state|country|department|dept|line|machine|shift|group|sub[ -]?group|category|family|type|brand|customer|party|dealer|supplier|vendor|company|channel|day|week|month|quarter|year|running|cumulative)s?";
 const PART_TOTAL = new RegExp(`^(?:${PART}|this|the|all)(?:[ -]+(?:${PART}|wise))*[ -]+(?:sub[ -]?|grand )?totals?[ :.=-]*$|^(?:sub[ -]?|grand )?totals?[ :-]+(?:for|of|by|in|at|per)[ :-]+(?:the |this |all |each )*(?:${PART})$|^sums?[ :.=-]*$|^sum (?:of|for) (?:the |all |above|rows)`, "i");
-const MAYBE_TOTAL = /^(?:overall|all together|altogether|summary|combined)[ :.=-]*$|\S\s+totals?[ :.=-]*$|^(?:sub[ -]?|grand )?totals?[ :-]+(?:for|of|by|in|at|per)\s/i;
+const ONE_WORD = /^(?:(?:(?:g|gr|grand|sub)[ .-]+)?tot|[cb]\/f|overall|all together|altogether|summary|combined)[ :.=-]*$/i;
+const MAYBE_TOTAL = /\S\s+totals?[ :.=-]*$|^(?:sub[ -]?|grand )?totals?[ :-]+(?:for|of|by|in|at|per)\s/i;
 /** A row that adds up the ones above: "Total" with nothing but numbers beside it, or "MG-750 Total" under MG-750's rows.
  *  "Total" alone is no item, place or customer either, whatever else stands in the row: `names` says which columns hold
  *  which of them, and a row with "Total" as its item's name but a code of its own is an item. `sum`: whether one of its
  *  numbers is what the rows above add up to. */
 export function isTotalRow(cells: string[], above: (value: string, column: number) => boolean, names: number[][] = [], sum: () => boolean = () => false): boolean {
-  const total = (c: string) => TOTAL.test(c) || PART_TOTAL.test(c) || (MAYBE_TOTAL.test(c) && sum());
+  // "Overall" with a place beside it is a product of that name, even when its number is what the others add up to
+  const alone = cells.filter((c) => /[a-z0-9]/i.test(c) && readNumber(c) === null).length <= 1;
+  const total = (cell: string) => { const c = cell.replace(/^[\s*_=~#]+|[\s*_=~#]+$/g, ""); return TOTAL.test(c) || PART_TOTAL.test(c) || ((MAYBE_TOTAL.test(c) || (alone && ONE_WORD.test(c))) && sum()); };
   if (names.some((cols) => { const said = cols.map((i) => (cells[i] ?? "").trim()).filter(Boolean); return said.length > 0 && said.every(total); })) return true;
   const filled = cells.map((c, i) => [c.trim(), i] as const).filter(([c]) => c);
   const at = filled.find(([c, i]) => total(c) || (/\S\s+total$/i.test(c) && above(c.replace(/\s+total$/i, "").trim(), i)));
