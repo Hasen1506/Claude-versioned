@@ -710,6 +710,25 @@ export class Promiser {
     res.lines = [...before, ...this.asPlanned(d, res.lines.filter((x) => !before.includes(x)), plan)];
   }
 
+  /** What the plan brings an order late can still come in time by a route of its own, from goods nobody was promised: the plan
+   *  goes that way once it is promised, and before that only asks for what is on its way to come sooner. Puts it in place and
+   *  returns how to take it back; null when there is no such route for all of it. */
+  route(d: Order, res: OrderPromise): (() => void) | null {
+    const late = res.lines.filter((x) => !x.on_time), snap = this.snapshot(), was = { ...res, lines: [...res.lines] };
+    const undo = () => (this.restore(snap), void Object.assign(res, was));
+    if (!late.length || !this.cfg.ctp) return null;
+    for (const x of late) this.release(d, x);
+    res.lines = res.lines.filter((x) => x.on_time);
+    res.reason = "";
+    this.afterDate(d, res, d.qty - res.lines.reduce((s, x) => s + x.qty, 0));
+    if (res.lines.every((x) => x.on_time) && res.unconfirmed <= EPS) {
+      res.why = this.explain(d, res);
+      return undo;
+    }
+    undo();
+    return null;
+  }
+
   private heldBy = new WeakMap<OrderPromise, Allocation>(); // the limit that was short on the day asked for
   /** Says when it is a sales limit that keeps some of the order back on the day asked for, and what comes of it. */
   private limitReason(d: Order, res: OrderPromise): OrderPromise {

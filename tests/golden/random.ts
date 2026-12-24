@@ -93,3 +93,27 @@ export function twoStages(seed: number): any {
     demand: [...Array(d.int(2, 7)).keys()].map((i) => dem(d.int(1, 10) * 10, d.pick(days), { id: "SO-" + (i + 1), product: d.pick(made), priority: d.pick([5, 5, 1, 8]) })),
   });
 }
+
+/** A small workshop as people really set one up: one or two lines, some products without a machine step (also with "days to make" 0), half-finished
+ *  goods, parts on the way late, a line that is shut for days, order rules, urgent orders beside others, and a forecast. */
+export function workshop(seed: number): any {
+  const d = dice(seed + 40000), made = ["F0", "F1", "F2"].slice(0, d.int(1, 3)), parts = ["R0", "R1", "R2"].slice(0, d.int(1, 3)), half = d.chance(0.6), lines = ["L", "L2"].slice(0, d.int(1, 2));
+  const rule = () => d.pick([{ policy: "L4L" }, { policy: "L4L" }, { policy: "L4L" }, { policy: "FIXED", fixed_qty: d.int(4, 12) * 10 }, { policy: "POQ", periods: d.int(1, 3) }, { policy: "L4L", min_qty: 50 }, { policy: "L4L", rounding_qty: 25 }]);
+  const safety = () => (d.chance(0.2) ? { safety_stock: { method: "fixed", qty: d.int(1, 3) * 10 } } : {}), day = (n: number) => addDays("2027-01-04", n);
+  const some = (from: string[]) => { const x = from.filter(() => d.chance(0.6)); return (x.length ? x : [d.pick(from)]).map((product) => ({ product, qty: d.int(1, 3) })); };
+  const work = () => (d.chance(0.25) ? { operations: [], fixed_lead_time_workdays: d.int(0, 2) } : { operations: [{ seq: 10, resource: d.pick(lines), setup_hours: d.pick([0, 0, 1]), run_hours_per_unit: d.pick([0.04, 0.06, 0.1, 0.2]) }], ...(d.chance(0.15) ? { fixed_lead_time_workdays: d.int(0, 1) } : {}) });
+  const calendar = d.pick([[0, 1, 2, 3, 4], [0, 1, 2, 3, 4], [0, 1, 2, 3, 4, 5]]);
+  return base({
+    settings: { capacity_constrained: d.chance(0.85), horizon_days: 70, default_calendar: "WD" }, calendars: [{ id: "WD", workdays: calendar, holidays: [] }],
+    products: [...made.map((id) => ({ id, type: "FG", price: 100 })), ...parts.map((id) => ({ id, type: "RM" })), ...(half ? [{ id: "S", type: "SFG" }] : [])],
+    resources: lines.map((id) => res({ id, ...(d.chance(0.2) ? { overtime_hours_per_day: 2 } : {}), ...(d.chance(0.3) ? { capacity_changes: [((a) => ({ valid_from: day(a), valid_to: day(a + d.int(1, 4)), units: 0 }))(d.int(0, 20))] } : {}) })),
+    location_products: [...made.map((product) => lp({ product, on_hand: d.pick([0, 0, 0, 40]), lot_sizing: rule(), ...safety() })), ...parts.map((product) => lp({ product, on_hand: d.pick([0, 0, 100, 180]), lot_sizing: rule(), ...safety() })),
+      ...(half ? [lp({ product: "S", on_hand: d.pick([0, 67]), lot_sizing: { policy: "L4L" } })] : [])],
+    production_sources: [...made.map((product) => ({ id: "M-" + product, location: "P", product, components: some([...parts, ...(half ? ["S"] : [])]), ...work() })), ...(half ? [{ id: "M-S", location: "P", product: "S", components: some(parts), ...work() }] : [])],
+    purchasing_sources: parts.map((product) => buy({ id: "B-" + product, product, lead_time_days: d.pick([3, 5, 8, 13, 18]), price: 1 })),
+    receipts: parts.filter(() => d.chance(0.4)).map((product, i) => ({ id: "PO-" + (i + 1), kind: "purchase", location: "P", product, qty: d.int(3, 34) * 10, due_date: day(d.int(0, 27)), source: "B-" + product })),
+    demand: made.flatMap((product) => [...Array(d.int(1, 6)).keys()].flatMap((w) => [
+      ...(d.chance(0.85) ? [dem(d.int(3, 22) * 10, day(w * 7 + d.int(1, 6)), { id: `SO-${product}-${w}`, product, priority: d.pick([5, 5, 5, 3, 9, 1]) })] : []),
+      ...(d.chance(0.25) ? [dem(d.int(3, 10) * 10, day(w * 7), { id: `FC-${product}-${w}`, kind: "forecast", product, period_days: 7, priority: 5 })] : [])])),
+  });
+}

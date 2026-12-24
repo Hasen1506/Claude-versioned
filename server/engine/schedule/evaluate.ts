@@ -12,6 +12,7 @@ export interface EvalOutput {
   kpis: ScheduleResult["kpis"];
   otHoursByRes: Record<string, number>;
   otCost: number;
+  as_run: ScheduleResult["as_run"];
 }
 
 function lookupChangeoverHours(
@@ -153,6 +154,12 @@ export function evaluateSequence(
     for (const [hr, qty, supply] of p.comes) shelf.there.push({ hr, qty, supply, made: false, run, priority });
     if (p.made.length) shelf.toCome.push({ made: p.made, run, priority });
   }
+  /** Pieces of the same goods for the same run are one piece, or a shelf that is swapped from often fills up with crumbs. */
+  const put = (list: There[], from: There, qty: number, run: string, priority: number) => {
+    const had = list.find((x) => x.hr === from.hr && x.supply === from.supply && x.run === run);
+    if (had) had.qty += qty;
+    else list.push({ hr: from.hr, supply: from.supply, made: from.made, qty, run, priority });
+  };
   /** What a run gets of a part, and from when. The runs that make it are placed first. */
   const take = (part: PartNeed, { id: run, priority, releaseHr: from }: SchedOrderSpec): There[] => {
     const made = (list: PartNeed["made"], of: { run: string; priority: number }): There[] => list.flatMap((m) => {
@@ -167,30 +174,52 @@ export function evaluateSequence(
       const [x] = shelf.toCome.splice(own, 1);
       shelf.there.push(...made(x.made, x));
     }
-    shelf.there.sort((a, b) => a.hr - b.hr);
-    for (let more = part.qty; ; ) {
-      const mine = shelf.there.filter((x) => x.run === run).at(-1);
-      if (!mine || mine.hr <= from) break;
-      const other = shelf.there.find((x) => x.run !== run && x.priority >= priority && x.hr < mine.hr);
-      if (!other) {
-        // what is made for others may be done sooner than what it waits for
-        const next = more > 1e-9 ? shelf.toCome.findIndex((x) => x.priority >= priority) : -1;
-        if (next < 0) break;
-        const [x] = shelf.toCome.splice(next, 1);
-        more -= x.made.reduce((s, m) => s + m.qty, 0);
-        shelf.there.push(...made(x.made, x));
-        shelf.there.sort((a, b) => a.hr - b.hr);
-        continue;
+    // what is made for others may be done sooner than what it waits for: not if it could only start later, or on a machine that is
+    // taken until later, because a run placed for nothing stands in the way of this one
+    const last = () => shelf.there.reduce((hr, x) => (x.run === run ? Math.max(hr, x.hr) : hr), -Infinity);
+    const soonest = ({ made }: { made: PartNeed["made"] }) => {
+      let hr = 0;
+      for (const m of made) {
+        const x = doneAt.has(m.id) ? undefined : specById.get(m.id);
+        if (!x) hr = Math.max(hr, doneAt.get(m.id) ?? 0);
+        else {
+          let free = Infinity;
+          for (const u of unitCursor.get(x.steps[0].resource) ?? [0]) free = Math.min(free, u);
+          for (const a of x.steps[0].alternatives) for (const u of unitCursor.get(a) ?? [0]) free = Math.min(free, u);
+          hr = Math.max(hr, Math.max(x.releaseHr, x.partsReadyHr, free) + x.totalWorkHours);
+        }
       }
-      const q = Math.min(mine.qty, other.qty), ours = { run, priority }, theirs = { run: other.run, priority: other.priority };
-      const rest = [[mine, ours], [other, theirs]].flatMap(([x, of]) => ((x as There).qty > q + 1e-9 ? [{ ...(x as There), ...(of as typeof ours), qty: (x as There).qty - q }] : []));
-      Object.assign(mine, theirs, { qty: q });
-      Object.assign(other, ours, { qty: q });
-      if (rest.length) (shelf.there.push(...rest), shelf.there.sort((a, b) => a.hr - b.hr));
+      return hr;
+    };
+    for (let need = part.qty; need > 1e-9; ) {
+      const wait = last();
+      if (wait <= from) break;
+      need -= shelf.there.reduce((q, x) => (x.run !== run && x.priority >= priority && x.hr < wait ? q + x.qty : q), 0);
+      const next = need > 1e-9 ? shelf.toCome.findIndex((x) => x.priority >= priority && soonest(x) < wait) : -1;
+      if (next < 0) break;
+      const [x] = shelf.toCome.splice(next, 1);
+      need = part.qty;
+      shelf.there.push(...made(x.made, x));
     }
-    const got = shelf.there.filter((x) => x.run === run);
-    shelf.there = shelf.there.filter((x) => x.run !== run);
-    return got;
+    // It takes what is there soonest and leaves its own that comes last for the runs it takes from.
+    const wait = last(), own: There[] = [], rest: There[] = [], others: There[] = [], got: There[] = [];
+    for (const x of shelf.there) (x.run === run ? own : wait > from && x.priority >= priority && x.hr < wait ? others : rest).push(x);
+    if (others.length) (own.sort((a, b) => b.hr - a.hr), others.sort((a, b) => a.hr - b.hr));
+    let k = 0;
+    for (const mine of own) {
+      while (mine.hr > from && k < others.length && others[k].hr < mine.hr && mine.qty > 1e-9) {
+        const other = others[k], q = Math.min(mine.qty, other.qty);
+        put(got, other, q, run, priority);
+        put(rest, mine, q, other.run, other.priority);
+        mine.qty -= q;
+        other.qty -= q;
+        if (other.qty <= 1e-9) k++;
+      }
+      if (mine.qty > 1e-9) put(got, mine, mine.qty, run, priority);
+    }
+    for (; k < others.length; k++) rest.push(others[k]);
+    shelf.there = rest;
+    return got.sort((a, b) => a.hr - b.hr);
   };
 
   const place = (spec: SchedOrderSpec): void => {
@@ -556,5 +585,6 @@ export function evaluateSequence(
     kpis,
     otHoursByRes,
     otCost: Math.round(totalOtCost * 100) / 100,
+    as_run: { order: orderedSpecs.map((s) => s.id), early: orderedSpecs.filter((s) => s.early).map((s) => s.id), backward: backwardMode, overtime: allowOvertime },
   };
 }

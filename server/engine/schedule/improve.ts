@@ -258,7 +258,7 @@ export function runLocalSearch(
         if (to < 0 || cand[to].frozen || tried.has(key) || left <= 0) continue;
         tried.add(key);
         const run = bestOrder[at.get(o.id)!];
-        cand.splice(to, 0, { ...run, releaseHr: run.couldHr }); // late, it may start before its release
+        cand.splice(to, 0, { ...run, releaseHr: run.couldHr, early: true }); // late, it may start before its release
         left -= 1;
         movesTried += 1;
         const ev = evaluateSequence(ds, cand, clocks, origin, dayStart, minorFactor, weights, allowOvertime, holds, backwardMode, backwardBufferDays, baselineCompletionMap);

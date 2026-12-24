@@ -476,6 +476,55 @@ test("74: litres and kilograms are compared, roughly", () => {
 // eight are left (22 to 25, 28 to 31): 80. A new week on Tue 29 Dec leaves three: 30. The same file then says nothing new; one with 460 says 20 a day: 60.
 const december = (qty: number) => csv("forecast", `Month,Item,Location,Forecast\nDec 2026,MG,Pune Plant,${qty}`);
 const forecasts = (ds: Dataset) => (ds.demand ?? []).filter((d) => d.kind === "forecast").map((d) => [d.date, d.period_days, d.qty, d.made_on]);
+test("115: goods that are only in the factory go straight to the customer, whatever else the depot sends there", () => {
+  // both are 2 days from the shop, the factory 2 days from the depot. In 3 days: 50 pans from either, 50 lids from the factory only
+  const files = [csv("places", "Place,Type\nFactory,plant\nDepot,warehouse\nShop,customer\nX,supplier"), csv("products", "Item code,Item name,Unit\nPAN,Pan,Nos\nLID,Lid,Nos"),
+    csv("suppliers", "Item,Supplier,Price,Lead time days\nPAN,X,50,7\nLID,X,50,7"), csv("stock", "Item,Location,Stock\nPAN,Factory,100\nPAN,Depot,100\nLID,Factory,100\nLID,Depot,0"),
+    csv("orders", `Customer,Item,Qty,Due date\nShop,PAN,50,${inDays(3)}\nShop,LID,50,${inDays(3)}`)];
+  assert.equal(lateOf(start(files)), 0);
+  // whatever is where, and whoever wants it when: two products brought in together are no later than each on its own
+  const places = ["Pune Plant", "Delhi Depot"], items = ["MG", "TS"];
+  for (let seed = 1; seed <= 200; seed++) {
+    const d = dice(seed), stock = items.map((i) => places.map((p) => [i, p, d.pick([0, 0, 5, 40, 90, 300])])), lead = d.pick([2, 7, 14]);
+    const orders = items.map((i) => [...Array(d.int(1, 2))].map(() => [d.pick(["Zenith", "Apex"]), i, inDays(d.int(2, 12)), d.int(1, 12) * 10]));
+    const late = (which: number[]) => lateOf(start([csv("stock", "Item,Plant,Qty\n" + which.flatMap((k) => stock[k]).map((x) => x.join()).join("\n")),
+      csv("suppliers", "Supplier,Item,Plant,Lead Time (Days),Price\n" + which.map((k) => `Steel Co,${items[k]},Pune Plant,${lead},Rs 100`).join("\n")), csv("orders", "Customer,Item,Delivery Date,Qty\n" + which.flatMap((k) => orders[k]).map((x) => x.join()).join("\n"))]));
+    assert.ok(late([0, 1]) <= late([0]) + late([1]) + 1e-6, `seed ${seed}: ${late([0, 1])} late together, ${late([0])} and ${late([1])} alone`);
+  }
+});
+
+test("121: a place that was chosen and has run empty is asked about again", () => {
+  const next = inDays(7), chosen = { other: { "serves|Zenith": "DELHI-DEPOT" } } as Answers;
+  const week2 = (first: ReturnType<typeof start>, files: ReturnType<typeof factoryAndDepot>, answers: Answers = {}) => readWorkbook(files.filter((f) => f.name !== "suppliers"), first.dataset, { absent: { orders: "clear" }, ...answers }, next);
+  // Wed 30 Dec: the depot has none. By way of it the factory's goods come after 2 + 2 days, straight after 2: in time for day 3
+  const one = start(factoryAndDepot(500, 5, 7, [["Zenith", 3, 100]]), chosen), files = factoryAndDepot(500, 0, 7, [["Zenith", 3, 100]], next), q = asked(week2(one, files), "serves");
+  assert.deepEqual(q.map((x) => [x.value, x.why]), [["DELHI-DEPOT", "You chose Delhi Depot with earlier files. Pune Plant would get more there in time."]]);
+  assert.equal(lateOf(week2(one, files, { other: { "serves|Zenith": "PUNE-PLANT" } } as Answers)), 0);
+  for (let seed = 1; seed <= 200; seed++) {
+    const d = dice(seed), at = d.pick(["DELHI-DEPOT", "PUNE-PLANT"]), week = (from: string) => factoryAndDepot(d.pick([0, 5, 40, 300]), d.pick([0, 5, 40, 300]), d.pick([2, 7, 14]), [["Zenith", d.int(2, 14), d.int(1, 12) * 10]], from);
+    const first = week(TODAY), later = week(next), r = week2(start(first, { other: { "serves|Zenith": at } } as Answers), later);
+    const best = Math.min(...["DELHI-DEPOT", "PUNE-PLANT"].map((x) => lateOf(week2(start(first), later, { other: { "serves|Zenith": x } } as Answers))));
+    if (lateOf(r) > best + 1e-6) assert.equal(asked(r, "serves").length, 1, `seed ${seed}: ${lateOf(r)} late, ${best} at best, and nothing is asked`);
+  }
+});
+
+test("89: a week or a month by any heading is read", () => {
+  const heads = ["Week", "Week of", "Week starting", "Week commencing", "Week beginning", "Week start", "Week ending", "Week start date", "Week end date", "W/C", "Month starting", "Month ending", "Period start", "Period beginning", "Start date", "Forecast date", "WEEK COMMENCING", "Week-starting"];
+  const file = (name: string, head: string) => csv(name, `${head},Item Code,Plant,${name === "sales" ? "Sales" : "Forecast"} Qty\n04/01/2027,MG,Pune Plant,70\n11/01/2027,MG,Pune Plant,70\n18/01/2027,MG,Pune Plant,70`);
+  const total = (list: { qty: number }[] | undefined) => (list ?? []).reduce((t, x) => t + x.qty, 0);
+  for (const head of heads) {
+    const r = start([STOCK, SUPPLIER, file("forecast", head)]);
+    assert.equal(r.dataset.demand!.filter((x) => x.kind === "forecast").reduce((t, x) => t + x.qty, 0), 210, head);
+    const past = readWorkbook([STOCK, SUPPLIER, file("sales", head)], blank(), { replace: true }, "2027-02-01");
+    assert.equal(total(past.dataset.history as never), 210, `sales, ${head}`);
+    for (const ckey of ["demand", "history"] as const) {
+      const ds = structuredClone(r.dataset); (ds as any)[ckey] = [];
+      const up = upload(ds, ckey, file("forecast", head).grid.map((x) => x.join()).join("\n"));
+      assert.deepEqual([up.problems, total((ds as any)[ckey])], [[], 210], `${ckey} upload, ${head}`);
+    }
+  }
+});
+
 test("50: a month's forecast brought in part of the way through counts the days left, once", () => {
   const first = start([STOCK, december(230)]).dataset;
   assert.deepEqual(forecasts(first), [["2026-12-22", 10, 80, "2026-12-22"]]);

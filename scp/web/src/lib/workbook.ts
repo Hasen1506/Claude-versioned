@@ -924,6 +924,11 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
           need -= got; onTime += got; s[1] -= got;
         }
       }
+      // what comes too late for it is its own all the same, before an order that is wanted later
+      for (const s of [...left].flatMap(([x, has]) => has.map((l) => ({ l, on: there(x, l[0]) }))).sort((a, b) => a.on.localeCompare(b.on))) {
+        const got = Math.min(need, s.l[1]);
+        need -= got; s.l[1] -= got;
+      }
     }
     return { onTime, left };
   };
@@ -946,7 +951,8 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     const plants = held.filter((x) => x.type === "plant").map((x) => x.id);
     let first = depots.length ? depots : from ? [from] : plants;
     const due = locs.filter((x) => (x.type === "dc" || x.type === "plant") && supply.has(`${x.id}|${pid}`)).map((x) => x.id);
-    const all = [...new Set([...first, ...(from ? [from] : []), ...plants, ...due])], total = orders.reduce((t, o) => t + o.qty, 0);
+    const chosen = choice(to); // (it counts when it has run empty as well)
+    const all = [...new Set([...first, ...(from ? [from] : []), ...plants, ...due, ...(chosen ? [chosen] : [])])], total = orders.reduce((t, o) => t + o.qty, 0);
     const can = new Map(all.map((x) => [x, serve(x, from, to, pid, orders)]));
     if (all.length > 1 && can.get(all[0])!.onTime < total - 1e-9) {
       const best = all.reduce((a, b) => (can.get(b)!.onTime > can.get(a)!.onTime + 1e-9 ? b : a));
@@ -955,8 +961,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
       if (all.some((x) => can.get(x)!.onTime < can.get(best)!.onTime - 1e-9)) toAsk.set(to, new Set([...(toAsk.get(to) ?? []), ...all]));
     }
     if (first.length) bestFor.set(to, (bestFor.get(to) ?? new Map<string, string>()).set(pid, first[0]));
-    if (all.length > 1 && chose.has(to)) toAsk.set(to, new Set([...(toAsk.get(to) ?? []), ...all]));
-    const chosen = choice(to);
+    if (all.length > 1 && (chosen || chose.has(to))) toAsk.set(to, new Set([...(toAsk.get(to) ?? []), ...all]));
     if (chosen) first = [chosen, ...first.filter((x) => x !== chosen)];
     ways$.set(key, first);
     if (!first.length) continue;
@@ -974,7 +979,9 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     }
     const first = ways$.get(key)!;
     for (const d of first) {
-      if (!reached(d, to, pid)) guess$(d, to, pid);
+      // the place that serves them sends straight to them, not by way of one that serves them something else
+      const there = d === first[0] ? lanes.some((l) => l.origin === d && l.destination === to && carries(l, pid)) : reached(d, to, pid);
+      if (!there) guess$(d, to, pid);
       else for (const g of guessed.values()) if (g.lane.destination === to && reached(d, g.lane.origin, pid)) g.products.add(pid);
       if (from && from !== d && !reached(from, d, pid) && !(first.includes(from) && locs.find((x) => x.id === from)!.type === "dc")) guess$(from, d, pid);
     }

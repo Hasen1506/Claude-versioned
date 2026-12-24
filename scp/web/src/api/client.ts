@@ -243,6 +243,8 @@ const post = <T>(path: string, ds: Dataset) => send<T>(path, ds, false, (d) => d
 const planPost = <T>(path: string, ds: Dataset) => send<T>(path, ds, true, (d) => d);
 
 /** An engine answer that changed the company: the company whole, or what changed when it was sent by reference. */
+/** A schedule as the page shows it: the runs on each machine, the not-before times (clock hours), and how it was made. */
+export type ShownSchedule = Omit<S["ScheduleRequest"], "dataset">;
 type Changed<T> = Omit<T, "dataset" | "patch"> & { dataset: Dataset };
 type ChangeAnswer = { dataset?: Dataset | null; patch?: Record<string, unknown> | null };
 /** The reason in an answer that changed nothing, wherever that answer keeps it. */
@@ -337,20 +339,17 @@ export const api = {
     withDataset<PromiseResult>("/api/promise/check", dataset, { lines }).then(done("check")),
   promiseCommit: (dataset: Dataset, mode: "entry" | "bop") =>
     write<PromiseCommitResponse>("/api/promise/commit", dataset, { mode }),
-  /** Detailed schedule; `sequence` (resource → operation keys) fixes the order on those resources and puts a step
-   *  listed on an alternative machine there; `hold` = not-before times (clock hours) per order. */
-  schedule: (dataset: Dataset, sequence?: Record<string, string[]>, hold?: Record<string, number>, optimize?: boolean) =>
+  /** Detailed schedule; `shown` works out again the one on the page, with what the planner moved in it. */
+  schedule: (dataset: Dataset, shown?: ShownSchedule, optimize?: boolean) =>
     withDataset<ScheduleResult>("/api/schedule", dataset, {
-      sequence: sequence ?? null,
-      hold: hold ?? null,
+      ...(shown ?? {}),
       ...(optimize !== undefined ? { optimize } : {}),
     }),
   /** The plan run again many times on data changed by chance. */
   riskSimulate: (dataset: Dataset, config: Partial<RiskConfig> = {}) => withDataset<RiskResult>("/api/risk/simulate", dataset, { config }),
-  /** Fix the schedule's dates on its orders (planned ones become dated production orders); `ids` = only these.
-   *  Send the shown schedule's sequences and holds: the optimiser may not give the same answer twice. */
-  applySchedule: (dataset: Dataset, sequence?: Record<string, string[]>, ids?: string[], hold?: Record<string, number>) =>
-    write<ScheduleApplyResponse>("/api/schedule/apply", dataset, { sequence: sequence ?? null, ids: ids ?? null, hold: hold ?? null }),
+  /** Fix the schedule's dates on its orders (planned ones become dated production orders); exactly
+   *  as shown on the page: the optimiser may not give the same answer twice. */
+  applySchedule: (dataset: Dataset, shown: ShownSchedule) => write<ScheduleApplyResponse>("/api/schedule/apply", dataset, { ...shown }),
   /** The scheduling heuristics and profiles (what each does, when to use it). */
   scheduleCatalogue: () => call<ScheduleCatalogue>("/api/schedule/catalogue"),
   /** Every start rule, the local search and the optimiser on the same orders and weights. */

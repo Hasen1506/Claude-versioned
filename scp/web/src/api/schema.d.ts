@@ -4701,6 +4701,7 @@ export interface components {
       "dataset": components["schemas"]["Dataset"];
       "sequence"?: (Record<string, (string)[]> | null);
       "hold"?: (Record<string, number> | null);
+      "as_run"?: (components["schemas"]["ScheduleResult"]["as_run"] | null);
       "ids"?: ((string)[] | null);
     };
     "ScheduleApplyResponse": {
@@ -4745,6 +4746,7 @@ export interface components {
       "dataset": components["schemas"]["Dataset"];
       "sequence"?: (Record<string, (string)[]> | null);
       "hold"?: (Record<string, number> | null);
+      "as_run"?: (components["schemas"]["ScheduleResult"]["as_run"] | null);
     };
     "ScheduleResource": {
       "id": string;
@@ -4777,6 +4779,7 @@ export interface components {
       "holds": Record<string, number>;
       "violations": (string)[];
       "beyond_horizon": number;
+      "as_run": { order: string[]; early: string[]; backward: boolean; overtime: boolean };
       "without_routing": number;
       "overtime": components["schemas"]["OvertimeUse"];
       "issues": (components["schemas"]["Issue"])[];

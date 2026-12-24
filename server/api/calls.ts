@@ -24,7 +24,7 @@ import { runOrdersAhead } from "../engine/ordersAhead.ts";
 import type { OrdersAheadConfig } from "../engine/ordersAheadTypes.ts";
 import { runHierarchicalForecast, type HierarchyConfig } from "../engine/demandIntel.ts";
 import { applyPortalAction, buildPortalView, generateUblOrderXml, type PortalActionBody } from "../engine/portal.ts";
-import type { Dataset } from "../types.ts";
+import type { Dataset, ScheduleResult } from "../types.ts";
 import { commitPromise, firmOrders, salesOrder, samePlan, type OrderRequest } from "../engine/orders.ts";
 import { Refused } from "../refused.ts";
 import { datasetIn, isObject, text, type Json } from "./reading.ts";
@@ -90,9 +90,9 @@ export const CALLS: Record<string, Call> = {
   "/sop/figures": ({ b }) => computeCycleFigures(datasetIn(b), text(b.step) || "data"),
 
   // ---- the machine schedule and risk
-  "/schedule": ({ b }) => runSchedule(datasetIn(b), { sequence: (b.sequence ?? null) as Record<string, string[]> | null, hold: (b.hold ?? null) as Record<string, number> | null, forceOptimize: (b.optimize ?? null) as boolean | null }),
+  "/schedule": ({ b }) => runSchedule(datasetIn(b), { sequence: (b.sequence ?? null) as Record<string, string[]> | null, hold: (b.hold ?? null) as Record<string, number> | null, asRun: (b.as_run ?? null) as ScheduleResult["as_run"] | null, forceOptimize: (b.optimize ?? null) as boolean | null }),
   "/schedule/compare": ({ b }) => compareSchedules(datasetIn(b)),
-  "/schedule/apply": ({ b }) => applySchedule(datasetIn(b), { sequence: (b.sequence ?? null) as Record<string, string[]> | null, hold: (b.hold ?? null) as Record<string, number> | null, ids: (b.ids ?? null) as string[] | null }),
+  "/schedule/apply": ({ b }) => applySchedule(datasetIn(b), { sequence: (b.sequence ?? null) as Record<string, string[]> | null, hold: (b.hold ?? null) as Record<string, number> | null, asRun: (b.as_run ?? null) as ScheduleResult["as_run"] | null, ids: (b.ids ?? null) as string[] | null }),
   "/risk/simulate": ({ b }) => runRisk(datasetIn(b), b.config as Partial<RiskConfig> | undefined),
 
   // ---- promising and sales
