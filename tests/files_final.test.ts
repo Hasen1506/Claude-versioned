@@ -308,3 +308,11 @@ test("145: the quantity of an order is what was ordered, whatever it is called a
   // the only number there is, is the one
   assert.deepEqual(read({ places, products, sales_orders: "Order No,Customer,Item Code,Shipped Qty,Due Date\nO1,ABC,FAN,30,2027-01-20" }).dataset.demand!.map((x) => x.qty), [30]);
 });
+// 100 wanted, none in stock. An order that is completed needs nothing; one whose goods are only made, packed or tested still has to go, and a payment is no delivery.
+test("145: a customer's order that is completed is over, one that is only made is not", () => {
+  const f = SETS["order-received"], left = (state: string, buys = false) => read({ ...f, "sales_orders.csv": `Order No,Customer,Item Code,Order Qty,Due Date,Status\nSO1,ABC Traders,FAN,100,20/01/2027,${buys ? "Open" : state}`,
+    ...(buys ? { "open_po.csv": `PO No,Vendor,Item Code,Order Qty,Delivery Date,Status\nPO1,Kovai Motors,FAN,100,08/01/2027,${state}` } : {}) }, DEC23).dataset[buys ? "receipts" : "demand"]!.map((x) => x.qty);
+  for (const state of ["Completed", "COMPLETED", "Order completed", "Complete", "Completed.", "Fully completed", "Dispatch completed", "100% completed", "Completed 18/12/2026"]) assert.deepEqual(left(state), [], state);
+  for (const state of ["Production completed", "Work completed", "Packing completed", "Payment completed", "Testing completed", "Partially completed", "Not completed", "To be completed", "Incomplete", "50% completed", "Received"]) assert.deepEqual(left(state), [100], state);
+  for (const state of ["Manufacturing completed", "Packing completed", "Payment received", "Payment completed"]) assert.deepEqual(left(state, true), [100], state);
+});

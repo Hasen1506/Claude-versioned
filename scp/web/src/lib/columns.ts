@@ -32,7 +32,9 @@ export const stillOpen = (qtyHeading: string, qty: number, done: number) => (/op
 /** Does a status say nothing more is to come? What a supplier has shipped still is, and a customer's order that is received or made has yet to go. */
 export const isOver = (status: string, purchase: boolean) => {
   // an order, an advance or an invoice that is received, or goods that are made, have not come yet
-  const t = status.toLowerCase().replace(/\b(?:(?:po|order|advance|invoice)\s+received|production\s+completed)\b/g, " ");
+  const t = status.toLowerCase().replace(/\b(?:(?:po|order|advance|invoice|payment)\s+received|(?:production|manufacturing|assembly|packing|work|job|payment)\s+completed?)\b/g, " ");
+  // a customer's order is over when it is completed, not when only its production, packing or testing is
+  if (!purchase && /^\W*(?:(?:so|sales|order|line|item|delivery|dispatch|shipment|supply|all|fully|100)\b\W*)*completed?\b[^a-z]*$/.test(t)) return true;
   return !/part|open|pending|await|progress|\bnot\b|\bun|\bto be\b/.test(t) && (purchase ? /\b(closed|cancel+ed|completed?|received|delivered|rejected|void)\b/ : /\b(closed|cancel+ed|delivered|dispatched|despatched|shipped|invoiced|billed)\b/).test(t);
 };
 
