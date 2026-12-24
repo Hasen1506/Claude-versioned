@@ -120,5 +120,5 @@ test("107: the books say what is on the way", async ({ page }) => {
   await page.goto("/");
   await page.evaluate((d) => localStorage.setItem("scp.dataset.v1", JSON.stringify(d)), r.dataset);
   await page.goto("/#/accounts"); await page.reload();
-  await expect(page.getByText(/2,000 on the way/)).toBeVisible();
+  await expect(page.getByText(/₹\s?2(,000|(\.0*)?k) on the way/i)).toBeVisible();
 });
