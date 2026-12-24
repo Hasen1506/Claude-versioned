@@ -10,6 +10,7 @@ import { postActual } from "../server/engine/execution.ts";
 import { lenient } from "../server/engine/validate.ts";
 import { buildSalesView } from "../server/engine/selling.ts";
 import { base, buy, dem, lp } from "./golden/fixtures.ts";
+import { lateInPlan } from "./golden/cases.ts";
 import { company, dice, inUse, mixed, twoStages, workshop } from "./golden/random.ts";
 
 const seeds = (n: number) => [...Array(n).keys()].map((i) => i + 1);
@@ -252,11 +253,12 @@ test("LAST-124 every order made firm in one press, as planned: whoever had every
   let companies = 0, made = 0;
   for (const [name, ds] of [...all(150), ...seeds(60).map((n): [string, any] => [`twoStages ${n}`, twoStages(n)])]) {
     const { plan } = computePlanBundle(ds);
-    if (Math.round(lateInPlan(ds))) continue;
+    if (!plan.orders.length || Math.round(lateInPlan(ds))) continue;
     const firm = firmOrders(ds, { within_days: 9999, plan_sha256: plan.firming_sha256 });
+    assert.ok(firm.dataset, `${name}: ${firm.report.message}`);
     companies++;
     made += firm.report.firmed.length;
-    assert.equal(Math.round(lateInPlan(firm.dataset!)), 0, name);
+    assert.equal(Math.round(lateInPlan(firm.dataset)), 0, name);
   }
   assert.ok(companies > 40 && made > 200, `${companies} companies, ${made} orders`);
 });
