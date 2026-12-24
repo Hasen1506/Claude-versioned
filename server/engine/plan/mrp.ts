@@ -203,13 +203,13 @@ interface Lateness { late: number; wait: number; broken?: number; passed?: numbe
  *  the sake of others who would be a day late. A wait of 60 days weighs as much as 78 of one day. */
 const waiting = (days: number) => (days > 0 ? days + (days * days) / 200 : 0);
 /** Of two plans the better: a promise kept comes first, then that nobody less urgent goes before; to be late at all counts as much
- *  as sixteen days' longer wait. */
+ *  as ten days' longer wait. */
 const isBetter = (a: Lateness, b: Lateness) => {
   for (const k of ["broken", "passed"] as const) {
     const more = (a[k] ?? 0) - (b[k] ?? 0);
     if (Math.abs(more) > 1e-6) return more < 0;
   }
-  return a.wait + 16 * a.late < b.wait + 16 * b.late - EPS;
+  return a.wait + 10 * a.late < b.wait + 10 * b.late - EPS;
 };
 /** Who gets what and when it comes, to go back to. */
 type Standing = { pegs: Peg[]; maps: Map<unknown, unknown>[]; orders: Partial<Order>[] };
@@ -2361,7 +2361,9 @@ class Planner {
       return k;
     };
     const line: Unit[] = [], left = supplies.map((s) => s.left), stock = (u: Piece) => u.wanted >= this.b.end;
-    units.sort((x, y) => Number(stock(x.u)) - Number(stock(y.u)) || sure(y.u) - sure(x.u) || x.u.wanted - y.u.wanted || x.u.priority - y.u.priority || x.by - y.by || cmp(x.u.end ?? "", y.u.end ?? "") || x.at - y.at);
+    // goods for another place are wanted the day they have to leave, parts for a run when the customer wants what it makes
+    const due = (x: (typeof units)[number]) => (this.orderById.get(x.u.r.parent_order ?? "")?.kind === "transfer" ? Math.min(x.by, x.u.wanted) : x.u.wanted);
+    units.sort((x, y) => Number(stock(x.u)) - Number(stock(y.u)) || sure(y.u) - sure(x.u) || due(x) - due(y) || x.u.priority - y.u.priority || x.by - y.by || cmp(x.u.end ?? "", y.u.end ?? "") || x.at - y.at);
     let k = 0, longest = 0;
     for (const x of units) for (let q = x.q; q > EPS && k < left.length;) { // first come, first served
       const n = Math.min(q, left[k]), just = lastBy(x.u, x.by), late = on(supplies[k].p.supply_id, x.u.r, supplies[k].d) - x.u.on;

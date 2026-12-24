@@ -339,3 +339,62 @@ test("BOOKS-82b-RANDOM the day a rate is entered makes no difference to what the
     assert.deepEqual(late, early, `company ${seed}`);
   }
 });
+
+const cancelBill = (ds: any, date: string, id = ds.supplier_invoices.at(-1).id) => supplier(ds, "cancel_invoice", { po: id, date });
+/** A bill as it was kept before its place among the vouchers was. */
+const old = (ds: any) => ({ ...ds, supplier_invoices: ds.supplier_invoices.map((i: any, n: number, all: any[]) => { if (n < all.length - 1) return i; const { booked_after: _, booked_on: __, ...rest } = i; return rest; }) });
+
+test("BOOKS-118 a bill entered before the update can be cancelled", () => {
+  // 20 castings at 100 come on the 4th and are billed on the 5th; the bill is cancelled on the 6th. They are here and not billed: 2,000
+  const ds = cancelBill(old(bill(must(castings(), "receive", { order: "PO1", qty: 20 }), "2027-01-05", 20, 100)), "2027-01-06");
+  near(on(ds, "1400"), 2000, "stock"); near(-on(ds, "2110"), 2000, "not billed"); near(on(ds, "2100"), 0, "owed");
+  const debits = books(ds).balances.reduce((t, b) => t + b.balance, 0);
+  near(debits, 0, "debits less credits");
+});
+
+test("BOOKS-119 cancelling a wrong bill leaves goods that came after it alone", () => {
+  // 10 come at 100 and are billed at 200 by mistake: 2,000. They are sold. 10 more come at 100, and the bill is cancelled: those 10 are worth 1,000
+  let ds = must(castings(), "receive", { order: "PO1", qty: 10 });
+  ds = bill(ds, START, 10, 200);
+  near(on(ds, "1400"), 2000);
+  const sold = must(ds, "scrap", { location: "P", product: "FG", qty: 10, date: "2027-01-05" }), more = must(sold, "receive", { order: "PO1", qty: 10, date: "2027-01-06" });
+  const now = cancelBill(more, "2027-01-07");
+  near(on(now, "1400"), 1000, "stock"); near(-on(now, "2110"), 2000, "not billed"); near(on(now, "5220"), -1000, "differences");   // the 1,000 too much the goods that left were worth
+  // half of them gone: 5 at 200 and 10 at 100 are 2,000, less the 5 x 100 still in it
+  near(on(cancelBill(must(must(ds, "scrap", { location: "P", product: "FG", qty: 5, date: "2027-01-05" }), "receive", { order: "PO1", qty: 10, date: "2027-01-06" }), "2027-01-07"), "1400"), 1500);
+});
+
+test("BOOKS-120 what a bill put on top of goods that came later is taken off once", () => {
+  // 50 at 100 in stock. 20 are billed at 110 and then come; bill and receipt are both undone, in either order: 5,000 and no difference
+  const here = must(bill(castings(50), START, 20, 110), "receive", { order: "PO1", qty: 20, date: "2027-01-05" });
+  near(on(here, "1400"), 7200);
+  const back = (ds: any, date: string) => must(ds, "reverse", { movement: ds.movements.at(-1).id, date });
+  for (const ds of [back(cancelBill(here, "2027-01-06"), "2027-01-07"), cancelBill(back(here, "2027-01-06"), "2027-01-07")]) {
+    near(on(ds, "1400"), 5000, "stock"); near(on(ds, "5220"), 0, "differences"); near(on(ds, "2110"), 0, "not billed");
+  }
+});
+
+test("BOOKS-118-RANDOM a bill that is cancelled leaves the stock and what is not billed as if it had never been entered", () => {
+  let cancelledAll = 0;
+  for (let seed = 1; seed <= 400; seed++) {
+    const d = dice(seed), pick = (n: number) => d.int(0, n - 1), qty = 10 + pick(40), say: string[] = [], several = seed % 4 === 0;   // with several bills the next one takes the goods a cancelled one leaves: there only the books are checked
+    let ds = castings(pick(3) * 25, qty), billed = 0, day = START;
+    for (let k = 0; k < 12; k++) {
+      day = new Date(Date.parse(day) + pick(2) * 864e5).toISOString().slice(0, 10);
+      ds = at(ds, day);
+      const what = pick(8), live = (ds.supplier_invoices ?? []).filter((i: any) => !i.cancelled), n = 1 + pick(15);
+      try {
+        if (what <= 1) { ds = must(ds, "receive", { order: "PO1", qty: Math.min(n, ds.receipts.find((r: any) => r.id === "PO1").qty), date: day }); say.push(`receive ${ds.movements.at(-1).qty}`); }
+        else if (what <= 3 && billed < qty && (several || !live.length)) { const q = Math.min(n, qty - billed), price = [100, 200, 110, 80][pick(4)], was = pick(3) === 0; ds = bill(ds, day, q, price); if (was) ds = old(ds); billed += q; say.push(`${was ? "old " : ""}bill ${q} at ${price}`); }
+        else if (what === 4) { ds = must(ds, "scrap", { location: "P", product: "FG", qty: n, date: day }); say.push(`scrap ${n}`); }
+        else if (what === 5 && ds.movements?.length) { const m = ds.movements[pick(ds.movements.length)]; ds = must(ds, "reverse", { movement: m.id, date: day }); say.push(`reverse ${m.id} (${m.type} ${m.qty})`); }
+        else if (what >= 6 && live.length) { const i = live[pick(live.length)]; ds = cancelBill(ds, day, i.id); billed -= i.lines[0].qty; say.push(`cancel ${i.id}`); }
+      } catch { continue; }   // refused: nothing happened
+    }
+    const about = `company ${seed}: ${say.join("; ")}`, without = { ...ds, supplier_invoices: (ds.supplier_invoices ?? []).filter((i: any) => !i.cancelled) };
+    cancelledAll += (ds.supplier_invoices ?? []).length - without.supplier_invoices.length;
+    if (!several) for (const account of ["1400", "2110"]) { const [a, b] = [on(ds, account), on(without, account)]; assert.ok(Math.abs(a - b) <= 0.03, `${account}: ${a}, without the bill ${b}. ${about}`); }
+    near(books(ds).balances.reduce((t, b) => t + b.balance, 0), 0, `debits less credits, ${about}`);
+  }
+  assert.ok(cancelledAll > 200);
+});
