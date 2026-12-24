@@ -414,9 +414,11 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     return { qty: left, ordered: q, over };
   };
   /** What is taken off this row's price, as a share: under “Discount %”, 5 and 5% are the same. */
-  const discountOf = (r: Row, file: Reading): number => {
+  const discountOf = (r: Row, f: Field, file: Reading): number => {
     const c = file.columns.discount, t = r.get("discount");
     if (c === undefined || !t) return 0;
+    // a net price has it taken off already
+    if (r.head(f)?.words.some((w) => /^(nett?|discounted|after)$/.test(w))) { noteOnce(file, `“${file.headers[c]}” is off “${file.headers[file.columns[f]!]}” already`); return 0; }
     const off = readShare(t, true);
     if (typeof off !== "number" || off < 0 || off > 1) { file.changed.push({ line: r.line, what: `discount ${t}: not used` }); return 0; }
     if (off > 0) noteOnce(file, `“${file.headers[c]}” is taken off the price`);
@@ -426,7 +428,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   const priced = (r: Row, f: Field, file: Reading, p: Prod | null): { price: number; cur: string } | undefined => {
     const full = optional(r, f, file);
     if (full === undefined) return undefined;
-    const n = full * (1 - discountOf(r, file));
+    const n = full * (1 - discountOf(r, f, file));
     const h = r.head(f)!, column = r.get("currency").toUpperCase();
     const cur = readUnit(column)?.of === "money" ? readUnit(column)!.name : /^[A-Z]{3}$/.test(column) ? column : CURRENCY.find(([re]) => re.test(r.get(f)))?.[1] ?? (h.unit?.of === "money" ? h.unit.name : "");
     const unit = h.per && !["unit", "each"].includes(h.per.word) ? h.per.unit?.name ?? "" : file.columns.qty !== undefined || file.columns.on_hand !== undefined || file.columns.moq !== undefined ? r.get("unit") : "";
@@ -596,7 +598,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     if (typeof q !== "number") return q ?? "no quantity";
     const of = open$ && typeof open$ !== "string" ? open$ : null, begun = of && of.ordered > q && !of.over ? { ordered_qty: of.ordered } : {};
     if (file.kind !== "sales" && q <= 0 && !of?.over) return `quantity ${q}`;
-    const price = atHome(priced(r, "price", file, p), r, file), off = order && price !== undefined ? discountOf(r, file) : 0, cut = off > 0 ? { discount: tidyNumber(off) } : {};
+    const price = atHome(priced(r, "price", file, p), r, file), off = order && price !== undefined ? discountOf(r, "price", file) : 0, cut = off > 0 ? { discount: tidyNumber(off) } : {};
     if (file.kind === "sales") {
       if (q < 0) return `a return of ${-q}; returns are not taken off sales`;
       sold.push({ location: l.id, product: p.id, date: d.date, qty: q, ...(d.days ? { period_days: d.days } : {}), ...(price !== undefined ? { price } : {}) } as (typeof sold)[number]);

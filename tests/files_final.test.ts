@@ -322,3 +322,11 @@ test("145: a total is one however it is written, and a product called Overall st
   for (const name of ["** Total **", "*Total*", "== TOTAL ==", "__Total__", "Total c/f", "Total C/F", "Total b/f", "Total carried forward", "Total brought forward", "Tot.", "Tot", "Grand Tot.", "Sub Tot", "C/F", "Overall", "** Overall **", "*** Page Total ***"]) assert.deepEqual(ids(`${name},,35`), ["MG", "TS"], name);
   for (const row of ["Overall,Pune Plant,35", "Tot,Pune Plant,35", "Summary,Pune Plant,35", "Overall,,60", "Tot,,60", "C/F,,12", "Totem,,35", "Total Station,,35"]) assert.deepEqual(ids(row), ["MG", "TS", row.split(",")[0]], row);
 });
+// 10 % off 100 is 90. Under "Net Price" the 90 is what is paid; under "Price" the 90 is before the discount: 81.
+test("145: a net price has its discount taken off already", () => {
+  const price = (heads: string, row: string) => { const r = read({ places: "Place,Type\nWorks,plant", sales_orders: `Order No,Customer,Item,Qty,${heads},Due Date\nSO1,ABC,FAN,100,${row},2027-01-20`, open_po: `PO No,Vendor,Item,Qty,${heads},Due Date\nPO1,KOV,MOTOR,100,${row},2027-01-20`, vendors: `Vendor,Item,Lead Time Days,${heads}\nKOV,BOLT,7,${row}` }).dataset;
+    return [r.demand![0].price, r.receipts![0].price, r.purchasing_sources!.find((x) => x.product === "BOLT")!.price]; };
+  for (const head of ["Net Price", "Net Rate", "Nett Price", "Net Unit Price", "Discounted Price", "Price after discount"]) assert.deepEqual(price(`${head},Discount %`, "90,10"), [90, 90, 90], head);
+  for (const head of ["Price", "Rate", "List Price"]) assert.deepEqual(price(`${head},Discount %`, "90,10"), [81, 81, 81], head);
+  assert.deepEqual(price("List Price,Discount %,Net Price", "100,10,90"), [90, 90, 90]);
+});
