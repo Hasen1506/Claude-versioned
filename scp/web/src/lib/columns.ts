@@ -29,7 +29,8 @@ export const STATE = ["status", "orderstatus", "postatus", "sostatus", "linestat
 export const stillOpen = (qtyHeading: string, qty: number, done: number) => (/open|pending|balance|outstanding|remaining/.test(plain(qtyHeading)) ? qty : Math.max(0, +(qty - done).toFixed(6)));
 /** Does a status say nothing more is to come? What a supplier has shipped still is, and a customer's order that is received or made has yet to go. */
 export const isOver = (status: string, purchase: boolean) => {
-  const t = status.toLowerCase();
+  // an order, an advance or an invoice that is received, or goods that are made, have not come yet
+  const t = status.toLowerCase().replace(/\b(?:(?:po|order|advance|invoice)\s+received|production\s+completed)\b/g, " ");
   return !/part|open|pending|await|progress|\bnot\b|\bun|\bto be\b/.test(t) && (purchase ? /\b(closed|cancel+ed|completed?|received|delivered|rejected|void)\b/ : /\b(closed|cancel+ed|delivered|dispatched|despatched|shipped|invoiced|billed)\b/).test(t);
 };
 
@@ -100,8 +101,8 @@ export function tableIn(grid: Grid, known: (heading: string) => boolean): Table 
   grid.slice(head + 1).forEach((row, i) => {
     const cells = row.filter((c) => c.trim());
     if (!cells.length || top.every((h, k) => h === plain(row[k] ?? ""))) return;
-    // the next recipe's own title, and its headings once more
-    if (wide > 2 && (cells.length <= 2 || (cells.length === 3 && readNumber(cells[1]) !== null && readUnit(cells[2]))) && readBatch(cells.join(" "))) { under = [cells.join(" ")]; return; }
+    // the next recipe's own title, and its headings once more; only a parts list has recipes
+    if (wide > 2 && names[names.length - 1].length && (cells.length <= 2 || (cells.length === 3 && readNumber(cells[1]) !== null && readUnit(cells[2]))) && readBatch(cells.join(" "))) { under = [cells.join(" ")]; return; }
     out.under.set(line(head + 1 + i), under);
     if (isTotalRow(row, (v, c) => seen.has(`${c}|${v.toLowerCase()}`), names, () => sum(row))) { part.length = 0; out.totals.push({ line: line(head + 1 + i), why: "a total of the rows above" }); return; }
     for (const [k, n] of numbers(row)) { all[k] = (all[k] ?? 0) + n; part[k] = (part[k] ?? 0) + n; }
