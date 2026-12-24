@@ -97,3 +97,16 @@ test("LAST-DEEP a recipe of many levels with late parts is planned in seconds, w
   assert.equal(Math.round(late), 945);
   assert.ok(took < 10_000, `planned in ${Math.round(took)} ms`);
 });
+
+// ==== After the merge: the rest of the list, 134 to 145, and what was found beside it ================================================================================
+// 11 castings at 100 come on Mon 4 Jan: 1,100 in stock, not billed. One of them is billed at 120 with 40 of delivery on the 5th (160, so 60 more in stock: 1,160 and 1,000 not billed) and
+// that bill is cancelled on the 6th: 1,100 and 1,100 again. That is how the books of the 6th stand, kept before the update. The right bill, 11 at 95 in all 1,045, is entered on the 12th:
+// from then the stock is 1,045 and nothing is left to bill. The books of the 6th stay.
+T("NEXT-BOOKS-UPDATE the first bill after the update leaves the days before it alone", [[1100, -1100], [1100, -1100], [1045, 0]], () => {
+  const ds0 = base({ location_products: [lp({ unit_cost: 100 })], purchasing_sources: [buy({ price: 100 })], receipts: [{ id: "PO1", kind: "purchase", source: "PU", location: "P", product: "FG", qty: 11, due_date: "2027-01-04", price: 100 }] });
+  const until = (ds: any, to?: string) => ["1400", "2110"].map((a) => Math.round((buildAccountingView(ds, undefined, to).balances.find((b) => b.account === a)?.balance ?? 0) * 100) / 100);
+  const bill = (ds: any, date: string, r: object) => supplier({ ...ds, settings: { ...ds.settings, planning_start: date } }, { action: "enter_invoice", date, tax: 0, ...r });
+  const wrong = supplier(bill(post(ds0, { action: "receive", order: "PO1", qty: 11, date: "2027-01-04" }), "2027-01-05", { delivery_costs: 40, lines: [{ id: "PO1", qty: 1, price: 120 }] }), { action: "cancel_invoice", po: "SI-00001", date: "2027-01-06" });
+  const kept = { ...wrong, supplier_invoices: wrong.supplier_invoices.map(({ booked_after: _, booked_on: __, cancelled_entry: ___, ...i }: any) => i) }, now = bill(kept, "2027-01-12", { lines: [{ id: "PO1", qty: 11, price: 95 }] });
+  return [until(kept, "2027-01-06"), until(now, "2027-01-06"), until(now)];
+});
