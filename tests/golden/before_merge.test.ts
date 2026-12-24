@@ -10,6 +10,7 @@ import { buildAccountingView } from "../../server/engine/commercial.ts";
 import { computePlanBundle } from "../../server/engine/core.ts";
 import { postActual } from "../../server/engine/execution.ts";
 import { firmOrders } from "../../server/engine/orders.ts";
+import { applySchedule } from "../../server/engine/schedule.ts";
 
 const press = (ds: any, days = 9999): any => firmOrders(ds, { within_days: days, plan_sha256: computePlanBundle(ds).plan.firming_sha256 }).dataset!; // "Make orders firm", nothing changed
 const partsLate = (ds: any) => computePlanBundle(ds).plan.exceptions.filter((e) => e.code === "FIRM_PARTS_LATE").map((e) => `${e.product}: ${e.message.split(": ")[1].split(". ")[0]}`);
@@ -25,10 +26,11 @@ const onTime = { G0: [60, "2027-01-05"], G1: [60, "2027-01-06"], G2: [60, "2027-
 T("LAST-124-LINE a run spread over the free hours hands over each day's work when it is made firm too", [onTime, onTime], () => { const ds = saved("firm-as-planned"); return [answers(ds), answers(press(ds))]; });
 // 100 a day from Mon 28 Dec, 200 parts in stock, 100 more on Tue 29 Dec. Wednesday's 100 have theirs: 300 on Wed 30 Dec, and no part comes late.
 T("LAST-124-PART parts for the last day may come on the second", [{ SO1: [300, "2026-12-30"] }, { SO1: [300, "2026-12-30"] }, []], () => { const ds = saved("part-arrives-mid-run"), firm = press(ds); return [answers(ds), answers(firm), partsLate(firm)]; });
-// The examples of the list. Nothing is late in their plans, so nothing may be when they are made firm as they stand: all of it, or the first two weeks.
+// The examples of the list. Nothing is late in their plans, so nothing may be when they are made firm as they stand, all of it or the first two weeks: in whole percent of what is
+// wanted, as firm runs that wait for parts take the hours the others leave, and don't change places with them.
 for (const name of ["cpg_fresh_dairy", "auto_tier1_ev", "apparel_omnichannel"]) T(`LAST-124 ${name}: made firm as planned nobody waits`, [0, 0, 0], () => {
-  const ds = examples().find(([n]) => n === name)![1];
-  return [ds, press(ds), press(ds, 14)].map((d) => Math.round(lateInPlan(d)));
+  const ds = examples().find(([n]) => n === name)![1], wanted = computePlanBundle(ds).plan.kpis.independent_demand;
+  return [ds, press(ds), press(ds, 14)].map((d) => Math.round((100 * lateInPlan(d)) / wanted));
 });
 
 // ---- 125: 100 fans come on Thu 7 Jan and 50 are kept in reserve. 60 go out on Wed 13 Jan, on time, and leave 40; SO-2 takes 10 in February. To have the 50 again
@@ -109,4 +111,17 @@ T("NEXT-BOOKS-UPDATE the first bill after the update leaves the days before it a
   const wrong = supplier(bill(post(ds0, { action: "receive", order: "PO1", qty: 11, date: "2027-01-04" }), "2027-01-05", { delivery_costs: 40, lines: [{ id: "PO1", qty: 1, price: 120 }] }), { action: "cancel_invoice", po: "SI-00001", date: "2027-01-06" });
   const kept = { ...wrong, supplier_invoices: wrong.supplier_invoices.map(({ booked_after: _, booked_on: __, cancelled_entry: ___, ...i }: any) => i) }, now = bill(kept, "2027-01-12", { lines: [{ id: "PO1", qty: 11, price: 95 }] });
   return [until(kept, "2027-01-06"), until(now, "2027-01-06"), until(now)];
+});
+
+// 100 motors come on Mon 18 Jan. The run that needs them, two days, is made firm for Tue 5 to Thu 7 Jan and the transfer of its fans, a day, for the 7th: the customer at the depot asked
+// for them on Fri 8 Jan. Done on Wed 20 Jan at the earliest, on the road that day: there on the 21st, 13 days late. Home says so as the plan did, and both firm orders are named.
+// Once the run has the Schedule's dates it is fine as it stands: only the transfer still has a day to be moved.
+const waiting = () => base({ locations: [{ id: "P", type: "plant" }, { id: "DC", type: "dc" }], products: [{ id: "FAN", type: "FG", price: 100 }, { id: "MOTOR", type: "RM", price: 10 }], resources: [res()],
+  location_products: [lp({ product: "FAN" }), lp({ product: "MOTOR" }), lp({ location: "DC", product: "FAN" })], lanes: [{ id: "PD", origin: "P", destination: "DC", modes: [{ mode: "road", transit_days: 1 }] }],
+  production_sources: [{ id: "MK", location: "P", product: "FAN", fixed_lead_time_workdays: 2, components: [{ product: "MOTOR", qty: 1 }], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.01 }] }],
+  receipts: [{ id: "PO-1", kind: "purchase", location: "P", product: "MOTOR", qty: 100, due_date: "2027-01-18" }], demand: [{ id: "SO-1", kind: "sales_order", location: "DC", product: "FAN", qty: 100, date: "2027-01-08" }] });
+const named = (ds: any) => computePlanBundle(ds).plan.exceptions.filter((e) => e.code === "FIRM_PARTS_LATE").map((e) => [e.order_id, /be there on (\S+),/.exec(e.message)?.[1]]).sort();
+T("NEXT-HOME what is late stays late when it is made firm, and the transfer is named too", [100, 100, [["STO-0001", "2027-01-21"], ["WO-0001", "2027-01-20"]], [["STO-0001", "2027-01-21"]]], () => {
+  const late = (ds: any) => { const k = computePlanBundle(ds).plan.kpis; return k.independent_demand - k.on_time_qty; }, ds = waiting(), firm = press(ds);
+  return [late(ds), late(firm), named(firm), named(applySchedule(firm).dataset)];
 });

@@ -238,7 +238,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
     })),
     receipts: list(d.receipts).filter((r) => str(r.due_date)).map((r) => ({
       id: r.id, kind: r.kind ?? "purchase", location: r.location, product: r.product, qty: Math.max(0, or(r.qty, 0)),
-      ordered_qty: num(r.ordered_qty), delivery_target_qty: num(r.delivery_target_qty), due_date: toDay(r.due_date),
+      ordered_qty: num(r.ordered_qty), delivery_target_qty: num(r.delivery_target_qty), due_date: toDay(r.due_date), as_planned: !!r.planned_due && r.planned_due === r.due_date,
       start_date: day(r.start_date), source: str(r.source),
       reservations: list(r.reservations).map((v) => ({ location: v.location, product: v.product, date: toDay(v.date), qty: or(v.qty, 0) })),
       step_resources: r.step_resources ?? {}, scheduled: !!r.scheduled, po: str(r.po), sales_order: str(r.sales_order),

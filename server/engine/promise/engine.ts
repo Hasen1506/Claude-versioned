@@ -333,6 +333,11 @@ export class Promiser {
     return this.batched.has(node);
   }
 
+  /** What an order on its way brings, and when: as the plan says, late where its own parts come too late. */
+  private comesIn(r: Data["receipts"][number]): [Day, number, Day?][] {
+    return this.planned.arrivals.get(r.id) ?? expectedParts(r).map(([d, q]): [Day, number] => [grAfter(this.data, r.location, r.product, d), q]);
+  }
+
   seriesFor(node: Node): AtpSeries {
     const hit = this.series.get(node);
     if (hit) return hit;
@@ -352,8 +357,8 @@ export class Promiser {
     if (stock > EPS) this.sourcesAt(node).push([0, "stock", "", stock]);
     for (const r of this.data.receipts) {
       if (nodeKey(r.location, r.product) !== node || r.sales_order) continue;
-      for (const [d, q] of this.planned.arrivals.get(r.id) ?? expectedParts(r)) {
-        const k = this.day(grAfter(this.data, r.location, r.product, d));
+      for (const [d, q] of this.comesIn(r)) {
+        const k = this.day(d);
         this.addLots(s, k, q, r.id, lasts);
         this.sourcesAt(node).push([Math.max(k, 0), "receipt", r.id, q]);
       }
@@ -410,8 +415,8 @@ export class Promiser {
       for (const r of this.data.receipts) {
         if (!r.sales_order) continue;
         const [s, src] = at(nodeKey(r.location, r.product) + "\u0001" + r.sales_order);
-        for (const [d, q] of this.planned.arrivals.get(r.id) ?? expectedParts(r)) {
-          const k = this.day(grAfter(this.data, r.location, r.product, d));
+        for (const [d, q] of this.comesIn(r)) {
+          const k = this.day(d);
           s.addIn(k, q);
           src.push([Math.max(k, 0), "receipt", r.id, q]);
         }

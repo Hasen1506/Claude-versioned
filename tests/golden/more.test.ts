@@ -8,9 +8,9 @@ import { salesOrder } from "../../server/engine/orders.ts";
 import { answers, before, examples, lateInPlan, lateOnPromise, promises, saved } from "./cases.ts";
 import { T, base, buy, dem, lp, res, route } from "./fixtures.ts";
 
-// ---- 33: 80 in stock, 50 of them on their way out to the depot: 30 are free. The firm run of 60 is due on Tue 5 Jan, which makes 90. SO-1005 was promised
-// 70 for the 12th, a day on the road, and has them. (That run has no motors before the 14th. A firm run keeps its date, WRONG-90; the plan says so.)
-T("MORE-33 a promise saved before a transfer was made firm is still planned", [[70, "2027-01-12"], true], () => {
+// ---- 33: 80 in stock, 50 of them on their way out to the depot: 30 are free, and SO-1005, promised 70 for the 12th, has those. The firm run of 60 was due on Tue 5 Jan, a day
+// after its start, but has no motors before Thu 14 Jan: it is done on the 15th, and with a day on the road the other 40 are there on the 16th. The plan warns of it.
+T("MORE-33 a promise saved before a transfer was made firm has what is there first", [[30, "2027-01-16"], true], () => {
   const ds = saved("crash-small");
   return [answers(ds)["SO-1005/10"], computePlanBundle(ds).plan.exceptions.some((e) => e.code === "FIRM_PARTS_LATE" && e.order_id === "WO-0002")];
 });

@@ -11,10 +11,10 @@ import { firmOrders } from "../../server/engine/orders.ts";
 import { buildSalesView, salesAction } from "../../server/engine/selling.ts";
 import { lenient, validateDataset } from "../../server/engine/validate.ts";
 
-// ---- 90: the 100 motors come on Mon 18 Jan, and the firm run was to start with them on Tue 5 Jan. A firm run keeps its date: the plan counts on it for
-// the 7th, and the customer, a day away, for the 8th. But it warns that all 100 motors are late, and when they come.
+// ---- 90: the 100 motors come on Mon 18 Jan, and the firm run was to start with them on Tue 5 Jan and be done two days later, on the 7th. So it can be done on
+// Wed 20 Jan, and the customer, a day away, has the fans on the 21st. The run keeps its date until somebody moves it: that all 100 motors are late, and when they come, is said.
 const partsLate = (ds: any) => computePlanBundle(ds).plan.exceptions.filter((e) => e.code === "FIRM_PARTS_LATE").map((e) => [e.order_id, e.severity, e.message.split(". ")[0]]);
-T("WRONG-90 a firm run whose parts come late is warned about, and keeps its date", [{ SO1: [100, "2027-01-08"] }, [["WO-1", "warning", "WO-1: 100.0 of MOTOR it needs come only on 2027-01-18"]]],
+T("WRONG-90 a firm run whose parts come late is warned about, and its customer is late", [{ SO1: [0, "2027-01-21"] }, [["WO-1", "warning", "WO-1: 100.0 of MOTOR it needs come only on 2027-01-18"]]],
   () => { const ds = saved("firm-run-part-late"); return [answers(ds), partsLate(ds)]; });
 // 60 of them were drawn from stock already: 40 are still to come.
 T("WRONG-90-DRAWN what it has drawn already is not late", [["WO-1", "warning", "WO-1: 40.0 of MOTOR it needs come only on 2027-01-18"]], () => {
