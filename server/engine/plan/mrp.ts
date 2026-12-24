@@ -204,14 +204,11 @@ interface Lateness { late: number; wait: number; broken?: number; passed?: numbe
 /** What a wait of so many days weighs: every further day more than the one before, so that nobody is left waiting for weeks for
  *  the sake of others who would be a day late. A wait of 60 days weighs as much as 78 of one day. */
 const waiting = (days: number) => (days > 0 ? days + (days * days) / 200 : 0);
-/** Of two plans the better: a promise kept comes first, then that nobody less urgent goes before; to be late at all counts as much
- *  as ten days' longer wait. */
+/** Of two plans the better: a promise kept comes first. Then the waiting counts; to be late at all as much as ten days' longer wait, and a
+ *  unit that goes to somebody less urgent first as much as three units late: not for a few units, but not whatever it costs the others. */
 const isBetter = (a: Lateness, b: Lateness) => {
-  for (const k of ["broken", "passed"] as const) {
-    const more = (a[k] ?? 0) - (b[k] ?? 0);
-    if (Math.abs(more) > 1e-6) return more < 0;
-  }
-  return a.wait + 10 * a.late < b.wait + 10 * b.late - EPS;
+  const more = (a.broken ?? 0) - (b.broken ?? 0), bad = (x: Lateness) => x.wait + 10 * x.late + 30 * (x.passed ?? 0);
+  return Math.abs(more) > 1e-6 ? more < 0 : bad(a) < bad(b) - EPS;
 };
 /** The day the `x`th unit is there. */
 const from = (list: Chunk[], x: number): Day => {
@@ -3310,7 +3307,7 @@ class Planner {
       this.propagate();
       this.now = this.lateness();
       this.improve(this.many() ? 2 : 4);
-      if (isBetter(this.now, before) && this.now.wait < before.wait + EPS && this.now.late < before.late * 1.1) continue;
+      if (isBetter(this.now, before) && this.now.wait < before.wait + EPS && (this.now.late < before.late * 1.1 || this.now.passed! < before.passed! - EPS)) continue;
       this.back(was);
       [this.now, this.keepSlots] = [before, kept];
     }
