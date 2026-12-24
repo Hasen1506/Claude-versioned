@@ -364,10 +364,10 @@ test("48: who serves a customer is worked out again when the stock has moved, an
   // chosen by the planner in the first week it stays, and is shown with what would be better, to be changed
   const said = start(factoryAndDepot(500, 5, 7, [["Zenith", 3, 100]]), { other: { "serves|Zenith": "PUNE-PLANT" } } as Answers), kept = again(said, week2, { absent: { orders: "clear" } }), q = asked(kept, "serves");
   assert.deepEqual([lateOf(kept), q.map((x) => x.value)], [95, ["PUNE-PLANT"]]);
-  assert.match(q[0].why!, /^You chose .* with earlier files\. .* would get more there in time/);
+  assert.match(q[0].why!, /^You chose .* with earlier files\. .* would by our estimate get more there in time/);
   const changed = again(said, week2, { absent: { orders: "clear" }, other: { "serves|Zenith": "DELHI-DEPOT" } });
   assert.deepEqual([lateOf(changed), boughtOf(changed)], [0, 0]);
-  assert.match(asked(changed, "serves")[0].why!, /^You chose .*\. It gets the most there in time/);
+  assert.match(asked(changed, "serves")[0].why!, /^You chose .*\. By our estimate it gets the most there in time/);
 });
 
 test("69, 70: a routes file that says who serves a customer is not asked about, and the reason given is true", () => {
@@ -375,9 +375,9 @@ test("69, 70: a routes file that says who serves a customer is not asked about, 
   const r = start(files);
   assert.deepEqual(asked(r, "serves").map((q) => q.subject), ["Apex"]);
   assert.deepEqual(r.dataset.lanes!.filter((l) => l.destination === "Zenith").map((l) => l.origin), ["DELHI-DEPOT"]);
-  assert.match(asked(r, "serves")[0].why!, /^The files don't say\. Pune Plant gets the most/);
+  assert.match(asked(r, "serves")[0].why!, /^The files don't say\. By our estimate from these files, Pune Plant gets the most/);
   const wrong = asked(start(files, { other: { "serves|Apex": "DELHI-DEPOT" } } as Answers), "serves")[0];
-  assert.equal(wrong.why, "You chose Delhi Depot. Pune Plant would get more there in time.");
+  assert.equal(wrong.why, "You chose Delhi Depot. Pune Plant would by our estimate get more there in time.");
 });
 
 test("47, 48: the place proposed is the best there is, this week and the next", () => {
@@ -493,12 +493,33 @@ test("115: goods that are only in the factory go straight to the customer, whate
   }
 });
 
+test("70: the place said to get the most of a product there in time does, and it is said to be an estimate", () => {
+  // each customer's orders of each product, planned as proposed and with either place serving everybody everything: what is in time as proposed is the most
+  const places = ["Pune Plant", "Delhi Depot"], items = ["MG", "TS"];
+  let said = 0;
+  const wrong: string[] = [];
+  for (let seed = 1; seed <= 250; seed++) {
+    const d = dice(seed), lead = d.pick([2, 7, 14]), orders = items.flatMap((i) => [...Array(d.int(1, 2))].map(() => ["Zenith", i, inDays(d.int(2, 12)), d.int(1, 12) * 10]));
+    const files = [csv("stock", "Item,Plant,Qty\n" + items.flatMap((i) => places.map((p) => [i, p, d.pick([0, 0, 5, 40, 90, 300])].join())).join("\n")), csv("suppliers", "Supplier,Item,Plant,Lead Time (Days),Price\n" + items.map((i) => `Steel Co,${i},Pune Plant,${lead},Rs 100`).join("\n")),
+      csv("orders", "Customer,Item,Delivery Date,Qty\n" + orders.map((o) => o.join()).join("\n"))];
+    const r = start(files), q = asked(r, "serves")[0];
+    if (!/gets the most there in time/.test(q?.why ?? "")) continue;
+    said++;
+    assert.match(q.why!, /by our estimate/i);
+    const late = (x: ReturnType<typeof start>) => { const by: Record<string, number> = { MG: 0, TS: 0 }; for (const [id, c] of computePlanBundle(x.dataset as never).reqCoverage) if (id.startsWith("D:")) by[x.dataset.demand!.find((o) => id.includes(o.id!))!.product] += c.lateQty; return by; };
+    const now = late(r);
+    for (const at of ["PUNE-PLANT", "DELHI-DEPOT"]) { const other = late(start(files, { other: { "serves|Zenith": at } } as Answers)); for (const i of items) if (now[i] > other[i] + 1e-6) wrong.push(`seed ${seed}: ${i} ${now[i]} late as proposed, ${other[i]} from ${at}`); }
+  }
+  // the reading of files works it out without the whole plan, which shares goods between a late order and the next in its own way: 1 in 100 may differ
+  assert.ok(said > 80 && wrong.length <= said / 50, `${said}: ${wrong.join("; ")}`);
+});
+
 test("121: a place that was chosen and has run empty is asked about again", () => {
   const next = inDays(7), chosen = { other: { "serves|Zenith": "DELHI-DEPOT" } } as Answers;
   const week2 = (first: ReturnType<typeof start>, files: ReturnType<typeof factoryAndDepot>, answers: Answers = {}) => readWorkbook(files.filter((f) => f.name !== "suppliers"), first.dataset, { absent: { orders: "clear" }, ...answers }, next);
   // Wed 30 Dec: the depot has none. By way of it the factory's goods come after 2 + 2 days, straight after 2: in time for day 3
   const one = start(factoryAndDepot(500, 5, 7, [["Zenith", 3, 100]]), chosen), files = factoryAndDepot(500, 0, 7, [["Zenith", 3, 100]], next), q = asked(week2(one, files), "serves");
-  assert.deepEqual(q.map((x) => [x.value, x.why]), [["DELHI-DEPOT", "You chose Delhi Depot with earlier files. Pune Plant would get more there in time."]]);
+  assert.deepEqual(q.map((x) => [x.value, x.why]), [["DELHI-DEPOT", "You chose Delhi Depot with earlier files. Pune Plant would by our estimate get more there in time."]]);
   assert.equal(lateOf(week2(one, files, { other: { "serves|Zenith": "PUNE-PLANT" } } as Answers)), 0);
   for (let seed = 1; seed <= 200; seed++) {
     const d = dice(seed), at = d.pick(["DELHI-DEPOT", "PUNE-PLANT"]), week = (from: string) => factoryAndDepot(d.pick([0, 5, 40, 300]), d.pick([0, 5, 40, 300]), d.pick([2, 7, 14]), [["Zenith", d.int(2, 14), d.int(1, 12) * 10]], from);

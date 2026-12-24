@@ -1058,8 +1058,8 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     if (![...guessed.values()].some((g) => g.lane.destination === to)) continue;
     const firsts = new Set(firstFor.get(to)!.values()), chosen = choice(to), each = firsts.size > 1 && !chosen;
     const better = [...bestFor.get(to)!].filter(([, x]) => x !== chosen), best = [...new Set(better.map(([, x]) => x))];
-    const why = !chosen ? `The files don't say. ${each ? "Each product comes from the place that gets the most there in time." : `${name$([...firsts][0])} gets the most there in time.`}`
-      : `You chose ${name$(chosen)}${said$("serves", to) ? "" : " with earlier files"}. ${!best.length ? "It gets the most there in time." : `${best.map(name$).join(" and ")} would get more ${better.length < bestFor.get(to)!.size ? `of ${some(better.map(([p]) => prods.find((x) => x.id === p)?.name ?? p))} ` : ""}there in time.`}`;
+    const why = !chosen ? `The files don't say. ${each ? "By our estimate from these files, each product comes from the place that gets the most there in time." : `By our estimate from these files, ${name$([...firsts][0])} gets the most there in time.`}`
+      : `You chose ${name$(chosen)}${said$("serves", to) ? "" : " with earlier files"}. ${!best.length ? "By our estimate it gets the most there in time." : `${best.map(name$).join(" and ")} would by our estimate get more ${better.length < bestFor.get(to)!.size ? `of ${some(better.map(([p]) => prods.find((x) => x.id === p)?.name ?? p))} ` : ""}there in time.`}`;
     questions.push({ id: "serves", subject: to, ask: `Who serves ${name$(to)}?`, why, value: each ? "each" : [...firsts][0],
       choices: [...(firsts.size > 1 || said$("serves", to) === "each" ? [{ value: "each", label: "The place that has each product" }] : []), ...[...new Set([...places, ...firsts])].map((x) => ({ value: x, label: name$(x) })), ...(chosen ? [{ value: "", label: "Whichever gets the most there in time" }] : [])] });
   }
