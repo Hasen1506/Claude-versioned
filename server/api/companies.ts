@@ -29,18 +29,20 @@ export function companyRoutes(): Router {
   });
 
   // ---- the company and its saves
+  /** The numbers a browser gave this save and the ones before it that it had no answer to, this one last. */
+  const sentAs = (b: Record<string, unknown>) => (Array.isArray(b.sent) ? b.sent.map((x) => text(x).slice(0, 64)).filter(Boolean).slice(-200) : undefined);
   r.get("/companies/:id", (req, res) => { const { c, user } = companyOf(req); res.json({ meta: co.companyMeta(c, user), dataset: c.dataset }); });
   r.put("/companies/:id", (req, res) => {
     const { c, actor, user } = companyOf(req, "planner"), b = bodyOf(req), base = Number(b.base_revision);
     const ds = co.workingCopy(c, isObject(b.patch) ? { patch: b.patch } : { dataset: b.dataset }, base);
-    res.json(saved(c, user, co.commitCompanyDataset(c, actor, ds, base, { action: "saved", note: text(b.note) })));
+    res.json(saved(c, user, co.commitCompanyDataset(c, actor, ds, base, { action: "saved", note: text(b.note), sentAs: sentAs(b)?.at(-1) })));
   });
   r.post("/companies/:id/merge", (req, res) => {
     const b = bodyOf(req), preview = b.preview === true, { c, actor, user } = companyOf(req, preview ? "viewer" : "planner"), rev = Number(b.base_revision);
     const base = isObject(b.base) ? datasetIn(b.base, "keep") : co.datasetAt(c, rev);
     const mine = isObject(b.patch) ? co.workingCopy(c, { patch: b.patch }, rev) : datasetIn(b.dataset, "keep");
     const choose = (isObject(b.choose) ? b.choose : {}) as Record<string, "mine" | "theirs">;
-    const out = co.mergeInto(c, actor, mine, base, rev, { cleanOnly: b.clean_only === true, choose, preview });
+    const out = co.mergeInto(c, actor, mine, base, rev, { cleanOnly: b.clean_only === true, choose, preview, sent: sentAs(b) });
     res.json({ ...out, held: out.held ? co.heldView(out.held, user) : null, meta: co.companyMeta(c, user) });
   });
   r.delete("/companies/:id", (req, res) => { const { c, actor } = companyOf(req, "owner"); co.deleteCompany(c, actor); res.json({ ok: true }); });

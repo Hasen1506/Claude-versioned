@@ -130,6 +130,8 @@ export interface Reservation { location: string; product: string; date: Day; qty
 export interface ScheduledReceipt {
   id: string; kind: "purchase" | "production" | "transfer"; location: string; product: string; qty: number;
   ordered_qty: number | null; delivery_target_qty: number | null; due_date: Day; start_date: Day | null;
+  /** Still on the date the plan gave it. */
+  as_planned: boolean;
   source: string | null; reservations: Reservation[]; step_resources: Record<string, string>; scheduled: boolean;
   po: string | null; sales_order: string | null; confirmed_date: Day | null; confirmed_qty: number | null;
   confirmations: { date: Day; qty: number }[];

@@ -189,7 +189,10 @@ const every = (n: number): [string, any][] => seeds(n).flatMap((seed) => (Object
 // there, are not in the file. Fewer late for a little more waiting, or the other way round, is a choice; more of both is worse.
 test("RANDOM-BEFORE hardly any company is later all round than it was before the planner was changed, and all together they wait less", () => {
   const make = { ...kinds, w: workshop } as Record<string, (seed: number) => any>;
-  const all = Object.entries(before.waits).filter(([name]) => !NOT_DOABLE.includes(name)).map(([name, was]) => ({ name, was, now: waitsInPlan(make[name[0]](Number(name.slice(1)))) }));
+  // (nor do those say anything that have a firm run without its parts: the plans of that time counted it on its date all the same)
+  const all = Object.entries(before.waits).filter(([name]) => !NOT_DOABLE.includes(name)).map(([name, was]) => ({ name, was, ds: make[name[0]](Number(name.slice(1))) }))
+    .filter(({ ds }) => !computePlanBundle(ds).plan.exceptions.some((e) => e.code === "FIRM_PARTS_LATE")).map((x) => ({ ...x, now: waitsInPlan(x.ds) }));
+  assert.ok(all.length > 450, `${all.length}`);
   const worse = all.filter(({ was, now }) => now[0] > was[0] + 1 && now[1] > 1.05 * was[1] + 10);
   assert.ok(worse.length <= 0.03 * all.length, `${worse.length} of ${all.length} are later: ${worse.map((w) => `${w.name} ${w.was} now ${w.now}`).join(", ")}`);
   for (const some of [all.filter((x) => x.name[0] === "w"), all.filter((x) => x.name[0] !== "w")]) for (const [i, what] of ["units late", "units times days", "longest waits"].entries()) {

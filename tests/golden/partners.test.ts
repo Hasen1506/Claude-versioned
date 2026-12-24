@@ -306,6 +306,18 @@ test("GROUP-04 profit counts for the group only on what was sold on", () => {
   assert.deepEqual([c.stock_entities, c.stock_group, c.cost_of_sales_entities, c.cost_of_sales_group], [18750, 15000, 12500, 10000]);
 });
 
+test("GROUP-04b a wrong bill that was cancelled is no profit of the group", () => {
+  // The same 50, bought at 500 and billed at 600 by mistake before they cross and 20 of them are sold. The bill is cancelled: all of it is as above, 12,500 less 10,000 sold on.
+  const day = { date: "2027-01-04" }, step = (ds: any, r: object) => { const x = postActual(ds, { ...day, ...r } as never); assert.ok(x.report.ok, x.report.message); return x.dataset as any; };
+  const ds0 = two({ location_products: [lp({ on_hand: 0, standard_cost: 500 }), lp({ location: "DC", on_hand: 0, standard_cost: 500 })], purchasing_sources: [buy({ price: 500 })], movements: [], demand: [{ id: "SO-1", kind: "sales_order", location: "DC", product: "FG", qty: 20, date: "2027-01-04" }],
+    receipts: [{ id: "PO1", kind: "purchase", source: "PU", location: "P", product: "FG", qty: 50, due_date: "2027-01-04", price: 500 }, { id: "TR-1", kind: "transfer", location: "DC", product: "FG", qty: 50, due_date: "2027-01-18", source: "P" }] });
+  const billed = purchasingAction(step(ds0, { action: "receive", order: "PO1", qty: 50 }), { action: "enter_invoice", ...day, tax: 0, lines: [{ id: "PO1", qty: 50, price: 600 }] } as never).dataset as any;
+  const sold = step(step(step(billed, { action: "ship", order: "TR-1", qty: 50 }), { action: "receive", order: "TR-1", qty: 50 }), { action: "deliver", order: "SO-1", qty: 20, ship_from: "DC" });
+  const c = runIntercompanyEngine(purchasingAction(sold, { action: "cancel_invoice", po: "SI-00001", ...day } as never).dataset as any).consolidation;
+  assert.deepEqual([c.sales, c.cost, c.margin, c.unrealised, c.realised], [31250, 25000, 6250, 3750, 2500]);
+  assert.deepEqual([c.stock_entities, c.stock_group, c.cost_of_sales_entities, c.cost_of_sales_group], [18750, 15000, 12500, 10000]);
+});
+
 test("GROUP-05 selling price less a margin, and a closed transfer keeps its shipment", () => {
   // It sells for 1,000 less 30% = 700.
   const minus = two({ transfer_prices: [{ id: "T1", seller: "", buyer: "WEST", product: "FG", method: "resale_minus", markup: 0.3 }] });

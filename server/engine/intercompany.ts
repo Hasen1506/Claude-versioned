@@ -66,9 +66,12 @@ function totalsOf(ds: Dataset, i: Invoice) {
   return { split, lines, net, tax, total, paid, open: i.cancelled ? 0 : round(total - paid) };
 }
 
+/** The books of the group count without the supplier's bills that were cancelled: vouchers keep the days between, and what they left there would pass for profit. */
+const groupBooks = (ds: Dataset, of: "entity" | "group") => stockLedger({ ...ds, supplier_invoices: (ds.supplier_invoices ?? []).filter((i) => !i.cancelled) }, of);
+
 /** The books of both sides as far as this needs them, and each shipment with its cost, price and bills. */
 function read(ds: Dataset) {
-  const own = stockLedger(ds, "entity"), bills = billedOf(ds), value = unitValues(ds);
+  const own = groupBooks(ds, "entity"), bills = billedOf(ds), value = unitValues(ds);
   const rows = shipmentsOf(ds).map((s) => {
     const b = bills.get(s.id) ?? { qty: 0, price: null, ids: [] }, entry = own.shipped.get(s.id), posted = own.postings.find((p) => p.doc === s.id && !p.reverses);
     const cost = entry?.cost ?? (posted && posted.qty ? Math.abs(posted.amount / posted.qty) : value(s.from, s.product).value);
@@ -85,7 +88,7 @@ function yearOf(ds: Dataset, day: string): [string, string] {
 }
 
 export function runIntercompanyEngine(ds: Dataset): IntercompanyView {
-  const day = today(ds), round = moneyRounder(currencyOf(ds)), [from, until] = yearOf(ds, day), within = (d: string) => d >= from && d <= until, { own, rows } = read(ds), group = stockLedger(ds, "group"), value = unitValues(ds);
+  const day = today(ds), round = moneyRounder(currencyOf(ds)), [from, until] = yearOf(ds, day), within = (d: string) => d >= from && d <= until, { own, rows } = read(ds), group = groupBooks(ds, "group"), value = unitValues(ds);
   const zero = () => ({ sales: 0, cost: 0, purchases: 0, billed: 0, tax: 0, receivable: 0, payable: 0, stock: 0, places: [] as string[] }), by = new Map<string, ReturnType<typeof zero>>();
   const at = (id: string) => by.get(id) ?? by.set(id, zero()).get(id)!;
   for (const id of ["", ...(ds.entities ?? []).map((e) => e.id)]) at(id);

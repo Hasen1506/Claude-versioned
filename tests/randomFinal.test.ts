@@ -171,7 +171,7 @@ test("FINAL-114 the Schedule of no small workshop takes seconds", () => {
   assert.deepEqual(slow, []);
 });
 
-test("WRONG-90 a firm run keeps its date, and is warned about when a part of it comes after the day it starts", () => {
+test("WRONG-90 what a firm run has no parts for comes as many working days after them as the run takes, and is warned about", () => {
   for (const n of seeds(300)) {
     const roll = dice(n).int, qty = 10 * roll(2, 20), names = ["A", "B", "C"].slice(0, roll(1, 3)), start = roll(0, 11), days = roll(1, 4);
     const working = (d: number) => d % 7 < 5, next = (d: number): number => (working(d) ? d : next(d + 1)), on = (d: number, k: number): number => (k ? on(next(d + 1), k - 1) : d);
@@ -186,7 +186,9 @@ test("WRONG-90 a firm run keeps its date, and is warned about when a part of it 
     // of each part, what comes after the morning the run starts
     const after = Math.max(...names.map((p) => loads.filter((x) => x.p === p && x.d > first).reduce((t, x) => t + x.q, 0)));
     const [o] = orders(ds), said = computePlanBundle(ds).plan.exceptions.filter((e) => e.code === "FIRM_PARTS_LATE").map((e) => [e.order_id, +e.message.split(" of ")[0].split(": ")[1].replace(",", "")]);
-    assert.deepEqual([o.onTimeQty, said], [qty, after ? [["WO-1", after]] : []], `${n}`);
+    // the rest is there on its day; what waits is started when its last part is there, on a working day, and takes as long as the run was to take
+    const there = Math.max(due, ...loads.filter((x) => x.d > first).map((x) => on(next(x.d), days)));
+    assert.deepEqual([o.onTimeQty, o.availDate, said], [qty - after, day(there), after ? [["WO-1", after]] : []], `${n}`);
   }
 });
 
