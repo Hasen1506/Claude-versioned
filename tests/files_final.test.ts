@@ -288,3 +288,23 @@ test("a purchase order the supplier has received, been paid for or made is still
   const ds = read({ ...f, "sales_orders.csv": orders }, DEC23).dataset, up = upload(ds, "receipts", "id,kind,location,product,Order Qty,due_date,Status\nX1,purchase,Factory,FAN,30,20/01/2027,PO Received");
   assert.deepEqual([up.missing, up.problems, ds.receipts!.find((r) => r.id === "X1")?.qty], [[], [], 30]);
 });
+
+// ---- 145: the rest of the files ------------------------------------------------------------------------------------------------
+// 100 ordered, 30 shipped. Of a customer's order 70 are still to go. What a supplier has shipped is still to come: 100. What has been received is here: 70.
+test("145: the quantity of an order is what was ordered, whatever it is called and wherever the shipped one stands", () => {
+  const places = "Place,Type\nFactory,plant\nABC,customer\nKOV,supplier", products = "Item Code,Item Name,Unit\nFAN,Fan,Nos";
+  const both = (kind: "demand" | "receipts", heads: string) => {
+    const [a, b] = heads.split(","), row = [a, b].map((h) => (/ship|dispatch|deliver|receiv/i.test(h) ? 30 : 100)), sells = kind === "demand";
+    const start = read({ places, products, [sells ? "sales_orders" : "open_po"]: `${sells ? "Order No,Customer" : "PO No,Vendor"},Item Code,${heads},Due Date\nO1,${sells ? "ABC" : "KOV"},FAN,${row},2027-01-20` }).dataset;
+    const ds = read({ places, products }).dataset, up = upload(ds, kind, `id,kind,location,product,${heads},${sells ? "date" : "due_date"}\nO1,${sells ? "order,ABC" : "purchase,Factory"},FAN,${row},2027-01-20`);
+    assert.deepEqual([up.missing, up.problems], [[], []], heads);
+    return [start[kind]!.map((x) => x.qty), ds[kind]!.map((x) => x.qty)];
+  };
+  for (const ordered of ["Ordered Qty", "Order Qty", "Qty Ordered", "Ordered Quantity", "Booked Qty", "PO Qty"]) for (const gone of ["Shipped Qty", "Qty Shipped", "Dispatched Qty"]) for (const heads of [`${ordered},${gone}`, `${gone},${ordered}`]) {
+    assert.deepEqual(both("demand", heads), [[70], [70]], heads);
+    assert.deepEqual(both("receipts", heads), [[100], [100]], heads);
+  }
+  assert.deepEqual(both("receipts", "Ordered Qty,Received Qty"), [[70], [70]]);
+  // the only number there is, is the one
+  assert.deepEqual(read({ places, products, sales_orders: "Order No,Customer,Item Code,Shipped Qty,Due Date\nO1,ABC,FAN,30,2027-01-20" }).dataset.demand!.map((x) => x.qty), [30]);
+});

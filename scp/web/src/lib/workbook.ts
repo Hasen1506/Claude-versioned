@@ -5,7 +5,7 @@
 import type { Dataset } from "../api/types";
 import { settleForecasts } from "./forecasts";
 import { localToday } from "./today";
-import { callsIt, canCount, roughly, COME_QTY, DONE_QTY, DUE, FAR_MORE, isOver, STATE, stillOpen, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY, PERIOD, periodHeading, periodUnder, rhythm, plain, PLACE, QTY, readBatch, titleFits, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
+import { callsIt, canCount, roughly, COME_QTY, DONE_QTY, DUE, FAR_MORE, isOver, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY, PERIOD, periodHeading, periodUnder, rhythm, plain, PLACE, QTY, readBatch, titleFits, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
   unitsIn, unpivotPeriods, UOM, type Heading } from "./columns";
 import type { Grid, WorkbookSheet } from "./tabular";
 
@@ -43,8 +43,8 @@ const FIELDS: Record<Exclude<Kind, "skip">, Partial<Record<Field, string[]>>> = 
   stock: { product: ITEM, location: PLACE, on_hand: [...STOCK, ...QTY], safety_stock: ["safetystock", "safetystockqty", "ssqty", "minstock", "minimumstock", "buffer"], unit: UOM, pack: PACK, cost: ["unitcost", "standardcost", "cost"], currency: CURRENCIES },
   sales: { date: ["date", "salesdate", "invoicedate", "billingdate", "shipdate", ...PERIOD], product: ITEM, location: [...PLACE, ...PARTY], qty: QTY, unit: UOM, pack: PACK, price: ["unitprice", "sellingprice", "price", "rate"], discount: DISCOUNT, currency: CURRENCIES },
   forecast: { date: ["date", ...PERIOD, "duedate"], product: ITEM, location: [...PLACE, ...PARTY], qty: QTY, unit: UOM, pack: PACK },
-  orders: { number: ["salesorder", "salesorderno", "salesordernumber", "sonumber", "sono", "orderno", "ordernumber", "orderid", "so", "order", "id"], ordered: ORDERED, date: [...DUE, "date"], product: ITEM, location: [...PARTY, ...PLACE], qty: ["openqty", "pendingqty", "balanceqty", ...QTY], unit: UOM, pack: PACK, price: ["unitprice", "sellingprice", "price", "rate"], discount: DISCOUNT, currency: CURRENCIES, received: DONE_QTY, state: STATE },
-  purchases: { number: ["ponumber", "pono", "purchaseorder", "poid", "po", "orderno", "ordernumber", "documentno", "id"], supplier: ["suppliercode", "supplierid", "supplier", "vendorcode", "vendorid", "vendor"], ordered: ORDERED, date: [...DUE, "date"], product: ITEM, location: [...PLACE, "deliverto", "shipto"], qty: ["openqty", "pendingqty", "balanceqty", ...QTY], unit: UOM, pack: PACK, cost: ["unitcost", "unitprice", "purchaseprice", "price", "rate"], discount: DISCOUNT, currency: CURRENCIES, received: COME_QTY, state: STATE },
+  orders: { number: ["salesorder", "salesorderno", "salesordernumber", "sonumber", "sono", "orderno", "ordernumber", "orderid", "so", "order", "id"], ordered: ORDERED, date: [...DUE, "date"], product: ITEM, location: [...PARTY, ...PLACE], qty: ["openqty", "pendingqty", "balanceqty", ...ORDER_QTY], unit: UOM, pack: PACK, price: ["unitprice", "sellingprice", "price", "rate"], discount: DISCOUNT, currency: CURRENCIES, received: DONE_QTY, state: STATE },
+  purchases: { number: ["ponumber", "pono", "purchaseorder", "poid", "po", "orderno", "ordernumber", "documentno", "id"], supplier: ["suppliercode", "supplierid", "supplier", "vendorcode", "vendorid", "vendor"], ordered: ORDERED, date: [...DUE, "date"], product: ITEM, location: [...PLACE, "deliverto", "shipto"], qty: ["openqty", "pendingqty", "balanceqty", ...ORDER_QTY], unit: UOM, pack: PACK, cost: ["unitcost", "unitprice", "purchaseprice", "price", "rate"], discount: DISCOUNT, currency: CURRENCIES, received: COME_QTY, state: STATE },
   suppliers: { supplier: ["suppliercode", "supplierid", "vendorcode", "vendorid", "supplier", "vendor", "code", "id"], supplier_name: ["suppliername", "vendorname", ...NAMES], product: ITEM, location: PLACE, region: ["city", "region", "state", "country"], lead_time: LEAD, moq: ["moq", "moqqty", "minimumorder", "minorderqty", "minimumorderqty", "minorder", "minqty"], unit: UOM, pack: PACK, cost: ["purchaseprice", "unitcost", "unitprice", "price", "cost", "rate"], discount: DISCOUNT, currency: CURRENCIES },
   parts: { parent: ["parent", "parentitem", "finishedproduct", "finishedgood", "fg", "assembly", "product"], component: ["component", "componentitem", "child", "childitem", "part", "rawmaterial", "input", "ingredient", "material"], output: OUTPUT, qty: ["qtyper", "qtyperunit", "usage", "qty", "quantity"], unit: UOM, scrap: ["scrap", "scraprate", "wastage", "loss"], location: PLACE },
   routes: { id: ["laneid", "routeid", "id"], origin: ["origin", "from", "fromsite", "fromlocation", "shipfrom", "source"], destination: ["destination", "to", "tosite", "tolocation", "shipto"], transit: ["transitdays", "transittime", "transit", "days", ...LEAD] },
@@ -100,17 +100,20 @@ export function mapColumns(kind: Kind, headers: string[]): Columns {
   if (kind === "skip") return {};
   const h = headers.map(readHeading), out: Columns = {}, taken = new Set<number>();
   const fields = Object.entries(FIELDS[kind]) as [Field, string[]][];
+  const ordering = kind === "orders" || kind === "purchases", gone = (x: Heading) => DONE_QTY.some((w) => says(x, w));
   for (const exact of [true, false]) {
     for (const [f, words] of fields) {
       if (out[f] !== undefined) continue;
       for (const w of words) {
         // “Order Date” ends with “date” and is not the day it is due: a date is taken only by its own name
         if (!exact && (w.length < (/^(qty)$/.test(w) ? 3 : 4) || f === "date" || f === "ordered" || f === "unit" || f === "output" || f === "received" || f === "state" || f === "discount")) continue;
-        const i = h.findIndex((x, j) => !taken.has(j) && !!x.full && fits(f, x) && (exact ? says(x, w) : x.key.startsWith(w) || x.key.endsWith(w)));
+        const i = h.findIndex((x, j) => !taken.has(j) && !!x.full && fits(f, x) && !(ordering && f === "qty" && gone(x)) && (exact ? says(x, w) : x.key.startsWith(w) || x.key.endsWith(w)));
         if (i >= 0) { out[f] = i; taken.add(i); break; }
       }
     }
   }
+  // a list with only what was shipped is about that
+  if (ordering && out.qty === undefined) { const i = h.findIndex((x) => says(x, "shippedqty")); if (i >= 0) { out.qty = i; if (out.received === i) delete out.received; } }
   if ((kind === "products" || kind === "places") && out.id === undefined && out.name !== undefined) out.id = out.name;
   return out;
 }

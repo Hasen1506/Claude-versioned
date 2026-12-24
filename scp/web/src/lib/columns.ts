@@ -20,6 +20,8 @@ export const DUE = ["requesteddate", "deliverydate", "deliverby", "deliverbydate
 export const ORDERED = ["orderdate", "sodate", "podate", "ordered", "orderedon", "dateoforder", "createdon", "documentdate", "docdate", "bookingdate"];
 export const PERIOD = [...["month", "week", "period"].flatMap((p) => ["", "of", "start", "starting", "startdate", "startingdate", "beginning", "commencing", "from", "date", "end", "ending", "enddate", "endingdate"].map((w) => p + w)),
   "wc", "forecastdate", "startdate", "startingdate"];
+/** An order's quantity is what was ordered: what has been shipped of it is another number. */
+export const ORDER_QTY = ["orderedqty", "orderedquantity", "qtyordered", "quantityordered", ...QTY.filter((w) => w !== "shippedqty")];
 /** What has already come of an order: the quantity beside it is what was ordered. */
 export const COME_QTY = ["receivedqty", "qtyreceived", "received", "receivedquantity", "grnqty", "grqty", "grn", "goodsreceived", "inwardqty", "deliveredqty", "qtydelivered", "delivered", "deliveredquantity", "suppliedqty"];
 /** And of a customer's order what has gone. What a supplier has shipped is still to come. */
