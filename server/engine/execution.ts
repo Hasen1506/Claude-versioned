@@ -139,7 +139,9 @@ function post(
   if (!next.movements) next.movements = [];
   if (!next.receipts) next.receipts = [];
   if (!next.demand) next.demand = [];
-  const postDate = req.date || next.settings?.planning_start || new Date().toISOString().slice(0, 10);
+  // what is undone was done first: a reversal is never dated before it
+  const undone = req.action === "reverse" ? next.movements.find((m) => m.id === req.movement)?.date ?? "" : "", said = req.date || next.settings?.planning_start || new Date().toISOString().slice(0, 10);
+  const postDate = undone > said ? undone : said;
   const createdMovIds: string[] = [];
 
   type Type = Moves[number]["type"];
@@ -374,9 +376,9 @@ function post(
     } as NonNullable<Dataset["history"]>[number]);
 
     const rem = Math.max(0, Math.round((dem.qty - shipQty) * 1000) / 1000);
-    // the promise is kept for what left, earliest first: the rest of it still holds
+    // the promise is kept for what left, from that place first, then the earliest: the rest of it still holds
     let gone = rem <= 1e-6 || req.final ? Infinity : shipQty;
-    next.confirmations = (next.confirmations ?? []).filter((c) => c.order === dem.id).sort((a, b) => a.ship_date.localeCompare(b.ship_date)).reduce((all, c) => {
+    next.confirmations = (next.confirmations ?? []).filter((c) => c.order === dem.id).sort((a, b) => Number(b.ship_from === shipFrom) - Number(a.ship_from === shipFrom) || a.ship_date.localeCompare(b.ship_date)).reduce((all, c) => {
       const off = Math.min(gone, c.qty);
       gone -= off;
       return off <= 1e-6 ? all : all.flatMap((x) => (x !== c ? [x] : c.qty - off > 1e-6 ? [{ ...c, qty: r3(c.qty - off) }] : []));

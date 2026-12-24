@@ -398,3 +398,32 @@ test("BOOKS-118-RANDOM a bill that is cancelled leaves the stock and what is not
   }
   assert.ok(cancelledAll > 200);
 });
+
+test("BOOKS-96 a reversal is booked no earlier than what it reverses", () => {
+  // The company's first day is 30 November; 20 at 100 are received on 2 December and taken back. November never had them.
+  const nov = "2026-11-30", ds0 = castings(0); ds0.settings.planning_start = nov; ds0.receipts[0].due_date = "2026-12-02";
+  const here = must(ds0, "receive", { order: "PO1", qty: 20, date: "2026-12-02" });
+  for (const said of [{ date: undefined }, { date: nov }]) {
+    const ds = must(here, "reverse", { movement: here.movements.at(-1).id, ...said });
+    books(ds);
+    assert.equal(ds.movements.at(-1).date, "2026-12-02");
+    assert.deepEqual([until(ds, "1400", nov), until(ds, "2110", nov), until(ds, "1400", "2026-12-31")], [0, 0, 0]);
+  }
+  // a later day that is said stays
+  assert.equal(must(here, "reverse", { movement: here.movements.at(-1).id, date: "2026-12-05" }).movements.at(-1).date, "2026-12-05");
+});
+test("BOOKS-96-RANDOM on no day does a reversal take away what had not come yet", () => {
+  let undone = 0;
+  for (let seed = 1; seed <= 200; seed++) {
+    const d = dice(seed), day = (n: number) => new Date(Date.parse("2026-11-26") + n * 864e5).toISOString().slice(0, 10);
+    let ds: any = castings(0, 60); ds.settings.planning_start = day(0);
+    for (let k = 0; k < 8; k++) {
+      const open = ds.receipts.find((r: any) => r.id === "PO1"), back = new Set(ds.movements?.map((m: any) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1])), live = (ds.movements ?? []).filter((m: any) => m.type === "receipt" && !back.has(m.id));
+      if (d.chance(0.6) && open) ds = must(ds, "receive", { order: "PO1", qty: Math.min(open.qty, d.int(1, 15)), date: day(d.int(0, 10)) });
+      else if (live.length) { ds = must(ds, "reverse", { movement: d.pick(live as any[]).id, date: d.chance(0.5) ? undefined : day(d.int(0, 10)) }); undone += 1; }
+    }
+    for (let n = 0; n <= 11; n++) assert.ok(until(ds, "1400", day(n)) >= -0.005, `company ${seed}, ${day(n)}: ${until(ds, "1400", day(n))}`);
+    books(ds);
+  }
+  assert.ok(undone > 200);
+});

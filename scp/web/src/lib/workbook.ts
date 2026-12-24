@@ -5,7 +5,7 @@
 import type { Dataset } from "../api/types";
 import { settleForecasts } from "./forecasts";
 import { localToday } from "./today";
-import { callsIt, canCount, roughly, DUE, FAR_MORE, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY, PERIOD, plain, PLACE, QTY, readBatch, titleFits, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
+import { callsIt, canCount, roughly, DONE_QTY, DUE, FAR_MORE, isOver, STATE, stillOpen, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY, PERIOD, periodHeading, periodUnder, rhythm, plain, PLACE, QTY, readBatch, titleFits, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
   unitsIn, unpivotPeriods, UOM, type Heading } from "./columns";
 import type { Grid, WorkbookSheet } from "./tabular";
 
@@ -19,7 +19,7 @@ export const KIND_LABEL: Record<Kind, string> = {
 
 type Field = "id" | "name" | "type" | "region" | "uom" | "price" | "cost" | "location" | "product" | "customer" | "supplier"
   | "supplier_name" | "lead_time" | "moq" | "on_hand" | "safety_stock" | "qty" | "date" | "number" | "parent" | "component"
-  | "scrap" | "origin" | "destination" | "transit" | "hours" | "units" | "ordered" | "unit" | "pack" | "currency" | "output";
+  | "scrap" | "origin" | "destination" | "transit" | "hours" | "units" | "ordered" | "unit" | "pack" | "currency" | "output" | "received" | "state";
 
 export const FIELD_LABEL: Record<Field, string> = {
   id: "Code", name: "Name", type: "Type", region: "City or region", uom: "Unit", price: "Selling price", cost: "Unit cost or purchase price",
@@ -27,7 +27,7 @@ export const FIELD_LABEL: Record<Field, string> = {
   lead_time: "Lead time (days)", moq: "Minimum order", on_hand: "Stock on hand", safety_stock: "Safety stock", qty: "Quantity",
   date: "Date", number: "Order number", parent: "Product made", component: "Part", scrap: "Scrap %", origin: "From", destination: "To",
   transit: "Days in transit", hours: "Hours a day", units: "Number of machines", ordered: "Ordered on",
-  unit: "Unit of the quantity", pack: "How many in a pack", currency: "Currency", output: "How many the quantities are for",
+  unit: "Unit of the quantity", pack: "How many in a pack", currency: "Currency", output: "How many the quantities are for", received: "Received or delivered already", state: "Status",
 };
 
 const NAMES = ["name", "description", "desc", "title"];
@@ -41,8 +41,8 @@ const FIELDS: Record<Exclude<Kind, "skip">, Partial<Record<Field, string[]>>> = 
   stock: { product: ITEM, location: PLACE, on_hand: [...STOCK, ...QTY], safety_stock: ["safetystock", "safetystockqty", "ssqty", "minstock", "minimumstock", "buffer"], unit: UOM, pack: PACK, cost: ["unitcost", "standardcost", "cost"], currency: CURRENCIES },
   sales: { date: ["date", "salesdate", "invoicedate", "billingdate", "shipdate", ...PERIOD], product: ITEM, location: [...PLACE, ...PARTY], qty: QTY, unit: UOM, pack: PACK, price: ["unitprice", "sellingprice", "price", "rate"], currency: CURRENCIES },
   forecast: { date: ["date", ...PERIOD, "duedate"], product: ITEM, location: [...PLACE, ...PARTY], qty: QTY, unit: UOM, pack: PACK },
-  orders: { number: ["salesorder", "salesorderno", "salesordernumber", "sonumber", "sono", "orderno", "ordernumber", "orderid", "so", "order", "id"], ordered: ORDERED, date: [...DUE, "date"], product: ITEM, location: [...PARTY, ...PLACE], qty: ["openqty", "pendingqty", "balanceqty", ...QTY], unit: UOM, pack: PACK, price: ["unitprice", "sellingprice", "price", "rate"], currency: CURRENCIES },
-  purchases: { number: ["ponumber", "pono", "purchaseorder", "poid", "po", "orderno", "ordernumber", "documentno", "id"], supplier: ["suppliercode", "supplierid", "supplier", "vendorcode", "vendorid", "vendor"], ordered: ORDERED, date: [...DUE, "date"], product: ITEM, location: [...PLACE, "deliverto", "shipto"], qty: ["openqty", "pendingqty", "balanceqty", ...QTY], unit: UOM, pack: PACK, cost: ["unitcost", "unitprice", "purchaseprice", "price", "rate"], currency: CURRENCIES },
+  orders: { number: ["salesorder", "salesorderno", "salesordernumber", "sonumber", "sono", "orderno", "ordernumber", "orderid", "so", "order", "id"], ordered: ORDERED, date: [...DUE, "date"], product: ITEM, location: [...PARTY, ...PLACE], qty: ["openqty", "pendingqty", "balanceqty", ...QTY], unit: UOM, pack: PACK, price: ["unitprice", "sellingprice", "price", "rate"], currency: CURRENCIES, received: DONE_QTY, state: STATE },
+  purchases: { number: ["ponumber", "pono", "purchaseorder", "poid", "po", "orderno", "ordernumber", "documentno", "id"], supplier: ["suppliercode", "supplierid", "supplier", "vendorcode", "vendorid", "vendor"], ordered: ORDERED, date: [...DUE, "date"], product: ITEM, location: [...PLACE, "deliverto", "shipto"], qty: ["openqty", "pendingqty", "balanceqty", ...QTY], unit: UOM, pack: PACK, cost: ["unitcost", "unitprice", "purchaseprice", "price", "rate"], currency: CURRENCIES, received: DONE_QTY, state: STATE },
   suppliers: { supplier: ["suppliercode", "supplierid", "vendorcode", "vendorid", "supplier", "vendor", "code", "id"], supplier_name: ["suppliername", "vendorname", ...NAMES], product: ITEM, location: PLACE, region: ["city", "region", "state", "country"], lead_time: LEAD, moq: ["moq", "moqqty", "minimumorder", "minorderqty", "minimumorderqty", "minorder", "minqty"], unit: UOM, pack: PACK, cost: ["purchaseprice", "unitcost", "unitprice", "price", "cost", "rate"], currency: CURRENCIES },
   parts: { parent: ["parent", "parentitem", "finishedproduct", "finishedgood", "fg", "assembly", "product"], component: ["component", "componentitem", "child", "childitem", "part", "rawmaterial", "input", "ingredient", "material"], output: OUTPUT, qty: ["qtyper", "qtyperunit", "usage", "qty", "quantity"], unit: UOM, scrap: ["scrap", "scraprate", "wastage", "loss"], location: PLACE },
   routes: { id: ["laneid", "routeid", "id"], origin: ["origin", "from", "fromsite", "fromlocation", "shipfrom", "source"], destination: ["destination", "to", "tosite", "tolocation", "shipto"], transit: ["transitdays", "transittime", "transit", "days", ...LEAD] },
@@ -81,7 +81,7 @@ const CURRENCY: [RegExp, string][] = [[/₹|\brs\b\.?|\binr\b/i, "INR"], [/€|\
 // ---- which file is which -------------------------------------------------------------------------------------------
 export type Columns = Partial<Record<Field, number>>;
 
-const COUNTED: Field[] = ["qty", "on_hand", "safety_stock", "moq"], PAID: Field[] = ["price", "cost"], TIMED: Field[] = ["lead_time", "transit", "hours"];
+const COUNTED: Field[] = ["qty", "received", "on_hand", "safety_stock", "moq"], PAID: Field[] = ["price", "cost"], TIMED: Field[] = ["lead_time", "transit", "hours"];
 /** Can this heading name that field? Money for a whole row ("Stock Value") is no quantity and no price; a quantity is no
  *  code; "Lead Time (Weeks)" is a time and "Stock (days)" is not a stock. */
 const fits = (f: Field, h: Heading): boolean =>
@@ -102,7 +102,7 @@ export function mapColumns(kind: Kind, headers: string[]): Columns {
       if (out[f] !== undefined) continue;
       for (const w of words) {
         // “Order Date” ends with “date” and is not the day it is due: a date is taken only by its own name
-        if (!exact && (w.length < (/^(qty)$/.test(w) ? 3 : 4) || f === "date" || f === "ordered" || f === "unit" || f === "output")) continue;
+        if (!exact && (w.length < (/^(qty)$/.test(w) ? 3 : 4) || f === "date" || f === "ordered" || f === "unit" || f === "output" || f === "received" || f === "state")) continue;
         const i = h.findIndex((x, j) => !taken.has(j) && !!x.full && fits(f, x) && (exact ? says(x, w) : x.key.startsWith(w) || x.key.endsWith(w)));
         if (i >= 0) { out[f] = i; taken.add(i); break; }
       }
@@ -185,7 +185,7 @@ export interface FileReading {
 }
 
 export interface Question {
-  id: "dates" | "price" | "monthly" | "receiveAt" | "supplier" | "leadTime" | "transit" | "placeType" | "absent" | "start"
+  id: "dates" | "price" | "monthly" | "forecastIs" | "receiveAt" | "supplier" | "leadTime" | "transit" | "placeType" | "absent" | "start"
     | "where" | "twice" | "dateIs" | "salesIs" | "share" | "pack" | "rate" | "batch" | "serves";
   subject?: string;                         // the product, supplier, route or place it is about
   ask: string;
@@ -379,12 +379,13 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   };
   /** A quantity in the product's own unit: the cell's ("10 ctn"), the heading's ("Stock (Dozen)") or the unit column's. */
   const count = (r: Row, f: Field, p: Prod, file: Reading): number | undefined | string => {
+    // a parts list's unit column is its parts': how many of the product they make is in the product's own
     const t = r.get(f);
     if (!t) return undefined;
     const plainly = readNumber(t), split = plainly === null ? AMOUNT.exec(t) : null, n = split && readUnit(split[2]) ? readNumber(split[1]) : plainly;
     if (n === null) return `${FIELD_LABEL[f].toLowerCase()} “${t}” is not a number`;
     const h = r.head(f), alone = h?.words.length === 1 ? readUnit(h.words[0]) : null, inHead = h?.unit?.name ?? (alone && alone.name !== "EA" ? alone.name : "");
-    const unit = split ? split[2] : inHead && inHead !== "EA" ? inHead : r.get("unit");
+    const unit = split ? split[2] : inHead && inHead !== "EA" ? inHead : f === "output" ? "" : r.get("unit");
     if (!unit) return n;
     const size = each$(unit, p);
     if (typeof size === "string") return size;
@@ -395,6 +396,14 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     const v = p ? count(r, f, p, file) : num(r, f, file);
     if (typeof v === "string") { file.changed.push({ line: r.line, what: `${v}: left empty` }); return undefined; }
     return v;
+  };
+  /** What an order row still brings, in the product's own unit. A row that is closed, or has all come, is over. */
+  const openQty = (r: Row, p: Prod, file: Reading, buys: boolean): { qty: number; ordered: number; over: string } | string => {
+    const q = count(r, "qty", p, file), done = optional(r, "received", file, p) ?? 0;
+    if (typeof q !== "number") return q ?? "no quantity";
+    const left = stillOpen(file.headers[file.columns.qty!], q, done), over = isOver(r.get("state"), buys) ? `“${r.get("state")}”: nothing more is to ${buys ? "come" : "go"}` : done > 0 && left <= 0 ? `all ${q} have ${buys ? "come" : "gone"}` : "";
+    if (left < q && !over) noteOnce(file, `What has ${buys ? "come" : "gone"} already is taken off what was ordered`);
+    return { qty: left, ordered: q, over };
   };
   /** A price for one of the product's own unit, and the money it is in ("" for the company's). */
   const priced = (r: Row, f: Field, file: Reading, p: Prod | null): { price: number; cur: string } | undefined => {
@@ -522,8 +531,23 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   });
 
   // ---- past sales, forecasts and customer orders
-  const dated = (r: Row): { date: string; days?: number } | null => {
+  // a week's or month's total under a heading that doesn't say so is due bit by bit too, unless the planner says otherwise
+  const everyRow = new Map<FileReading, string>();
+  for (const f of readings) {
+    if ((f.kind !== "forecast" && f.kind !== "sales") || f.columns.date === undefined) continue;
+    const dates = f.grid.slice(1).map((row) => readDate(row[f.columns.date!] ?? "", dayFirst)).filter((d) => d !== null);
+    const head = periodHeading(f.headers[f.columns.date], dates), each = head || f.kind === "sales" ? null : rhythm(dates);
+    if (head) everyRow.set(f, head);
+    if (!each) continue;
+    const value = said$("forecastIs", f.name) ?? each, days = [...new Set(dates)].sort();
+    ask({ id: "forecastIs", subject: f.name, ask: `Is each row of ${f.name} a whole ${each}'s total?`, why: `There is one date a ${each}, ${nice(days[0])} to ${nice(days[days.length - 1])}.`, value,
+      choices: [{ value: each, label: `Yes, a ${each}'s total` }, { value: "day", label: "No, wanted on that day" }] });
+    if (value === each) everyRow.set(f, each === "week" ? "week" : days.every((d) => +d.slice(8) === daysInMonth(d)) ? "monthending" : "monthstarting");
+  }
+  const dated = (r: Row, file: FileReading): { date: string; days?: number } | null => {
     const t = r.get("date"), d = readDate(t, dayFirst);
+    const over = d && periodUnder(everyRow.get(file) ?? "", d);
+    if (over) return { date: over.start, days: over.days };
     if (d) return { date: d };
     const p = readPeriod(t);
     return p && { date: p.start, days: p.days };
@@ -534,7 +558,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   each(["sales", "forecast", "orders"], (r, file) => {
     if (!r.get("product")) return "no product";
     if (!r.get("qty")) return "no quantity";
-    const d = dated(r);
+    const d = dated(r, file);
     if (!d) return r.get("date") ? `“${r.get("date")}” is not a date` : "no date";
     if (file.kind === "orders" && d.days) return "a customer order needs its day, not a month or week";
     const customer = !!r.get("location") && isParty(file.headers[file.columns.location!]);
@@ -542,18 +566,19 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     if (!l) return "no place, and the files name more than one";
     const p = product(r.get("product"));
     packs(r, file, p);
-    const q = count(r, "qty", p, file);
+    const order = file.kind === "orders", open$ = order ? openQty(r, p, file, false) : null, q = open$ === null ? count(r, "qty", p, file) : typeof open$ === "string" ? open$ : open$.qty;
     if (typeof q !== "number") return q ?? "no quantity";
-    if (file.kind !== "sales" && q <= 0) return `quantity ${q}`;
+    const of = open$ && typeof open$ !== "string" ? open$ : null, begun = of && of.ordered > q && !of.over ? { ordered_qty: of.ordered } : {};
+    if (file.kind !== "sales" && q <= 0 && !of?.over) return `quantity ${q}`;
     const price = atHome(priced(r, "price", file, p), r, file);
     if (file.kind === "sales") {
       if (q < 0) return `a return of ${-q}; returns are not taken off sales`;
       sold.push({ location: l.id, product: p.id, date: d.date, qty: q, ...(d.days ? { period_days: d.days } : {}), ...(price !== undefined ? { price } : {}) } as (typeof sold)[number]);
       return;
     }
-    const list = (ds.demand ??= []), order = file.kind === "orders", no = r.get("number");
+    const list = (ds.demand ??= []), no = r.get("number");
     // the lines of a customer's order hang on the order itself, which says whose it is and when it came
-    if (order && no && l.type === "customer") {
+    if (order && no && l.type === "customer" && !of?.over) {
       const heads = (ds.sales_orders ??= []), head = heads.find((h) => h.id === no), on = readDate(r.get("ordered"), dayFirst);
       if (head && head.customer !== l.id) return `order ${no} is ${locs.find((x) => x.id === head.customer)?.name ?? head.customer}'s`;
       if (!head) {
@@ -564,14 +589,15 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     // a line is known again by its order number, or without one by who wants what on which day
     const open = list.filter((x) => had.has(x) && !touched.has(x) && x.product === p.id && x.location === l.id && (x.kind === "sales_order") === order);
     const same = order ? (no ? open.find((x) => (x.order ?? x.id) === no) ?? open.find((x) => x.id === no) : open.find((x) => x.date === d.date && x.qty === q) ?? open.find((x) => x.date === d.date)) : open.find((x) => x.date === d.date);
+    if (of?.over) { if (same) list.splice(list.indexOf(same), 1); return of.over; }
     const link = order && no && l.type === "customer" ? { order: no } : {};
-    if (same) { touched.add(same); Object.assign(same, { date: d.date, qty: q, ...link, ...(price !== undefined ? { price } : {}) }); return; }
+    if (same) { touched.add(same); Object.assign(same, { date: d.date, qty: q, ...(order ? {} : { period_days: d.days ?? null }), ...begun, ...link, ...(price !== undefined ? { price } : {}) }); return; }
     const ids = new Set(list.map((x) => x.id)), stem = no || (order ? "SO" : "FC"), lined = !!no && order;
     let k = lined ? 10 : list.length + 1;
     let id = lined ? `${stem}/${k}` : no || `${stem}-${k}`;
     while (ids.has(id)) { k += lined ? 10 : 1; id = lined || no ? `${stem}/${k}` : `${stem}-${k}`; }
     list.push({ id, location: l.id, product: p.id, date: d.date, qty: q, kind: order ? "sales_order" : "forecast", priority: order ? 2 : 5,
-      ...(d.days ? { period_days: d.days } : {}), ...link, ...(price !== undefined ? { price } : {}) } as (typeof list)[number]);
+      ...(d.days ? { period_days: d.days } : {}), ...begun, ...link, ...(price !== undefined ? { price } : {}) } as (typeof list)[number]);
   });
   const past = settleForecasts(ds, demandWas, true);
   if (past) for (const f of readings) if (f.kind === "forecast" && f.used) { noteOnce(f, `${past === 1 ? "A forecast is" : `${past} forecasts are`} for weeks before ${nice(start)}, the plan's first day: left out`); break; }
@@ -602,21 +628,23 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   each(["purchases"], (r, file) => {
     if (!r.get("product")) return "no product";
     if (!r.get("qty")) return "no quantity";
-    const d = dated(r);
+    const d = dated(r, file);
     if (!d) return r.get("date") ? `“${r.get("date")}” is not a date` : "no delivery date";
     const at = r.get("location") ? place(r.get("location"), "dc") : hub ?? unnamed(file, "dc");
     if (!at) return "the files name no place it could arrive at";
     const p = product(r.get("product"));
     packs(r, file, p);
-    const q = count(r, "qty", p, file);
-    if (typeof q !== "number") return q ?? "no quantity";
-    if (q <= 0) return `quantity ${q}`;
+    const of = openQty(r, p, file, true);
+    if (typeof of === "string") return of;
+    const q = of.qty;
+    if (q <= 0 && !of.over) return `quantity ${q}`;
     const s = r.get("supplier") ? place(r.get("supplier"), "supplier") : null;
     if (s) { if (s.type !== "supplier") s.type = "supplier"; if (!supplierOf.has(p.id)) supplierOf.set(p.id, s.id); }
     const list = (ds.receipts ??= []), no = r.get("number"), ids = new Set(list.map((x) => x.id));
     const cost = priced(r, "cost", file, p), price = atHome(cost, r, file), ordered = readDate(r.get("ordered"), dayFirst);
     const open = list.filter((x) => had.has(x) && !touched.has(x) && x.kind === "purchase" && x.product === p.id);
     const same = no ? open.find((x) => (x.po ?? x.erp_ref ?? x.id) === no) : open.find((x) => x.due_date === d.date && x.location === at.id && x.qty === q) ?? open.find((x) => x.due_date === d.date && x.location === at.id);
+    if (of.over) { if (same) list.splice(list.indexOf(same), 1); return of.over; }
     const foreign = cost?.cur ? { price: cost.price, cur: cost.cur } : { price, cur: "" };
     if (same) { touched.add(same); Object.assign(same, { qty: q, due_date: d.date, ...(r.get("location") ? { location: at.id } : {}), ...(price !== undefined ? { price } : {}) }); poLines.push({ rec: same, supplier: s?.id ?? "", ...foreign }); return; }
     let id = no || `PO-${list.length + 1}`;
@@ -715,7 +743,11 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     return tidyNumber(v);
   };
   const puts = new Map<string, { file: Reading; line: number; qty: number | null; rough: boolean }[]>(), most = new Map<string, number>();
-  each(["parts"], (r, file) => {
+  const above = new Map<Reading, { of: string; output: string }>();
+  each(["parts"], (row, file) => {
+    // merged cells give how much is made on a recipe's first row only
+    const was = above.get(file), of = row.get("parent"), output = row.get("output") || (was && was.of === of ? was.output : ""), r: Row = { ...row, get: (f) => (f === "output" ? output : row.get(f)) };
+    above.set(file, { of, output });
     if (!r.get("parent") || !r.get("component")) return "no product or part";
     if (!r.get("qty")) return "no quantity";
     const at = r.get("location") ? place(r.get("location"), "plant") : hubs.find((l) => l.type === "plant") ?? hub ?? unnamed(file, "plant");

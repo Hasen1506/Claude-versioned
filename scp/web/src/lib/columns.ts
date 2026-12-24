@@ -1,7 +1,7 @@
 // The headings planners' files use, and how a sheet becomes a plain table: title rows above the headings and total rows
 // are taken off, months across the top become rows. Both ways in read their files here: "Bring in files" (workbook.ts)
 // and a table's upload (importer.ts).
-import { isTotalHeading, isTotalRow, isWorth, plain, readBatch, readDate, readHeading, readNumber, readPeriod, type Heading } from "../../../../server/cells";
+import { isTotalHeading, isTotalRow, isWorth, plain, readBatch, readDate, readHeading, readNumber, readPeriod, readUnit, type Heading } from "../../../../server/cells";
 import { lineOf, type Grid } from "./tabular";
 
 export { callsIt, canCount, roughly, FAR_MORE, titleFits, isWorth, plain, readBatch, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, unitsIn, type Heading, type Unit } from "../../../../server/cells";
@@ -20,6 +20,45 @@ export const DUE = ["requesteddate", "deliverydate", "deliverby", "deliverbydate
 export const ORDERED = ["orderdate", "sodate", "podate", "ordered", "orderedon", "dateoforder", "createdon", "documentdate", "docdate", "bookingdate"];
 export const PERIOD = [...["month", "week", "period"].flatMap((p) => ["", "of", "start", "starting", "startdate", "startingdate", "beginning", "commencing", "from", "date", "end", "ending", "enddate", "endingdate"].map((w) => p + w)),
   "wc", "forecastdate", "startdate", "startingdate"];
+/** What has already come of an order, or gone of a customer's: the quantity beside it is what was ordered. */
+export const DONE_QTY = ["receivedqty", "qtyreceived", "received", "receivedquantity", "grnqty", "grqty", "grn", "goodsreceived", "inwardqty", "deliveredqty", "qtydelivered", "delivered", "deliveredquantity", "dispatchedqty", "despatchedqty", "shippedqty", "qtyshipped", "suppliedqty"];
+export const STATE = ["status", "orderstatus", "postatus", "sostatus", "linestatus", "deliverystatus"];
+/** What is left of an order's quantity: that itself, or what was ordered less what has come. */
+export const stillOpen = (qtyHeading: string, qty: number, done: number) => (/open|pending|balance|outstanding|remaining/.test(plain(qtyHeading)) ? qty : Math.max(0, +(qty - done).toFixed(6)));
+/** Does a status say nothing more is to come? What a supplier has shipped still is. */
+export const isOver = (status: string, purchase: boolean) => {
+  const t = status.toLowerCase();
+  return !/part|open|pending|await|progress|\bnot\b|\bun|\bto be\b/.test(t) && (/\b(closed|cancel+ed|completed?|received|delivered|rejected|void)\b/.test(t) || (!purchase && /\b(dispatched|despatched|shipped|invoiced|billed)\b/.test(t)));
+};
+
+const DAY = 864e5, dayText = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+/** The days a total stands for when its date is under a heading such as "Week", "Week ending" or "Month starting". A
+ *  heading like "Date" says nothing about it: null. */
+export function periodUnder(heading: string, date: string): { start: string; days: number } | null {
+  const m = /^(week|month|wc)(.*)$/.exec(plain(heading));
+  if (!m || !PERIOD.includes(m[0])) return null;
+  const at = Date.parse(date), ends = m[2].startsWith("end");
+  if (m[1] !== "month") return { start: dayText(ends ? at - 6 * DAY : at), days: 7 };
+  const d = new Date(at), first = ends ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, d.getUTCDate()) + DAY : at;
+  // the last day of a month ends that month, and a plain "Month" is the one the date is in
+  const own = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1), next = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+  if ((!ends && !/^(start|begin|commenc|from)/.test(m[2])) || (ends && at + DAY === next)) return { start: dayText(own), days: (next - own) / DAY };
+  const f = new Date(first);
+  return { start: dayText(first), days: ends ? (at - first) / DAY + 1 : (Date.UTC(f.getUTCFullYear(), f.getUTCMonth() + 1, f.getUTCDate()) - first) / DAY };
+}
+/** The heading, when these dates can be its weeks or months: “Month” over a row a week says nothing. */
+export function periodHeading(heading: string, dates: string[]): string {
+  const days = [...new Set(dates)].sort(), spans = days.map((d) => periodUnder(heading, d));
+  return spans.every((x, i) => x && (i === 0 || x.start >= dayText(Date.parse(spans[i - 1]!.start) + spans[i - 1]!.days * DAY))) ? heading : "";
+}
+/** Whether dates come once a week, or once a month on the same day or its last: then each may be a whole period's total. */
+export function rhythm(dates: string[]): "week" | "month" | null {
+  const days = [...new Set(dates)].sort();
+  if (days.length < 2) return null;
+  const last = (d: string) => dayText(Date.parse(d) + DAY).endsWith("-01");
+  const monthly = new Set(days.map((d) => d.slice(0, 7))).size === days.length && (days.every(last) || new Set(days.map((d) => d.slice(8))).size === 1);
+  return monthly ? "month" : days.every((d) => (Date.parse(d) - Date.parse(days[0])) % (7 * DAY) === 0) ? "week" : null;
+}
 /** How many the quantities of a parts list are for. */
 export const OUTPUT = ["makes", "batchsize", "batchqty", "batchquantity", "outputqty", "output", "baseqty", "basequantity", "standardbatch", "batchoutput", "yieldqty", "parentqty", "fgqty"];
 
@@ -57,7 +96,7 @@ export function tableIn(grid: Grid, known: (heading: string) => boolean): Table 
     const cells = row.filter((c) => c.trim());
     if (!cells.length || top.every((h, k) => h === plain(row[k] ?? ""))) return;
     // the next recipe's own title, and its headings once more
-    if (wide > 2 && cells.length <= 2 && readBatch(cells.join(" "))) { under = [cells.join(" ")]; return; }
+    if (wide > 2 && (cells.length <= 2 || (cells.length === 3 && readNumber(cells[1]) !== null && readUnit(cells[2]))) && readBatch(cells.join(" "))) { under = [cells.join(" ")]; return; }
     out.under.set(line(head + 1 + i), under);
     if (isTotalRow(row, (v, c) => seen.has(`${c}|${v.toLowerCase()}`), names)) { out.totals.push({ line: line(head + 1 + i), why: "a total of the rows above" }); return; }
     row.forEach((c, k) => seen.add(`${k}|${c.trim().toLowerCase()}`));

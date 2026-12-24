@@ -5,8 +5,11 @@ import test from "node:test";
 import { addDays, computePlanBundle } from "../server/engine/core.ts";
 import { applySchedule, runSchedule } from "../server/engine/planning.ts";
 import { commit, runEntry } from "../server/engine/promise/run.ts";
+import { postActual } from "../server/engine/execution.ts";
+import { lenient } from "../server/engine/validate.ts";
+import { buildSalesView } from "../server/engine/selling.ts";
 import { base, buy, dem, lp } from "./golden/fixtures.ts";
-import { company, inUse, mixed, workshop } from "./golden/random.ts";
+import { company, dice, inUse, mixed, workshop } from "./golden/random.ts";
 
 const seeds = (n: number) => [...Array(n).keys()].map((i) => i + 1);
 const shops = (n: number) => seeds(n).map((s): [string, any] => ["w" + s, workshop(s)]);
@@ -164,4 +167,65 @@ test("FINAL-114 the Schedule of no small workshop takes seconds", () => {
     if (ms > 4000) slow.push(`${name} ${Math.round(ms)} ms`);
   }
   assert.deepEqual(slow, []);
+});
+
+test("WRONG-90 what a firm run brings is there no sooner, and no later, than its parts allow", () => {
+  for (const n of seeds(300)) {
+    const roll = dice(n).int, qty = 10 * roll(2, 20), names = ["A", "B", "C"].slice(0, roll(1, 3)), start = roll(0, 11), days = roll(1, 4);
+    const working = (d: number) => d % 7 < 5, next = (d: number): number => (working(d) ? d : next(d + 1)), on = (d: number, k: number): number => (k ? on(next(d + 1), k - 1) : d);
+    const first = next(start), due = on(first, days), day = (d: number) => addDays("2027-01-04", d);
+    // every part comes in up to three goes, on any day, the last of them maybe after the run was to start
+    const loads = names.flatMap((p) => { let left = qty; return [0, 1, 2].map((i) => { const q = i === 2 ? left : Math.min(left, 10 * roll(0, qty / 10)); left -= q; return { p, d: roll(0, 25), q }; }).filter((x) => x.q > 0); });
+    const ds = base({ products: [{ id: "FG", type: "FG", price: 100 }, ...names.map((id) => ({ id, type: "RM" }))], location_products: [lp(), ...names.map((product) => lp({ product }))],
+      calendars: [{ id: "W", workdays: [0, 1, 2, 3, 4] }], settings: { ...base().settings, default_calendar: "W" }, demand: [dem(qty, day(due), { id: "SO" })],
+      production_sources: [{ id: "MK", location: "P", product: "FG", fixed_lead_time_workdays: days, components: names.map((product) => ({ product, qty: 1 })) }],
+      receipts: [{ id: "WO-1", kind: "production", location: "P", product: "FG", qty, ordered_qty: qty, start_date: day(first), due_date: day(due), source: "MK", reservations: names.map((product) => ({ location: "P", product, date: day(first), qty })) },
+        ...loads.map((x, i) => ({ id: "PO-" + i, kind: "purchase", location: "P", product: x.p, qty: x.q, due_date: day(x.d) }))] });
+    // the units there are parts for by each day, one by one
+    const there = Array.from({ length: qty / 10 }, (_, i) => Math.max(...names.map((p) => { let sum = 0; return loads.filter((x) => x.p === p).sort((a, b) => a.d - b.d).find((x) => (sum += x.q) >= 10 * (i + 1))!.d; })))
+      .map((d) => (d <= first ? due : on(next(d), days)));
+    const [o] = orders(ds);
+    assert.deepEqual([o.onTimeQty, o.availDate], [10 * there.filter((d) => d <= due).length, day(Math.max(...there))], `${n}`);
+  }
+});
+
+test("WRONG-92, WRONG-94 the shipping list has what was promised from each place, and without a promise what can still be in time", () => {
+  let two = 0, open = 0;
+  for (const [name, plain] of all(150)) {
+    const ds = { ...plain, sales: { ...(plain as any).sales, delivery_days: 60, delivery_check: false } }, kept = commit(ds)[0] as any;
+    // every second line of a promise leaves half from another place
+    const places = ds.locations.filter((l: any) => ["plant", "dc"].includes(l.type)).map((l: any) => l.id);
+    if (places.length > 1) kept.confirmations = (kept.confirmations ?? []).flatMap((c: any, i: number) => (i % 2 || c.qty < 2 ? [c] : [{ ...c, qty: c.qty - Math.floor(c.qty / 2) }, { ...c, qty: Math.floor(c.qty / 2), ship_from: places.find((x: string) => x !== c.ship_from) }]));
+    const promised = (d: any) => { const m = new Map<string, number>(); for (const c of d.confirmations ?? []) if (c.ship_date <= addDays(d.settings.planning_start, 60)) m.set(`${c.order} ${c.ship_from}`, (m.get(`${c.order} ${c.ship_from}`) ?? 0) + c.qty); return [...m].map(([k, q]) => [k, Math.round(q * 1000) / 1000]).sort(); };
+    const listed = (d: any) => buildSalesView(d).to_deliver.map((t) => [`${t.order} ${t.ship_from}`, Math.round(t.qty * 1000) / 1000]).sort();
+    if (kept.confirmations?.length) assert.deepEqual(listed(kept), promised(kept), name);
+    // each line on its own leaves the others as they are
+    for (const t of kept.confirmations?.length ? buildSalesView(kept).to_deliver.slice(0, 3) : []) {
+      const places = new Set(kept.confirmations.filter((c: any) => c.order === t.order).map((c: any) => c.ship_from));
+      two += places.size > 1 ? 1 : 0;
+      const gone = postActual(kept, { action: "deliver", order: t.order, ship_from: t.ship_from!, qty: t.qty, date: kept.settings.planning_start, block: false } as any);
+      if (!gone.report.ok) continue; // not that much there
+      assert.deepEqual(listed(gone.dataset), promised(kept).filter(([k]) => k !== `${t.order} ${t.ship_from}`), `${name} ${t.order}`);
+    }
+    // nobody promised yet: what leaves on its day over the usual route is there on the day it is wanted
+    for (const t of buildSalesView({ ...ds, confirmations: [] } as any).to_deliver) {
+      const o = ds.demand.find((d: any) => d.id === t.order), mode = ds.lanes.find((l: any) => l.origin === t.ship_from && l.destination === o.location)?.modes[0];
+      open += mode?.transit_days ? 1 : 0;
+      assert.ok(t.ship_date <= addDays(o.date, -Math.ceil((mode?.transit_days ?? 0) - 0.5)), `${name} ${t.order} leaves ${t.ship_date} for ${o.date}`);
+    }
+  }
+  assert.ok(two > 5 && open > 50, `${two} orders from two places, ${open} on the road`);
+});
+
+test("WRONG-93 a planning rule without its number changes nothing but that rule", () => {
+  const broken = [{ lot_sizing: { policy: "POQ" } }, { lot_sizing: { policy: "FIXED" } }, { lot_sizing: { policy: "MIN_MAX" } }, { safety_stock: { method: "fixed" } }, { safety_stock: { method: "days_of_supply" } },
+    { mrp_type: "reorder_point" }, { follow_up: "X" }, { lot_sizing: { max_qty: 1, min_qty: 5 } }];
+  for (const [n, [name, ds]] of all(60).entries()) {
+    const rule = broken[n % broken.length], plain = ds.location_products.map(({ [Object.keys(rule)[0]]: _, ...l }: any) => l);
+    const half = lenient({ ...ds, location_products: plain.map((l: any) => ({ ...l, ...rule })) });
+    assert.equal(new Set(half.set_aside.filter((a) => a.rule).map((a) => a.index)).size, plain.length, name);
+    const without = "max_qty" in (rule.lot_sizing ?? {}) ? plain.map((l: any) => ({ ...l, lot_sizing: { min_qty: 5 } })) : plain;
+    const seen = (d: any) => orders(d).map((o) => [o.id, o.onTimeQty, o.availDate]);
+    assert.deepEqual(seen(half.clean), seen(lenient({ ...ds, location_products: without }).clean), `${name} ${JSON.stringify(rule)}`);
+  }
 });

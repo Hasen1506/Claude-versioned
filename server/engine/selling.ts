@@ -9,6 +9,9 @@ import { brokenWords, deliveredOn, linesTogether, nextOrder, orderedQty, promise
 import { customerRate, lineRate, priceLine, taxParts, taxSplit } from "./prices.ts";
 import { readyStock } from "./stocklots.ts";
 import { dispatchKey, standing, thirdPartyOf, toDispatch } from "./outsideRecords.ts";
+import { canonicalPlanInput } from "./plan/input.ts";
+import { scheduleTransfer } from "./plan/leadtime.ts";
+import { toDay, toIso } from "./plan/time.ts";
 import { count, currencyOf, EPS, isDay, nameOf, no, numbered, r6, says, sum, swap, today } from "./say.ts";
 
 type List<K extends keyof Dataset> = NonNullable<Dataset[K]> extends (infer T)[] ? T : never;
@@ -65,7 +68,7 @@ function salesMoves(ds: Dataset) {
   return (ds.movements ?? []).filter((m) => m.type === "sale" && m.reference && !back.has(m.id));
 }
 const live = (ds: Dataset, kind: Invoice["kind"]) => (ds.invoices ?? []).filter((i) => i.kind === kind && !i.cancelled);
-const onDeliveries = (ds: Dataset, order: string) => sum((ds.deliveries ?? []).filter((d) => !d.issued_on), (d) => sum(d.lines.filter((l) => l.order === order), (l) => l.qty));
+const onDeliveries = (ds: Dataset, order: string, from?: string | null) => sum((ds.deliveries ?? []).filter((d) => !d.issued_on && (from == null || d.ship_from === from)), (d) => sum(d.lines.filter((l) => l.order === order), (l) => l.qty));
 
 /** What was shipped on an order and is not invoiced yet, per order line and day. */
 export function toBill(ds: Dataset): SalesView["to_bill"] {
@@ -117,6 +120,14 @@ export function overLimit(ds: Dataset, customer: string, adding: number): string
   return `${nameOf(ds, customer)} would owe ${says(ds, total)} against a credit limit of ${says(ds, limit)} (${parts.filter(([, v], i) => !i || v).map(([w, v]) => `${w} ${says(ds, v)}`).join(", ")})`;
 }
 
+/** The day goods have to leave to be with the customer on the day asked, over the usual route and on days the places work, as the promise counts it. */
+function leavesOn(ds: Dataset, d: Demand, from: string | null): string {
+  if (!from || from === d.location) return d.date;
+  const data = (planned.get(ds) ?? planned.set(ds, canonicalPlanInput(ds)).get(ds)!), routes = data.lanes.filter((l) => l.origin === from && l.destination === d.location && (!l.products?.length || l.products.includes(d.product))).sort((a, b) => a.priority - b.priority);
+  return routes.length ? toIso(scheduleTransfer(data, routes[0].id, d.product, { available: toDay(d.date) }).start_date) : d.date;
+}
+const planned = new WeakMap<Dataset, ReturnType<typeof canonicalPlanInput>>();
+
 /** Order lines promised to ship within the company's delivery days and on no delivery yet; first to ship, first served. */
 export function dueToShip(ds: Dataset, day = today(ds)): SalesView["to_deliver"] {
   const until = addDays(day, ds.sales?.delivery_days ?? 3), out: SalesView["to_deliver"] = [], together = new Map<string, string>();
@@ -124,13 +135,19 @@ export function dueToShip(ds: Dataset, day = today(ds)): SalesView["to_deliver"]
   for (const c of ds.confirmations ?? []) { const o = orderOf.get(c.order); if (o && c.ship_date > (together.get(o) ?? "")) together.set(o, c.ship_date); }
   for (const d of openLines(ds)) {
     const kept = (ds.confirmations ?? []).filter((c) => c.order === d.id).sort((a, b) => a.ship_date.localeCompare(b.ship_date));
-    // an order that ships as one waits for the last of its lines
-    const own = kept[0]?.ship_date ?? d.date, ship = headerOf(ds, d.order)?.single_delivery ? (together.get(d.order!) ?? own) : own, left = d.qty - onDeliveries(ds, d.id!);
-    if (ship > until || left <= EPS) continue;
-    const later = sum(kept.filter((c) => c.ship_date > until), (c) => c.qty), promised = sum(kept, (c) => c.qty);
-    const qty = r6(Math.min(left, kept.length ? promised - later : left));
-    if (qty <= EPS) continue;
-    out.push({ order: d.id!, header: d.order || d.id!, customer: d.location, product: d.product, qty, ship_from: shipsFrom(ds, d), ship_date: ship, credit_block: !!headerOf(ds, d.order)?.credit_block, available: null });
+    const home = shipsFrom(ds, d), whole = headerOf(ds, d.order)?.single_delivery;
+    let left = d.qty - onDeliveries(ds, d.id!);
+    // an order promised from two places is a line for each; one that nobody promised yet leaves in time for the day it is wanted
+    for (const from of kept.length ? new Set(kept.map((c) => c.ship_from)) : [home]) {
+      const here = kept.filter((c) => c.ship_from === from), own = here[0]?.ship_date ?? leavesOn(ds, d, from);
+      // an order that ships as one waits for the last of its lines
+      const ship = whole ? (together.get(d.order!) ?? own) : own;
+      if (ship > until || left <= EPS) continue;
+      const qty = r6(Math.min(left, kept.length ? sum(here.filter((c) => whole || c.ship_date <= until), (c) => c.qty) - onDeliveries(ds, d.id!, from) : left));
+      if (qty <= EPS) continue;
+      left -= qty;
+      out.push({ order: d.id!, header: d.order || d.id!, customer: d.location, product: d.product, qty, ship_from: from, ship_date: ship, credit_block: !!headerOf(ds, d.order)?.credit_block, available: null });
+    }
   }
   out.sort((a, b) => a.ship_date.localeCompare(b.ship_date) || a.order.localeCompare(b.order));
   const shelf = pickable(ds);
@@ -260,18 +277,18 @@ const ACTIONS: Record<string, (ds: Dataset, q: SalesRequest, day: string) => Don
 
   // ---------------------------------------------------------------------------------------------- deliveries
   create_deliveries(ds, q, day) {
-    const due = new Map(dueToShip(ds, day).map((t) => [t.order, t]));
-    const asked: LineInput[] = q.lines?.length ? q.lines : [...due.values()].filter((t) => !t.credit_block).map((t) => ({ order: t.order }));
+    const list = dueToShip(ds, day), due = { size: list.length, get: (id: string, from?: string | null) => list.find((t) => t.order === id && (!from || t.ship_from === from)) };
+    const asked: LineInput[] = q.lines?.length ? q.lines : list.filter((t) => !t.credit_block).map((t) => ({ order: t.order, ship_from: t.ship_from }));
     if (!asked.length) no(due.size ? "Everything due to ship is held by the credit check. Release those orders first." : "Nothing is due to ship.");
     const shelf = ds.sales?.delivery_check === false ? { take: (_l: string, _p: string, want: number) => want } : pickable(ds), made = new Map<string, Delivery>(), short: string[] = [], ids = (ds.deliveries ?? []).map((d) => d.id), used = new Map<string, number>();
     for (const a of asked) {
       const d = openLines(ds).find((x) => x.id === a.order) ?? no(`${a.order || "That"} is not an open order line.`), id = d.id!;
       if (headerOf(ds, d.order)?.credit_block) no(`${d.order} is held by the credit check. Release it first.`);
-      const left = r6(d.qty - onDeliveries(ds, id) - (used.get(id) ?? 0)), want = a.qty != null ? Number(a.qty) : Math.min(due.get(id)?.qty ?? left, left);
+      const left = r6(d.qty - onDeliveries(ds, id) - (used.get(id) ?? 0)), want = a.qty != null ? Number(a.qty) : Math.min(due.get(id, a.ship_from)?.qty ?? left, left);
       if (left <= EPS) no(`${id} is already on a delivery.`);
       if (!Number.isFinite(want) || want <= EPS) no(`${id}: enter a quantity above zero.`);
       if (want > left + EPS) no(`${id}: only ${left} are still to deliver.`);
-      const from = a.ship_from || shipsFrom(ds, d) || no(`${id} has no place to ship from. Add a route from a plant or warehouse to ${nameOf(ds, d.location)}.`);
+      const from = a.ship_from || due.get(id)?.ship_from || shipsFrom(ds, d) || no(`${id} has no place to ship from. Add a route from a plant or warehouse to ${nameOf(ds, d.location)}.`);
       const got = shelf.take(from, d.product, want);
       if (got < want - EPS) {
         const { inspection, blocked, expired } = readyStock(ds, from, d.product), held = [inspection ? `${inspection} in inspection` : "", blocked ? `${blocked} blocked: release it first` : "", expired ? `${expired} past the expiry date` : ""].filter(Boolean).join(", ");
@@ -279,7 +296,7 @@ const ACTIONS: Record<string, (ds: Dataset, q: SalesRequest, day: string) => Don
       }
       if (got <= EPS) continue;
       used.set(id, (used.get(id) ?? 0) + got);
-      const key = `${d.location}\u0001${from}`, planned = [day, due.get(id)?.ship_date ?? day].sort()[1];
+      const key = `${d.location}\u0001${from}`, planned = [day, due.get(id, from)?.ship_date ?? day].sort()[1];
       let dl = made.get(key);
       if (!dl) {
         const did = numbered(ids, "DL");

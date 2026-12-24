@@ -28,22 +28,35 @@ export const LEFT_OUT: Record<string, [string, string]> = {
 
 const OFF_BOOK = ["adjustment", "status"];
 
+/** A planning rule that lacks its number, or can't be: which field says so, why, and the policy without that rule. */
+const RULES: [string, string, (r: Rec, ss: Rec, lot: Rec) => boolean, (r: Rec) => Rec][] = [
+  ["follow_up", "a product cannot be its own follow-up", (r) => !!r.follow_up && r.follow_up === r.product, (r) => ({ ...r, follow_up: null })],
+  ["discontinued_on", "a follow-up product needs the day the product is discontinued", (r) => !!r.follow_up && !r.discontinued_on, (r) => ({ ...r, follow_up: null })],
+  ["withdraw_from", "withdrawal from another plant names another place", (r) => !!r.withdraw_from && r.withdraw_from === r.location, (r) => ({ ...r, withdraw_from: null })],
+  ["reorder_point", "reorder-point planning needs the reorder point", (r) => r.mrp_type === "reorder_point" && r.reorder_point == null, (r) => ({ ...r, mrp_type: "deterministic" })],
+  ["max_stock", "min–max ordering needs the maximum stock", (r, _, lot) => lot.policy === "MIN_MAX" && r.max_stock == null, (r) => noPolicy(r)],
+  ["safety_stock.qty", "a fixed safety stock needs its quantity", (_, ss) => ss.method === "fixed" && ss.qty == null, (r) => ({ ...r, safety_stock: { ...r.safety_stock, method: "none" } })],
+  ["safety_stock.days", "safety stock in days of cover needs the number of days", (_, ss) => ss.method === "days_of_supply" && !ss.days, (r) => ({ ...r, safety_stock: { ...r.safety_stock, method: "none" } })],
+  ["lot_sizing.fixed_qty", "fixed batches need a batch size (fixed qty)", (_, __, lot) => lot.policy === "FIXED" && lot.fixed_qty == null, (r) => noPolicy(r)],
+  ["lot_sizing.periods", "periodic ordering needs the number of periods each order covers", (_, __, lot) => lot.policy === "POQ" && lot.periods == null, (r) => noPolicy(r)],
+  ["lot_sizing.max_qty", "the maximum lot must be at least the minimum lot", (_, __, lot) => lot.max_qty != null && lot.max_qty < (lot.min_qty ?? 0), (r) => ({ ...r, lot_sizing: { ...r.lot_sizing, max_qty: null } })],
+];
+const noPolicy = (r: Rec): Rec => ({ ...r, lot_sizing: { ...r.lot_sizing, policy: null } });
+
+/** A planning policy without the rules somebody is still filling in. Its stock and everything else on it stay. */
+export function finishedRules(r: Rec): { policy: Rec; dropped: [field: string, reason: string][] } {
+  const dropped: [string, string][] = [];
+  let policy = r;
+  for (const [field, reason, wrong, without] of RULES) {
+    if (!wrong(policy, policy.safety_stock ?? {}, policy.lot_sizing ?? {})) continue;
+    dropped.push([field, reason]);
+    policy = without(policy);
+  }
+  return { policy, dropped };
+}
+
 /** What a record needs beyond its fields' own shape before it can be planned: [field, reason]. */
 export const INCOMPLETE: Record<string, (r: Rec) => [string, string] | null> = {
-  location_products: (r) => {
-    const ss = r.safety_stock ?? {}, lot = r.lot_sizing ?? {};
-    if (r.follow_up && r.follow_up === r.product) return ["follow_up", "a product cannot be its own follow-up"];
-    if (r.follow_up && !r.discontinued_on) return ["discontinued_on", "a follow-up product needs the day the product is discontinued"];
-    if (r.withdraw_from && r.withdraw_from === r.location) return ["withdraw_from", "withdrawal from another plant names another place"];
-    if (r.mrp_type === "reorder_point" && r.reorder_point == null) return ["reorder_point", "reorder-point planning needs the reorder point"];
-    if (lot.policy === "MIN_MAX" && r.max_stock == null) return ["max_stock", "min–max ordering needs the maximum stock"];
-    if (ss.method === "fixed" && ss.qty == null) return ["safety_stock.qty", "a fixed safety stock needs its quantity"];
-    if (ss.method === "days_of_supply" && !ss.days) return ["safety_stock.days", "safety stock in days of cover needs the number of days"];
-    if (lot.policy === "FIXED" && lot.fixed_qty == null) return ["lot_sizing.fixed_qty", "fixed batches need a batch size (fixed qty)"];
-    if (lot.policy === "POQ" && lot.periods == null) return ["lot_sizing.periods", "periodic ordering needs the number of periods each order covers"];
-    if (lot.max_qty != null && lot.max_qty < (lot.min_qty ?? 0)) return ["lot_sizing.max_qty", "the maximum lot must be at least the minimum lot"];
-    return null;
-  },
   purchasing_sources: (r) => (r.price == null ? ["price", "price is not filled in"]
     : r.lead_time_days == null ? ["lead_time_days", "lead time is not filled in"] : null),
   lanes: (r) => {

@@ -97,9 +97,16 @@ export function purchaseLines(ds: Dataset): Map<string, PurchaseLine> {
   return out;
 }
 
+/** A line's price as the supplier has it: while a change waits to be released, the one the order was sent with. */
+const releasedPrice = (ds: Dataset, l: PurchaseLine): number | null => {
+  const po = l.po ? (ds.purchase_orders ?? []).find((p) => p.id === l.po) : undefined;
+  return (po && !po.approved ? po.sent_before?.lines.find((x) => x.id === l.id)?.price : undefined) ?? l.price;
+};
+
 /** Everything a supplier can invoice: the purchase order lines, job workers' charges and third-party dispatches. */
 export function invoiceLines(ds: Dataset): Map<string, PurchaseLine> {
   const out = purchaseLines(ds);
+  for (const l of out.values()) l.price = releasedPrice(ds, l);
   for (const l of outsideLines(ds)) out.set(l.id, l);
   return out;
 }
@@ -252,8 +259,8 @@ export function deliveryLimits(ds: Dataset, r: Receipt, qty: number, reason = ""
 }
 /** What one received unit cost in the company's currency: the order's price; null when the order has none, or no exchange rate is known. */
 export function receivedCost(ds: Dataset, r: Receipt): number | null {
-  const l = purchaseLines(ds).get(r.id);
-  return l?.price && rateKnown(ds, l.currency) ? r6(toCompanyCurrency(ds, l.price, l.currency)) : null;
+  const l = purchaseLines(ds).get(r.id), price = l && releasedPrice(ds, l);
+  return price && rateKnown(ds, l.currency) ? r6(toCompanyCurrency(ds, price, l.currency)) : null;
 }
 /** Can an amount in this currency be turned into the company's? */
 export function rateKnown(ds: Dataset, currency: string): boolean {

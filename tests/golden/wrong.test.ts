@@ -1,0 +1,47 @@
+// Figures main has wrong too: one case for each fault of group B of the final list (90 to 96, 104, 116, 117, 122). Every expected value is worked out by hand
+// in the comment above it. 4 January 2027 is a Monday, the first day of the plan.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { T } from "./fixtures.ts";
+import { answers, promises, saved } from "./cases.ts";
+import { computePlanBundle } from "../../server/engine/core.ts";
+import { postActual } from "../../server/engine/execution.ts";
+import { buildSalesView, salesAction } from "../../server/engine/selling.ts";
+import { lenient, validateDataset } from "../../server/engine/validate.ts";
+
+// ---- 90: the 100 motors come on Mon 18 Jan. The firm run takes 2 working days and was to start on Tue 5 Jan: it starts on the 18th, is done on Wed
+// 20 Jan, and the customer, a day away, has the fans on the 21st. All 100 late for 8 Jan.
+T("WRONG-90 a firm run waits for its parts", { SO1: [0, "2027-01-21"] }, () => answers(saved("firm-run-part-late")));
+T("WRONG-90-PROMISE on Promise dates too", { SO1: [["2027-01-21", 100]] }, () => promises(saved("firm-run-part-late")));
+// 60 of them were drawn from stock already: those 60 fans are made on the days planned, and are there on the 8th. 40 motors are still to come.
+T("WRONG-90-DRAWN what it has drawn already it can use", { SO1: [60, "2027-01-21"] }, () => {
+  const ds = saved("firm-run-part-late");
+  ds.receipts[0].qty = ds.receipts[0].ordered_qty = ds.receipts[1].reservations[0].qty = 40;
+  return answers(ds);
+});
+
+// ---- 92: SO-2 wants 100. Promised, and saved: 20 from the depot and 80 from the factory, both leaving on Tue 5 Jan. SO-1 has the other 80 of the depot.
+const list = (ds: any) => buildSalesView(ds).to_deliver.map((t) => [t.order, t.ship_from, t.qty, t.available, t.ship_date]);
+T("WRONG-92 an order promised from two places is listed at both", [["SO-1", "DEPOT", 80, 80, "2027-01-05"], ["SO-2", "DEPOT", 20, 20, "2027-01-05"], ["SO-2", "PLANT", 80, 80, "2027-01-05"]],
+  () => list(saved("split-promise")).sort((a, b) => String(a).localeCompare(String(b))));
+// A delivery is made for each place. When the factory's 80 have left, the 20 of the depot are still to go, and from the depot.
+T("WRONG-92-SHIP and shipped from both", [[["DEPOT", 80], ["DEPOT", 20], ["PLANT", 80]], [["SO-1", "DEPOT", 80], ["SO-2", "DEPOT", 20]]], () => {
+  const ds = salesAction(saved("split-promise"), { action: "create_deliveries" }).dataset;
+  const gone = postActual(saved("split-promise"), { action: "deliver", order: "SO-2", ship_from: "PLANT", qty: 80, date: "2027-01-04" }).dataset;
+  return [ds.deliveries!.flatMap((d) => d.lines.map((l) => [d.ship_from, l.qty])).sort((a, b) => String(a[0]).localeCompare(String(b[0])) || Number(b[1]) - Number(a[1])), list(gone).map((x) => x.slice(0, 3))];
+});
+
+// ---- 94: nothing is promised yet. SO-2 is wanted on Sat 9 Jan, four days on the road: it leaves on Tue 5 Jan. SO-1 is wanted on Thu 7 Jan, a day away: it
+// leaves on Wed 6 Jan. Both within three days of today, the 4th.
+T("WRONG-94 without a saved promise an order leaves in time for the day it is wanted", [["SO-2", "P", 20, 20, "2027-01-05"], ["SO-1", "P", 10, 10, "2027-01-06"]], () => list(saved("shipping-list")));
+
+// ---- 93: the motors have an order rule without its number of periods. There are 100 in stock and one order of 100 fans: all on time, nothing to buy.
+// That goes for what the server plans, and for the company the page sends after the data check left out what isn't finished.
+const page = (ds: any) => { // as the client does: what the check sets aside as a whole is not sent
+  const aside = validateDataset(ds).set_aside.filter((a) => !a.rule);
+  return { ...ds, location_products: ds.location_products.filter((_: any, i: number) => !aside.some((a) => a.collection === "location_products" && a.index === i)) };
+};
+T("WRONG-93 an order rule without its number costs the rule, not the stock", [{ SO1: [100, "2027-01-08"] }, [], ["lot_sizing.periods"]], () => {
+  const ds = page(saved("order-rule-no-periods"));
+  return [answers(lenient(ds).clean), computePlanBundle(ds).plan.orders.filter((o) => o.kind === "buy").map((o) => o.qty), validateDataset(ds).set_aside.map((a) => a.field)];
+});

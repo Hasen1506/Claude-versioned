@@ -7,7 +7,7 @@ import type { Dataset, DemandRecord } from "../api/types";
 import { settleForecasts } from "./forecasts";
 import { byKey, items, type CollectionKey } from "../model/collections";
 import { humanize, unwrap } from "../schema/SchemaForm";
-import { callsIt, canCount, roughly, DUE, FAR_MORE, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, titleFits, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
+import { callsIt, canCount, roughly, DONE_QTY, DUE, FAR_MORE, isOver, periodHeading, periodUnder, STATE, stillOpen, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, titleFits, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
   tableIn, unitsIn, unpivotPeriods, UOM, type Heading, type Table } from "./columns";
 import type { Grid } from "./tabular";
 
@@ -151,6 +151,10 @@ const leaf = (c: Col) => c.path.split(".").pop()!;
 export const UNIT_COL: Col = { path: "~unit", header: "unit", label: "Unit", kind: "string", required: false };
 const LIST_COL: Col = { path: "~pack", header: "pack_size", label: "Pack size", kind: "number", required: false };
 
+const DONE_COL: Col = { path: "~received", header: "received_qty", label: "Received or delivered already", kind: "number", required: false };
+const ORDERED_COL: Col = { path: "ordered_qty", header: "ordered_qty", label: "Ordered", kind: "number", required: false };
+const STATE_COL: Col = { path: "~status", header: "status", label: "Status", kind: "string", required: false };
+
 /** Can this heading name that column? Money for a whole row is no quantity, and an order's day is not the day it is due. */
 const fits = (h: Heading, c: Col): boolean => (COUNTS.test(leaf(c)) ? canCount(h) : PAID.test(leaf(c)) ? !isWorth(h) : true);
 
@@ -179,6 +183,10 @@ export function matchHeaders(header: string[], cols: Col[]): (Col | null)[] {
   if (cols.some((c) => COUNTS.test(leaf(c))) && !cols.some((c) => c.path === "base_uom")) {
     heads.forEach((h, i) => { if (!out[i] && UOM.includes(h.full)) give(i, used.has(UNIT_COL.path) ? undefined : UNIT_COL); });
     heads.forEach((h, i) => { if (!out[i] && PACK.includes(h.full)) give(i, used.has(LIST_COL.path) ? undefined : LIST_COL); });
+  }
+  if (used.has("qty") && cols.some((c) => c.path === "kind") && cols.some((c) => c.path === "due_date" || c.path === "priority")) {   // orders to come, and demand
+    heads.forEach((h, i) => { if (!out[i] && DONE_QTY.some((w) => says(h, w)) && canCount(h)) give(i, used.has(DONE_COL.path) ? undefined : DONE_COL); });
+    heads.forEach((h, i) => { if (!out[i] && STATE.includes(h.full)) give(i, used.has(STATE_COL.path) ? undefined : STATE_COL); });
   }
   return out;
 }
@@ -269,23 +277,28 @@ export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionK
   const self = kind === "records" && (ckey === "locations" || ckey === "products" || ckey === "resources") ? [] as Obj[] : null;
   const selfKind = ckey === "locations" ? "location" : ckey === "products" ? "product" : "resource";
   const seen = new Set<string>(), matched = new Set<number>(), makes = new Map<string, unknown>();
+  let above = "";
   // a share column counts in percent when its heading says so, or when one of its cells can be nothing else
   const inPercent = mapped.map((c, i) => !!c?.percent && (heads[i].unit?.of === "percent" || heads[i].words.includes("percentage") || body.some((r) => (readNumber(r[i] ?? "") ?? 0) > 1)));
   const productOf = (id: unknown) => (ds.products ?? []).find((p) => p.id === id);
   const batchAt = (line: number) => (kind === "bom" ? [...(opt.under?.get(line) ?? []), ...(opt.above ?? [])].map(readBatch).find((x) => x) ?? null : null);
   const byTitle = new Set<Obj>();
+  const dateAt = PERIODS.has(ckey) ? mapped.findIndex((c) => c?.path === "date") : -1;
+  const spread = dateAt < 0 ? "" : periodHeading(header[dateAt], body.map((r) => readDate(r[dateAt] ?? "", opt.dayFirst)).filter((d) => d !== null));
   const company = ds.settings.currency, rates = (ds.settings as { fx_rates?: Record<string, number> }).fx_rates ?? {};
 
   const rows: RowResult[] = body.map((cells, bi) => {
     const rec: Obj = {};
     const problems: string[] = [];
     const counted: { c: Col; n: number; unit: string }[] = [], paid: { c: Col; n: number; cur: string; per: Heading["per"] }[] = [];
-    let period = 0, rowUnit = "", pack: number | null = null;
+    let period = 0, rowUnit = "", pack: number | null = null, done = 0;
     mapped.forEach((c, i) => {
       if (!c) return;
       const raw = (cells[i] ?? "").trim();
       if (raw === "") { if (kind !== "records" && !c.required) setPath(rec, c.path, null); return; }
       if (c === UNIT_COL) { rowUnit = raw; return; }
+      if (c === DONE_COL) { done = readNumber(raw) ?? 0; if (readNumber(raw) === null) problems.push(`${c.label}: “${raw}” is not a number`); return; }
+      if (c === STATE_COL) { if (isOver(raw, ckey === "receipts")) problems.push(`“${raw}”: nothing more is to ${ckey === "receipts" ? "come" : "go"}. If the order is here, delete it`); return; }
       if (c === LIST_COL) { pack = readNumber(raw); return; }
       const h = heads[i];
       let v: unknown = raw;
@@ -320,7 +333,10 @@ export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionK
           const per = d || !PERIODS.has(ckey) || c.path !== "date" ? null : readPeriod(raw);
           if (!d && !per) { problems.push(`${c.label}: “${raw}” is not a date${PERIODS.has(ckey) ? " or a month" : ""}`); return; }
           if (per) period = per.days;
-          v = d ?? per!.start;
+          // a total under “Week” or “Month” is due bit by bit over those days
+          const over = d && i === dateAt ? periodUnder(spread, d) : null;
+          if (over) period = over.days;
+          v = over?.start ?? d ?? per!.start;
           break;
         }
         case "boolean": {
@@ -358,19 +374,30 @@ export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionK
     for (const c of cols) if (c.required && getPath(rec, c.path) === undefined && mapped.includes(c) && !problems.some((p) => p.startsWith(c.label))) problems.push(`${c.label} is empty`);
 
     // quantities and prices are kept in the product's own unit and the company's money
-    const base = String((kind === "bom" ? productOf(rec.component) : productOf(rec.product))?.base_uom || (ckey === "products" ? rec.base_uom : "") || "EA");
-    const times = (unit: string): number | null => {
+    const partBase = String((kind === "bom" ? productOf(rec.component) : productOf(rec.product))?.base_uom || (ckey === "products" ? rec.base_uom : "") || "EA");
+    // what has come or gone already is taken off, while both are in the file's own unit
+    const asked = counted.find((x) => x.c.path === "qty");
+    if (done > 0 && asked && problems.length === 0) {
+      const left = stillOpen(header[mapped.indexOf(asked.c)], asked.n, done);
+      if (left <= 0) problems.push(`all ${asked.n} have ${ckey === "receipts" ? "come" : "gone"}. If the order is here, delete it`);
+      else if (left !== asked.n) {
+        // of a customer's order what has gone counts against the forecast too
+        if (ckey === "demand") { counted.push({ c: ORDERED_COL, n: asked.n, unit: asked.unit }); setPath(rec, "ordered_qty", asked.n); }
+        setPath(rec, "qty", (asked.n = left));
+      }
+    }
+    const times = (unit: string, base: string): number | null => {
       if (!unit || (readUnit(unit)?.name === "EA" && !rowUnit)) return 1;
       return unitsIn(unit, base) ?? (pack && readUnit(unit)?.of === "pack" ? pack : null);
     };
     for (const { c, n, unit } of counted) {
-      const own = leaf(c) === "output_qty", from = unit || (own ? "" : rowUnit), f = times(from);
+      const own = leaf(c) === "output_qty", from = unit || (own ? "" : rowUnit), base = own ? String(productOf(rec.product)?.base_uom || "EA") : partBase, f = times(from, base);
       if (f === null) problems.push(`${c.label}: ${n} ${from}, and nothing says how many ${base} that is. Give the quantity in ${base}`);
       else if (f !== 1) setPath(rec, c.path, +(n * f).toFixed(6));
     }
     for (const { c, n, cur, per } of paid) {
-      const each = per && !(per.word === "unit" || per.word === "each") ? per.qty * ((per.unit ? unitsIn(per.unit.name, base) : 1) ?? NaN) : times(rowUnit) ?? 1;
-      if (Number.isNaN(each)) { problems.push(`${c.label}: the price is per ${per!.word}, and nothing says how many ${base} that is`); continue; }
+      const each = per && !(per.word === "unit" || per.word === "each") ? per.qty * ((per.unit ? unitsIn(per.unit.name, partBase) : 1) ?? NaN) : times(rowUnit, partBase) ?? 1;
+      if (Number.isNaN(each)) { problems.push(`${c.label}: the price is per ${per!.word}, and nothing says how many ${partBase} that is`); continue; }
       let price = n / each;
       const given = typeof rec.currency === "string" ? rec.currency : "";
       if (cur && cur !== company && !given) {
@@ -398,6 +425,9 @@ export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionK
         else if (f !== null) { rec.output_qty = +(batch.qty * f).toFixed(6); byTitle.add(rec); }
       }
       const src = `${rec.source ?? ""}|${rec.location}|${rec.product}`;
+      // merged cells give how much is made on the first row only
+      if (rec.output_qty == null && src === above && mapped.some((c) => c?.path === "output_qty")) rec.output_qty = makes.get(src) ?? null;
+      above = src;
       if (!makes.has(src)) makes.set(src, rec.output_qty ?? null);
       else if ((rec.output_qty ?? null) !== makes.get(src)) problems.push("the rows of one parts list must be for the same quantity made");
     }

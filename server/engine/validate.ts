@@ -5,7 +5,7 @@ import { DatasetRejected, fieldWords, isRecord, shapeErrors, type ShapeError } f
 import type { Dataset, Issue, ValidationResult } from "../types.ts";
 import type { Rec, SetAside } from "./validate/lookup.ts";
 import { runRules, type Found, duplicates } from "./validate/rules.ts";
-import { LEFT_OUT, clientKey, recordName, REF_FIELDS, INCOMPLETE, ruleId, refWords } from "./validate/unfinished.ts";
+import { LEFT_OUT, clientKey, recordName, REF_FIELDS, finishedRules, INCOMPLETE, ruleId, refWords } from "./validate/unfinished.ts";
 import { checklist } from "./validate/checklist.ts";
 
 export interface Readable {
@@ -63,6 +63,12 @@ function prepare(raw: Rec): Readable & { found: ReturnType<typeof runRules> } {
     });
   }
   drop(marks);
+  // a policy whose rule lacks its number loses that rule only: the stock on it is there all the same
+  if (positions.has("location_products")) work.location_products = (work.location_products as Rec[]).map((rec, i) => {
+    const { policy, dropped } = finishedRules(rec), at = positions.get("location_products")![i];
+    for (const [field, reason] of dropped) aside.push({ collection: "location_products", index: at, object_type: "location_product", object_id: clientKey("location_products", rec, at), label: recordName("location_products", rec, at), field, reason, rule: true });
+    return policy;
+  });
 
   // 2. a reference left empty, or to a record that was itself left out. A reference to something that does not exist
   //    at all, or to the wrong kind of place, is a real inconsistency and stays an error.
@@ -73,7 +79,7 @@ function prepare(raw: Rec): Readable & { found: ReturnType<typeof runRules> } {
     for (const issue of found.issues) {
       const coll = collectionOf.get(issue.object_type);
       if (!coll || !positions.has(coll) || issue.missing === undefined) continue;
-      const gone = aside.some((a) => a.object_id === issue.missing && a.object_type === issue.refKind);
+      const gone = aside.some((a) => !a.rule && a.object_id === issue.missing && a.object_type === issue.refKind);
       if (issue.missing !== "" && !gone) continue;
       (work[coll] as Rec[]).forEach((rec, i) => {
         if (ruleId(coll, rec, i) !== issue.object_id) return;
@@ -114,7 +120,7 @@ export function validateDataset(ds: Dataset): ValidationResult {
   const { found, set_aside, invalid, clean } = prepare(raw);
   const issues: Found[] = [
     ...invalid.map((e): Found => ({ code: "INVALID_VALUE", severity: "error", object_type: e.loc[0] === "settings" ? "settings" : String(e.loc[0]).replace(/s$/, ""), object_id: recordId(raw, e.loc), message: e.msg, hint: "Correct the value", field: e.loc.slice(2).join(".") || null })),
-    ...set_aside.map((a): Found => ({ code: "SET_ASIDE", severity: "warning", object_type: a.object_type, object_id: a.object_id, message: `${LEFT_OUT[a.collection][1]} ${a.label} is left out of planning until it is fixed: ${a.reason}`, hint: "Fix it or delete it; it comes back into the plan as soon as it is complete", field: a.field })),
+    ...set_aside.map((a): Found => ({ code: "SET_ASIDE", severity: "warning", object_type: a.object_type, object_id: a.object_id, message: `${a.rule ? `A rule of ${a.label}` : `${LEFT_OUT[a.collection][1]} ${a.label}`} is left out of planning until it is fixed: ${a.reason}`, hint: "Fix it or delete it; it comes back into the plan as soon as it is complete", field: a.field })),
     ...duplicates(raw),
     ...found.issues,
   ];

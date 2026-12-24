@@ -1,0 +1,139 @@
+// Files as companies keep them, the last list (46, 74, 91, 95, 116, 117). Each has the case it was reported with, its
+// figures worked out from the file by hand, and a check over random files: the same numbers laid out in the way the app
+// always read must give the same company.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { readWorkbook, type Answers } from "../scp/web/src/lib/workbook";
+import { applyRows, columnsFor, readRows, tableFor } from "../scp/web/src/lib/importer";
+import { parseDelimited } from "../scp/web/src/lib/tabular";
+import type { Dataset } from "../scp/web/src/api/types";
+import type { JsonSchema } from "../scp/web/src/api/client";
+import { getJsonSchema } from "../server/examples.ts";
+import { computePlanBundle } from "../server/engine/core.ts";
+import { dice } from "./golden/random.ts";
+
+const SETS = JSON.parse(readFileSync(new URL("./fixtures/final-files.json", import.meta.url), "utf8")) as Record<string, Record<string, string>>;
+const MONDAY = "2027-01-04";
+const company = (start: string, workdays = [0, 1, 2, 3, 4, 5]) => ({ schema_version: "1", settings: { company_name: "T", currency: "INR", planning_start: start, horizon_days: 182, bucket: "week", week_start: 0, default_calendar: "C", default_lot_policy: "POQ", default_lot_periods: 1, working_day_fences: true },
+  calendars: [{ id: "C", workdays, holidays: [] }], locations: [], products: [], location_products: [], lanes: [], production_sources: [], purchasing_sources: [], demand: [], receipts: [], history: [] }) as unknown as Dataset;
+const read = (files: Record<string, string>, start = MONDAY, into: Dataset = company(start), answers: Answers = {}) =>
+  readWorkbook(Object.entries(files).map(([name, text]) => ({ name, grid: parseDelimited(text) })), into, { replace: true, ...answers }, start);
+const plan = (ds: Dataset) => computePlanBundle(ds as never).plan;
+const planned = (ds: Dataset, kind: string) => plan(ds).orders.filter((o) => o.kind === kind).map((o) => [o.product, +o.qty.toFixed(3)]).sort();
+const recipe = (ds: Dataset) => (ds.production_sources ?? []).map((s) => [s.product, s.output_qty, s.components!.map((c) => [c.product, c.qty])]);
+const schema = getJsonSchema() as unknown as JsonSchema;
+/** The other door: Upload on a table of the company. */
+const upload = (ds: Dataset, ckey: "demand" | "receipts" | "production_sources", text: string) => {
+  const kind = ckey === "production_sources" ? "bom" : "records", cols = columnsFor(schema, ckey, kind), t = tableFor(parseDelimited(text), cols, ckey, true);
+  const res = readRows(t.grid, cols, ds, ckey, kind, { dayFirst: true, lines: t.lines, above: t.above, under: t.under });
+  applyRows(ds, ckey, kind, res.rows, true);
+  return { missing: res.missing.map((c) => c.path), problems: res.rows.flatMap((r) => r.problems) };
+};
+
+// ---- 95 ----------------------------------------------------------------------------------------------------------------
+// 70 fans a week are 14 a day, Monday to Friday. The 30 in the factory leave on Monday and are in the shop on Tuesday; the
+// first ones bought take 3 days, reach the factory on Thursday and the shop on Friday. Monday's 14 are late whatever is
+// done, so the 30 serve Tuesday (14), Wednesday (14) and 2 of Thursday's: 14 + 12 = 26 of 210 late, and not a whole week's 70.
+test("95: a week's forecast is due bit by bit", () => {
+  const f = SETS["week-forecast"], k = plan(read(f, MONDAY, company(MONDAY, [0, 1, 2, 3, 4])).dataset).kpis;
+  assert.deepEqual([Math.round(k.independent_demand), Math.round(k.independent_demand - k.on_time_qty)], [210, 26]);
+  // under "Date" it is asked, and read as the week's total until the planner says it is that day's
+  const dated = { ...f, forecast: f.forecast.replace("Week starting", "Date") }, r = read(dated);
+  assert.deepEqual(r.questions.filter((q) => q.id === "forecastIs").map((q) => [q.ask, q.value]), [["Is each row of forecast a whole week's total?", "week"]]);
+  assert.deepEqual(r.dataset.demand!.map((d) => d.period_days), [7, 7, 7]);
+  assert.deepEqual(read(dated, MONDAY, company(MONDAY), { other: { "forecastIs|forecast": "day" } }).dataset.demand!.map((d) => d.period_days), [undefined, undefined, undefined]);
+});
+test("95: the same totals by any heading give the same forecast, through both doors", () => {
+  const d95 = dice(95), die = (n: number) => d95.int(0, n - 1), day = (n: number) => new Date(Date.parse("2027-01-04") + n * 864e5), dmy = (d: Date) => d.toISOString().slice(0, 10).split("-").reverse().join("/");
+  for (let run = 0; run < 40; run++) {
+    const weeks = 2 + die(8), from = 7 * die(5), q = Array.from({ length: weeks }, () => 1 + die(400)), month = run % 2 === 1;
+    const first = (i: number) => (month ? new Date(Date.UTC(2027, 1 + i, 1)) : day(from + 7 * i)), last = (i: number) => new Date(+(month ? new Date(Date.UTC(2027, 2 + i, 1)) : day(from + 7 * i + 7)) - 864e5);
+    const known = q.map((n, i) => [first(i).toISOString().slice(0, 10), (+last(i) - +first(i)) / 864e5 + 1, n]), word = month ? "Month" : "Week";
+    for (const head of [word, `${word} starting`, `${word} commencing`, `${word} ending`, "Date"]) {
+      const at = head.endsWith("ending") ? last : first, text = `${head},Item Code,Customer,Forecast Qty\n${q.map((n, i) => `${dmy(at(i))},FAN,C1,${n}`).join("\n")}`;
+      const ds = read({ ...SETS["week-forecast"], forecast: text }).dataset, seen = (d: Dataset) => d.demand!.map((x) => [x.date, x.period_days, x.qty]);
+      assert.deepEqual(seen(ds), known, `${run} ${head}`);
+      if (head === "Date") continue;       // a table's own date is that day unless its period says otherwise
+      const up = upload(ds, "demand", text.replace("Item Code,Customer", "Product,Location"));
+      assert.deepEqual([up.missing, up.problems, seen(ds)], [[], [], known], `upload ${run} ${head}`);
+    }
+  }
+});
+
+// ---- 91 ----------------------------------------------------------------------------------------------------------------
+// 600 fans need 600 motors: 300 are in stock and 500 - 300 = 200 are still to come, so 100 are bought.
+test("91: what has come already is taken off, and a closed order is over", () => {
+  const f = SETS["part-received"], r = read(f);
+  assert.deepEqual([r.dataset.receipts!.map((x) => x.qty), planned(r.dataset, "buy")], [[200], [["MTR", 100]]]);
+  for (const head of ["GRN Qty", "Qty received", "Received"]) assert.deepEqual(read({ ...f, purchase_orders: f.purchase_orders.replace("Received Qty", head) }).dataset.receipts!.map((x) => x.qty), [200], head);
+  // what is open is open, whatever has come
+  assert.deepEqual(read({ ...f, purchase_orders: f.purchase_orders.replace("Order Qty", "Open Qty") }).dataset.receipts!.map((x) => x.qty), [500]);
+  const state = (s: string) => read({ ...f, purchase_orders: `${f.purchase_orders.split("\n")[0]},Status\n${f.purchase_orders.split("\n")[1]},${s}` });
+  for (const s of ["Closed", "CANCELLED", "Short closed", "Fully received"]) { const x = state(s); assert.deepEqual([x.dataset.receipts, x.files.find((y) => y.name === "purchase_orders")!.skipped.map((y) => y.why)], [[], [`“${s}”: nothing more is to come`]], s); }
+  for (const s of ["Open", "Partially received", "Not received", "Shipped", ""]) assert.equal(state(s).dataset.receipts!.length, 1, s);
+  // brought in again once it is closed, the order goes
+  assert.deepEqual(read({ purchase_orders: `${f.purchase_orders.split("\n")[0]},Status\n${f.purchase_orders.split("\n")[1]},Closed` }, MONDAY, r.dataset, { replace: false }).dataset.receipts, []);
+  // 600 fans of which 250 have gone: 350 are wanted
+  const sent = read({ ...f, orders: f.orders.replace("Order Qty", "Order Qty,Delivered Qty").replace(",600,", ",600,250,") });
+  assert.deepEqual(sent.dataset.demand!.map((d) => [d.qty, d.ordered_qty]), [[350, 600]]);
+});
+test("91: random orders with what has come give the company of the orders still open, through both doors", () => {
+  const d91 = dice(91), die = (n: number) => d91.int(0, n - 1), f = SETS["part-received"];
+  for (let run = 0; run < 60; run++) {
+    const rows = Array.from({ length: 1 + die(6) }, (_, i) => { const qty = 1 + die(500); return { no: `PO${i}`, qty, got: [0, die(qty), qty][die(3)], state: ["Open", "Partially received", "Closed", "Cancelled", ""][die(5)] }; });
+    const left = rows.filter((x) => x.got < x.qty && !/^C/.test(x.state)).map((x) => [x.no, x.qty - x.got]);
+    const text = (sale: boolean) => `${sale ? "Sales Order No,Customer" : "PO No,Vendor"},Item Code,Order Qty,${sale ? "Dispatched Qty" : "Received Qty"},Delivery Date,Status\n${rows.map((x) => `${x.no},${sale ? "C1" : "S1"},${sale ? "FAN" : "MTR"},${x.qty},${x.got || ""},20/01/2027,${x.state}`).join("\n")}`;
+    const ds = read({ ...f, purchase_orders: text(false), orders: text(true) }).dataset;
+    assert.deepEqual([(ds.receipts ?? []).map((x) => [x.erp_ref, x.qty]), (ds.demand ?? []).map((x) => [x.order, x.qty])], [left, left], `run ${run}`);
+    const up = upload(ds, "receipts", `id,kind,location,product,Order Qty,Received Qty,due_date,Status\n${rows.map((x) => `${x.no},purchase,P,MTR,${x.qty},${x.got || ""},20/01/2027,${x.state}`).join("\n")}`);
+    assert.deepEqual([up.missing, (ds.receipts ?? []).map((x) => [x.id, x.qty])], [[], left], `upload ${run}`);
+    upload(ds, "demand", `id,kind,location,product,Order Qty,Delivered Qty,date,Status\n${rows.map((x) => `${x.no},sales_order,C1,FAN,${x.qty},${x.got || ""},20/01/2027,${x.state}`).join("\n")}`);
+    assert.deepEqual((ds.demand ?? []).map((x) => [x.id, x.qty, x.ordered_qty ?? x.qty]), left.map(([no, n]) => [no, n, rows.find((x) => x.no === no)!.qty]), `orders ${run}`);
+  }
+});
+
+// ---- 116 and 117 --------------------------------------------------------------------------------------------------------
+// 1,000 pouches of 0.1 kg are 100 kg of powder, one recipe of "Output Qty" 100: 103 kg raw and 500 g of salt. "Unit" is the
+// parts' own, and says nothing of what the recipe makes. 100 pumps are one batch: 100 bodies and 800 bolts.
+test("116: how much a recipe makes is in the product's unit, not the part's", () => {
+  assert.deepEqual(planned(read(SETS["makes-and-unit"], "2026-12-23").dataset, "buy"), [["EMPTY", 1000], ["RAW", 103], ["SALT", 0.5]]);
+});
+test("117: a batch size on the first row only is for the rows below too", () => {
+  assert.deepEqual(planned(read(SETS["batch-on-first-row"], "2026-12-23").dataset, "buy"), [["BODY", 100], ["BOLT", 800]]);
+});
+test("116, 117: random recipes with a batch column are those with it on every row and in the product's words", () => {
+  const d117 = dice(117), die = (n: number) => d117.int(0, n - 1), units = [["kg", "g", 1000], ["L", "ml", 1000], ["kg", "g", 1000], ["Nos", "Nos", 1]] as const;
+  for (let run = 0; run < 60; run++) {
+    const makes = [{ id: "A", unit: units[die(4)][0], out: 2 + die(300) }, { id: "B", unit: units[die(4)][0], out: 2 + die(300) }];
+    const parts = Array.from({ length: 4 }, (_, i) => { const [unit, small, size] = units[die(4)]; return { id: `P${i}`, unit, small, size, qty: 1 + die(200) }; });
+    const lines = makes.flatMap((m, k) => parts.slice(k, 2 + 2 * k).map((c, i) => ({ m, c, first: i === 0 })));
+    const files = { places: SETS["makes-and-unit"].places, products: `Item code,Item name,Unit\n${[...makes, ...parts].map((x) => `${x.id},${x.id},${x.unit}`).join("\n")}`,
+      bom: `Product,Component,Qty,Unit,Output Qty\n${lines.map((l) => `${l.m.id},${l.c.id},${l.c.qty * l.c.size},${l.c.small},${l.first ? l.m.out : ""}`).join("\n")}` };
+    const right = makes.map((m) => [m.id, m.out, lines.filter((l) => l.m === m).map((l) => [l.c.id, l.c.qty])]), r = read(files);
+    assert.deepEqual(recipe(r.dataset), right, `run ${run}`);
+    const ds = structuredClone(r.dataset); ds.production_sources = [];
+    const up = upload(ds, "production_sources", files.bom.replace("Product,Component,Qty,Unit,Output Qty", "Location,Product,Component,Qty,Unit,Makes").replace(/\n/g, "\nFactory,"));
+    assert.deepEqual([up.missing, up.problems, recipe(ds)], [[], [], right], `upload ${run}`);
+  }
+});
+
+// ---- 46 and 74 ----------------------------------------------------------------------------------------------------------
+const TWO = (a: string, b: string) => `${a}\nParent,Component,Qty,Unit\nMIX,RM,60,kg\nMIX,FL,42,kg\n${b}\nDUO,RM,48,kg\nDUO,FL,33.6,kg`;
+const KG = { places: "Place,Type\nWorks,plant", products: "Item code,Item name,Unit\nMIX,Mix,kg\nDUO,Duo,kg\nRM,Raw,kg\nFL,Filler,kg" };
+test("46: a batch size spread over three cells is that of the recipe below it", () => {
+  const right = [["MIX", 100, [["RM", 60], ["FL", 42]]], ["DUO", 80, [["RM", 48], ["FL", 33.6]]]];
+  for (const say of [(n: number) => `Batch size,${n},kg`, (n: number) => `Batch size,,${n},kg`, (n: number) => `Batch size ${n} kg`, (n: number) => `Batch size:,${n} kg`]) assert.deepEqual(recipe(read({ ...KG, bom: TWO(say(100), say(80)) }).dataset), right, say(1));
+});
+test("74: a count in a title is read whatever stands after it, or asked", () => {
+  const files = (title: string) => ({ places: KG.places, products: "Item code,Item name,Unit\nPUMP,Pump 5 HP,Nos\nBODY,Body,Nos\nBOLT,Bolt,Nos", bom: `${title}\nProduct,Component,Qty\nPUMP,BODY,100\nPUMP,BOLT,800` });
+  const d74 = dice(74), die = (n: number) => d74.int(0, n - 1), after = ["", " (5 HP)", " dt 12-12-2026", " 5 HP", " rev 3", " - 2027", " as on 12/12/2026", " [monoblock]", " in cast iron"], before = ["BOM for ", "Parts for ", "Batch size: ", "Material for "];
+  for (const title of ["BOM for 100 pumps (5 HP)", "BOM for 100 nos pump", "BOM for 100 pumps dt 12-12-2026"]) assert.deepEqual(recipe(read(files(title)).dataset), [["PUMP", 100, [["BODY", 100], ["BOLT", 800]]]], title);
+  for (let run = 0; run < 80; run++) {
+    const n = 2 + die(99), title = `${before[die(4)]}${n} ${["pumps", "nos pump", "Nos", "sets"][die(4)]}${after[die(after.length)]}`, r = read(files(title));
+    assert.equal(r.dataset.production_sources![0].output_qty, n, title);
+  }
+  // a name the product doesn't have is asked about, never read as 1 in silence; a size is no count
+  const ask = (title: string) => read(files(title)).questions.filter((q) => q.id === "batch").length;
+  assert.deepEqual(["BOM for 100 centrifugal pieces", "BOM for 5 HP pump", "BOM for 3 phase pump"].map(ask), [1, 0, 0]);
+});

@@ -641,6 +641,7 @@ async function check() {
     if (rev !== state.revision) return; // superseded by a newer edit
     const aside = new Map<string, Set<string>>();
     for (const a of validation.set_aside ?? []) {
+      if (a.rule) continue; // only that rule is left out, which the server does
       const rec = (ds as unknown as Coll)[a.collection]?.[a.index];
       if (rec === undefined) continue;
       if (!aside.has(a.collection)) aside.set(a.collection, new Set());

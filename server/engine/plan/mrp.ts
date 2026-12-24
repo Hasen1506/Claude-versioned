@@ -264,7 +264,8 @@ class Planner {
   /** How each make order was placed on its machines. */
   private runs = new Map<string, { opt: SupplyOption; sch: Schedule; placed: Record<number, string> | null }>();
   private readyBy = new Map<string, Chunk[]>();
-  private arrivals = new Map<string, Chunk[]>();
+  private arrivals = new Map<string, Chunk[]>(); // what a firm order brings when, by the parts it waits for
+  private dueIn = new Map<string, Chunk[]>(); // and by its own dates
   private receiptDates = new Map<string, Day>();
   private byRequirement = new Map<Node, Map<string, Peg[]>>();
   private ds: Data;
@@ -435,6 +436,7 @@ class Planner {
       const parts2: Chunk[] = rc.confirmations.length ? expectedParts(rc)
         : expectedQty(rc) > EPS ? this.handedOver(rc) : [];
       this.arrivals.set(rc.id, parts2);
+      this.dueIn.set(rc.id, parts2);
       for (const [day, q] of parts2) {
         const d = this.available(rc, day);
         st.supplies.push({ kind: "receipt", id: rc.id, date: d, qty: q, avail_date: d, fixed: rc.scheduled, segment: rc.sales_order });
@@ -2598,14 +2600,14 @@ class Planner {
       if (short > 1e-6) out.push([beyond, short]);
       return out.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     };
-    const orderProfile = (o: Order): Chunk[] => {
+    const orderProfile = (o: Order, inputs = this.orderInputs.get(o.id) ?? [], drawn: (r: Req) => number = () => 0): Chunk[] => {
       const steps: [Day, [number, Day, Day?][]][] = [];
-      for (const rid of this.orderInputs.get(o.id) ?? []) {
+      for (const rid of inputs) {
         const r = this.reqById.get(rid)!;
         if (r.qty <= 1e-9) continue;
-        let cum = 0;
-        const marks = profile(r).map(([d, q, last]): [number, Day, Day?] => [(cum += q) / r.qty, d, last]);
-        if (marks.length && r.qty - cum < 1e-5) marks[marks.length - 1][0] = Math.max(1, marks[marks.length - 1][0]); // (rounding)
+        let cum = drawn(r);
+        const all = r.qty + cum, first: [number, Day][] = cum > 0 ? [[cum / all, this.start]] : [], marks = [...first, ...profile(r).map(([d, q, last]): [number, Day, Day?] => [(cum += q) / all, d, last])];
+        if (marks.length && all - cum < 1e-5) marks[marks.length - 1][0] = Math.max(1, marks[marks.length - 1][0]); // (rounding)
         steps.push([r.date, marks]);
       }
       const late = steps.filter(([need, marks]) => marks.some(([, d]) => d > need));
@@ -2637,13 +2639,25 @@ class Planner {
           late ||= d >= beyond;
           if (o.kind === "transfer") last = mark?.[2]; // what is only moved is as old as it was
           // work that starts later takes as many working days as it was planned to
-          if (d > need && !late) on = Math.max(on, o.kind === "make" ? cal.addWorkdays(cal.nextWorkday(d), cal.workdaysBetween(need, ready)) : this.arrival(o, d));
+          if (d > need && !late) on = Math.max(on, o.kind === "make" ? cal.addWorkdays(cal.nextWorkday(d), cal.workdaysBetween(need, ready)) : o.kind === "transfer" ? this.arrival(o, d) : ready + d - need);
         }
         const day = late ? beyond : on, same = out.get(`${day} ${last}`);
         if (same) same[1] += (x - prev) * o.qty; else out.set(`${day} ${last}`, [day, (x - prev) * o.qty, last]);
         prev = x;
       }
       return [...out.values()].map(([d, q, last]) => [d, Math.round(q * 1e9) / 1e9, last] as Chunk).sort((a, b) => a[0] - b[0]);
+    };
+    /** A firm run or transfer whose goods come late is as late: what it brings when, and whether that is later than its dates say. */
+    const firmProfile = (rc: ScheduledReceipt): Chunk[] | null => {
+      const inputs = [...new Set(rc.reservations.map((v) => `RV:${rc.id}:${v.location}:${v.product}`))].filter((id) => this.reqById.has(id)), due = this.dueIn.get(rc.id) ?? [];
+      const ps = this.ds.productionSourceById.get(rc.source ?? ""), qty = sum(due, (c) => c[1]), last = due[due.length - 1]?.[0];
+      if (rc.kind === "purchase" || !due.length || !inputs.some((id) => profile(this.reqById.get(id)!).some(([d]) => d > this.reqById.get(id)!.date))) return null;
+      const whole = new Map(rc.kind === "production" && ps ? needs(this.ds, ps, rc.start_date, [], qty).map((n) => [n.product, n.per_unit * qty + n.per_order]) : [[rc.product, qty]]);
+      this.output.set(rc.id, due);
+      const comes = orderProfile({ id: rc.id, kind: rc.kind === "production" ? "make" : "firm", location: rc.location, qty, available_date: last } as unknown as Order, inputs,
+        (r) => Math.max(0, (whole.get(r.product) ?? 0) - r.qty)); // the parts it has drawn already are there
+      this.output.delete(rc.id);
+      return comes.map(([d, q]) => [d, q]);
     };
 
     this.lineUp();
@@ -2684,8 +2698,9 @@ class Planner {
     for (const [, nodes] of [...group([...this.net.order], (n) => String(this.net.llc.get(n)!))].sort((a, b) => +b[0] - +a[0])) {
       const comes = new Map<string, Chunk[]>();
       for (const node of nodes) for (const rc of this.receiptsAt.get(node) ?? []) {
-        const parts = this.arrivals.get(rc.id) ?? [];
-        if (parts.length > 1) comes.set(rc.id, this.withLasts(rc.id, parts.map(([d, q]): Chunk => [this.available(rc, d), q]).sort((x, y) => x[0] - y[0])));
+        const late = firmProfile(rc), parts = late ?? this.dueIn.get(rc.id) ?? [];
+        this.arrivals.set(rc.id, parts.filter(([d]) => d < beyond));
+        if (late || parts.length > 1) comes.set(rc.id, this.withLasts(rc.id, parts.map(([d, q]): Chunk => [d < beyond ? this.available(rc, d) : beyond, q]).sort((x, y) => x[0] - y[0])));
       }
       // orders on one machine wait for their parts in the order they are needed
       const orders = nodes.flatMap((n) => this.state.get(n)!.supplies.filter((s) => s.kind === "order").map((s) => this.orderById.get(s.id)!))
