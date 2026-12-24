@@ -3273,8 +3273,8 @@ class Planner {
     // who is late anyway gives way to who can still be in time; what that moves can move more, so a few times over
     this.timely = true;
     this.halfway = this.now;
-    if (!hopeless(this.now)) this.improve();
-    return this;
+    if (!this.many() || !hopeless(this.now)) this.improve();
+    return this.many() ? this : this.chain();
   }
   halfway: Lateness = { late: 0, wait: 0 };
   /** What everybody gets and how late, as the plan stands. */
@@ -3299,7 +3299,10 @@ class Planner {
   }
 
   /** A product takes its hours before the parts of what is needed later, where all in all nobody is the worse for it. */
+  private wasChained = false;
   chain(): this {
+    if (this.wasChained) return this;
+    this.wasChained = true;
     const late = this.behind;
     if (this.lined && this.now.late > EPS) for (const keep of this.large() ? [true] : [true, false]) {
       const [was, before, kept] = [this.standing(), this.now, this.keepSlots];
