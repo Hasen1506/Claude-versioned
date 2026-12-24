@@ -120,7 +120,7 @@ test("FINAL-112 what is promised with a firm transfer on its way is what the pla
     promised += saved.demand.length;
     broken.push(...[...was].map((o) => `${name} ${o}`));
   }
-  // a few units still move by a day or two where runs share the hours of a machine; on main it was one order in 18
+  // a few units still move by a day or two where runs share the hours of a machine; on main it was one order in 18, here one in 27
   assert.ok(broken.length <= 0.045 * promised, `${broken.length} of ${promised}: ${broken}`);
 });
 

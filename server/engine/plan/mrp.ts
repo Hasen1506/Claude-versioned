@@ -283,6 +283,7 @@ class Planner {
    *  order, those that can be there in time before the others. */
   private ordersFirst: boolean;
   private toPromise: boolean;
+  private asAsked: boolean;
   /** The day a late forecast is planned for, when making it any sooner would take what orders were promised. */
   private postponed: Map<string, Day>;
   private ahead = new Set<string>();
@@ -290,10 +291,11 @@ class Planner {
   /** What the result is reported against, when the plan is worked out with shorter days than there are. */
   private real: Data;
 
-  constructor(ds: Data, net: NetworkGraph, { mayGoFirst = true, waits = false, ordersFirst = false, toPromise = false, postponed = new Map<string, Day>(), real = ds } = {}) {
+  constructor(ds: Data, net: NetworkGraph, { mayGoFirst = true, waits = false, ordersFirst = false, toPromise = false, asAsked = false, postponed = new Map<string, Day>(), real = ds } = {}) {
     this.real = real;
     this.ordersFirst = ordersFirst;
     this.toPromise = toPromise;
+    this.asAsked = asAsked;
     this.postponed = postponed;
     this.mayGoFirst = mayGoFirst;
     this.waits = waits;
@@ -2593,10 +2595,10 @@ class Planner {
     return out;
   }
   /** A customer's requirement: what was promised is needed on the day it was promised for, the rest on the day asked. */
-  private promisedOf(r: Req): Piece[] {
+  private promisedOf(r: Req, saved = !this.asAsked): Piece[] {
     const customer = this.ds.locationType(r.location) === "customer", out: Piece[] = [], [id, part] = r.kind === "sales_order" ? r.id.replace(/^D:/, "").split("~") : [""];
     let left = r.qty, before = part ? sum(this.inParts.get(id)?.slice(0, +part) ?? [], (p) => p.qty) : 0; // what the order's earlier parts were promised
-    for (const { ...c } of this.ds.promises.get(id) ?? []) {
+    for (const { ...c } of (saved && this.ds.promises.get(id)) || []) {
       const gone = Math.min(before, c.qty);
       before -= gone;
       c.qty -= gone;
@@ -3035,7 +3037,7 @@ class Planner {
 
   /** How much of what was promised and saved for `r` comes after the day it was promised for. */
   private missed(r: Req): number {
-    const kept = this.promisedOf(r).filter((u) => u.kept).sort((a, b) => a.by - b.by);
+    const kept = this.promisedOf(r, true).filter((u) => u.kept).sort((a, b) => a.by - b.by);
     if (!kept.length) return 0;
     const chunks = this.pegsOn(r).flatMap((p) => this.pegChunks(p));
     let cum = 0;
@@ -3494,6 +3496,8 @@ export function planData(ds: Data): Planned {
     const late = made.lateForecasts();
     if (late.size) tryToo({ postponed: late });
   }
+  // and the plan a promise was made from, which put the orders in line by the day they were asked for, keeps it
+  for (const ordersFirst of [so!.ordersFirst ?? false, true]) if (now.broken! > 1e-6) tryToo({ toPromise: false, asAsked: true, ordersFirst, postponed: made.lateForecasts() });
   // more hours let every run start sooner, and a run that takes the parts sooner can take them from one that needed them more. A
   // plan for one shift is a plan for two as well, so a second shift never leaves more late than one did
   if (ds.settings.capacity_constrained && ds.resources.some(isLong)) tryToo({ real: ds }, oneShift(ds));
