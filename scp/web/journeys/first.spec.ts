@@ -219,3 +219,25 @@ test("forty customers are answered for in one go", async ({ page }) => {
   const lanes = await page.evaluate(() => JSON.parse(localStorage.getItem("scp.dataset.v1")!).lanes) as { origin: string; destination: string; priority?: number; modes: { transit_days: number }[] }[];
   expect(who.map((c) => lanes.filter((l) => l.destination === c).sort((a, b) => (a.priority ?? 1) - (b.priority ?? 1)).slice(0, 1).map((l) => [l.origin, l.modes[0].transit_days]))).toEqual(who.map(() => [["DELHI-DEPOT", 4]]));
 });
+
+test("143: a file whose orders have all come can be saved: it closes them", async ({ page }) => {
+  const file = (name: string, text: string) => ({ name, mimeType: "text/csv", buffer: Buffer.from(text) }), due = new Date(Date.now() + 9 * 864e5).toISOString().slice(0, 10);
+  const orders = (got: number) => file("open purchase orders.csv", `PO No,Supplier,Item,Location,Ordered Qty,Received Qty,Due Date\nPO-1,Sunrise,A,PUNE,40,${got},${due}`);
+  const bring = async (...files: ReturnType<typeof file>[]) => { await page.goto("/#/start"); await page.getByLabel("Files to bring in").setInputFiles(files); };
+  const open = () => page.evaluate(() => (JSON.parse(localStorage.getItem("scp.dataset.v1")!).receipts ?? []).map((r: { qty: number }) => r.qty));
+  await bring(file("stock.csv", "Item,Location,Stock\nA,PUNE,35"), orders(10));
+  await page.locator("#start-name").fill("Shree Metals");
+  await page.getByTestId("start-save").click();
+  await expect(page).toHaveURL(/#\/home/);
+  await settled(page);
+  expect(await open()).toEqual([30]);   // 40 ordered, 10 have come
+  await bring(orders(40));
+  await expect(page.getByTestId("start-file")).toContainText("all 40 have come");
+  await page.getByTestId("start-save").click();
+  await expect(page).toHaveURL(/#\/home/);
+  await settled(page);
+  expect(await open()).toEqual([]);
+  // the same file once more says nothing new
+  await bring(orders(40));
+  await expect(page.getByTestId("start-save")).toBeDisabled();
+});
