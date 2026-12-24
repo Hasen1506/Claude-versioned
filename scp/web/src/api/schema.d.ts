@@ -1984,6 +1984,7 @@ export interface components {
       "stock_type": components["schemas"]["StockType"];
       "sales_order"?: (string | null);
       "doc"?: (string | null);
+      "mark"?: (string | null);
       "reversal_of"?: (string | null);
       "serials"?: (string)[];
       "erp_ref"?: (string | null);

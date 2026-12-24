@@ -69,6 +69,32 @@ test("goods both received on one line: the page says why the two can't be merged
   expect(stock((await now(asha, id)).dataset, "MOTOR")).toBe(25);
 });
 
+test("85: goods scrapped once are scrapped once, though the answer to the save was lost and a colleague saved meanwhile", async ({ browser }) => {
+  const [asha, bala] = await Promise.all([person(browser, "Asha"), person(browser, "Bala")]);
+  const start = plant(), id = await shared(asha, { ...start, location_products: start.location_products.map((r) => (r.product === "MOTOR" ? { ...r, on_hand: 60 } : r)) }, bala), page = bala.page;
+  await open(page);
+  let lost = 0;
+  await page.route("**/api/companies/*", async (r) => {
+    if (r.request().method() !== "PUT" || lost++) return r.fallback();
+    expect((await r.fetch()).status()).toBe(200);          // the server has it, and a colleague saves before the browser tries again
+    await saves(asha, id, (d) => ({ ...d, settings: { ...d.settings, company_name: "Test Plant Two" } }));
+    return r.abort();
+  });
+  await page.goto("/#/execution/journal");
+  await page.getByRole("button", { name: "Post goods without an order" }).click();
+  await page.locator("select").filter({ hasText: "Scrapped" }).selectOption("scrap");
+  await page.getByLabel("Place", { exact: true }).selectOption("PLANT");
+  await page.getByLabel("Product", { exact: true }).selectOption("MOTOR");
+  await page.getByLabel("How many").fill("5");
+  await page.getByLabel("Why").fill("Broken");
+  await page.getByRole("button", { name: "Post", exact: true }).click();
+  await expect.poll(async () => (await now(asha, id)).dataset.settings.company_name, { timeout: 20_000 }).toBe("Test Plant Two");
+  await page.reload();
+  await expect(banner(page)).toContainText(/Asha saved while you were working/, { timeout: 20_000 });
+  const { dataset } = await now(asha, id);
+  expect([stock(dataset, "MOTOR"), dataset.movements!.filter((m) => m.type === "scrap").length]).toEqual([55, 1]);
+});
+
 test("a planner made a viewer keeps the unsaved change through a colleague's save, and can keep it as a copy", async ({ browser }) => {
   const [asha, ravi] = await Promise.all([person(browser, "Asha"), person(browser, "Ravi")]), page = ravi.page;
   const id = await shared(asha, plant(), ravi);

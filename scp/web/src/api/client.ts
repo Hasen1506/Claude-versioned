@@ -252,17 +252,24 @@ function whyNot(out: unknown): string {
   const o = out as { message?: string; report?: { message?: string; skipped?: Record<string, string> }; result?: { issues?: { severity?: string; message?: string }[] } };
   return o.message || o.report?.message || Object.values(o.report?.skipped ?? {})[0] || o.result?.issues?.find((i) => i.severity === "error")?.message || "The server did not say why.";
 }
+/** Every new posting gets a mark of its own here, where it is made. Sent twice it is still one posting, and two people who
+ *  post the same make two. */
+function marked(before: Dataset, after: Dataset): Dataset {
+  const had = new Set((before.movements ?? []).map((m) => m.id)), fresh = (m: { id: string; mark?: string | null }) => !m.mark && !had.has(m.id);
+  if (!after.movements?.some(fresh)) return after;
+  return { ...after, movements: after.movements.map((m) => (fresh(m) ? { ...m, mark: crypto.randomUUID() } : m)) };
+}
 export function changed<T extends ChangeAnswer>(before: Dataset, out: T): Changed<T> {
   const v = planningViewOf(before);
   const { patch, dataset, ...rest } = out;
   if (patch) {
     const p = patch as unknown as Patch;
     // the records set aside stay in the working copy, except in a list the answer sends whole
-    return { ...rest, dataset: v.restore(applyPatch(before, p), Object.keys(p.set ?? {})) } as Changed<T>;
+    return { ...rest, dataset: marked(before, v.restore(applyPatch(before, p), Object.keys(p.set ?? {}))) } as Changed<T>;
   }
   // no company in the answer: the server refused. Taking it as the new company would wipe the one on screen.
   if (!dataset) throw new Error(`Nothing was changed. ${whyNot(out)}`);
-  return { ...rest, dataset: v.restore(dataset) } as Changed<T>;
+  return { ...rest, dataset: marked(before, v.restore(dataset)) } as Changed<T>;
 }
 
 /** POST `{ dataset, ...extra }` for a change, and put the set-aside records back into the dataset that comes back. */
@@ -364,13 +371,7 @@ export const api = {
     write<RollResponse>("/api/actuals/roll", dataset, { as_of: asOf }),
   /** Post what happened: ship a transfer, receive an order (a production order issues its parts), or count stock. */
   postActual: (dataset: Dataset, action: PostAction, extra: PostExtra = {}) =>
-    write<PoActionResponse>("/api/actuals/post", dataset, { action, order: extra.order ?? null, qty: extra.qty ?? null,
-      date: extra.date ?? null, final: extra.final ?? false, usage: extra.usage ?? null, counts: extra.counts ?? null, note: extra.note ?? "",
-      ship_from: extra.ship_from ?? null, batch: extra.batch ?? null, expires_on: extra.expires_on ?? null,
-      supplier_batch: extra.supplier_batch ?? null, serials: extra.serials ?? null, stock_type: extra.stock_type ?? null,
-      to_type: extra.to_type ?? null, location: extra.location ?? null, product: extra.product ?? null, movement: extra.movement ?? null,
-      doc: extra.doc ?? null, nodes: extra.nodes ?? null, block: extra.block ?? true,
-      book_basis: extra.book_basis ?? "frozen", uncounted_zero: extra.uncounted_zero ?? false }),
+    write<PoActionResponse>("/api/actuals/post", dataset, { action, final: false, note: "", block: true, book_basis: "frozen", uncounted_zero: false, ...extra }),
   /** Take a checked customer order (with its promise), change one (promised again), cancel what is still open, or ship
    *  part of one as a substitute product. */
   salesOrder: (dataset: Dataset, action: "accept" | "change" | "cancel" | "substitute",
