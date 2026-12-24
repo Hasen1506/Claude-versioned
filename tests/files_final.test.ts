@@ -316,3 +316,9 @@ test("145: a customer's order that is completed is over, one that is only made i
   for (const state of ["Production completed", "Work completed", "Packing completed", "Payment completed", "Testing completed", "Partially completed", "Not completed", "To be completed", "Incomplete", "50% completed", "Received"]) assert.deepEqual(left(state), [100], state);
   for (const state of ["Manufacturing completed", "Packing completed", "Payment received", "Payment completed"]) assert.deepEqual(left(state, true), [100], state);
 });
+// MG 10 and TS 25 add up to 35. A row that says so is no third product; "Overall" at a place of its own, or with another number, is one.
+test("145: a total is one however it is written, and a product called Overall stays", () => {
+  const ids = (row: string) => read({ "stock.csv": `Item,Plant,Qty\nMG,Pune Plant,10\nTS,Pune Plant,25\n${row}` }).dataset.products!.map((p) => p.name || p.id);
+  for (const name of ["** Total **", "*Total*", "== TOTAL ==", "__Total__", "Total c/f", "Total C/F", "Total b/f", "Total carried forward", "Total brought forward", "Tot.", "Tot", "Grand Tot.", "Sub Tot", "C/F", "Overall", "** Overall **", "*** Page Total ***"]) assert.deepEqual(ids(`${name},,35`), ["MG", "TS"], name);
+  for (const row of ["Overall,Pune Plant,35", "Tot,Pune Plant,35", "Summary,Pune Plant,35", "Overall,,60", "Tot,,60", "C/F,,12", "Totem,,35", "Total Station,,35"]) assert.deepEqual(ids(row), ["MG", "TS", row.split(",")[0]], row);
+});
