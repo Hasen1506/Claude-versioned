@@ -1125,6 +1125,7 @@ class Planner {
       const end = Math.min(this.b.indexOf(d) + (ls.periods || 1), this.b.length);
       let we = end < this.b.length ? this.b.items[end].start : this.b.end;
       if (keeps !== null) we = Math.min(we, keeps);
+      we = this.shortLived(node, d, we, shortage);
       window = Math.max(0, between(reqOn, we) - between(recOn, we));
     } else if (DYNAMIC.has(ls.policy) && !mto) {
       window = this.dynamicWindow(node, lp, d, shortage, reqOn, recOn, keeps);
@@ -1137,6 +1138,24 @@ class Planner {
       q = Math.max(shortage, Math.min(q, shortage + usable));
     }
     return [q, gap];
+  }
+
+  /** A load for several days ends where goods that don't keep long can still come along: sent before they are there, it takes
+   *  others, and they go to waste. (What keeps for as many days again finds a use later.) */
+  private shortLived(node: Node, d: Day, end: Day, qty: number): Day {
+    const options = this.net.options.get(node) ?? [];
+    if (!options.some((o) => o.kind === "transfer" && this.comingAt(o.upstream[0]).length)) return end;
+    const opt = this.choose(node, d, qty);
+    if (opt?.kind !== "transfer") return end;
+    return Math.min(end, ...this.comingAt(opt.upstream[0]).filter(([, last]) => last < end + (end - this.b.items[this.b.indexOf(d)].start))
+      .map(([on, last]) => ({ there: schedule(this.ds, opt, qty, { start: on }).available_date, last })).filter((x) => x.there > d && x.there <= x.last).map((x) => x.there));
+  }
+  private comingMemo: Map<Node, [Day, Day][]> | null = null;
+  /** The firm orders that bring goods with a last day to a place: when they come, and that day. */
+  private comingAt(node: Node): [Day, Day][] {
+    this.comingMemo ??= new Map([...group([...this.firm.values()].filter((rc) => rc.location), (rc) => nodeKey(rc.location, rc.product))]
+      .map(([at, list]) => [at, list.flatMap((rc) => { const date = Math.max(this.start, rc.due_date); return this.lastsOf(at, { id: rc.id, date, qty: rc.qty } as Supply).filter(([last]) => last >= date && last < 1e9).map(([last]): [Day, Day] => [date, last]); })]));
+    return this.comingMemo.get(node) ?? [];
   }
 
   /** The review an order needed on `need` is placed at, when it arrives, and when the next review's would. */
