@@ -1,11 +1,11 @@
 // The orders to put in sequence, with their operations, dates and parts.
 import { computePlanBundle, diffDays } from "../core.ts";
 import { canonicalPlanInput } from "../plan/input.ts";
-import { grAfter, grBefore, schedule as leadSchedule, scheduleMake } from "../plan/leadtime.ts";
+import { grAfter, grBefore, locationCalendar, schedule as leadSchedule, scheduleMake } from "../plan/leadtime.ts";
 import { nodeKey } from "../plan/model.ts";
 import type { SupplyOption } from "../plan/network.ts";
 import { entering, needs } from "../plan/structure.ts";
-import { type MachineClock, dayTurn, partsStart } from "./clock.ts";
+import { type MachineClock, backOnClock, dayTurn, partsStart } from "./clock.ts";
 import { NoWorkingTime, toDay, toIso, type Day } from "../plan/time.ts";
 import type { Dataset } from "../../types.ts";
 
@@ -350,6 +350,23 @@ export function buildOrderSpecs(
       totalWorkHours,
       steps,
     });
+  }
+
+  // A firm run keeps its day. When its machine stands still on some of its days, a repair say, and what is left is too short, it may run
+  // just before; several of them one before the other.
+  const stands = (x: SchedOrderSpec, clock: MachineClock) => {
+    const cal = locationCalendar(data, x.location);
+    for (let d = Math.floor(x.releaseHr / 24); d * 24 < x.dueHr; d++) if (cal.nextWorkday(toDay(origin) + d) === toDay(origin) + d && !clock.windows.some((w) => w.start < d * 24 + 24 && w.end > d * 24)) return true;
+    return false;
+  };
+  const before = new Map<string, number>();
+  for (const x of specs.filter((o) => o.firm && !o.frozen).sort((a, b) => b.dueHr - a.dueHr)) {
+    const on = x.steps[0].resource, clock = clocks.get(on);
+    if (!clock?.finite || x.steps.some((st) => st.resource !== on)) continue;
+    const latest = backOnClock(clock, Math.min(x.dueHr, before.get(on) ?? Infinity), x.totalWorkHours, false);
+    if (latest < 0 || latest >= x.releaseHr || !stands(x, clock)) continue;
+    x.couldHr = latest;
+    before.set(on, latest);
   }
 
   for (const p of pools.values()) p.sort((a, b) => a.byHr - b.byHr || a.priority - b.priority);
