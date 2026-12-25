@@ -458,6 +458,7 @@ export function evaluateSequence(
       parts_ready: Math.round(partsReady * 100) / 100,
       held_for_parts: heldForParts,
       parts_from: partsFrom.map(({ needHr: _, ...p }) => p),
+      made_from: [...new Set(spec.steps.flatMap((st) => st.parts.flatMap((p) => p.made.map((m) => m.id))))],
       missing_parts: spec.missingParts,
       finish_date: finishDate,
       available_date: (asPlanned && spec.placed?.out) || addDays(finishDate, Math.round(spec.afterHr / 24)),

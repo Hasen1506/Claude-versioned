@@ -4841,6 +4841,7 @@ export interface components {
       "parts_ready": number;
       "held_for_parts": number;
       "parts_from": (components["schemas"]["PartSupply"])[];
+      "made_from": (string)[];
       "missing_parts": (string)[];
       "finish_date": (string | null);
       "available_date": (string | null);

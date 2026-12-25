@@ -33,14 +33,33 @@ export function groupColors(res: ScheduleResult): Record<string, string> {
   return Object.fromEntries(groups.map((g, i) => [g, i < 7 ? `var(--gantt-${i + 1})` : "var(--surface-3)"]));
 }
 
-/** What became of a step that was put before or after others on a machine: whether it is there, and whether it starts at another time. */
+/** What became of a step that was put before or after others on a machine: whether it is there, or which run keeps it from
+ *  there and why, and whether it starts at another time. */
 export function outcome(was: ScheduleResult, now: ScheduleResult, key: string, machine: string, wanted: string[]): string {
   const got = now.resources.find((r) => r.id === machine)?.sequence ?? [], at = wanted.indexOf(key), i = got.indexOf(key), run = (k: string) => k.slice(0, k.lastIndexOf(":"));
   const first = wanted.slice(at + 1).filter((k) => got.includes(k) && got.indexOf(k) < i), later = wanted.slice(0, at).filter((k) => got.indexOf(k) > i);
   const starts = (res: ScheduleResult) => res.ops.find((o) => o.key === key)?.setup_start ?? 0, on = when(now.origin ?? "", starts(now)), same = Math.abs(starts(now) - starts(was)) < 0.01;
-  if (first.length) return `It could not go there: ${run(first[first.length - 1])} still runs before it. It ${same ? "still starts" : "starts"} on ${on}.`;
-  if (later.length) return `It could not go there: ${run(later[0])} still runs after it. It ${same ? "still starts" : "starts"} on ${on}.`;
-  return same ? `It still starts on ${on}: it was not the order on this machine that held it.` : `It starts on ${on}.`;
+  // a run can't start before the runs that make its parts, nor what goes into those
+  const makers = new Map(now.orders.map((o) => [o.id, o.made_from ?? []])), into = (id: string, seen = new Set<string>()): Set<string> => {
+    for (const m of makers.get(id) ?? []) if (!seen.has(m)) into(m, seen.add(m));
+    return seen;
+  };
+  const me = run(key), mine = into(me), maker = first.map(run).reverse().find((id) => mine.has(id)), user = later.map(run).find((id) => into(id).has(me)), starting = `It ${same ? "still starts" : "starts"} on ${on}.`;
+  const how = (from: string, of: string) => (makers.get(of)?.includes(from) ? "makes parts of" : "makes what goes into the parts of");
+  if (maker) return `It could not go there: ${maker} ${how(maker, me)} ${me} and has to run before it. ${starting}`;
+  if (user) return `It could not go there: ${me} ${how(me, user)} ${user} and has to run before it. ${starting}`;
+  if (first.length) return `It could not go there: ${run(first[first.length - 1])} still runs before it. ${starting}`;
+  if (later.length) return `It could not go there: ${run(later[0])} still runs after it. ${starting}`;
+  if (!same) return starting;
+  // in its place, at the same hour: what holds it is the last thing it waits for, unless the machine is still taken after that
+  const op = now.ops.find((o) => o.key === key), order = now.orders.find((o) => o.id === me);
+  if (!op || !order) return starting;
+  const before = now.ops.filter((o) => o.order === me && o.seq < op.seq).sort((a, b) => b.end - a.end)[0], waits: [number, string][] = [[order.parts_ready, `its parts are not all there before ${when(now.origin ?? "", order.parts_ready)}`],
+    [order.release, `it is not released before ${when(now.origin ?? "", order.release)}`], ...(before ? [[before.end, `its step ${before.seq} ends on ${when(now.origin ?? "", before.end)}`] as [number, string]] : []),
+    ...(order.hold ? [[order.hold, "it waits for the time set by hand"] as [number, string]] : [])];
+  const [at0, why] = waits.filter(([hr]) => hr <= op.setup_start + 0.01).sort((a, b) => a[0] - b[0]).at(-1) ?? [0, ""];
+  const taken = now.ops.filter((o) => o.resource === op.resource && o.unit === op.unit && o.key !== key && o.end > at0 + 0.01 && o.end <= op.setup_start + 0.01).sort((a, b) => b.end - a.end)[0];
+  return taken ? `It still starts on ${on}, after ${taken.order} on the same machine.` : at0 > 0 && op.setup_start - at0 < 96 ? `It still starts on ${on}: ${why}.` : starting;
 }
 
 export type Move = (key: string, to: string, before: string | null, holdHour?: number | null) => void;

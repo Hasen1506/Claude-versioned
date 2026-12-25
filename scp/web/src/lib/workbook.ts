@@ -992,6 +992,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   for (const s of sources) if (wantedOf.has(s.product)) comes(s.location, s.product, addTo(start, s.lead_time_days ?? 0), Infinity);
   for (const m of ds.production_sources ?? []) if (wantedOf.has(m.product)) { const n = daysFor(m.product); if (Number.isFinite(n)) comes(m.location, m.product, addTo(start, n), Infinity); }
   for (const list of supply.values()) list.sort((a, b) => a[0].localeCompare(b[0]));
+  const whole = new Map(supply);
   const daysTo = (a: string, b: string) => lanes.find((l) => l.origin === a && l.destination === b)?.modes[0]?.transit_days ?? earlier.get(`${a}>${b}`)?.modes[0]?.transit_days ?? answers.transit?.[`${a}>${b}`] ?? 2;
   /** The next day a place sends goods out: its working days, Monday to Friday unless its calendar says other days. */
   const sendDay = new Map<string, string>();
@@ -1026,7 +1027,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     }
     return { onTime, left };
   };
-  const ways$ = new Map<string, string[]>(), firstFor = new Map<string, Map<string, string>>(), bestFor = new Map<string, Map<string, string>>(), toAsk = new Map<string, Set<string>>();
+  const ways$ = new Map<string, string[]>(), firstFor = new Map<string, Map<string, string>>(), toAsk = new Map<string, Set<string>>();
   const ordersOf = new Map([...wanted].map((key) => [key, [] as { qty: number; date: string }[]]));
   for (const d of [...(ds.demand ?? [])].sort((a, b) => a.date.localeCompare(b.date))) ordersOf.get(`${d.location}|${d.product}`)!.push({ qty: d.qty, date: d.date });
   for (const key of [...wanted].sort((a, b) => (ordersOf.get(a)![0]?.date ?? "~").localeCompare(ordersOf.get(b)![0]?.date ?? "~"))) {
@@ -1054,7 +1055,6 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
       // it makes a difference who serves them, so it is asked
       if (all.some((x) => can.get(x)!.onTime < can.get(best)!.onTime - 1e-9)) toAsk.set(to, new Set([...(toAsk.get(to) ?? []), ...all]));
     }
-    if (first.length) bestFor.set(to, (bestFor.get(to) ?? new Map<string, string>()).set(pid, first[0]));
     if (all.length > 1 && (chosen || chose.has(to))) toAsk.set(to, new Set([...(toAsk.get(to) ?? []), ...all]));
     if (chosen) first = [chosen, ...first.filter((x) => x !== chosen)];
     ways$.set(key, first);
@@ -1101,14 +1101,54 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     if (l.id !== `${l.origin}-${l.destination}` || (!answers.replace && filed.has(route)) || readings.some((r) => r.kind === "routes" && r.used)) continue;
     questions.push({ id: "transit", subject: route, ask: `How many days from ${name$(l.origin)} to ${name$(l.destination)}?`, why: "2 days is a guess: the files have no route between them.", value: String(l.modes[0].transit_days) });
   }
+  /** What of a product gets to `to` in time from `at`, at least and at most. The plan decides who is served first and what is
+   *  sent on between the places, which the files can't tell: so it is worked out with everybody served by the date they
+   *  want it, `to` before all others and after them, each with and without goods sent on from where they come in, and with
+   *  nothing more bought or made of what is on order already. In a very large file it stays unknown, and nothing is said. */
+  const together = new Map<string, [number, number]>(), ordered$ = new Map<string, NonNullable<Dataset["demand"]>>();
+  for (const d of [...(ds.demand ?? [])].sort((a, b) => a.date.localeCompare(b.date))) (ordered$.get(d.product) ?? ordered$.set(d.product, []).get(d.product)!).push(d);
+  const onOrder = new Set((ds.receipts ?? []).map((x) => x.product));
+  let steps = 0;
+  const inTime = (to: string, pid: string, at: string): [least: number, most: number] => {
+    const key = `${to}|${pid}|${at}`, had$ = together.get(key);
+    if (had$) return had$;
+    const from = comesIn.get(pid), all = ordered$.get(pid) ?? [], found: number[] = [];
+    if ((steps += all.length) > 300_000) return [0, Infinity];
+    for (const more of onOrder.has(pid) ? [true, false] : [true]) for (const turn of [0, -1, 1]) for (const sentOn of [true, false]) {
+      const left = new Map<string, [string, number][]>(), stock = (x: string) => { if (!left.has(x)) left.set(x, (whole.get(`${x}|${pid}`) ?? []).filter((l) => more || l[1] < Infinity).map((l) => [...l])); return left.get(x)!; };
+      let onTime = 0;
+      for (const o of [...all].sort((a, b) => turn * (Number(b.location === to) - Number(a.location === to)))) {
+        const by = o.location === to ? at : firstFor.get(o.location)?.get(pid) ?? ways$.get(`${o.location}|${pid}`)?.[0] ?? o.location, days = by === o.location ? 0 : daysTo(by, o.location);
+        const ways = [...new Set([by, ...(sentOn && from ? [from] : [])])].flatMap((x) => stock(x).map((l) => ({ l, on: addTo(sends(by, x === by ? l[0] : addTo(sends(x, l[0]), daysTo(x, by))), days) })));
+        let need = o.qty;
+        for (const late of [false, true]) for (const s of late ? ways.sort((a, b) => a.on.localeCompare(b.on)) : ways) {
+          if (need <= 0 || (!late && s.on > o.date)) continue;
+          const got = Math.min(need, s.l[1]);
+          need -= got; s.l[1] -= got;
+          if (!late && o.location === to) onTime += got;
+        }
+      }
+      found.push(onTime);
+    }
+    const is: [number, number] = [Math.min(...found), Math.max(...found)];
+    together.set(key, is);
+    return is;
+  };
   for (const [to, places] of toAsk) {
     if (![...guessed.values()].some((g) => g.lane.destination === to)) continue;
-    const firsts = new Set(firstFor.get(to)!.values()), chosen = choice(to), each = firsts.size > 1 && !chosen;
-    const better = [...bestFor.get(to)!].filter(([, x]) => x !== chosen), best = [...new Set(better.map(([, x]) => x))];
-    const why = !chosen ? `The files don't say. ${each ? "By our estimate from these files, each product comes from the place that gets the most there in time." : `By our estimate from these files, ${name$([...firsts][0])} gets the most there in time.`}`
-      : `You chose ${name$(chosen)}${said$("serves", to) ? "" : " with earlier files"}. ${!best.length ? "By our estimate it gets the most there in time." : `${best.map(name$).join(" and ")} would by our estimate get more ${better.length < bestFor.get(to)!.size ? `of ${some(better.map(([p]) => prods.find((x) => x.id === p)?.name ?? p))} ` : ""}there in time.`}`;
+    const mine = [...firstFor.get(to)!], pids = mine.map(([pid]) => pid), firsts = new Set(mine.map(([, x]) => x)), chosen = choice(to), each = firsts.size > 1 && !chosen, all = [...new Set([...places, ...firsts])];
+    // what is said of the places holds whichever way the plan shares the goods out, or it is not said
+    const least = (pid: string, x: string) => inTime(to, pid, x)[0], most = (pid: string, x: string) => inTime(to, pid, x)[1], called = (list: string[]) => some(list.map((p) => prods.find((x) => x.id === p)?.name ?? p));
+    const better = mine.flatMap(([pid, x]) => { const y = all.reduce((a, b) => (least(pid, b) > least(pid, a) ? b : a)); return least(pid, y) > most(pid, x) + 1e-9 ? [{ pid, y }] : []; });
+    const none = pids.filter((pid) => all.every((x) => most(pid, x) <= 1e-9)), best = mine.every(([pid, x]) => all.every((y) => y === x || least(pid, x) >= most(pid, y) - 1e-9));
+    const same = pids.every((pid) => all.every((x) => all.every((y) => least(pid, x) >= most(pid, y) - 1e-9))), sure = best && mine.every(([pid, x]) => none.includes(pid) || least(pid, x) > 1e-9) && all.some((y) => mine.some(([pid, x]) => least(pid, x) > most(pid, y) + 1e-9));
+    const said = none.length === mine.length ? "nothing gets there in time from any of these places." : same ? "as much gets there in time from any of these places."
+      : sure ? `${each ? "each product comes from the place that gets" : `${chosen ? "it" : name$([...firsts][0])} gets`} the most there in time.${none.length ? ` Of ${called(none)} nothing does, from any of them.` : ""}` : "";
+    const open = "Whether another place gets more there in time, the plan will show.";
+    const why = !chosen ? `The files don't say. ${said ? `By our estimate from these files, ${said}` : `${each ? "Each product is proposed from a place that has it or gets it" : `${name$([...firsts][0])} is proposed because it has the goods or gets them`}. ${open}`}`
+      : `You chose ${name$(chosen)}${said$("serves", to) ? "" : " with earlier files"}. ${better.length ? `${[...new Set(better.map((x) => x.y))].map(name$).join(" and ")} would by our estimate get more ${better.length < mine.length ? `of ${called(better.map((x) => x.pid))} ` : ""}there in time.` : said ? `By our estimate ${said}` : open}`;
     questions.push({ id: "serves", subject: to, ask: `Who serves ${name$(to)}?`, why, value: each ? "each" : [...firsts][0],
-      choices: [...(firsts.size > 1 || said$("serves", to) === "each" ? [{ value: "each", label: "The place that has each product" }] : []), ...[...new Set([...places, ...firsts])].map((x) => ({ value: x, label: name$(x) })), ...(chosen ? [{ value: "", label: "Whichever gets the most there in time" }] : [])] });
+      choices: [...(firsts.size > 1 || said$("serves", to) === "each" ? [{ value: "each", label: "The place that has each product" }] : []), ...all.map((x) => ({ value: x, label: name$(x) })), ...(chosen ? [{ value: "", label: "Whichever gets the most there in time" }] : [])] });
   }
   for (const id of addedPlaces) {
     const l = locs.find((x) => x.id === id)!;
