@@ -213,7 +213,8 @@ export class Fit {
     const same = j.kind === "make" && !this.idle(j) ? 1 : 0, from = (s: Job["serves"][number]) => this.from(j, s);
     const claim = Math.min(3, ...j.serves.map((s) => this.whose(j, s))) as Claim, first = j.serves.filter((s) => this.whose(j, s) === claim); // a run for several has the place of the one that goes first
     const by = Math.min(this.morning(this.last(j) + same), ...j.serves.map(from)), asked = first.length ? Math.min(...first.map((s) => from(s) + this.promisedLater(s))) : by;
-    const turn = (claim === 0 && first.length < j.serves.length) || first.some((s) => this.promisedLater(s) > 0) ? asked : by;
+    const reserve = !j.firm && claim < 3 && j.serves.reduce((q, s) => q + s.qty, 0) < j.qty - EPS; // the rest of it only fills a store: that gives it no earlier turn
+    const turn = reserve || (claim === 0 && first.length < j.serves.length) || first.some((s) => this.promisedLater(s) > 0) ? asked : by;
     this.behind.set(j.id, Math.max(0, turn - by));
     const on = Math.min(this.last(j), ...j.serves.map((s) => (s.order ? this.dayOf(from(s)) : s.day))); // the day its goods are to be there: work done during the day a customer comes is in time, what still has to be received or takes its days is not
     return { j, claim, by, on, day: Math.ceil((turn - this.turn) / 24 - 1e-6), urgent: Math.min(9, ...first.map((s) => (s.order ? this.urgent.get(s.order) : undefined) ?? s.priority)),

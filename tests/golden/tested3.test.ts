@@ -167,3 +167,12 @@ const oneMore = (lot: number, qty: number) => {
 };
 for (const [lot, qty] of [[100, 20], [120, 30]])
   T(`LAST-ONE-MORE ${qty} more, wanted sooner, get parts of their own and take nobody's`, { late: { A: ["2027-01-25", 0], B: ["2027-02-05", 0], N: ["2027-01-20", 0] }, RM: [[lot, true]] }, () => oneMore(lot, qty));
+
+// ---- 16. a run for the reserve ----
+// 100 RM are there, more take 28 days. G keeps a reserve of 70 and has none, so a run for it is due today. A wants 100 FG on Wed 20, each from one RM. The 100 RM are A's: the reserve waits for new ones.
+// The variant: G itself is wanted, 30 on Wed 27 by B, and 130 RM are there. B's 30 and A's 100 are in time; only what fills the reserve waits.
+const reserved = (there: number, more: any[] = []): any => five({ products: [{ id: "FG", type: "FG" }, { id: "G", type: "FG" }, { id: "RM", type: "RM" }], location_products: [lp(), lp({ product: "G", safety_stock: { method: "fixed", qty: 70 } }), lp({ product: "RM", on_hand: there })], resources: [res(), res({ id: "R2" })],
+  purchasing_sources: [buy({ product: "RM", lead_time_days: 28 })], production_sources: [["FG", "R1"], ["G", "R2"]].map(([product, resource]) => route({ id: `M${product}`, product, components: [{ product: "RM", qty: 1 }], operations: [{ seq: 10, resource, run_hours_per_unit: 0.1 }] })),
+  demand: [dem(100, "2027-01-20", { id: "A" }), ...more] });
+T("LAST-RESERVE a run for the reserve leaves an order its parts", { A: ["2027-01-20", 0] }, () => has(reserved(100)));
+T("LAST-RESERVE only what fills the reserve waits", { A: ["2027-01-20", 0], B: ["2027-01-27", 0] }, () => has(reserved(130, [dem(30, "2027-01-27", { id: "B", product: "G" })])));
