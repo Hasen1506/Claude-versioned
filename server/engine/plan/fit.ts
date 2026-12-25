@@ -835,7 +835,7 @@ export class Fit {
       if (s.days !== null) {
         starts.push((at = this.workday(cal, at)));
         if (s.days) at = this.morning(cal.addWorkdays(this.dayOf(at), s.days - 1) + 1);
-      } else if (s.setup + s.work <= EPS || !s.on.length) starts.push(at);
+      } else if (s.setup + s.work <= EPS || !s.on.length) starts.push((at = this.open(cal, at)));
       else {
         const slot = this.machines.first(s, at, product, this.group.get(product)!, ot);
         if (!slot) return null;
@@ -845,6 +845,11 @@ export class Fit {
       if (s.queue) at = this.later(cal, at, s.queue);
     }
     return { starts, end: at };
+  }
+  /** That hour, or the start of the next working day of the place where it is closed then. */
+  private open(cal: WorkCalendar, hr: number): number {
+    const d = this.dayOf(hr), on = cal.nextWorkday(d);
+    return on === d ? hr : this.morning(on);
   }
   /** The next hour that is on a working day of the place, at its start unless it is on one already. */
   private workday(cal: WorkCalendar, hr: number): number {
@@ -1014,8 +1019,11 @@ export class Fit {
         at = this.workday(cal, at);
         windows.set(s.seq, this.dayOf(at));
         if (s.days) end = at = this.morning(cal.addWorkdays(this.dayOf(at), s.days - 1) + 1);
-      } else if (s.setup + s.work <= EPS || !s.on.length) windows.set(s.seq, this.dayOf(at));
-      else {
+      } else if (s.setup + s.work <= EPS || !s.on.length) {
+        const on = this.open(cal, at);
+        if (on > at && end !== null) end = on;
+        windows.set(s.seq, this.dayOf(at = on));
+      } else {
         const slot = this.machines.first(s, at, product, group, ot);
         if (!slot) { windows.set(s.seq, this.dayOf(at)); return; }
         const step: Step = Object.assign(slot, { seq: s.seq, hours: s.work, labor: s.labor, labor_hours: s.labor_hours, tools: s.tools });

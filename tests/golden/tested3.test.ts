@@ -3,6 +3,7 @@
 import { applySchedule, runSchedule } from "../../server/engine/schedule.ts";
 import { computePlanBundle } from "../../server/engine/core.ts";
 import { commitPromise, firmOrders } from "../../server/engine/orders.ts";
+import { runPromise } from "../../server/engine/planning.ts";
 import { examples } from "./cases.ts";
 import { twoStages, workshop } from "./random.ts";
 import { base, buy, dem, lp, res, route, T } from "./fixtures.ts";
@@ -219,3 +220,21 @@ const stopped = (qty: number) => { const ds = five({ resources: [res({ capacity_
   receipts: [{ id: "F", kind: "production", location: "P", product: "FG", qty, start_date: "2027-01-07", due_date: "2027-01-13", source: "MK" }] }), { placed } = computePlanBundle(ds); return { F: placed.get("F")!.steps.map((s) => [s.start, s.end]), ...has(ds) }; };
 T("LAST-REPAIR too long for the days before it, a firm run begins today", { F: [[6, 350]], A: ["2027-01-18", 8] }, () => stopped(48));
 T("LAST-REPAIR what fits before it is done before it", { F: [[6, 110]], A: ["2027-01-13", 0] }, () => stopped(40));
+
+// ---- 23. a lot promised twice, to a truck and to somebody who comes for it ----
+// 20 are there, run F makes 40 more in the course of Thu 7. T was promised 20 by truck: they leave on the morning of the 7th, so they are the 20 that are there. C comes for 20 on Wed 6: there are none left that day, he can have them of F on the
+// 7th. He was promised the same 20 for the 6th. The variant: F is done on Wed 6 already. The truck of the 7th can take from it, so C has the 20 on the 6th.
+const fetched = (run: string): any => { const ds = five({ location_products: [lp({ on_hand: 20 })], production_sources: [route({ operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.1 }] })], lanes: [{ id: "PC", origin: "P", destination: "C", products: ["FG"], modes: [{ mode: "truck", transit_days: 1 }] }],
+  receipts: [{ id: "F", kind: "production", location: "P", product: "FG", qty: 40, start_date: run, due_date: run, source: "MK" }], demand: [dem(20, "2027-01-08", { id: "T", location: "C" }), dem(20, "2027-01-06", { id: "C" })],
+  confirmations: [{ order: "T", ship_from: "P", ship_date: "2027-01-07", date: "2027-01-08", qty: 20, method: "atp" }] });
+  return { promise: Object.fromEntries(runPromise(ds).orders.map((o: any) => [o.order, o.lines.map((l: any) => [l.date, l.qty])])), plan: has(ds) }; };
+T("LAST-PROMISED-ONCE what a truck takes in the morning is not there for who comes the day before", { promise: { T: [["2027-01-08", 20]], C: [["2027-01-07", 20]] }, plan: { T: ["2027-01-08", 0], C: ["2027-01-07", 20] } }, () => fetched("2027-01-07"));
+T("LAST-PROMISED-ONCE with the run done the day before both have theirs", { promise: { T: [["2027-01-08", 20]], C: [["2027-01-06", 20]] }, plan: { T: ["2027-01-08", 0], C: ["2027-01-06", 0] } }, () => fetched("2027-01-06"));
+
+// ---- 23. a step on a closed day ----
+// FG is packed by hand from RM, in no time and on no machine. The 10 RM come on Sat 9, when the plant is closed: they are packed on Mon 11, two days late for A. The variant: they come on Fri 8 and are packed that day, in time.
+const packed = (comes: string): any => { const ds = five({ products: [{ id: "FG", type: "FG" }, { id: "RM", type: "RM" }], location_products: [lp(), lp({ product: "RM" })], production_sources: [route({ components: [{ product: "RM", qty: 1 }], operations: [{ seq: 10, run_hours_per_unit: 0 }] })],
+  receipts: [{ id: "PO", kind: "purchase", location: "P", product: "RM", qty: 10, due_date: comes }], demand: [dem(10, "2027-01-09", { id: "A" })] });
+  return { starts: computePlanBundle(ds).plan.orders.map((o) => o.start_date), ...has(ds) }; };
+T("LAST-CLOSED-DAY nothing is packed while the plant is closed", { starts: ["2027-01-11"], A: ["2027-01-11", 10] }, () => packed("2027-01-09"));
+T("LAST-CLOSED-DAY what is there on Friday is packed on Friday", { starts: ["2027-01-08"], A: ["2027-01-09", 0] }, () => packed("2027-01-08"));

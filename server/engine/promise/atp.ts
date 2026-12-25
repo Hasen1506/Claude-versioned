@@ -168,16 +168,21 @@ export class AtpSeries {
     return this.inflow.map((a, i) => (c += a - this.outflow[i]));
   }
 
+  /** What is left on the morning of each day on which goods are finished, once that day's trucks have gone: who takes goods sooner takes them from there. */
+  private mornings(cum: number[]): number[] {
+    return cum.map((c, d) => (this.during[d] > EPS ? c - Math.max(0, this.during[d] - Math.max(0, this.outflow[d] - this.shipped[d])) : Infinity));
+  }
+
   atp(keep = 0): number[] {
     if (!this.lots.length) keep = 0;
-    if (!this.cached.has(keep) && this.lots.length) this.cached.set(keep, this.takable(Math.min(this.horizon, this.days), keep));
     if (!this.cached.has(keep)) {
-      const c = this.cum();
-      const out = new Array<number>(this.days).fill(Infinity);
-      let run = Infinity;
-      for (let j = Math.min(this.horizon, this.days) - 1; j >= 0; j--) {
+      const c = this.cum(), dawn = this.mornings(c), end = Math.min(this.horizon, this.days);
+      const out = this.lots.length ? this.takable(end, keep) : new Array<number>(this.days).fill(Infinity);
+      let run = Infinity, trucks = Infinity;
+      for (let j = end - 1; j >= 0; j--) {
         run = Math.min(run, c[j]);
-        out[j] = run;
+        out[j] = Math.min(this.lots.length ? out[j] : run, trucks);
+        trucks = Math.min(trucks, dawn[j]);
       }
       this.cached.set(keep, out);
     }
@@ -194,10 +199,7 @@ export class AtpSeries {
   leaving(day: number, keep = 0): number {
     const d = this.i(day);
     if (this.unconditional(day) || day >= this.days || this.during[d] <= EPS) return this.available(day, keep);
-    let there = 0;
-    for (let i = 0; i < d; i++) there += this.inflow[i] - this.outflow[i];
-    there += this.inflow[d] - this.during[d] - this.shipped[d] - Math.max(0, this.outflow[d] - this.shipped[d] - this.during[d]);
-    return Math.max(0, Math.min(this.available(day, keep), there));
+    return Math.max(0, Math.min(this.available(day, keep), this.mornings(this.cum())[d]));
   }
 
   unconditional(day: number): boolean {
