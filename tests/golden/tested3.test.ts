@@ -111,3 +111,19 @@ T("LAST-PROMISED-COUNT everything late on Home is late on the Schedule where all
   const ds = workshop(n), given = commitPromise(ds, "bop"), next = { ...ds, ...given.patch, ...given.dataset };
   return Math.abs(runSchedule(next).kpis.late_qty - home(next)) > 0.5;
 }));
+
+// ---- 14. "push it out" ----
+// WO-1 makes 8 FG on Tue 5, there on Wed 6. The customer wants them on Fri 15. X needs the machine from Mon 11 to Fri 15, 40 hours. Nine days later WO-1 would run on Thu 14, in the hours of X: nobody is asked to push it out.
+// Without X the hours are free, and it says so: 9 days.
+const early = (x: boolean): any => five({ settings: { run_reserve_days: 0 }, products: ["FG", "X"].map((id) => ({ id, type: "FG" })), location_products: ["FG", "X"].map((product) => lp({ product })), production_sources: [route(), route({ id: "MX", product: "X" })],
+  receipts: [{ id: "WO-1", kind: "production", location: "P", product: "FG", qty: 8, start_date: "2027-01-05", due_date: "2027-01-06", source: route().id, reservations: [] }],
+  demand: [dem(8, "2027-01-15", { id: "A" }), ...(x ? [dem(40, "2027-01-15", { id: "X", product: "X" })] : [])] });
+const told = (ds: any) => computePlanBundle(ds).plan.exceptions.filter((e) => e.code === "RESCHEDULE_OUT").map((e) => e.message);
+T("LAST-PUSH-OUT a run is not pushed into hours that another needs", [[], ["WO-1: arrives 2027-01-06 but is first needed 2027-01-15; push it out by 9 d"]], () => [told(early(true)), told(early(false))]);
+// The same for a load. 20 are there at P. TO-1 takes them to D1 on Mon 4, wanted there on Fri 15. TO-2 is to take 20 to D2 on Mon 11, wanted on Wed 13; the 20 for it are bought and there on Mon 11.
+// If TO-1 left on Wed 13, TO-2 would take what is there and TO-1 would hang on the purchase. So it leaves as it is. Without TO-2 it may leave nine days later.
+const loads = (second: boolean): any => five({ locations: [{ id: "P", type: "plant" }, { id: "D1", type: "dc" }, { id: "D2", type: "dc" }, { id: "SUP", type: "supplier" }], lanes: ["D1", "D2"].map((d) => ({ id: `L${d}`, origin: "P", destination: d, modes: [{ mode: "road", transit_days: 2 }] })),
+  location_products: [lp({ on_hand: 20 }), lp({ location: "D1" }), lp({ location: "D2" })], purchasing_sources: [buy({ lead_time_days: 7 })],
+  receipts: [["TO-1", "D1", "2027-01-04", "2027-01-06"], ...(second ? [["TO-2", "D2", "2027-01-11", "2027-01-13"]] : [])].map(([id, location, start_date, due_date]) => ({ id, kind: "transfer", location, product: "FG", qty: 20, start_date, due_date, source: `L${location}`, reservations: [{ location: "P", product: "FG", qty: 20, date: start_date }] })),
+  demand: [dem(20, "2027-01-15", { id: "A", location: "D1" }), ...(second ? [dem(20, "2027-01-13", { id: "B", location: "D2" })] : [])] });
+T("LAST-PUSH-OUT a load is not pushed behind another that would take its goods", [[], ["TO-1: arrives 2027-01-06 but is first needed 2027-01-15; push it out by 9 d"]], () => [told(loads(true)), told(loads(false))]);

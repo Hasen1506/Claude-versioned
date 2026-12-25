@@ -2226,13 +2226,18 @@ class Planner {
   }
   /** A firm order that seemed to come too soon, now that the runs have their hours: nobody pushes out what is taken when it comes. */
   private sayNotYet(): void {
+    /** Later its machines are taken, or another takes the goods it carries: it is made, or leaves, while it can. */
+    const stays = (id: string, day: Day, needed: Day) => {
+      const rc = this.firm.get(id), from = rc?.kind === "transfer" ? rc.reservations : [], out = (rc?.start_date ?? day) - day;
+      return !this.fit.roomLater(id, needed - day, needed) || from.some((v) => this.state.get(nodeKey(v.location, v.product))?.reqs.some((r) => r.parent_order !== id && r.qty > EPS && r.date >= day + out && r.date <= needed + out));
+    };
     this.exceptions = this.exceptions.flatMap((e): Exc[] => {
       if (e.code !== "RESCHEDULE_OUT" && e.code !== "RECEIPT_NOT_NEEDED") return [e];
-      const id = e.order_id!, st = this.state.get(nodeKey(e.location!, e.product!))!, day = this.receiptDates.get(id) ?? e.date!;
+      const id = e.order_id!, st = this.state.get(nodeKey(e.location!, e.product!))!, rc = this.firm.get(id), day = Math.max(this.receiptDates.get(id) ?? e.date!, rc ? rc.confirmed_date ?? rc.due_date : 0);
       const taken = (this.pegsOfSupply.get(id) ?? []).filter((p) => p.supply_kind === "receipt" && p.qty > EPS).map((p) => this.reqById.get(p.requirement_id)!).filter((r) => r && r.kind !== "expiry").map((r) => r.date);
-      if (!taken.length) return [e];
+      if (!taken.length) return e.code === "RESCHEDULE_OUT" && stays(id, day, e.date!) ? [] : [e];
       const needed = Math.min(...taken, e.code === "RESCHEDULE_OUT" ? e.date! : Infinity), tolerance = st.lp.reschedule_out_tolerance_days ?? this.ds.settings.reschedule_out_tolerance_days;
-      if (needed - day <= tolerance + EPS) return [];
+      if (needed - day <= tolerance + EPS || stays(id, day, needed)) return [];
       return [this.make("RESCHEDULE_OUT", e.severity, `${id}: arrives ${toIso(day)} but is first needed ${toIso(needed)}; push it out by ${needed - day} d`, { node: nodeKey(e.location!, e.product!), order: id, when: needed, qty: e.qty ?? undefined })];
     });
   }

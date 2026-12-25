@@ -956,6 +956,13 @@ export class Fit {
     }
     return at;
   }
+  /** Whether the machines still have the hours for a run that begins `days` days later, so that it is there on day `by`. */
+  roomLater(id: string, days: number, by: Day): boolean {
+    const j = this.jobs.get(id);
+    if (j?.kind !== "make") return true;
+    const steps = this.moves(j), start = (this.done.get(id)?.start ?? j.start) + days, at = this.forward(j, steps, this.morning(start));
+    return !!at && this.ready(j, steps.length ? this.dayOf(at.starts[0]) : this.dayOf(this.workday(this.margins(j).cal, at.end)), steps.length ? at.end : null).day <= by;
+  }
   /** The hours of a step by day. */
   daily(s: Step): [Day, number][] {
     const hours = this.machines.hours(s.resource, s.unit), work: Days = s.days ? [...byDay(hours, s.start, s.run, s.until, this.turn), ...s.days] : byDay(hours, s.start, s.end, s.until, this.turn), out = new Map<Day, number>();
