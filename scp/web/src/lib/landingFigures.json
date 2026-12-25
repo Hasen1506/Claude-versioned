@@ -3,21 +3,21 @@
   "scenarios": [
     {
       "label": "Baseline",
-      "on_time": 94.6,
-      "late_units": 199,
-      "late_value": 8803067
+      "on_time": 94.8,
+      "late_units": 194,
+      "late_value": 8579467
     },
     {
       "label": "Monsoon at the port",
-      "on_time": 82.6,
-      "late_units": 646,
-      "late_value": 25333600
+      "on_time": 75.8,
+      "late_units": 896,
+      "late_value": 27979600
     },
     {
       "label": "Monsoon + third shift",
-      "on_time": 89.4,
-      "late_units": 394,
-      "late_value": 15970433
+      "on_time": 87.1,
+      "late_units": 478,
+      "late_value": 16677683
     }
   ],
   "order": {
@@ -28,7 +28,7 @@
     "safety": 0,
     "together": 82,
     "weeks": 2,
-    "demands": 18,
+    "demands": 17,
     "serves": "Farm monoblock pump 5 HP"
   }
 }

@@ -90,7 +90,7 @@ export const CALLS: Record<string, Call> = {
   "/sop/figures": ({ b }) => computeCycleFigures(datasetIn(b), text(b.step) || "data"),
 
   // ---- the machine schedule and risk
-  "/schedule": ({ b }) => runSchedule(datasetIn(b), { sequence: (b.sequence ?? null) as Record<string, string[]> | null, hold: (b.hold ?? null) as Record<string, number> | null, asRun: (b.as_run ?? null) as ScheduleResult["as_run"] | null, forceOptimize: (b.optimize ?? null) as boolean | null }),
+  "/schedule": ({ b }) => runSchedule(datasetIn(b), { sequence: (b.sequence ?? null) as Record<string, string[]> | null, hold: (b.hold ?? null) as Record<string, number> | null, asRun: (b.as_run ?? null) as ScheduleResult["as_run"] | null, forceRule: (b.rule ?? null) as "edd" | null, forceOptimize: (b.optimize ?? null) as boolean | null }),
   "/schedule/compare": ({ b }) => compareSchedules(datasetIn(b)),
   "/schedule/apply": ({ b }) => applySchedule(datasetIn(b), { sequence: (b.sequence ?? null) as Record<string, string[]> | null, hold: (b.hold ?? null) as Record<string, number> | null, asRun: (b.as_run ?? null) as ScheduleResult["as_run"] | null, ids: (b.ids ?? null) as string[] | null }),
   "/risk/simulate": ({ b }) => runRisk(datasetIn(b), b.config as Partial<RiskConfig> | undefined),

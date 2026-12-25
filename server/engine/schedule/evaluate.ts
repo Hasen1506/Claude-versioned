@@ -184,9 +184,7 @@ export function evaluateSequence(
         const x = doneAt.has(m.id) ? undefined : specById.get(m.id);
         if (!x) hr = Math.max(hr, doneAt.get(m.id) ?? 0);
         else {
-          let free = Infinity;
-          for (const u of unitCursor.get(x.steps[0].resource) ?? [0]) free = Math.min(free, u);
-          for (const a of x.steps[0].alternatives) for (const u of unitCursor.get(a) ?? [0]) free = Math.min(free, u);
+          const first = x.steps[0], on = first ? [first.resource, ...first.alternatives] : [], free = on.length ? Math.min(...on.flatMap((r) => unitCursor.get(r) ?? [0])) : 0; // a run without a machine waits for none
           hr = Math.max(hr, Math.max(x.releaseHr, x.partsReadyHr, free) + x.totalWorkHours);
         }
       }

@@ -1,6 +1,8 @@
 // Companies kept as files: `cases/` holds one for each fault found by using the app, `before.json` how late each of them, of the
-// 12 examples and of the companies made up in random.ts was before the planner was changed (commit 33760d5): the units late in
-// the plan, and on Promise dates. Those are no right answers, only what no change may make worse.
+// 12 examples and of the companies made up in random.ts was before. `named`: the units late in the plan of commit 33760d5, and on its
+// Promise dates. Those are no right answers, only what no change may make worse.
+// `random` and `waits`: what the Schedule of that commit, and of the one before the planner was rebuilt (251ad5b), would really have
+// brought. The plans of then didn't know: each run and load was followed from the stock and the machines' hours, day by day.
 import fs from "node:fs";
 import { INDUSTRY_PACKS } from "../../server/industryPacks.ts";
 import { computePlanBundle } from "../../server/engine/core.ts";
@@ -12,14 +14,12 @@ export const caseNames = fs.readdirSync(new URL("cases", import.meta.url)).map((
 const example = (file: string) => { const d = read(`../../scp/examples/${file}.json`), ds = d.dataset ?? d; return { ...ds, settings: { ...ds.settings, planning_start: ds.settings?.planning_start ?? "2026-12-23" } }; };
 export const examples = (): [string, any][] => [...INDUSTRY_PACKS.map((p): [string, any] => [p.name, p.build()]),
   ...["chennai_port_pumps", "kitchenware_network", "single_product_plant"].map((f): [string, any] => [f, example(f)])];
-export const before = read("before.json") as Record<"named" | "random", Record<string, [plan: number, promises: number]>> & {
-  /** In the plan: units late, units times days of waiting, the longest wait. A "w" is a `workshop`, without those whose plan could not be done. */
-  waits: Record<string, [late: number, unitDays: number, longest: number]> };
-
-/** Two of the plans of before that could not be done. x117: the 60 CZ that are finished on 5 January went both with the transfer STO-1 and to SO-6.
- *  m73: the parts of BY come on Thursday 7 January, three working days are Thursday, Friday and Monday, so 90 are ready on Tuesday 12, two
- *  days from the depot; it said Sunday 10. */
-export const NOT_DOABLE = ["x117", "m73"];
+export const before = read("before.json") as {
+  named: Record<string, [plan: number, promises: number]>;
+  /** Units late at 33760d5 and at 251ad5b. */
+  random: Record<string, [first: number, last: number]>;
+  /** At 33760d5: units late, units times days of waiting, the longest wait; and the units late at 251ad5b. A "w" is a `workshop`. */
+  waits: Record<string, [late: number, unitDays: number, longest: number, last: number]> };
 
 const isDemand = (r: any) => r.kind === "sales_order" || r.kind === "forecast";
 /** Units not there on the day asked for, over all customers. */

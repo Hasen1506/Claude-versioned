@@ -236,7 +236,8 @@ test("Company 2 [chennai_port_pumps]: Monsoon Port Shock -> ATP/BOP -> Tower Fix
   const baseSs = baseInv.nodes.reduce((s, n) => s + (n.meio_ss ?? 0), 0);
   const shockSs = shockInv.nodes.reduce((s, n) => s + (n.meio_ss ?? 0), 0);
   assert.ok(shockSs > baseSs, `C2-07: MEIO safety stock rises strictly under longer lead times & demand surge (base=${baseSs}, shock=${shockSs})`);
-  assert.ok(shockPlan.exceptions.length >= basePlan.exceptions.length, "C2-08: disruption generates MRP exceptions");
+  const tooLate = (p: typeof basePlan) => p.exceptions.filter((e) => e.code === "START_IN_PAST").length;
+  assert.ok(tooLate(shockPlan) > tooLate(basePlan), "C2-08: longer lead times leave more orders that should have started already");
   assert.ok((shockFin.reconciliation?.total_plan ?? 0) > 0, "C2-09: shocked finance recomputes cost-to-serve");
   const cmpShock = runCompare(base, shocked, "Normal Port", "Monsoon Disruption");
   assert.ok(cmpShock.diff.changes > 0 && cmpShock.plan_a && cmpShock.plan_b, "C2-10: side-by-side comparison quantifies exact disruption delta");
@@ -302,14 +303,14 @@ test("Company 3 [single_product_plant]: Bottleneck PP/DS, Tooling, Overtime, DDM
   assert.equal(validateDataset(base).blocking, false, "C3-02: dataset validates");
 
   // 3-9: Shop-Floor PP/DS Scheduling Rules, Campaign Clustering & Overtime
-  const sEdd = runSchedule(base, { forceRule: "edd", forceImprove: false });
-  const sCamp = runSchedule(base, { forceRule: "campaign", forceImprove: false });
-  const sBack = runSchedule(base, { forceRule: "backward", forceImprove: false });
-  const sImp = runSchedule(base, { forceRule: "edd", forceImprove: true });
+  const sEdd = runSchedule(base, { forceRule: "edd" });
+  const sCamp = runSchedule(base, { forceRule: "campaign" });
+  const sBack = runSchedule(base, { forceRule: "backward" });
+  const sImp = runSchedule(base, { forceOptimize: true });
   assert.equal(sEdd.ok, true, "C3-03: EDD schedule succeeds");
   assert.equal(sCamp.ok, true, "C3-04: Campaign schedule succeeds");
   assert.equal(sBack.ok, true, "C3-05: Backward JIT schedule succeeds");
-  assert.ok(sImp.kpis.objective <= sEdd.kpis.objective + 1e-6, "C3-06: Local Search never degrades weighted objective vs EDD");
+  assert.ok(sImp.kpis.objective <= sEdd.kpis.objective + 1e-6, "C3-06: Improve never degrades weighted objective vs EDD");
   assert.ok(sBack.kpis.earliness_hours <= sEdd.kpis.earliness_hours + 1e-6, "C3-07: Backward JIT reduces or matches earliness vs forward EDD");
 
   const dsOt = clone(base);

@@ -66,7 +66,6 @@ export function buildOrderSpecs(
   origin: string,
   dayStart: number,
   frozenDays: number,
-  waitForParts: boolean,
   clocks: Map<string, MachineClock>,
 ): { specs: SchedOrderSpec[]; withoutRouting: number } {
   const { plan, requirements, pegs, reqCoverage, placed } = computePlanBundle(ds), data = canonicalPlanInput(ds);
@@ -260,36 +259,34 @@ export function buildOrderSpecs(
     // Parts: each is there when the supply the plan gives it to this order arrives. The step that uses it waits.
     const missingParts: string[] = [];
     let partsReadyHr = releaseHr;
-    if (waitForParts) {
-      const usedAt = new Map((source ? needs(data, source) : []).map((n) => [n.product, n.operation]));
-      for (const r of partsOf.get(ord.id) ?? []) {
-        const cover = reqCoverage.get(r.id);
-        if (!cover) continue;
-        if (cover.arrives === null) {
-          missingParts.push(r.product);
+    const usedAt = new Map((source ? needs(data, source) : []).map((n) => [n.product, n.operation]));
+    for (const r of partsOf.get(ord.id) ?? []) {
+      const cover = reqCoverage.get(r.id);
+      if (!cover) continue;
+      if (cover.arrives === null) {
+        missingParts.push(r.product);
+        continue;
+      }
+      const at = rank.get(usedAt.get(r.product) ?? -1) ?? 0, step = steps.find((x) => rank.get(x.seq)! >= at) ?? steps[0], needHr = Math.max(releaseHr, day(r.date) * 24 + dayStart);
+      const part: PartNeed = { product: r.product, qty: r.qty, needHr, pool: null, comes: [], made: [] };
+      for (const { supply, day: on, qty } of cover.comes ?? []) {
+        if (supply && here.has(supply)) {
+          // made in this same schedule: there as that run hands it over
+          const same = part.made.find((m) => m.id === supply);
+          if (same) same.qty += qty;
+          else part.made.push({ id: supply, from: after.get(`${supply}\u0001${r.id}`) ?? 0, qty });
           continue;
         }
-        const at = rank.get(usedAt.get(r.product) ?? -1) ?? 0, step = steps.find((x) => rank.get(x.seq)! >= at) ?? steps[0], needHr = Math.max(releaseHr, day(r.date) * 24 + dayStart);
-        const part: PartNeed = { product: r.product, qty: r.qty, needHr, pool: null, comes: [], made: [] };
-        for (const { supply, day: on, qty } of cover.comes ?? []) {
-          if (supply && here.has(supply)) {
-            // made in this same schedule: there as that run hands it over
-            const same = part.made.find((m) => m.id === supply);
-            if (same) same.qty += qty;
-            else part.made.push({ id: supply, from: after.get(`${supply}\u0001${r.id}`) ?? 0, qty });
-            continue;
-          }
-          const hr = supply ? day(on!) * 24 + dayStart : 0;
-          const same = part.comes.find((c) => c[0] === hr && c[2] === supply);
-          if (same) same[1] += qty;
-          else part.comes.push([hr, qty, supply]);
-        }
-        // what goes off, what is bought or made for one order, and what a released run has set aside is no other run's to take
-        const own = ord.firm || goesOff(r.product) || (cover.comes ?? []).some((c) => c.supply && (planned.get(c.supply)?.sales_order ?? firm.get(c.supply)?.sales_order));
-        if (!own) part.pool = [r.location, r.product].join("\u0001");
-        step?.parts.push(part);
-        partsReadyHr = Math.max(partsReadyHr, ...part.comes.map(([hr]) => hr));
+        const hr = supply ? day(on!) * 24 + dayStart : 0;
+        const same = part.comes.find((c) => c[0] === hr && c[2] === supply);
+        if (same) same[1] += qty;
+        else part.comes.push([hr, qty, supply]);
       }
+      // what goes off, what is bought or made for one order, and what a released run has set aside is no other run's to take
+      const own = ord.firm || goesOff(r.product) || (cover.comes ?? []).some((c) => c.supply && (planned.get(c.supply)?.sales_order ?? firm.get(c.supply)?.sales_order));
+      if (!own) part.pool = [r.location, r.product].join("\u0001");
+      step?.parts.push(part);
+      partsReadyHr = Math.max(partsReadyHr, ...part.comes.map(([hr]) => hr));
     }
 
     const totalWorkHours = steps.reduce((s, st) => s + st.setupHours + st.runHours, 0);

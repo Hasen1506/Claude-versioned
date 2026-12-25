@@ -9,13 +9,15 @@
 
 export const EPS = 1e-6;
 
-export type AtpSnapshot = [number[], number[], Map<number, number[]>];
+export type AtpSnapshot = [number[], number[], Map<number, number[]>, number[]];
 
 export class AtpSeries {
   readonly days: number;
   readonly rltDay: number | null; // first day that is unconditional (null = never)
   inflow: number[];
   outflow: number[];
+  private during: number[]; // the part of the inflow that is finished in the course of the day: a customer can fetch it, a truck leaves without it
+  private shipped: number[]; // the part of the outflow that leaves by truck
   private lots: { day: number; last: number; qty: number }[] = []; // the part of the inflow that expires
   /** What must stay good for some days after it leaves (goods on the way to who uses them), by those days; part of the outflow. */
   private longer = new Map<number, number[]>();
@@ -26,6 +28,8 @@ export class AtpSeries {
     this.days = days;
     this.inflow = new Array<number>(days).fill(0);
     this.outflow = new Array<number>(days).fill(0);
+    this.during = new Array<number>(days).fill(0);
+    this.shipped = new Array<number>(days).fill(0);
     this.rltDay = rltDay;
   }
 
@@ -33,9 +37,10 @@ export class AtpSeries {
     return Math.min(Math.max(day, 0), this.days - 1);
   }
 
-  /** `last` is the last day this supply can be used (none = it keeps). */
-  addIn(day: number, qty: number, last: number | null = null): void {
+  /** `last` is the last day this supply can be used (none = it keeps); `during`: it is there in the course of the day, not in the morning. */
+  addIn(day: number, qty: number, last: number | null = null, during = false): void {
     this.inflow[this.i(day)] += qty;
+    if (during) this.during[this.i(day)] += qty;
     if (last !== null && last < this.days - 1 && qty > EPS) this.lots.push({ day: this.i(day), last, qty });
     this.changed();
   }
@@ -51,8 +56,9 @@ export class AtpSeries {
   }
 
   /** `keep`: days the goods still have to be good after they leave. */
-  addOut(day: number, qty: number, keep = 0): void {
+  addOut(day: number, qty: number, keep = 0, ship = false): void {
     this.outflow[this.i(day)] += qty;
+    if (ship) this.shipped[this.i(day)] += qty;
     if (keep > 0) {
       let v = this.longer.get(keep);
       if (!v) this.longer.set(keep, (v = new Array<number>(this.days).fill(0)));
@@ -62,13 +68,14 @@ export class AtpSeries {
   }
 
   snapshot(): AtpSnapshot {
-    return [this.inflow.slice(), this.outflow.slice(), new Map([...this.longer].map(([k, v]) => [k, v.slice()]))];
+    return [this.inflow.slice(), this.outflow.slice(), new Map([...this.longer].map(([k, v]) => [k, v.slice()])), this.shipped.slice()];
   }
 
   restore(snap: AtpSnapshot): void {
     this.longer = new Map([...snap[2]].map(([k, v]) => [k, v.slice()]));
     this.inflow = snap[0].slice();
     this.outflow = snap[1].slice();
+    this.shipped = snap[3].slice();
     this.changed();
   }
 
@@ -181,6 +188,16 @@ export class AtpSeries {
   available(day: number, keep = 0): number {
     if (day >= this.days) return this.rltDay !== null ? Infinity : 0;
     return Math.max(0, this.atp(keep)[Math.max(day, 0)]);
+  }
+
+  /** The same for goods that leave by truck: what is finished in the course of the day goes the next one. */
+  leaving(day: number, keep = 0): number {
+    const d = this.i(day);
+    if (this.unconditional(day) || day >= this.days || this.during[d] <= EPS) return this.available(day, keep);
+    let there = 0;
+    for (let i = 0; i < d; i++) there += this.inflow[i] - this.outflow[i];
+    there += this.inflow[d] - this.during[d] - this.shipped[d] - Math.max(0, this.outflow[d] - this.shipped[d] - this.during[d]);
+    return Math.max(0, Math.min(this.available(day, keep), there));
   }
 
   unconditional(day: number): boolean {

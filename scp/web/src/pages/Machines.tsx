@@ -270,17 +270,17 @@ function ResourceDetail({ ds, r }: { ds: Dataset; r: Resource }) {
         )}
       </Panel>
 
-      <Panel flush title={<h3>Hours week by week</h3>} actions={rp ? <a className="btn sm ghost" href={href("plan", "capacity", r.id)}>Load in the supply plan</a> : undefined}>
+      <Panel flush title={<h3>Hours week by week</h3>} actions={rp ? <a className="btn sm ghost" href={href("capacity", r.id)}>Machine load</a> : undefined}>
         <div className="table-wrap" style={{ maxHeight: 360 }}>
           <table className="t">
-            <thead><tr><th>Week of</th><th className="num">Productive hours</th><th style={{ width: "40%" }} />{rp && <th className="num">Plan needs</th>}<th>Why it differs</th></tr></thead>
+            <thead><tr><th>Week of</th><th className="num">Productive hours</th><th style={{ width: "40%" }} />{rp && <th className="num">Plan uses</th>}<th>Why it differs</th></tr></thead>
             <tbody>{weeks.map((w) => {
               const load = loadOf(w.from);
               return (
                 <tr key={w.from}>
                   <td className="nowrap">{day(iso(w.from))}</td>
                   <td className="num">{qty(w.hours)}</td>
-                  <td><div className="bar"><span style={{ width: `${(w.hours / max) * 100}%` }} />{load != null && load > 0 && <i style={{ left: `${Math.min(100, (load / max) * 100)}%` }} title={`Plan needs ${qty(load)} h`} />}</div></td>
+                  <td><div className="bar"><span style={{ width: `${(w.hours / max) * 100}%` }} />{load != null && load > 0 && <i style={{ left: `${Math.min(100, (load / max) * 100)}%` }} title={`Plan uses ${qty(load)} h`} />}</div></td>
                   {rp && <td className={`num ${load != null && load > w.hours + 1e-6 ? "neg" : ""}`}>{load != null ? qty(load) : "—"}</td>}
                   <td className="small muted">{w.note}</td>
                 </tr>

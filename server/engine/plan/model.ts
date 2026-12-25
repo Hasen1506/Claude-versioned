@@ -22,11 +22,9 @@ export interface Settings {
   default_service_level: number;
   default_calendar: string | null;
   capacity_constrained: boolean;
-  capacity_direction: "earlier" | "later";
   default_lot_policy: LotPolicy;
   default_lot_periods: number;
   capacity_overtime: boolean;
-  capacity_max_early_days: number | null;
   working_day_fences: boolean;
   rescheduling_horizon_days: number;
   reschedule_out_tolerance_days: number;
@@ -133,6 +131,7 @@ export interface ScheduledReceipt {
   source: string | null; reservations: Reservation[]; step_resources: Record<string, string>; scheduled: boolean;
   po: string | null; sales_order: string | null; confirmed_date: Day | null; confirmed_qty: number | null;
   confirmations: { date: Day; qty: number }[];
+  planned_for: Day | null; // made firm from the plan: the day its goods were needed there
   /** Goods that are there already and come back the same batches, after rework: each with how much. */
   batches: [string, number][];
 }
@@ -181,7 +180,6 @@ export interface CanonicalData {
   day_start_hour: number; // scheduling.day_start_hour
   frozen_days: number; // scheduling: released runs that start by then keep their place
   minor_setup_factor: number; // share of a changeover between two products of one setup group
-  wait_for_parts: boolean;
   overtime: boolean; // a run that would be late may use overtime
   changeovers?: { resource: string; from_group: string; to_group: string; hours: number }[];
   quality_in_planning: boolean; // execution.quality_in_planning

@@ -6,7 +6,7 @@ import { canonicalPlanInput } from "./plan/input.ts";
 import { toDay } from "./plan/time.ts";
 import { needs } from "./plan/structure.ts";
 import type { Dataset, S, ScheduleComparison, ScheduleResult } from "../types.ts";
-import { type StartRule, orderByRule, runMetaheuristicOptimize, runLocalSearch } from "./schedule/improve.ts";
+import { type StartRule, orderByRule, runMetaheuristicOptimize } from "./schedule/improve.ts";
 import { buildResourceClock, dayTurn } from "./schedule/clock.ts";
 import { buildOrderSpecs, type SchedOrderSpec } from "./schedule/orders.ts";
 import { evaluateSequence } from "./schedule/evaluate.ts";
@@ -16,17 +16,16 @@ interface ScheduleOptions {
   hold?: Record<string, number> | null;
   asRun?: ScheduleResult["as_run"] | null;
   forceRule?: StartRule | null;
-  forceImprove?: boolean | null;
   forceOptimize?: boolean | null;
 }
 
 export function runSchedule(ds: Dataset, opts?: ScheduleOptions): ScheduleResult {
-  if (!opts?.sequence && !opts?.hold && !opts?.forceRule && !opts?.forceImprove && !opts?.forceOptimize) return memoizeEngine("schedule", ds, "", () => runScheduleUncached(ds));
+  if (!opts?.sequence && !opts?.hold && !opts?.forceRule && !opts?.forceOptimize) return memoizeEngine("schedule", ds, "", () => runScheduleUncached(ds));
   return runScheduleUncached(ds, opts);
 }
 
 /** The machines' schedule. As the plan made it, unless somebody asks for more: `sequence`, runs moved by hand; `forceRule`, every run in
- *  the turn a rule gives; `forceImprove` or `forceOptimize`, a search for a better one that starts from the plan's. */
+ *  the turn a rule gives; `forceOptimize`, a search over many orders of the runs, kept only when it beats the plan's. */
 function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResult {
   const t0 = Date.now();
   const origin = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
@@ -41,7 +40,7 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
   const lastHr = Math.max(0, ...[...placed.values()].flatMap((p) => p.steps.map((s) => s.end)));
   const horizonDays = Math.max(ds.settings?.horizon_days ?? 182, Math.ceil(lastHr / 24));
   const clocks = new Map((ds.resources ?? []).map((r) => [r.id, buildResourceClock(data, r, toDay(origin), horizonDays, dayStart)]));
-  const { specs, withoutRouting } = buildOrderSpecs(ds, origin, dayStart, cfg?.frozen_days ?? 0, cfg?.wait_for_parts ?? true, clocks);
+  const { specs, withoutRouting } = buildOrderSpecs(ds, origin, dayStart, cfg?.frozen_days ?? 0, clocks);
   const startOf = (x: SchedOrderSpec) => x.placed?.steps[0]?.start ?? Infinity;
   const inPlace = [...specs].sort((a, b) => startOf(a) - startOf(b) || a.id.localeCompare(b.id));
   const sooner = (x: SchedOrderSpec): SchedOrderSpec => ({ ...x, releaseHr: x.couldHr, early: true });
@@ -56,7 +55,8 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
     // Without this the same order of runs comes out with other dates.
     mode = "manual";
     const machines = lists.length ? new Map(lists.flatMap(([id, keys]) => keys.map((k): [string, string] => [k, id]))) : null, early = new Set(asRun?.early ?? []);
-    const runs = specs.map((x) => (early.has(x.id) ? sooner(x) : asRun && !asRun.plan ? x : { ...x, releaseHr: Math.min(x.releaseHr, startOf(x)) })), known = new Map(runs.map((x) => [x.id, x]));
+    const fromPlan = !asRun || !!(asRun.plan || asRun.moved); // started from the plan's own: a run may still start where the plan had it, also after a second move
+    const runs = specs.map((x) => (early.has(x.id) ? sooner(x) : !fromPlan ? x : { ...x, releaseHr: Math.min(x.releaseHr, startOf(x)) })), known = new Map(runs.map((x) => [x.id, x]));
     const inOrder = (turn: Map<string, number>) => evaluate([...runs].sort((a, b) => (turn.get(a.id) ?? 1e9) - (turn.get(b.id) ?? 1e9) || a.dueHr - b.dueHr), { backward: asRun?.backward, overtime: asRun ? asRun.overtime : allowOvertime, machines, compare: before });
     const turn = inTurn([...(asRun?.order ?? inPlace.map((x) => x.id)), ...lists.flatMap(([, keys]) => keys.map(orderOf))].filter((id) => known.has(id)));
     result = inOrder(turn);
@@ -71,14 +71,14 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
       }
       result = inOrder(inTurn(next));
     }
-  } else if (opts?.forceRule && !opts.forceImprove) {
+    if (fromPlan) result = { ...result, as_run: { ...result.as_run, moved: true } };
+  } else if (opts?.forceRule) {
     mode = "rule";
     result = evaluate(orderByRule(specs, startRule, backwardBufferDays, null), { backward: startRule === "backward", compare: before });
-  } else if (opts?.forceImprove || opts?.forceOptimize) {
+  } else if (opts?.forceOptimize) {
     // the plan's own schedule stays unless something better is found
-    const search = opts.forceOptimize ? runMetaheuristicOptimize(ds, specs, clocks, origin, dayStart, minorFactor, weights, allowOvertime, holds, backwardBufferDays, before)
-      : runLocalSearch(ds, inPlace.map((x) => ({ ...x, releaseHr: Math.min(x.releaseHr, startOf(x)), early: startOf(x) < x.releaseHr })), clocks, origin, dayStart, minorFactor, weights, allowOvertime, holds, false, backwardBufferDays, false, before);
-    mode = opts.forceOptimize ? "optimized" : "improved";
+    const search = runMetaheuristicOptimize(ds, specs, clocks, origin, dayStart, minorFactor, weights, allowOvertime, holds, backwardBufferDays, before);
+    mode = "optimized";
     ({ movesTried: tried, movesAccepted: accepted, passes } = search);
     if (search.bestEval.kpis.objective < plan.kpis.objective - 1e-4) (result = search.bestEval, trace = [plan.kpis.objective, ...search.trace]);
     else accepted = 0;
@@ -114,7 +114,7 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
             model_bound: null, // a search proves no bound
             steps: result.ops.length,
             machines_changed: 0,
-            kept: true,
+            kept: accepted > 0,
             note: accepted ? `Better order found: ${tried} tried, ${accepted} improvements` : `No better order found in ${tried} tries: the plan's own stays`,
           }
         : null,
@@ -156,7 +156,7 @@ export function compareSchedules(ds: Dataset): ScheduleComparison {
 
   const own = runSchedule(ds), rows: ScheduleComparison["rows"] = [{ method: "plan", name: "As planned", kpis: own.kpis, seconds: own.search.seconds, best: false }];
   for (const r of ruleSpecs) {
-    const res = runSchedule(ds, { forceRule: r.id, forceImprove: false });
+    const res = runSchedule(ds, { forceRule: r.id });
     rows.push({
       method: r.id,
       name: r.name,
@@ -165,15 +165,6 @@ export function compareSchedules(ds: Dataset): ScheduleComparison {
       best: false,
     });
   }
-
-  const improved = runSchedule(ds, { forceImprove: true });
-  rows.push({
-    method: "improved",
-    name: `Local search (${cfg?.profile ?? "balanced"})`,
-    kpis: improved.kpis,
-    seconds: improved.search.seconds,
-    best: false,
-  });
 
   // Mark lowest-objective row as best
   let bestIdx = 0;

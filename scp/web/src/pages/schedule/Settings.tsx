@@ -96,15 +96,8 @@ export function SetupMatrix({ ds, res }: { ds: Dataset; res: ScheduleResult | nu
   );
 }
 
-/** The settings a method (a row of the comparison) runs with. */
-function methodSettings(m: string): Record<string, unknown> {
-  if (m === "optimize") return { optimizer: true, improve: true };
-  if (m === "improve") return { optimizer: false, improve: true };
-  return { start_rule: m, improve: false, optimizer: false };
-}
-
-/** Profiles (how to schedule, in one click), the comparison of every method on this window, and what each does. */
-export function Methods({ ds, res, running }: { ds: Dataset; res: ScheduleResult | null; running: boolean }) {
+/** What Improve weighs (a profile, in one click), the rules compared with the plan's own schedule, and what each does. */
+export function Methods({ ds, res, running, onUse }: { ds: Dataset; res: ScheduleResult | null; running: boolean; onUse: (method: string) => void }) {
   const [cat, setCat] = useState<ScheduleCatalogue | null>(null);
   const [cmp, setCmp] = useState<ScheduleComparison | null>(null);
   const [busy, setBusy] = useState(false);
@@ -126,17 +119,13 @@ export function Methods({ ds, res, running }: { ds: Dataset; res: ScheduleResult
   const rows = cmp?.rows ?? [];
   const worst = Math.max(1, ...rows.map((r) => r.kpis.objective));
   const cmpStale = cmp !== null && cmpRev !== rev;
-  const inUse = (r: CompareRow) => {
-    if (r.method === "optimize") return !!cfg.optimizer;
-    if (r.method === "improve") return !cfg.optimizer && cfg.improve !== false;
-    return !cfg.optimizer && cfg.improve === false && (cfg.start_rule ?? "edd") === r.method;
-  };
+  const inUse = (r: CompareRow) => (res?.search.mode === "rule" ? res.search.start_rule : res?.search.mode === "plan" ? "plan" : "") === r.method;
   return (
     <div className="stack">
       {err && <div className="banner error" role="alert"><Badge sev="error">That didn't work</Badge>{err}</div>}
-      <Panel title="How to schedule" actions={res && <span className="small muted">now: <b>{current === "custom" ? "your own settings" : cat?.profiles.find((p) => p.id === current)?.name ?? current}</b></span>}>
-        <p className="small" style={{ marginTop: 0 }}>A profile sets the start rule, the search and what the score weighs, together. Picking one schedules again; Undo puts
-          the settings back. Change any field in Settings to make your own.</p>
+      <Panel title="What counts as better" actions={res && <span className="small muted">now: <b>{current === "custom" ? "your own settings" : cat?.profiles.find((p) => p.id === current)?.name ?? current}</b></span>}>
+        <p className="small" style={{ marginTop: 0 }}>What <b>Improve</b> on the planning board looks for, and the score below. The plan's own schedule stays the same: what is wanted first goes first.
+          Change any weight in Settings to make your own.</p>
         <Edits><div className="grid-auto">
           {(cat?.profiles ?? []).map((p) => {
             const on = current === p.id;
@@ -151,10 +140,10 @@ export function Methods({ ds, res, running }: { ds: Dataset; res: ScheduleResult
           })}
         </div></Edits>
       </Panel>
-      <Panel flush title="Compare the methods on these orders" actions={<button className="btn sm accent" onClick={compare} disabled={busy}>
-        {busy ? "Trying every method…" : cmp ? "Compare again" : "Compare all methods"}</button>}>
-        {!cmp ? <p className="small muted" style={{ padding: "0 14px 12px", margin: 0 }}>Schedules the same orders with every start rule, both searches for a better order,
-          all scored by your own settings, so you can see which suits this week. Takes a few seconds.</p> : <>
+      <Panel flush title="Compare the rules on these orders" actions={<button className="btn sm accent" onClick={compare} disabled={busy}>
+        {busy ? "Trying every rule…" : cmp ? "Compare again" : "Compare all rules"}</button>}>
+        {!cmp ? <p className="small muted" style={{ padding: "0 14px 12px", margin: 0 }}>Schedules the same orders as planned and by every rule, all scored by your own settings, so you can see what
+          another turn would bring.</p> : <>
           {cmpStale && <p className="small" style={{ padding: "0 14px", margin: 0 }}><Badge sev="warning">out of date</Badge> The data or settings changed since; compare again.</p>}
           <div className="table-wrap"><CardTable className="nowrap">
             <thead><tr><th>Method</th><th className="num">Late orders</th><th className="num">Hours late</th><th className="num">Changeovers</th>
@@ -170,12 +159,11 @@ export function Methods({ ds, res, running }: { ds: Dataset; res: ScheduleResult
                 <td><div className="bar-track"><div className="bar-fill" style={{ width: `${(r.kpis.objective / worst) * 100}%`,
                   background: r.best ? "var(--good)" : "var(--series-1)" }} /></div></td>
                 <td className="num small">{r.seconds < 0.05 ? "<0.1 s" : `${r.seconds.toFixed(1)} s`}</td>
-                <td>{!inUse(r) && <Edits><button className="btn sm" disabled={running} onClick={() => pick(methodSettings(r.method), "custom")}>Use this</button></Edits>}</td>
+                <td>{!inUse(r) && <Edits><button className="btn sm" disabled={running} onClick={() => onUse(r.method)}>Show on the board</button></Edits>}</td>
               </tr>))}</tbody>
           </CardTable></div>
           <p className="small muted" style={{ padding: "8px 14px 12px", margin: 0 }}>Score = {Object.entries(cmp.weights).filter(([, v]) => v > 0)
-            .map(([k, v]) => `${v} × ${k === "tardiness" ? "hours late" : k === "setup" ? "changeover hours" : k === "earliness" ? "hours early" : "hours to clear the window"}`).join(" + ")}.
-            The local search starts from the start rule in Settings; the optimiser starts from the local search's answer, so it is never worse.</p>
+            .map(([k, v]) => `${v} × ${k === "tardiness" ? "hours late" : k === "setup" ? "changeover hours" : k === "earliness" ? "hours early" : "hours to clear everything"}`).join(" + ")}.</p>
         </>}
       </Panel>
       <Panel flush title="What each method does">
@@ -185,13 +173,13 @@ export function Methods({ ds, res, running }: { ds: Dataset; res: ScheduleResult
             <tr key={h.id}><td style={{ minWidth: 150 }}><b>{h.name}</b></td><td className="small">{h.what}</td><td className="small">{h.good_for}</td></tr>))}</tbody>
         </CardTable></div>
       </Panel>
-      <Reading formula="Every method builds a sequence per machine and runs it through the same timing on the shift calendars (parts, queues, parallel units), so the scores compare like with like. Start rules are one pass; the local search tries moves and keeps those that lower the score; the optimiser (a constraint solver) chooses machines and order together, then its answer is timed exactly and kept only if it scores better."
-        soWhat="If campaigns or the optimiser win clearly, make that your profile. If the start rules all score about the same, the capacity, not the sequence, is what makes orders late: look at Capacity levelling." />
+      <Reading formula="Every rule builds a sequence per machine and runs it through the same timing on the shift calendars (parts, queues, parallel units), so the scores compare like with like. Improve starts from the best of the rules, swaps runs some hundred times, and is kept only if it scores better than the plan's own schedule."
+        soWhat="A rule or Improve changes only this page until you send the dates to the plan. If all score about the same, the hours, not the turn, make orders late: look at Machine load." />
     </div>
   );
 }
 
-const PROFILE_FIELDS = ["tardiness_weight", "setup_weight", "earliness_weight", "makespan_weight", "start_rule", "improve", "optimizer"];
+const PROFILE_FIELDS = ["tardiness_weight", "setup_weight", "earliness_weight", "makespan_weight"];
 
 export function SettingsView({ ds }: { ds: Dataset }) {
   const schemaErrors = useStore((s) => s.schemaErrors);
@@ -211,7 +199,7 @@ export function SettingsView({ ds }: { ds: Dataset }) {
             d.scheduling = { ...next, ...(own ? { profile: "custom" } : {}) } as unknown as Dataset["scheduling"];
           })} />
       </Panel>
-      <Reading formula="The window decides which orders are scheduled, by their planned start. The weights score every schedule: hours late, changeover hours, hours early and hours until everything is done. A profile on the Methods tab sets the start rule, the search and the weights together; changing a field here makes it your own."
+      <Reading formula="Every run of the plan is scheduled, to the last one. The weights score a schedule for Improve and for the comparison: hours late, changeover hours, hours early and hours until everything is done. A profile on the Methods tab sets the four weights together; changing one here makes it your own."
         soWhat="More weight on changeovers gives longer runs of one product, more weight on lateness protects due dates, and some weight on earliness keeps stock from being built ahead. A frozen zone keeps orders that are about to start where they are." />
     </div>
   );

@@ -70,7 +70,6 @@ export type ResourcePlan = S["ResourcePlan"];
 export type OrderLoad = S["OrderLoad"];
 export type WeekLoad = S["WeekLoad"];
 export type MachineWeek = S["MachineWeek"];
-export type LevelResource = S["LevelResource"];
 export type PlanException = S["PlanException"];
 export type Requirement = S["Requirement"];
 export type Peg = S["Peg"];

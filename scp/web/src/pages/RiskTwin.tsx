@@ -134,7 +134,6 @@ export function RiskTwin({ ds }: { ds: Dataset }) {
         {stale && !busy && <div className="banner info" role="status">These results are for the earlier chances. Run the test again.</div>}
         {res.trials < res.config.trials && <div className="banner warning">Stopped after {res.trials} of {res.config.trials} runs: planning this company takes longer than the time allowed.</div>}
         {!res.has_forecast && <div className="banner info">Your data has no forecast, so “forecast is off” changes nothing.</div>}
-        {!res.machines_limit && (ds.resources ?? []).length > 0 && <div className="banner info">Your plan is not limited to machine hours, so lost hours only make each order take longer here; they do not hold up the next one. You can switch the limit on in Settings.</div>}
         <div className="grid-auto">
           <StatTile label="On time, middle run" value={pct(res.on_time.p50)} sub={<>Plan now {pct(res.baseline.on_time)}</>} />
           <StatTile label="On time, bad run" value={pct(res.on_time.p5)} sub="1 run in 20 is worse than this" />

@@ -6,7 +6,7 @@ import { addDays, computePlanBundle } from "../server/engine/core.ts";
 import { takeLine } from "../server/engine/orders.ts";
 import { runPromise } from "../server/engine/planning.ts";
 import { commit, runEntry } from "../server/engine/promise/run.ts";
-import { before, lateInPlan, lateOnPromise, NOT_DOABLE } from "./golden/cases.ts";
+import { before, lateInPlan, lateOnPromise } from "./golden/cases.ts";
 import { company, dice, inUse, mixed, twoStages } from "./golden/random.ts";
 
 const kinds = { r: company, m: mixed, x: inUse } as const;
@@ -24,11 +24,12 @@ test("PROMISE-LATE as much is late on Promise dates as in the plan, never more",
   const more = every(120, "rm").map(([name, ds]) => [name, lateInPlan(ds), lateOnPromise(ds)] as const).filter(([, plan, promised]) => promised > plan + 1);
   assert.deepEqual(more, []);
 });
-test("PROMISE-BEFORE hardly any company is promised later than before the planner was changed, and all together less is", () => {
-  // before, a date could be promised that the plan of that day did not bring: the later of the two is what the customer got
-  const all = every(120, "rm").filter(([name]) => !NOT_DOABLE.includes(name)).map(([name, ds]) => [name, before.random[name], lateOnPromise(ds)] as const), worse = all.filter(([, [plan, promised], now]) => now > Math.max(plan, promised) + 1);
-  assert.ok(worse.length <= 0.03 * all.length, `${worse.length} of ${all.length}: ${worse.map((w) => w.join(" ")).join(", ")}`);
-  assert.ok(total(all as any, (x) => x[2]) <= total(all as any, (x) => Math.max(...(x[1] as [number, number]))));
+test("PROMISE-BEFORE all together less is promised late than came late before the planner was rebuilt", () => {
+  // Goods go by the day they are wanted, then by priority. That rule costs some companies units that a search over many orders of runs saved;
+  // for all of them together it is fewer, and nobody has to guess why an order waits.
+  const all = every(120, "rm").map(([name, ds]) => ({ name, was: before.random[name], now: lateOnPromise(ds) })), worse = all.filter(({ was, now }) => now > Math.max(...was) + 1);
+  assert.ok(worse.length <= 0.06 * all.length, `${worse.length} of ${all.length}: ${worse.map((w) => `${w.name} ${w.was} now ${w.now}`).join(", ")}`);
+  for (const i of [0, 1]) assert.ok(total(all, (x) => x.now) <= total(all, (x) => x.was[i]), `${total(all, (x) => x.now)} late, was ${total(all, (x) => x.was[i])}`);
 });
 test("PROMISE-WHOLE no part of a piece is promised", () => {
   for (const [name, ds] of [...every(80), ...seeds(80).map((s): [string, any, number] => ["t" + s, twoStages(s), s])]) for (const o of runEntry(ds).orders) for (const l of o.lines) {

@@ -8,7 +8,7 @@ import { type EvalOutput, evaluateSequence } from "./evaluate.ts";
 // - Shift-window & holiday/calendar-aware machine clock (with optional overtime)
 // - Parallel identical machine units (r.units) & alternative routing resources
 // - Sequence-dependent changeover matrix (ds.changeovers + setup_group + minor_setup_factor)
-// - Material / component readiness gating (wait_for_parts)
+// - Material / component readiness gating
 // - 6 dispatching rules (edd, spt, slack, cr, campaign, backward) + manual sequence/hold
 // - Multi-pass Iterated Local Search (swap + insertion + campaign clustering)
 // - Live schedule apply back to firm/planned production orders

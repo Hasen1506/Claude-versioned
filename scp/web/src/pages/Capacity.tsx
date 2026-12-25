@@ -1,17 +1,17 @@
-// Capacity levelling: day by day, which machines and crews the supply plan asks for more hours than they have, which
-// orders make up that load, and what planning within capacity would move (earlier, onto an alternative machine, or
-// later). The daily load is the plan's own (each step's hours spread over the working days of its window); the day's
-// capacity is the same arithmetic as Machines & shifts and the engine.
+// Machine load: what the demand asks of each machine week by week before the plan, and what the plan runs on it day by
+// day. The daily load is the plan's own, as the Schedule placed it; the day's capacity is the same arithmetic as
+// Machines & shifts and the engine.
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { Dataset, LevelPreview, PlannedOrder, PlanResult, Resource, ResourcePlan } from "../api/types";
+import type { Dataset, PlannedOrder, PlanResult, Resource, ResourcePlan } from "../api/types";
 import { BucketChart } from "../components/charts";
-import { Badge, Edits, Empty, Panel, Provenance, Reading, RunButton, StageHeader, StatTile } from "../components/ui";
+import { Badge, Edits, Empty, Panel, Provenance, RunButton, StageHeader, StatTile } from "../components/ui";
 import { day, pct, plural, qty } from "../lib/format";
 import { Prod } from "../lib/names";
 import { go, href } from "../lib/router";
 import { calendarOf, dayCap, hoursOf } from "./Machines";
 import { isStale, store, useReadOnly, useStore } from "../state/store";
+import { WeekLoadPanel } from "./WeekLoadPanel";
 
 const DAY = 86400000;
 const toT = (iso: string) => new Date(iso + "T00:00:00Z").getTime();
@@ -57,23 +57,21 @@ function CapacityPage({ ds, sel }: { ds: Dataset; sel?: string }) {
   const loads = useMemo(() => (plan?.ok ? machineLoads(ds, plan) : []), [ds, plan]);
   const worst = loads.filter((m) => m.over.length).sort((a, b) => util(b.peak!) - util(a.peak!));
   const current = loads.find((m) => m.r.id === sel) ?? worst[0] ?? loads[0] ?? null;
-  const on = !!ds.settings.capacity_constrained;
   const overDays = worst.reduce((a, m) => a + m.over.length, 0);
 
   const head = (
-    <StageHeader title="Load levelling" kicker="Day by day, where the supply plan asks a machine or crew for more hours than it has, which orders make up that load, and what planning within capacity would move."
-      how={<>Each step of an order puts its hours on its machine, spread evenly over the working days the plan gives it. A day is over when that load
-        is more than the day's productive hours (shifts × units × efficiency, with any capacity change that day). Weekly totals can look fine while single days are not.</>}
+    <StageHeader title="Machine load" kicker="Before the plan: in which weeks a machine is asked for more hours than it has. After it: what runs on each day."
+      how={<>First the open demand is counted against each machine's hours, week by week, so you see where hours are missing before you plan. Then the plan fits its runs into those hours, and each day below shows them.
+        An hour is a productive one: shifts × machines × efficiency, with any capacity change that day.</>}
       answer={plan?.ok ? (worst.length
-        ? <>{plural(worst.length, "machine or crew", "machines or crews")} {worst.length === 1 ? "is" : "are"} asked for more than {worst.length === 1 ? "it has" : "they have"} on {plural(overDays, "day")};
-          the worst is {worst[0].r.name || worst[0].r.id} at {pct(util(worst[0].peak!), 0)} on {day(worst[0].peak!.date)}.
-          {on ? " Planning within capacity is on, but it never moves released production orders: what is left is theirs, or orders that fit nowhere. Click a red day to see which." : ""}</>
-        : <>No machine or crew is asked for more hours than it has on any day{on ? ", because the plan keeps within capacity" : ""}.</>) : undefined}
+        ? <>{plural(worst.length, "machine or crew", "machines or crews")} {worst.length === 1 ? "has" : "have"} more work than hours on {plural(overDays, "day")};
+          the worst is {worst[0].r.name || worst[0].r.id} at {pct(util(worst[0].peak!), 0)} on {day(worst[0].peak!.date)}. Choose a red day to see which runs.</>
+        : <>The plan's runs all fit the hours of their machines and crews.</>) : undefined}
       right={<>{plan && <Provenance kind="solved" at={run.at} stale={stale} />}
         <RunButton running={run.running} has={!!plan} onClick={() => store.run("plan")} disabled={blocking} /></>} />
   );
   if (!plan) {
-    return <div>{head}<div className="content"><Panel><Empty title={blocking ? "Fix the data check first" : "No supply plan yet"}>
+    return <div>{head}<div className="content stack"><WeekLoadPanel ds={ds} /><Panel><Empty title={blocking ? "Fix the data check first" : "No supply plan yet"}>
       {blocking ? <a className="btn" href={href("readiness")}>Open the data check</a>
         : <button className="btn" onClick={() => store.run("plan")} disabled={run.running}>Calculate the supply plan</button>}
     </Empty></Panel></div></div>;
@@ -84,7 +82,7 @@ function CapacityPage({ ds, sel }: { ds: Dataset; sel?: string }) {
   }
   return (
     <div>{head}<div className="content stack">
-      <Levelling ds={ds} plan={plan} on={on} stale={stale} />
+      <WeekLoadPanel ds={ds} />
       {loads.length === 0 ? <Panel><Empty title="No machines or crews">Add resources and routings to see their load.</Empty></Panel> : <>
         <div className="row wrap" role="tablist" aria-label="Machines and crews">
           {loads.map((m) => (
@@ -203,13 +201,13 @@ function MachineView({ ds, m, plan, stale }: { ds: Dataset; m: MachineLoad; plan
   return (
     <div className="stack">
       <div className="grid-auto">
-        <StatTile label="Hours asked for" value={qty(total)} sub={`of ${qty(capTotal)} over the plan · ${pct(capTotal ? total / capTotal : 0, 0)}`} />
+        <StatTile label="Hours of work" value={qty(total)} sub={`of ${qty(capTotal)} over the plan · ${pct(capTotal ? total / capTotal : 0, 0)}`} />
         <StatTile label="Days over capacity" value={limited ? String(m.over.length) : "—"} sub={limited ? (m.over.length ? `First ${day(m.over[0].date)}` : "None") : "This resource is not limited"}
           tone={m.over.length ? "hl" : undefined} />
         <StatTile label="Busiest day" value={m.peak ? pct(util(m.peak), 0) : "—"} sub={m.peak ? `${day(m.peak.date)}: ${qty(m.peak.load)} of ${qty(m.peak.cap)} h` : "No load"} />
         <StatTile label="Orders on it" value={String(m.rp.orders.length)} sub={`${m.rp.orders.filter((o) => o.firm).length} released`} />
       </div>
-      <Panel title={<h3>{m.r.name || m.r.id}: hours asked for {scale === "days" ? "each day" : "each week"}</h3>} actions={
+      <Panel title={<h3>{m.r.name || m.r.id}: hours of work {scale === "days" ? "each day" : "each week"}</h3>} actions={
         <div className="row">
           {(["days", "weeks"] as Scale[]).map((s) => <button key={s} className={`btn sm ${scale === s ? "primary" : ""}`} onClick={() => { setScale(s); setPick(null); }}>
             {s === "days" ? "Days (8 weeks)" : "Weeks (whole plan)"}</button>)}
@@ -217,7 +215,7 @@ function MachineView({ ds, m, plan, stale }: { ds: Dataset; m: MachineLoad; plan
         </div>}>
         <BucketChart labels={rows.map((r) => r.label)} unit=" h" height={230} picked={activePick} onPick={(i) => setPick(i)}
           series={[
-            { name: "Hours asked for", color: "var(--series-1)", values: rows.map((r) => r.load), kind: "column",
+            { name: "Hours of work", color: "var(--series-1)", values: rows.map((r) => r.load), kind: "column",
               colorAt: (i) => (limited && rows[i].load > rows[i].cap + 1e-6 ? "var(--critical)" : undefined) },
             { name: "Working-day capacity", color: "var(--ink)", values: capSeriesValues, kind: "step" },
           ]} />
@@ -292,7 +290,7 @@ function MachineView({ ds, m, plan, stale }: { ds: Dataset; m: MachineLoad; plan
         {" "}{qty(sel.load)} of {qty(sel.cap)} h</h3>} actions={<span className="faint small">{lines.length} {plural(lines.length, "run")}</span>}>
         {lines.length === 0 ? <Empty title="Nothing runs on this day" /> : (
           <div className="table-wrap"><table className="t nowrap" data-testid="cap-day-orders">
-            <thead><tr><th>Order</th><th>Product</th><th className="num">Hours then</th><th className="num">Hours total</th><th>Runs</th><th>Needed by</th><th>Levelling</th><th>Move start date</th></tr></thead>
+            <thead><tr><th>Order</th><th>Product</th><th className="num">Hours then</th><th className="num">Hours total</th><th>Runs</th><th>Needed by</th><th>Fitted in</th><th>Move start date</th></tr></thead>
             <tbody>{lines.map(({ ol, h, total: t }) => {
               const o: PlannedOrder | undefined = orders.get(ol.order);
               const canMove = !!o && o.kind === "make" && !ro;
@@ -346,114 +344,5 @@ function MachineView({ ds, m, plan, stale }: { ds: Dataset; m: MachineLoad; plan
         )}
       </Panel>}
     </div>
-  );
-}
-
-// ------------------------------------------------------------------------------------------------
-/** Planning within capacity: what it would move, switching it on or off, and keeping the levelled dates. */
-function Levelling({ ds, plan, on, stale }: { ds: Dataset; plan: PlanResult; on: boolean; stale: boolean }) {
-  const [preview, setPreview] = useState<LevelPreview | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [asking, setAsking] = useState<string | null>(null);
-  const [msg, setMsg] = useState<string | null>(null);
-  const moved = plan.orders.filter((o) => o.capacity_shift_days !== 0 || Object.keys(o.step_resources ?? {}).length > 0);
-  const show = async () => {
-    setBusy(true); setErr(null);
-    try { setPreview(await api.level(ds)); } catch (e) { setErr(String(e)); } finally { setBusy(false); }
-  };
-  const toggle = async (v: boolean) => {
-    store.update((d) => { d.settings.capacity_constrained = v; });
-    setPreview(null);
-    await store.run("plan");
-  };
-  /** A levelling rule changed: forget the preview and re-plan when levelling is on. */
-  const setting = async (patch: Partial<Dataset["settings"]>) => {
-    store.update((d) => { Object.assign(d.settings, patch); });
-    setPreview(null);
-    if (on) await store.run("plan");
-  };
-  const keep = async () => {
-    if (!asking || stale || asking !== plan.firming_sha256) return;
-    setBusy(true); setErr(null);
-    try {
-      const out = await api.firm(ds, moved.map((o) => o.id), asking);
-      store.replace(out.dataset, ds);
-      setMsg(`${plural(out.report.firmed.length, "order")} kept at their levelled dates as production orders.`);
-      setAsking(null);
-      await store.run("plan");
-    } catch (e) { setErr(String(e)); } finally { setBusy(false); }
-  };
-  const early = preview?.moves.filter((m) => m.shift_days < 0).length ?? 0;
-  const later = preview?.moves.filter((m) => m.shift_days > 0).length ?? 0;
-  const alt = preview?.moves.filter((m) => Object.keys(m.step_resources ?? {}).length).length ?? 0;
-  return (
-    <Panel title={<h3>Plan within capacity <Badge sev={on ? "ok" : undefined}>{on ? "on" : "off"}</Badge></h3>} actions={<div className="row wrap">
-      <button className="btn sm" onClick={show} disabled={busy}>{busy && !asking ? "Working…" : "Show what levelling moves"}</button>
-      {on ? <Edits><button className="btn sm ghost" onClick={() => toggle(false)} disabled={busy}>Go back to unlimited capacity</button></Edits>
-        : <Edits><button className="btn sm accent" onClick={() => toggle(true)} disabled={busy}>Plan within capacity</button></Edits>}
-      {on && moved.length > 0 && <Edits><button className="btn sm" onClick={() => setAsking(plan.firming_sha256 ?? null)} disabled={busy || stale || !plan.firming_sha256}
-        title={stale ? "Recalculate the supply plan first" : "Make the moved orders firm production orders at their levelled dates"}>Keep these dates</button></Edits>}
-    </div>}>
-      <p className="small" style={{ marginTop: 0 }}>{on
-        ? <>The supply plan keeps every limited machine, crew and tool within its day, and every purchase and shipment within its supplier's or lane's weekly
-          capacity. An order that doesn't fit goes to an alternative machine{ds.settings.capacity_overtime ? ", else into overtime" : ""}, else starts earlier
-          (never before today), else finishes later and is reported; a purchase over a supplier's week goes to another supplier, else an earlier week. {moved.length ? <>{plural(moved.length, "order")} moved in this plan.</> : "Nothing had to move."}</>
-        : <>The supply plan now assumes unlimited capacity: each order goes where its dates say, even onto a full machine; the shop floor schedule then
-          finds out. Planning within capacity moves orders to where they fit instead.</>}</p>
-      <Edits><div className="row wrap small" style={{ gap: 16, marginBottom: 8 }}>
-        <label className="row" style={{ gap: 6 }}>When a machine's day is full, first try
-          <select aria-label="Levelling direction" value={ds.settings.capacity_direction ?? "earlier"}
-            onChange={(e) => setting({ capacity_direction: e.target.value as "earlier" | "later" })}>
-            <option value="earlier">starting earlier (build ahead)</option>
-            <option value="later">finishing later (delay)</option>
-          </select></label>
-        <label className="row" style={{ gap: 6 }}>Build at most
-          <input className="cell" style={{ width: 56 }} type="number" min={0} aria-label="Most days to build ahead"
-            defaultValue={ds.settings.capacity_max_early_days ?? ""} key={String(ds.settings.capacity_max_early_days ?? "")} placeholder="any"
-            onBlur={(e) => { const v = e.target.value.trim(); if (v === "" || Number(v) >= 0) void setting({ capacity_max_early_days: v === "" ? null : Math.round(Number(v)) }); }}
-            onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} /> days ahead</label>
-        <label className="row" style={{ gap: 6 }} title="A run that doesn't fit the shift hours uses the machines' overtime, at its cost, before it is moved">
-          <input type="checkbox" aria-label="Levelling may plan overtime" checked={!!ds.settings.capacity_overtime}
-            onChange={(e) => setting({ capacity_overtime: e.target.checked })} /> use overtime before moving a run</label>
-      </div></Edits>
-      {err && <div className="banner error" role="alert"><Badge sev="error">That didn't work</Badge>{err}</div>}
-      {msg && <div className="banner ok"><span>{msg}</span><span className="spacer" /><button className="btn sm ghost" aria-label="Dismiss" onClick={() => setMsg(null)}>✕</button></div>}
-      {asking && <div className="banner warning" role="alertdialog" aria-label="Keep the levelled dates">
-        <Badge sev="warning">Check</Badge>
-        <span>This makes {plural(moved.length, "planned order")} firm production orders at the dates levelling gave them, so they stay there even if you
-          switch levelling off. Undo reverts it.</span><span className="spacer" />
-        <Edits><button className="btn sm accent" onClick={keep} disabled={busy || stale || asking !== plan.firming_sha256}>{busy ? "Saving…" : "Keep the dates"}</button></Edits>
-        <button className="btn sm ghost" onClick={() => setAsking(null)} disabled={busy}>Cancel</button>
-      </div>}
-      {preview && preview.ok && <>
-        <p className="small"><b>Levelling moves {plural(preview.moves.length, "order")}</b>: {early} earlier, {alt} onto an alternative machine, {later} later.
-          Orders finishing after they are needed: {preview.late_before} → {preview.late_after}. Demand on time: {pct(preview.fill_before, 1)} → {pct(preview.fill_after, 1)}.</p>
-        <div className="table-wrap"><table className="t nowrap">
-          <thead><tr><th>Machine or crew</th><th className="num">Busiest day</th><th className="num">Days over</th><th className="num">Hours</th></tr></thead>
-          <tbody>{preview.resources.filter((r) => r.hours > 0).map((r) => (
-            <tr key={r.resource}>
-              <td>{(ds.resources ?? []).find((x) => x.id === r.resource)?.name || r.resource}{!r.finite && <span className="faint small"> not limited</span>}</td>
-              <td className="num">{pct(r.peak_before, 0)} → <b className={r.peak_after > 1 + 1e-6 ? "neg" : ""}>{pct(r.peak_after, 0)}</b></td>
-              <td className="num">{r.overloaded_days_before} → <b>{r.overloaded_days_after}</b></td>
-              <td className="num">{qty(r.hours)}</td>
-            </tr>))}</tbody>
-        </table></div>
-        {preview.moves.length > 0 && <div className="table-wrap" style={{ maxHeight: 320, marginTop: 10 }}><table className="t nowrap">
-          <thead><tr><th>Product</th><th className="num">Qty</th><th>Needed by</th><th>Starts</th><th>Usable from</th><th>Change</th></tr></thead>
-          <tbody>{preview.moves.map((mv) => (
-            <tr key={mv.order}>
-              <td><Prod id={mv.product} /></td><td className="num">{qty(mv.qty)}</td><td>{day(mv.need_date)}</td>
-              <td>{day(mv.was_start)} → {day(mv.start)}</td><td>{day(mv.was_available)} → {day(mv.available)}</td>
-              <td>{mv.late_days > 0 ? <Badge sev="warning">{mv.shift_days > 0 ? `${plural(mv.shift_days, "day")} later, ` : ""}{plural(mv.late_days, "day")} late in all</Badge>
-                : mv.shift_days < 0 ? <Badge sev="info">{plural(-mv.shift_days, "day")} earlier</Badge>
-                : Object.keys(mv.step_resources ?? {}).length ? <Badge sev="info">on {Object.values(mv.step_resources ?? {}).join(", ")}</Badge>
-                : <span className="faint">·</span>}</td>
-            </tr>))}</tbody>
-        </table></div>}
-      </>}
-      <Reading formula="Levelling places orders one at a time in planning order (finished goods first, released orders before planned ones): on the step's own machine if the days it needs have room, else on its first alternative that does, else a day at a time in the direction you pick (earlier: never before today nor more than the days-ahead limit), else the other way."
-        soWhat="Earlier means stock is built ahead (holding cost); later means a customer date is at risk. A days-ahead limit stops an order being built weeks before it is needed; past it, the order goes later instead. Adding a shift or overtime on the busiest machine is often cheaper than either." />
-    </Panel>
   );
 }

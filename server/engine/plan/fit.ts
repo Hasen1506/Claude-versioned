@@ -46,8 +46,8 @@ export interface Job {
   gives: { node: Node; qty: number; free: boolean; kind: Peg["kind"] }[];
   keeps: number | null; // days its goods are good for, where that is followed
   wants: Want[];
-  /** Who the plan made it for: an order that uses it, or a day it has to be there. */
-  serves: { order: string | null; day: Day; priority: number; claim: Claim; qty: number }[];
+  /** Who the plan made it for: an order that uses it, or a day it has to be there. `on`: the day it was promised for. */
+  serves: { order: string | null; day: Day; on: Day; priority: number; claim: Claim; qty: number }[];
   opt: SupplyOption | null;
   ps: ProductionSource | null;
   machines: Record<string, string>; // the ones a released run was given
@@ -57,8 +57,8 @@ export interface Job {
   of?: string; // the shipment it is a later part of
 }
 interface Lot { supply: string; kind: Peg["kind"]; hr: number; day: Day; out: Day; left: number; last?: Day }
-/** Goods for somebody: `day` they are there in the morning, `out` the day a customer can have them. */
-export interface Draw { want: string; supply: string; kind: Peg["kind"]; qty: number; day: Day; last?: Day }
+/** Goods for somebody, there on `day`, `made` the day before that when they were finished in the course of it. */
+export interface Draw { want: string; supply: string; kind: Peg["kind"]; qty: number; day: Day; last?: Day; made: Day }
 export interface Step extends Slot { seq: number; hours: number; labor: string | null; labor_hours: number; tools: string[] }
 export interface Done {
   start: Day; due: Day; ready: Day; out: Day;
@@ -73,9 +73,9 @@ export interface Done {
 interface Need { hr: number; day: Day; sale?: true } // sale: a customer has it the day it is made
 interface Move { seq: number; on: string[]; setup: number; work: number; tools: string[]; labor: string | null; labor_hours: number; days: number | null; queue: number }
 
-/** When a run has to be done, and its place among those of the same day: the one that matters more, then the one named first. */
-interface Rank { j: Job | null; t?: Turn; claim: Claim; by: number; day: number; urgent: number; nth: number }
-const inTurn = (a: Rank, b: Rank) => a.claim - b.claim || a.day - b.day || a.urgent - b.urgent || a.by - b.by || a.nth - b.nth;
+/** When a run has to be done, and its place among those of the same day: the one that matters more, then the one whose customer wants the goods first. */
+interface Rank { j: Job | null; t?: Turn; claim: Claim; by: number; day: number; urgent: number; wanted: Day; nth: number }
+const inTurn = (a: Rank, b: Rank) => a.claim - b.claim || a.day - b.day || a.urgent - b.urgent || a.by - b.by || a.wanted - b.wanted || a.nth - b.nth;
 /** The last in turn first. */
 class Heap {
   private list: Rank[] = [];
@@ -147,15 +147,17 @@ export class Fit {
   private dayDone = (hr: number) => this.origin + Math.max(0, Math.floor((hr - this.turn - 1e-6) / 24));
 
   run(turns: Turn[]): this {
-    for (const j of this.jobs.values()) if (j.frozen) this.make(j, null);
+    // what is fixed keeps the days it has: of two that begin on one day the one that is done first goes first
+    for (const j of [...this.jobs.values()].filter((x) => x.frozen).sort((a, b) => a.start - b.start || this.last(a) - this.last(b))) this.make(j, null);
     for (const j of this.jobs.values()) if (j.firm && j.kind !== "make" && j.wants.length && j.start <= this.origin) this.settle(j, null); // it leaves today
     this.lookBack();
     // the run that has to be done first goes first, of two for one day the one for whom it matters more
     // and so with the customers: who wants it first, then who matters more
-    turns.forEach((t, i) => this.ranks.push({ j: null, t, claim: t.claim, by: this.morning(t.on + 1), day: t.on + 1 - this.origin, urgent: t.priority, nth: this.jobs.size + i }));
+    turns.forEach((t, i) => this.ranks.push({ j: null, t, claim: t.claim, by: this.morning(t.on + 1), day: t.on + 1 - this.origin, urgent: t.priority, wanted: t.on, nth: this.jobs.size + i }));
     this.ranks.sort(inTurn);
+    for (const { j } of [...this.ranks]) if (j) this.promisedFirst(j);
     for (let i = 0; i < this.ranks.length; i++) {
-      const { j, t, by } = this.ranks[i];
+      const { j, t, by } = this.ranks[(this.at = i)];
       if (!j) { this.serve(t!); continue; }
       if (j.kind === "transfer") this.inTurns(j, this.ranks[i], i);
       this.settle(j, { hr: by, day: this.dayOf(by) });
@@ -164,27 +166,24 @@ export class Fit {
     const rest = [...this.jobs.values()].filter((j) => !this.done.has(j.id)).sort((a, b) => a.start - b.start || this.last(a) - this.last(b));
     for (const j of rest) this.settle(j, null);
     this.together();
+    this.handOut();
     for (const j of this.lastly) this.book(j, this.moves(j), this.morning(j.start), null, []);
     return this;
   }
   /** The hour each run has to be done by for the runs after it to be in time too: from the last day back to today, each run just before the
    *  next one on its machine. Before a peak that is sooner than its own date, else the machine would stand still now and be short then. */
   private lookBack(): void {
-    const starts = new Map<string, number>(), waiting = new Map<string, number>(), makes = new Map<string, string[]>(), on = new Map<string, { at: number; product: string }[]>(), queue = new Heap(), claims = new Map<string, Claim>();
+    const { starts, claims, wanted } = this, waiting = new Map<string, number>(), makes = new Map<string, string[]>(), on = new Map<string, { at: number; product: string }[]>(), queue = new Heap();
     for (const j of this.jobs.values()) {
       waiting.set(j.id, j.serves.filter((s) => s.order && this.jobs.has(s.order)).length);
       for (const s of j.serves) if (s.order && this.jobs.has(s.order)) (makes.get(s.order) ?? makes.set(s.order, []).get(s.order)!).push(j.id);
     }
-    const add = (j: Job) => {
-      const same = j.kind === "make" && !this.idle(j) ? 1 : 0; // work done on the day itself is in time for a customer
-      const by = Math.min(this.morning(this.last(j) + same), ...j.serves.map((s) => (s.order ? starts.get(s.order) : undefined) ?? this.morning(s.day + (s.order ? 0 : same))));
-      const whose = Math.min(3, ...j.serves.map((s) => (s.order ? claims.get(s.order) ?? 1 : s.claim))) as Claim;
-      const claim: Claim = whose === 2 && j.kind !== "transfer" ? 1 : whose; // orders go before the forecast in handing out what is made, not in making it
-      claims.set(j.id, claim);
-      const leaves = j.firm && j.kind !== "make" && j.wants.length > 0; // a shipment that is decided has its turn on the day it leaves
-      queue.push({ j, claim, by, day: leaves ? j.start + 1 - this.origin : Math.ceil((by - this.turn) / 24 - 1e-6), urgent: Math.min(9, ...j.serves.map((s) => s.priority)), nth: nth.get(j)! });
+    const nth = new Map([...this.jobs.values()].map((j, i) => [j, i])), add = (j: Job) => {
+      const r = this.rankOf(j, nth.get(j)!);
+      claims.set(j.id, r.claim);
+      wanted.set(j.id, r.wanted);
+      queue.push(r);
     };
-    const nth = new Map([...this.jobs.values()].map((j, i) => [j, i]));
     for (const j of this.jobs.values()) if (!waiting.get(j.id)) add(j);
     for (let next = queue.pop(); next; next = queue.pop()) {
       const { by } = next, j = next.j!, day = this.dayOf(by);
@@ -197,6 +196,64 @@ export class Fit {
       }
     }
   }
+  private rankOf(j: Job, nth: number): Rank {
+    const same = j.kind === "make" && !this.idle(j) ? 1 : 0, from = (s: Job["serves"][number]) => this.from(j, s);
+    const claim = Math.min(3, ...j.serves.map((s) => this.whose(j, s))) as Claim, first = j.serves.filter((s) => this.whose(j, s) === claim); // a run for several has the place of the one that goes first
+    const by = Math.min(this.morning(this.last(j) + same), ...j.serves.map(from)), asked = first.length ? Math.min(...first.map((s) => from(s) + this.promisedLater(s))) : by;
+    const turn = (claim === 0 && first.length < j.serves.length) || first.some((s) => this.promisedLater(s) > 0) ? asked : by;
+    this.behind.set(j.id, Math.max(0, turn - by));
+    const leaves = j.firm && j.kind !== "make" && j.wants.length > 0; // a shipment that is decided has its turn on the day it leaves
+    return { j, claim, by, day: leaves ? j.start + 1 - this.origin : Math.ceil((turn - this.turn) / 24 - 1e-6), urgent: Math.min(9, ...first.map((s) => s.priority)),
+      wanted: Math.min(...first.map((s) => (s.order ? this.wanted.get(s.order) : undefined) ?? s.day)), nth };
+  }
+  /** The second part of a run has a turn of its own: what it is for may matter less than what the first part is for. False: it is its turn now. */
+  private waitsItsTurn(rest: Job): boolean {
+    const now = this.ranks[this.at], r = now && this.rankOf(rest, now.nth);
+    if (!r || inTurn(r, now) <= 0) return false;
+    let k = this.at + 1;
+    while (k < this.ranks.length && inTurn(this.ranks[k], r) < 0) k++;
+    this.ranks.splice(k, 0, r);
+    return true;
+  }
+  /** A run in two: the first `go` of it for those whose turn is first. */
+  private split(j: Job, go: number): Job {
+    const all = j.serves.map((s) => ({ ...s, turn: this.whose(j, s), from: this.from(j, s) })).sort((a, b) => a.turn - b.turn || a.from - b.from || a.priority - b.priority), rest = this.divide(j, go);
+    let left = go;
+    [j.serves, rest.serves] = [[], []];
+    for (const { turn: _turn, from: _from, ...s } of all) {
+      const n = Math.min(left, s.qty);
+      left -= n;
+      if (n > EPS) j.serves.push({ ...s, qty: n });
+      if (s.qty - n > EPS) rest.serves.push({ ...s, qty: s.qty - n });
+    }
+    this.begins.set(rest.id, this.begins.get(j.id) ?? 0);
+    this.latest.set(rest.id, this.latest.get(j.id) ?? Infinity);
+    this.jobs.set(rest.id, rest);
+    for (const g of rest.gives) if (g.free) this.shelf(g.node).jobs.splice(this.shelf(g.node).jobs.indexOf(j) + 1, 0, rest);
+    return rest;
+  }
+  /** What was promised goes before what was not, in one run too: that part of it is a run of its own. */
+  private promisedFirst(j: Job): void {
+    if (j.kind !== "make" || !j.parts || this.done.has(j.id) || j.serves.every((s) => this.whose(j, s) > 0) || j.serves.every((s) => this.whose(j, s) === 0)) return;
+    const { least, step } = j.parts, q = j.serves.reduce((sum, s) => sum + (this.whose(j, s) === 0 ? s.qty : 0), 0), go = Math.max(least, Math.ceil(q / step - 1e-6) * step);
+    if (go <= EPS || go > j.qty - Math.max(least, EPS)) return;
+    const at = this.ranks.findIndex((r) => r.j === j), rest = this.rankOf(this.split(j, go), this.ranks[at].nth);
+    let k = at + 1;
+    while (k < this.ranks.length && inTurn(this.ranks[k], rest) < 0) k++;
+    this.ranks.splice(k, 0, rest);
+  }
+  private from = (j: Job, s: Job["serves"][number]) => (s.order ? this.starts.get(s.order) : undefined) ?? this.morning(s.day + (s.order || j.kind !== "make" || this.idle(j) ? 0 : 1)); // work done on the day itself is in time for a customer
+  /** By how many hours its turn is behind its date, because the customer was promised a later day. */
+  private promisedLater = (s: Job["serves"][number]) => (s.order ? this.behind.get(s.order) ?? 0 : (s.on - s.day) * 24);
+  private behind = new Map<string, number>();
+  private whose = (j: Job, s: Job["serves"][number]): Claim => {
+    const c = s.order ? this.claims.get(s.order) ?? 1 : s.claim;
+    return c === 2 && j.kind !== "transfer" ? 1 : c; // orders go before the forecast in handing out what is made, not in making it
+  };
+  private starts = new Map<string, number>();
+  private claims = new Map<string, Claim>();
+  private wanted = new Map<string, Day>();
+  private at = 0; // whose turn it is
   private ranks: Rank[] = [];
   private latest = new Map<string, number>();
   private begins = new Map<string, number>();
@@ -226,14 +283,40 @@ export class Fit {
     return lead === null || by <= 0 ? at : Math.min(at, this.morning(this.dated(j, { available: day }).start));
   }
   private serve(turn: Turn): void {
-    this.obtain(turn.want, turn.qty, { hr: this.morning(turn.on + 1), day: turn.on, sale: true });
+    const held = turn.want.held.length > 0, got = this.obtain(turn.want, turn.qty, { hr: this.morning(turn.on + 1), day: turn.on, sale: true });
+    if (!held) (this.sold.get(turn.want.node) ?? this.sold.set(turn.want.node, []).get(turn.want.node)!).push({ turn, got });
+  }
+  private sold = new Map<Node, { turn: Turn; got: Draw[] }[]>();
+  /** Now that every run has its day, what the customers of a place get is handed out once more in the same turn: a small run made in a gap
+   *  can be there before the one made for somebody whose turn is sooner. */
+  private handOut(): void {
+    const gone = new Set<Draw>();
+    for (const list of this.sold.values()) {
+      if (list.length < 2) continue;
+      const lots = list.flatMap(({ got }) => got.map((g): Lot => ({ supply: g.supply, kind: g.kind, hr: this.hours.get(g)!, day: g.day, out: g.made, left: g.qty, last: g.last }))).sort((a, b) => a.hr - b.hr || a.out - b.out);
+      const now: Draw[] = [], when: number[] = [];
+      for (const { turn, got } of list) for (let q = got.reduce((sum, g) => sum + g.qty, 0); q > EPS;) {
+        const lot = this.pick(lots, { hr: this.morning(turn.on + 1), day: turn.on, sale: true }, turn.want.until);
+        if (!lot) { now.length = 0; break; }
+        const n = Math.min(q, lot.left), had = now.at(-1);
+        lot.left -= n;
+        q -= n;
+        if (had && had.want === turn.want.id && had.supply === lot.supply && had.made === lot.out && had.last === lot.last) had.qty += n;
+        else (now.push({ want: turn.want.id, supply: lot.supply, kind: lot.kind, qty: n, day: lot.out, last: lot.last, made: lot.out }), when.push(lot.hr));
+      }
+      if (Math.abs(now.reduce((sum, g) => sum + g.qty, 0) - list.reduce((sum, x) => sum + x.got.reduce((t, g) => t + g.qty, 0), 0)) > 1e-6) continue; // goods that go off: it stays as it was
+      for (const { got } of list) for (const g of got) gone.add(g);
+      now.forEach((g, i) => { this.draws.push(g); this.hours.set(g, when[i]); });
+    }
+    if (gone.size) this.draws = this.draws.filter((g) => !gone.has(g));
   }
   /** A shipment short of goods takes them for the first day it is for; what it carries for later days has its turn then, so that
    *  one place doesn't get two weeks' goods while another has none today. */
   private inTurns(j: Job, rank: Rank, at: number): void {
-    const w = j.wants[0], day = Math.min(...j.serves.map((s) => s.day)), first = j.serves.reduce((sum, s) => sum + (s.day === day ? s.qty : 0), 0);
+    const w = j.wants[0], told = j.serves.some((s) => this.whose(j, s) === 0), its = j.serves.filter((s) => !told || this.whose(j, s) === 0), day = Math.min(...its.map((s) => s.day)); // what was promised first
+    const now = its.filter((s) => s.day === day), first = now.reduce((sum, s) => sum + s.qty, 0);
     if (j.firm || this.done.has(j.id) || w.held.length || !j.gives[0].free || first <= EPS || first >= j.qty - EPS || this.soonest(w, this.morning(j.start)) <= this.morning(j.start)) return;
-    const share = first / j.qty, left = j.serves.filter((s) => s.day > day), next = left.length ? Math.min(...left.map((s) => s.day)) : day + 7, of = j.of ?? j.id;
+    const share = first / j.qty, left = j.serves.filter((s) => !now.includes(s)), next = left.length ? Math.min(...left.map((s) => s.day)) : day + 7, of = j.of ?? j.id;
     const cut = (x: Job, part: number, extra: Partial<Job>): Job => Object.assign(x, { qty: x.qty * part, comes: x.comes.map(([d, q, last]) => [d, q * part, last]), gives: x.gives.map((g) => ({ ...g, qty: g.qty * part })) }, extra);
     const rest = cut({ ...j }, 1 - share, { id: `${of}#${this.parts.length}`, of, serves: left, wants: [{ ...w, qty: w.qty * (1 - share) }] });
     cut(j, share, { wants: [{ ...w, qty: w.qty * share }] });
@@ -241,7 +324,7 @@ export class Fit {
     this.jobs.set(rest.id, rest);
     const shelf = this.shelf(j.gives[0].node).jobs;
     shelf.splice(shelf.indexOf(j) + 1, 0, rest);
-    const r: Rank = { ...rank, j: rest, by: rank.by + 24 * (next - day), day: rank.day + next - day, claim: Math.min(2, ...left.map((s) => (s.order ? 1 : s.claim))) as Claim, urgent: Math.min(9, ...left.map((s) => s.priority)) };
+    const r: Rank = { ...rank, j: rest, by: rank.by + 24 * (next - day), day: rank.day + next - day, claim: Math.min(2, ...left.map((s) => this.whose(j, s))) as Claim, urgent: Math.min(9, ...left.map((s) => s.priority)) };
     let k = at + 1;
     while (k < this.ranks.length && inTurn(this.ranks[k], r) < 0) k++;
     this.ranks.splice(k, 0, r);
@@ -265,7 +348,7 @@ export class Fit {
     const got: Draw[] = [], left = () => qty - got.reduce((s, g) => s + g.qty, 0);
     const take = (lot: Lot, q: number, last = lot.last) => {
       lot.left -= q;
-      const g: Draw = { want: want.id, supply: lot.supply, kind: lot.kind, qty: q, day: need.sale ? lot.out : there(lot, need) ? Math.min(lot.day, Math.max(lot.out, need.day)) : lot.day, last };
+      const g: Draw = { want: want.id, supply: lot.supply, kind: lot.kind, qty: q, day: need.sale ? lot.out : there(lot, need) ? Math.min(lot.day, Math.max(lot.out, need.day)) : lot.day, last, made: lot.out };
       got.push(g);
       this.draws.push(g);
       this.hours.set(g, lot.hr);
@@ -302,7 +385,9 @@ export class Fit {
         if (on <= need.day) { if (k < 0 || this.last(shelf.jobs[k]) > need.day) k = i; break; }
         k = i;
       }
-      if (!lot && k >= 0) { this.settle(shelf.jobs[k], need); continue; }
+      // (what has its day already and comes too late doesn't stand in the way of what the plan has sooner; a planned run or load waits for its
+      // turn: pulled forward it would take hours or goods of somebody whose turn is before)
+      if (k >= 0 && (!lot || (!inTime && (shelf.jobs[k].firm || shelf.jobs[k].kind === "buy") && this.last(shelf.jobs[k]) < lot.day))) { this.settle(shelf.jobs[k], need); continue; }
       if (!lot) break;
       if (!inTime && this.rebuy(lot, shelf.lots, need)) continue;
       const n = Math.min(q, lot.left);
@@ -358,7 +443,7 @@ export class Fit {
   }
   /** What a planned run can make while the last of its parts are still to come, when a customer would wait for them a day or more: the
    *  amount that saves the most waiting. 0: it is made in one go. */
-  private firstGo(j: Job, steps: Move[], at: { starts: number[]; end: number } | null, due: number): number {
+  private firstGo(j: Job, steps: Move[], at: { starts: number[]; end: number } | null, due: number, leads: (from: number) => boolean): number {
     if (!j.parts || !at || due === Infinity || !j.wants.length || !(this.shared(j) || j.serves.some((x) => !x.order || this.jobs.get(x.order)?.kind === "transfer"))) return 0;
     const from = at.starts[0] ?? this.morning(j.start);
     const comes = j.wants.map((w) => {
@@ -367,7 +452,8 @@ export class Fit {
       return { of, list: this.coming(also > EPS ? { ...w, qty: of } : w).map(([hr, q]): [number, number] => [Math.max(from, hr - later), q]) };
     });
     const end = Math.min(this.morning(this.beyond), Math.max(...comes.map((c) => c.list.at(-1)![0])));
-    if (end <= from + 1e-6 || (this.forward(j, steps, end)?.end ?? Infinity) <= due + 1e-6) return 0; // waiting for all of it, it is still in time
+    const all = end <= from + 1e-6 ? null : this.forward(j, steps, end);
+    if (end <= from + 1e-6 || (all && all.end <= due + 1e-6 && !leads(all.starts[0] ?? end))) return 0; // waiting for all of it, it is still in time
     let best = 0, saves = 0;
     for (const t of new Set(comes.flatMap((c) => c.list.map((x) => x[0])))) {
       if (t >= end) continue;
@@ -592,16 +678,11 @@ export class Fit {
     let share = 1, waits: Done["waits"] = null, longest = 1e-6;
     // all of them by the time the last one is there: no sooner, somebody else may need them until then
     const parts = j.wants.map((w) => ({ w, k: Math.max(0, steps.findIndex((s) => s.seq === w.seq)), comes: this.soonest(w, at?.starts[Math.max(0, steps.findIndex((s) => s.seq === w.seq))] ?? from) })).sort((a, b) => b.comes - a.comes);
-    const go = need && !whole && (parts.some((p) => p.comes > from) || this.shared(j)) ? this.firstGo(j, steps, at, Math.max(due, 0)) : 0;
+    const go = need && !whole && (parts.some((p) => p.comes > from) || this.shared(j)) ? this.firstGo(j, steps, at, Math.max(due, 0), leads) : 0;
     if (go > 0) {
-      const rest = this.divide(j, go);
-      this.begins.set(rest.id, this.begins.get(j.id) ?? 0);
-      this.latest.set(rest.id, this.latest.get(j.id) ?? Infinity);
-      this.jobs.set(rest.id, rest);
-      for (const g of rest.gives) if (g.free) this.shelf(g.node).jobs.splice(this.shelf(g.node).jobs.indexOf(j) + 1, 0, rest);
-      const shared = this.shared(rest);
+      const rest = this.split(j, go), shared = this.shared(rest);
       this.make(j, need, shared);
-      if (!shared) return this.settle(rest, need);
+      if (!shared) return this.waitsItsTurn(rest) ? undefined : this.settle(rest, need);
       // the run after this one takes its own share of the parts first; what is made of the next ones comes that much later
       const last = rest.wants.map((w, i) => this.coming({ ...w, qty: w.qty + this.after(rest, w) + this.after(j, j.wants[i]) }).at(-1)?.[0] ?? 0);
       const later = this.dayOf(Math.max(from, Math.min(this.morning(this.beyond), ...last.length ? [Math.max(...last)] : []))) - this.dayOf(from);

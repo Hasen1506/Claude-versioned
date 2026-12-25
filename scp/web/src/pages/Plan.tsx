@@ -22,12 +22,6 @@ const partOnTime = (o: PlannedOrder) => (o.projected_on_time_qty ?? 0) > 1e-9 &&
 
 type View = "overview" | "node" | "capacity" | "firm" | "orders";
 
-/** How the plan was made when it was planned from the previous plan's work (S/4 net change planning). */
-export function againWords(planned: number, nodes: number): string {
-  if (planned === 0) return "Nothing the plan reads had changed since the last plan, so it stands as it was.";
-  return `Only what the changes since the last plan reached was planned again: ${qty(planned)} of ${qty(nodes)} products at their places; the rest stand as they were.`;
-}
-
 export function Plan({ route }: { route: string[] }) {
   const run = useStore((s) => s.runs.plan);
   const plan = run.data;
@@ -40,11 +34,10 @@ export function Plan({ route }: { route: string[] }) {
     <StageHeader title="Supply plan" kicker="What to make, buy and move, when and where, so every customer need is met."
       how={<>Each place's needs (forecast and customer orders) are met first from stock, then from orders already on their way, and what is
         still missing becomes a new order, dated back by its lead time (<Term t="MRP" /> for making and buying, <Term t="DRP" /> for moving).
-        {ds?.settings.capacity_constrained ? "Orders are held to the machines' hours, and what is needed first gets them first." : "The plan does not hold orders back when a machine is full: it shows the overload."} Use the <a href={href("sop")}>capacity plan</a> to
-        spread load between weeks and the <a href={href("schedule")}>shop-floor schedule</a> to put orders in sequence.</>}
+        Then the <a href={href("schedule")}>shop-floor schedule</a> fits the runs into the machines' hours, what is wanted first going first, and its dates are the ones shown here.
+        See <a href={href("capacity")}>Machine load</a> first for weeks that ask for more hours than there are.</>}
       answer={plan && <>{coveredOnTime(plan.kpis) === null ? "There is no demand to cover yet. The plan has " : <>{pct(plan.kpis.on_time_fill_rate)} of demand is covered on time, with </>}{qty((plan.kpis.orders_make ?? 0) + (plan.kpis.orders_buy ?? 0) + (plan.kpis.orders_transfer ?? 0))} orders
-        to make, buy and move costing {money(plan.kpis.total_cost, plan.currency)} over {plural(plan.buckets.length, "week")}.
-        {plan.planned_again != null && <span className="again"> {againWords(plan.planned_again, plan.nodes.length)}</span>}</>}
+        to make, buy and move costing {money(plan.kpis.total_cost, plan.currency)} over {plural(plan.buckets.length, "week")}.</>}
       right={<>
       {plan && <Provenance kind="solved" at={run.at} stale={stale} />}
       <button type="button" className="btn primary" onClick={() => store.run("plan")} disabled={blocking || run.running} data-testid="run-mrp-live-btn">
@@ -389,12 +382,12 @@ function CapacityView({ plan, res }: { plan: PlanResult; res?: string }) {
     <div className="split" style={cols("300px minmax(0,1fr)")}>
       <Panel flush>
         <table className="t">
-          <thead><tr><th>Machine or team</th><th className="num">Peak</th></tr></thead>
+          <thead><tr><th>Machine or team</th><th className="num">Asked at most</th></tr></thead>
           <tbody>
             {plan.resources.map((x) => {
-              const peak = Math.max(0, ...x.buckets.map((b) => (Number.isFinite(b.utilization) ? b.utilization : 9.99)));
-              const over = x.buckets.some((b) => b.load_hours > b.capacity_hours + b.overtime_hours + 1e-6);
-              const ot = x.buckets.some((b) => b.load_hours > b.capacity_hours + 1e-6);
+              const peak = Math.max(0, ...x.buckets.map((b) => (b.asked_hours <= 0 ? 0 : b.capacity_hours > 0 ? b.asked_hours / b.capacity_hours : 9.99)));
+              const over = x.finite && x.buckets.some((b) => b.asked_hours > b.capacity_hours + b.overtime_hours + 1e-6);
+              const ot = x.buckets.some((b) => b.asked_hours > b.capacity_hours + 1e-6);
               return (
                 <PickRow key={x.resource} selected={x === r} onPick={() => go("plan", "capacity", x.resource)}>
                   <td>{nm.res(x.resource)}<div className="faint small">{nm.loc(x.location)}{x.finite ? "" : ", no limit set"}</div></td>
@@ -409,7 +402,8 @@ function CapacityView({ plan, res }: { plan: PlanResult; res?: string }) {
         <Panel title={<div className="context-bar"><b>{nm.res(r.resource)}</b><span>at {nm.loc(r.location)}</span></div>}
           actions={<a className="btn sm" href={href("data", "resources", r.resource)}>Edit hours and shifts</a>}>
           <BucketChart labels={labels} unit=" h" series={[
-            { name: "Load", color: "var(--series-1)", values: r.buckets.map((b) => b.load_hours), kind: "column" },
+            { name: "Runs as fitted in", color: "var(--series-1)", values: r.buckets.map((b) => b.load_hours), kind: "column" },
+            { name: "Asked for by the wanted dates", color: "var(--critical)", values: r.buckets.map((b) => b.asked_hours), kind: "step" },
             { name: "Normal hours", color: "var(--text-2)", values: r.buckets.map((b) => b.capacity_hours), kind: "step" },
             { name: "With overtime", color: "var(--series-2)", values: r.buckets.map((b) => b.capacity_hours + b.overtime_hours), kind: "step" },
           ]} />
@@ -419,7 +413,8 @@ function CapacityView({ plan, res }: { plan: PlanResult; res?: string }) {
             <table className="t">
               <thead><tr><th className="stub">Hours, period from</th>{plan.buckets.map((b) => <th key={b.index} className="num" title={bucketWords(b)}>{dayShort(b.start)}</th>)}</tr></thead>
               <tbody>
-                <tr><td className="stub">Needed</td>{r.buckets.map((b) => <td key={b.bucket} className="num">{qty(b.load_hours)}</td>)}</tr>
+                <tr><td className="stub">Asked for by the wanted dates</td>{r.buckets.map((b) => <td key={b.bucket} className={`num ${r.finite && b.asked_hours > b.capacity_hours + b.overtime_hours + 1e-6 ? "neg" : b.asked_hours > b.capacity_hours + 1e-6 ? "warnc" : ""}`}>{qty(b.asked_hours)}</td>)}</tr>
+                <tr><td className="stub">Runs as fitted in</td>{r.buckets.map((b) => <td key={b.bucket} className="num">{qty(b.load_hours)}</td>)}</tr>
                 <tr><td className="stub">Normal hours</td>{r.buckets.map((b) => <td key={b.bucket} className="num">{qty(b.capacity_hours)}</td>)}</tr>
                 <tr><td className="stub">Overtime possible</td>{r.buckets.map((b) => <td key={b.bucket} className="num">{qty(b.overtime_hours)}</td>)}</tr>
                 <tr className="emph"><td className="stub">Utilisation</td>{r.buckets.map((b) => (

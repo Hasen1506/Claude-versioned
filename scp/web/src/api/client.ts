@@ -346,11 +346,12 @@ export const api = {
     withDataset<PromiseResult>("/api/promise/check", dataset, { lines }).then(done("check")),
   promiseCommit: (dataset: Dataset, mode: "entry" | "bop") =>
     write<PromiseCommitResponse>("/api/promise/commit", dataset, { mode }),
-  /** Detailed schedule; `shown` works out again the one on the page, with what the planner moved in it. */
-  schedule: (dataset: Dataset, shown?: ShownSchedule, optimize?: boolean) =>
+  /** Detailed schedule, as the plan made it. `shown` works out again the one on the page, with what the planner moved in it; `ask` tries
+   *  a rule for who goes first, or searches for a better one. */
+  schedule: (dataset: Dataset, shown?: ShownSchedule, ask?: { rule: string } | { optimize: true }) =>
     withDataset<ScheduleResult>("/api/schedule", dataset, {
       ...(shown ?? {}),
-      ...(optimize !== undefined ? { optimize } : {}),
+      ...ask,
     }),
   /** The plan run again many times on data changed by chance. */
   riskSimulate: (dataset: Dataset, config: Partial<RiskConfig> = {}) => withDataset<RiskResult>("/api/risk/simulate", dataset, { config }),
@@ -359,9 +360,9 @@ export const api = {
   applySchedule: (dataset: Dataset, shown: ShownSchedule) => write<ScheduleApplyResponse>("/api/schedule/apply", dataset, { ...shown }),
   /** The scheduling heuristics and profiles (what each does, when to use it). */
   scheduleCatalogue: () => call<ScheduleCatalogue>("/api/schedule/catalogue"),
-  /** Every start rule, the local search and the optimiser on the same orders and weights. */
+  /** The plan's own schedule and every start rule on the same orders and weights. */
   compareSchedules: (ds: Dataset) => planPost<ScheduleComparison>("/api/schedule/compare", ds),
-  /** What planning within machine capacity would move (runs the plan both ways; changes nothing). */
+  /** The hours the plan asks of each machine a week, before anything is moved, against the hours it has. */
   weekLoad: (ds: Dataset) => planPost<WeekLoad>("/api/capacity/load", ds),
   actuals: (dataset: Dataset, asOf?: string) =>
     withDataset<ActualsView>("/api/actuals", dataset, { as_of: asOf ?? null }),

@@ -3090,6 +3090,7 @@ export interface components {
       "on_delivery": number;
       "date": string;
       "promised": (string | null);
+      "planned"?: (string | null);
       "ship_from": (string | null);
       "price": (number | null);
       "list_price": (number | null);
@@ -4328,6 +4329,7 @@ export interface components {
     };
     "ResourceBucket": {
       "bucket": number;
+      "asked_hours": number;
       "load_hours": number;
       "capacity_hours": number;
       "overtime_hours": number;
@@ -4771,13 +4773,12 @@ export interface components {
       "holds": Record<string, number>;
       "violations": (string)[];
       "beyond_horizon": number;
-      "as_run": { order: string[]; early: string[]; backward: boolean; overtime: boolean; plan?: boolean };
+      "as_run": { order: string[]; early: string[]; backward: boolean; overtime: boolean; plan?: boolean; moved?: boolean };
       "without_routing": number;
       "overtime": components["schemas"]["OvertimeUse"];
       "issues": (components["schemas"]["Issue"])[];
     };
     "ScheduleSettings": {
-      "horizon_days": number;
       "day_start_hour": number;
       "minor_setup_factor": number;
       "tardiness_weight": number;
@@ -4785,12 +4786,8 @@ export interface components {
       "earliness_weight": number;
       "makespan_weight": number;
       "profile": string;
-      "start_rule": ("edd" | "spt" | "slack" | "cr" | "campaign" | "backward");
-      "optimizer": boolean;
       "backward_buffer_days": number;
       "frozen_days": number;
-      "wait_for_parts": boolean;
-      "improve": boolean;
       "overtime": boolean;
       "time_limit_seconds": number;
     };
@@ -4860,6 +4857,7 @@ export interface components {
       "planned_as"?: (string | null);
       "planned_due"?: (string | null);
       "planned_nth"?: (number | null);
+      "planned_for"?: (string | null);
       "price"?: (number | null);
       "confirmed_date"?: (string | null);
       "confirmed_qty"?: (number | null);
@@ -4879,7 +4877,7 @@ export interface components {
       "date": string;
     };
     "SearchInfo": {
-      "mode": ("plan" | "improved" | "edd" | "rule" | "manual" | "optimized");
+      "mode": ("plan" | "rule" | "manual" | "optimized");
       "start_rule": string;
       "moves_tried": number;
       "moves_accepted": number;
@@ -4980,11 +4978,9 @@ export interface components {
       "timezone"?: (string | null);
       "default_calendar"?: (string | null);
       "capacity_constrained": boolean;
-      "capacity_direction": ("earlier" | "later");
       "default_lot_policy": components["schemas"]["LotSizePolicy"];
       "default_lot_periods": number;
       "capacity_overtime": boolean;
-      "capacity_max_early_days"?: (number | null);
       "working_day_fences": boolean;
       "rescheduling_horizon_days": number;
       "reschedule_out_tolerance_days": number;
@@ -5643,6 +5639,7 @@ export interface components {
       "qty": number;
       "ship_from": (string | null);
       "ship_date": string;
+      "planned"?: (string | null);
       "credit_block": boolean;
       "available": (number | null);
     };

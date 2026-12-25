@@ -175,7 +175,7 @@ export async function runRisk(ds: Dataset, raw?: Partial<RiskConfig>): Promise<R
   });
   return {
     ok: true, currency: currencyOf(ds), config, trials: runs.length, elapsed_ms: Math.round(performance.now() - started),
-    machines_limit: data.settings.capacity_constrained, has_forecast: data.demand.some((x) => x.kind === "forecast"),
+    has_forecast: data.demand.some((x) => x.kind === "forecast"),
     baseline: { demand_units: round(base.demand, 2), on_time: round(share(base), 4), late_value: round(base.value, 2), plan_cost: round(base.cost, 2) },
     on_time: spread(shares, 4), late_value: spread(values, 2), plan_cost: spread(runs.map((r) => r.cost), 2),
     late_value_worst: round(mean(worst), 2),

@@ -40,8 +40,8 @@ export function expiringLots(ds: Data, quality = ds.quality_in_planning): Map<No
 }
 
 /** Goods that leave: the day, how much, and the last day they still have to be good on. For goods sent on that is the day
- *  they are used where they go, not the day they leave. */
-export interface Use { day: Day; qty: number; until: Day }
+ *  they are used where they go, not the day they leave. `gone`: the day from which nobody else can have them. */
+export interface Use { day: Day; gone?: Day; qty: number; until: Day }
 interface Held { last: Day; qty: number; what: string }
 
 /** Stock with a last day of use, used first expiring first out. What is wanted has to be good until it is used, so a lot can

@@ -151,6 +151,12 @@ function sellingAnswer(res: SalesView) {
 }
 
 // ------------------------------------------------------------------------------------------------ prices
+/** A day of the plan; one past its last day means the plan does not have the goods at all. */
+function planDay(ds: Dataset, d: string) {
+  const last = addDays(ds.settings.planning_start, (ds.settings.horizon_days ?? 182) - 1);
+  return d > last ? `not by ${day(last)}` : day(d);
+}
+
 function customersOf(ds: Dataset) {
   return (ds.locations ?? []).filter((l) => l.type === "customer" || ((ds.customer_prices ?? []).some((c) => c.customer === l.id)));
 }
@@ -213,13 +219,14 @@ function OrderDetail({ o, ds, res }: { o: OrderView; ds: Dataset; res: SalesView
     </div>
     <div className="table-wrap"><CardTable>
       <thead><tr><th>Line</th><th>Product</th><th className="num">Ordered</th><th className="num">Shipped</th><th className="num">Invoiced</th>
-        <th className="num">Returned</th><th>Wanted</th><th>Promised</th><th className="num">Price</th><th className="num">Value</th></tr></thead>
+        <th className="num">Returned</th><th>Wanted</th><th>Promised</th><th>By the plan</th><th className="num">Price</th><th className="num">Value</th></tr></thead>
       <tbody>{o.lines.map((l) => (
         <tr key={l.id}>
           <td>{l.id}{l.cancelled && <div><Badge sev="warning">cancelled</Badge></div>}{l.closed && !l.cancelled && <div className="faint small">closed</div>}</td>
           <td><Prod id={l.product} /></td><td className="num">{qty(l.qty)}</td><td className="num">{qty(l.delivered)}</td>
           <td className="num">{qty(l.invoiced)}</td><td className="num">{l.returned ? qty(l.returned) : ""}</td>
           <td>{day(l.date)}</td><td>{l.promised ? <span className={l.promised > l.date ? "warn-text" : undefined}>{day(l.promised)}</span> : "—"}</td>
+          <td>{l.planned ? <span className={l.planned > (l.promised ?? l.date) ? "neg" : undefined}>{planDay(ds, l.planned)}</span> : "—"}</td>
           <td className="num">{l.price != null ? unitMoney(l.price, cur) : "—"}{l.discount > 1e-9 && <div className="faint small">{pct(l.discount, 1)} off {l.list_price != null ? unitMoney(l.list_price, cur) : ""}</div>}</td>
           <td className="num">{l.value != null ? exactMoney(l.value, cur) : "—"}</td>
         </tr>))}
@@ -472,7 +479,7 @@ function Deliveries({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: strin
               <td className="num">{qty(t.qty)}</td>
               <td className="num">{t.available === null ? "—" : t.available >= t.qty - 1e-9 ? qty(t.available)
                 : <Badge sev={t.available > 1e-9 ? "warning" : "error"}>{t.available > 1e-9 ? `only ${qty(t.available)}` : "none in stock"}</Badge>}</td>
-              <td>{t.ship_from ? <Loc id={t.ship_from} /> : "—"}</td><td>{day(t.ship_date)}</td>
+              <td>{t.ship_from ? <Loc id={t.ship_from} /> : "—"}</td><td>{day(t.ship_date)}{t.planned && <div className="neg small">all of it: {planDay(ds, t.planned)}</div>}</td>
             </tr>))}
           </tbody>
         </CardTable></div>}

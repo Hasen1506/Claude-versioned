@@ -30,7 +30,6 @@ export interface RiskResult {
   /** Runs done; fewer than asked when the time limit stopped them. */
   trials: number; elapsed_ms: number;
   /** false: the company does not limit its plan to machine hours, so a machine problem changes nothing here */
-  machines_limit: boolean;
   has_forecast: boolean;
   baseline: { demand_units: number; on_time: number; late_value: number; plan_cost: number };
   on_time: RiskSpread; late_value: RiskSpread; plan_cost: RiskSpread;
