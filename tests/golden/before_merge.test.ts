@@ -162,7 +162,13 @@ T("NEXT-142 the page says where a moved step is and when it starts", [
   return [lane(wanted, 6), lane(wanted, 8, [run("B", [], 6, 8)]), lane(wanted, 8, [run("B", [], 8, 8)]), lane(["C:10", ...wanted], 8, [run("B", [], 6, 6)], [op("C", 6, 8)]), lane(["A:10", "B:10"], 8, [run("A", []), run("B", ["A"])]), lane(["A:10", "B:10"], 8, [run("A", []), run("C", ["A"]), run("B", ["C"])])]
     .map((now) => outcome(was, now, "B:10", "LINE", wanted));
 });
-// Every step of 30 workshops, put in every place of the machines it can run on: it is there, or the page names the run that makes its parts, or that is made of it.
+// Five runs of S share line L: 01, 02, 03, 04, 05. 05 is put second, before 02. Nothing they need is made on another line, so it is second. A run on the
+// other line that could have the goods of 02 sooner than its own took 02 ahead of it, and 05 came third.
+T("NEXT-142 a run is not taken ahead of the one that was put before it", ["MO-0004-01:10", "MO-0004-05:10", "MO-0004-02:10", "MO-0004-03:10", "MO-0004-04:10"], () => {
+  const ds = workshop(70), was = runSchedule(ds), sequence = Object.fromEntries(was.resources.map((r) => [r.id, r.sequence])), rest = sequence.L.filter((k) => k !== "MO-0004-05:10");
+  return runSchedule(ds, { sequence: { ...sequence, L: [rest[0], "MO-0004-05:10", ...rest.slice(1)] }, hold: was.holds, asRun: was.as_run }).resources.find((r) => r.id === "L")!.sequence.slice(0, 5);
+});
+// Every step of 30 workshops, put in some place of the machines it can run on: it is there, or the page names the run that makes its parts, or that is made of it.
 T("NEXT-142 a step that is not where it was put is kept from it by a run it is made from or goes into, and the page says which", [], () => {
   const wrong: string[] = [];
   let kept = 0;

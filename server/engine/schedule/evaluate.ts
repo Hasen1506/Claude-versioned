@@ -62,6 +62,7 @@ export function evaluateSequence(
   baselineCompletionMap?: Map<string, number>,
   manualOpMachine?: Map<string, string> | null,
   asPlanned = false, // every run where the plan put it
+  strict = false, // no run goes ahead of its turn on a machine to be used by another than the one it was made for
 ): EvalOutput {
   // Per (resourceId, unitIdx) cursor & last product/group
   const unitCursor = new Map<string, number[]>();
@@ -162,6 +163,10 @@ export function evaluateSequence(
     if (had) had.qty += qty;
     else list.push({ hr: from.hr, supply: from.supply, made: from.made, qty, run, priority });
   };
+  const ahead = (id: string, run: string) => {
+    const on = new Set(specById.get(id)?.steps.map((st) => manualOpMachine?.get(`${id}:${st.seq}`) ?? st.resource)), at = orderedSpecs.findIndex((x) => x.id === id);
+    return !doneAt.has(id) && orderedSpecs.slice(0, Math.max(0, at)).some((x) => x.id !== run && !doneAt.has(x.id) && x.steps.some((st) => on.has(manualOpMachine?.get(`${x.id}:${st.seq}`) ?? st.resource)));
+  };
   /** What a run gets of a part, and from when. The runs that make it are placed first. */
   const take = (part: PartNeed, { id: run, priority, releaseHr: from }: SchedOrderSpec): There[] => {
     const made = (list: PartNeed["made"], of: { run: string; priority: number }): There[] => list.flatMap((m) => {
@@ -195,7 +200,7 @@ export function evaluateSequence(
       const wait = last();
       if (wait <= from) break;
       need -= shelf.there.reduce((q, x) => (x.run !== run && x.priority >= priority && x.hr < wait ? q + x.qty : q), 0);
-      const next = need > 1e-9 ? shelf.toCome.findIndex((x) => x.priority >= priority && soonest(x) < wait) : -1;
+      const next = need > 1e-9 ? shelf.toCome.findIndex((x) => x.priority >= priority && soonest(x) < wait && !(strict && x.made.some((m) => ahead(m.id, run)))) : -1;
       if (next < 0) break;
       const [x] = shelf.toCome.splice(next, 1);
       need = part.qty;
@@ -458,7 +463,7 @@ export function evaluateSequence(
       parts_ready: Math.round(partsReady * 100) / 100,
       held_for_parts: heldForParts,
       parts_from: partsFrom.map(({ needHr: _, ...p }) => p),
-      made_from: [...new Set(spec.steps.flatMap((st) => st.parts.flatMap((p) => p.made.map((m) => m.id))))],
+      made_from: [...new Set([...spec.steps.flatMap((st) => st.parts.flatMap((p) => p.made.map((m) => m.id))), ...partsFrom.flatMap((p) => (p.scheduled ? [p.supply] : []))])],
       missing_parts: spec.missingParts,
       finish_date: finishDate,
       available_date: (asPlanned && spec.placed?.out) || addDays(finishDate, Math.round(spec.afterHr / 24)),
