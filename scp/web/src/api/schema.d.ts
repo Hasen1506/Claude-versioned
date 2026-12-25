@@ -2786,6 +2786,17 @@ export interface components {
       "choose": Record<string, ("mine" | "theirs")>;
       "preview": boolean;
     };
+    "LeftOrder": {
+      "kind": string;
+      "product": string;
+      "location": string;
+      "order": string;
+      "qty": number;
+      "due": string;
+      "theirs": ({ "order": string; "qty": number; "due": string })[];
+      "line": Record<string, unknown>;
+      "head": (Record<string, unknown> | null);
+    };
     "MergeReport": {
       "mine": number;
       "theirs": number;
@@ -2793,8 +2804,8 @@ export interface components {
       "renumbered": (string)[];
       "summary": string;
       "clashes": (components["schemas"]["Clash"])[];
-      /** What the other person had ordered already, so that it is not ordered twice. */
-      "left_out": (string)[];
+      /** The orders for goods somebody else had ordered already: they are not ordered twice unless that is asked for. */
+      "left_out": (components["schemas"]["LeftOrder"])[];
       "also": (string)[];
     };
     "MergeResult": {

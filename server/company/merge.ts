@@ -7,11 +7,11 @@
  * also added moves to the next free number, and the records mine added that point at it follow.
  */
 import { KEYS, SINGLE } from "../../scp/web/src/lib/patch.ts";
-import { addPostings, cantBoth, deliveredHistory, orderedOnce, twoOrders, weekOf } from "./mergePostings.ts";
+import { leftWords, nextFree, type LeftOrder } from "./leftOut.ts";
+import { addPostings, cantBoth, deliveredHistory, orderedOnce, twoOrders } from "./mergePostings.ts";
 import { flat, labelOf, same, type Doc } from "./rights.ts";
-import { runPlan } from "../engine/core.ts";
 import { rollForward } from "../engine/execution.ts";
-import type { Dataset, PlanResult } from "../types.ts";
+import type { Dataset } from "../types.ts";
 
 type Rec = Record<string, unknown>;
 type Side = "mine" | "theirs";
@@ -20,7 +20,7 @@ export interface Clash {
   id: string; list: string; record: string; mine_removed: boolean; theirs_removed: boolean;
   fields: FieldClash[]; kept: Side; group: string;
 }
-export interface MergeReport { mine: number; theirs: number; conflicts: string[]; renumbered: string[]; summary: string; clashes: Clash[]; left_out: string[]; also: string[]; cannot: string | null }
+export interface MergeReport { mine: number; theirs: number; conflicts: string[]; renumbered: string[]; summary: string; clashes: Clash[]; left_out: LeftOrder[]; also: string[]; cannot: string | null }
 
 const isRec = (x: unknown): x is Rec => x !== null && typeof x === "object" && !Array.isArray(x);
 const list = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
@@ -35,21 +35,6 @@ function index(rows: unknown[], fields: string[]): Map<string, unknown> {
     out.set(k, r);
   });
   return out;
-}
-
-function nextFree(old: string, taken: Set<string>): string {
-  const m = /^(.*?)(\d+)$/.exec(old);
-  if (!m) {
-    let n = 2;
-    while (taken.has(`${old}-${n}`)) n++;
-    return `${old}-${n}`;
-  }
-  let top = Number(m[2]);
-  for (const t of taken) {
-    const x = /^(.*?)(\d+)$/.exec(t);
-    if (x && x[1] === m[1]) top = Math.max(top, Number(x[2]));
-  }
-  return m[1] + String(top + 1).padStart(m[2].length, "0");
 }
 
 /** Which lists a field may point into, by the field's name. */
@@ -150,26 +135,11 @@ function onOneDay(docs: { base: Doc; mine: Doc; theirs: Doc }): { base: Doc; min
 const READ_ANEW: Record<string, string[]> = { accuracy: ["actual"], rolled_weeks: ["waiting"] };
 
 /** `who` saved first; the reasons name them. `others`: nothing that was saved since the base is by the person merging. */
-export function merge(asBase: Doc, asMine: Doc, asTheirs: Doc, choose: Record<string, Side> = {}, preferMine = false, who = "Somebody else", others = false): Merged {
-  const join = (again?: Set<unknown>) => joinDocs(asBase, asMine, asTheirs, choose, preferMine, who, others, again), all = join();
-  if (!all.apart.length || all.report.cannot) return all;
-  // both ordered the same goods, for days that differ: is the second order wanted beside the first?
-  const without = join(new Set(all.apart.map((r) => r.id)));
-  let plan: PlanResult;
-  try { plan = runPlan(without.merged as unknown as Dataset); } catch { return all; }
-  if (!plan.ok) return all;
-  const week = weekOf(asTheirs);
-  const extra = all.apart.filter((r) => plan.orders.filter((o) => o.kind === ({ purchase: "buy", production: "make", transfer: "transfer" } as Rec)[String(r.kind)] && o.product === r.product && o.location === r.location && week(o.due_date) <= week(r.planned_due ?? r.due_date))
-    .reduce((t, o) => t + o.qty, 0) <= Number(r.ordered_qty ?? r.qty) / 2);
-  return extra.length === all.apart.length ? without : extra.length ? join(new Set(extra.map((r) => r.id))) : all;
-}
-
-interface Merged { merged: Doc; report: MergeReport; moved: NewNumbers }
-function joinDocs(asBase: Doc, asMine: Doc, asTheirs: Doc, choose: Record<string, Side>, preferMine: boolean, who: string, others: boolean, again?: Set<unknown>): Merged & { apart: Rec[] } {
+export function merge(asBase: Doc, asMine: Doc, asTheirs: Doc, choose: Record<string, Side> = {}, preferMine = false, who = "Somebody else", others = false): { merged: Doc; report: MergeReport; moved: NewNumbers } {
   const moved: NewNumbers = new Map();
   const report: MergeReport = { mine: 0, theirs: 0, conflicts: [], renumbered: [], summary: "", clashes: [], left_out: [], also: [], cannot: null };
   const { base, mine: mineAsMade, theirs } = onOneDay({ base: asBase, mine: asMine, theirs: asTheirs });
-  const once = orderedOnce(base, mineAsMade, theirs, others, again);
+  const once = orderedOnce(base, mineAsMade, theirs, others);
   report.left_out = once.left;
   report.also = once.also;
   const mine = renumber(base, once.mine, theirs, report, moved, others);
@@ -249,9 +219,9 @@ function joinDocs(asBase: Doc, asMine: Doc, asTheirs: Doc, choose: Record<string
   report.summary = [
     kept.length ? `kept ${kept.join(" and ")}` : "nothing to merge",
     n && `${n} changed on both sides (${!yours ? "theirs kept" : yours === n ? "yours kept" : `yours kept for ${yours}, theirs for ${n - yours}`})`,
-    report.left_out.length && `ordered already and left out of yours: ${report.left_out.join("; ")}`,
+    report.left_out.length && `ordered already, so left out of yours: ${report.left_out.map(leftWords).join("; ")}`,
     report.also.length && `both ordered, so check that you need both: ${report.also.join("; ")}`,
     report.renumbered.length && `renumbered ${report.renumbered.join(", ")}`,
   ].filter(Boolean).join("; ");
-  return { merged, report, moved, apart: once.moved };
+  return { merged, report, moved };
 }

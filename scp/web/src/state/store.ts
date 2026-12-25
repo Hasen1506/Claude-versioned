@@ -10,6 +10,7 @@ import { collab } from "../lib/realtime";
 import { makePatch, patchIsSmall, type Patch } from "../lib/patch";
 import { leavingScreen } from "../lib/router";
 import { postedProblem, pastMoves, withStamps } from "../../../../server/engine/posted";
+import { orderAfterAll, type LeftOrder } from "../../../../server/company/leftOut";
 import { keepSteps, stepsFor } from "./undoStore";
 import { dropCopiesOf, shelve } from "./shelf";
 import { capturePlanMetrics, computeImpactDelta, type ImpactDelta, type PlanMetricsSnapshot } from "../lib/impact";
@@ -84,7 +85,14 @@ export interface OpenCompany {
   places?: string[];      // this person's rights are limited to these places (empty: all)
   families?: string[];    // … and these product groups
   sent?: string[];        // the numbers of the saves there was no answer to yet
+  leftOut?: { by: string; orders: LeftOrder[] };   // this person's orders that a merge left out: somebody had ordered the goods first
 }
+
+/** What a merge left out, with what it left out before and nobody has answered yet. */
+const leftOut = (c: OpenCompany | null, r: { report: { left_out?: unknown[] }; merged_with: string }): Pick<OpenCompany, "leftOut"> => {
+  const known = new Map([...(c?.leftOut?.orders ?? []), ...((r.report.left_out ?? []) as LeftOrder[])].map((l) => [JSON.stringify(l.line), l]));
+  return known.size ? { leftOut: { by: r.merged_with === "you" ? "You" : r.merged_with || "Someone", orders: [...known.values()] } } : {};
+};
 
 /** What the company's meta says about approval and one's own limits. */
 const fromMeta = (m: CompanyMeta) => ({ approval: !!m.approval, pending: m.pending ?? 0, places: m.places ?? [], families: m.families ?? [] });
@@ -576,12 +584,11 @@ async function mergeQuietly(c: OpenCompany, ds: Dataset, rev: number): Promise<b
     const rep = r.report;
     const note = r.merged_with === "you"
       ? "You saved this company from another window too; both are kept, and where both changed a record your later change is."
-      : [rep.left_out?.length
-          ? `${r.merged_with || "Someone"} had already ordered the same suggestions, so they are ordered once: ${rep.left_out.join("; ")}. Your own order for them was left out; change that one if you wanted another date.`
-          : `${r.merged_with || "Someone"} saved while you were working; both sets of changes are kept (${rep.summary}).`,
+      : [`${r.merged_with || "Someone"} saved while you were working; both sets of changes are kept${rep.left_out?.length ? ", but for what you had both ordered" : ` (${rep.summary})`}.`,
         rep.also?.length ? `Both of you ordered the same goods, so check that you need both: ${rep.also.join("; ")}.` : "",
         rep.renumbered.length ? `Renumbered: ${rep.renumbered.join(", ")}.` : ""].filter(Boolean).join(" ");
     // undo would bring back a copy without the colleague's changes, and autosave would then undo them on the server
+    set({ company: { ...state.company!, ...leftOut(state.company, r) } });
     adopt(r.dataset as unknown as Dataset, r.meta, note, r.held ? heldNote(r.held.summary) : null);
     return true;
   } catch (e) {
@@ -938,6 +945,16 @@ export const store = {
   /** The planner has read what an automatic merge did. */
   clearMerged() { if (state.save.merged || state.save.waiting) set({ save: { ...state.save, merged: null, waiting: null } }); },
 
+  /** Orders a merge left out: ordered after all, or left out for good. */
+  answerLeftOut(orders: LeftOrder[], order: boolean) {
+    const c = state.company, ds = state.dataset;
+    if (!c?.leftOut || !ds) return;
+    if (order && !commit(orderAfterAll(ds, orders))) return;
+    const rest = c.leftOut.orders.filter((l) => !orders.includes(l));
+    set({ company: { ...state.company!, leftOut: rest.length ? { ...c.leftOut, orders: rest } : undefined } });
+    persistCompany();
+  },
+
   /** Save now (and wait): before signing out, or when the planner asks. */
   saveNow: (note = "") => saveNow(note),
 
@@ -1003,8 +1020,10 @@ export const store = {
     const context = store.captureContext();
     sending();
     const r = await mergeOnServer(c, baseDoc && baseRev === c.revision ? baseDoc : undefined, ds, c.revision, { choose }).catch(noBase);
+    const left = leftOut(c, r);
     store.openCompany({ meta: r.meta, dataset: r.dataset }, context);
-    set({ save: { ...state.save, status: "saved", at: now() } });
+    set({ company: { ...state.company!, ...left }, save: { ...state.save, status: "saved", at: now() } });
+    persistCompany();
     const rep = r.report;
     const lines = [`Merged with ${r.merged_with || "the latest save"}: ${rep.summary}.`];
     const named = (x: { list: string; record: string }) => `${x.list}${x.record ? ` ${x.record.replace(/ \| /g, " · ").replace(/_/g, " ")}` : ""}`;

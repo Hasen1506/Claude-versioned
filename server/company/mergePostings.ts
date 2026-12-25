@@ -6,6 +6,9 @@
 import type { Dataset } from "../types.ts";
 import { signedQty } from "../engine/stockbooks.ts";
 import { batchBalances } from "../engine/stocklots.ts";
+import { runPlan } from "../engine/core.ts";
+import { suggested } from "../engine/suggestions.ts";
+import type { LeftOrder } from "./leftOut.ts";
 import { same, type Doc } from "./rights.ts";
 
 type Rec = Record<string, unknown>;
@@ -19,6 +22,7 @@ const place = (r: Rec) => `${String(r.location)}\u0001${String(r.product)}`;
 /** The orders a side made, also those that were filled since. */
 const ordered = (base: Doc, side: Doc) => [...added(base, side, "receipts"), ...added(base, side, "closed_orders").filter((c) => !c.cancelled && c.source_order && !rows(base, "receipts").some((r) => r.id === c.id))
   .map((c): Rec => ({ ...(c.source_order as Rec), id: c.id, ordered_qty: c.ordered_qty }))];
+const suggestion = (r: Rec, nth: number) => `${JSON.stringify([r.kind, r.location, r.product, r.planned_due ?? r.due_date])}${nth}`;
 /** The orders a side made from suggestions, by which suggestion of the plan each was. The number alone doesn't say: a
  *  colleague's new order shifts it to something else. What is wanted, where and for which day says it, and which one of
  *  several equal ones; one made after an equal one was already ordered is the next of them. */
@@ -26,10 +30,9 @@ function bySuggestion(base: Doc, side: Doc): Map<string, Rec> {
   const out = new Map<string, Rec>();
   for (const r of ordered(base, side)) {
     if (!r.planned_as) continue;
-    const what = JSON.stringify([r.kind, r.location, r.product, r.planned_due ?? r.due_date]);
     let n = Number(r.planned_nth ?? 1);
-    while (out.has(`${what}${n}`)) n++;
-    out.set(`${what}${n}`, r);
+    while (out.has(suggestion(r, n))) n++;
+    out.set(suggestion(r, n), r);
   }
   return out;
 }
@@ -46,46 +49,42 @@ export function twoOrders(mine: Doc, theirs: Doc, name: string, id: string, othe
   return m.length > 0 && t.size > 0 && ((others && name === "purchase_orders") || !m.some((l) => t.has(l)));
 }
 
-/** The number of a day's week, as the company starts its weeks. */
-export function weekOf(doc: Doc): (day: unknown) => number {
-  const first = Number((doc.settings as Rec | undefined)?.week_start ?? 0);
-  return (day) => Math.floor((Math.floor(Date.parse(String(day)) / 864e5) + 3 - first) / 7);
+/** What the plan both started from asked for, by suggestion. */
+function askedFor(base: Doc): Map<string, number> {
+  try {
+    const orders = runPlan(base as unknown as Dataset).orders, from = suggested(orders), kind: Rec = { buy: "purchase", make: "production", transfer: "transfer" };
+    return new Map(orders.map((o) => [suggestion({ ...o, ...from(o), kind: kind[o.kind] }, from(o).planned_nth), o.qty]));
+  } catch { return new Map(); }
 }
 
-/** `mine` without the orders `theirs` already holds for the same suggestions (`left`), and what both ordered where that
- *  can't be told, for another day or without a suggestion (`also`): both stand, and the page says so. A plan that changed
- *  meanwhile may have the same goods on another day, or in other lots: those are `moved`, and left out when they are named
- *  in `again`, once the plan of the two together has shown that it does not ask for them any more. */
-export function orderedOnce(base: Doc, mine: Doc, theirs: Doc, others = false, again: ReadonlySet<unknown> = new Set()): { mine: Doc; left: string[]; also: string[]; moved: Rec[] } {
-  const suggested = bySuggestion(base, mine), moved: Rec[] = [];
-  const taken = bySuggestion(base, theirs), gone = new Set<Rec>(), used = new Set<unknown>(), left: string[] = [], also: string[] = [], kept: Rec[] = [];
+/** `mine` without the orders for goods that `theirs` has on order since the two parted (`left`): what is bought twice is
+ *  bought because somebody says so. Both stand where they are not the same goods: each a suggestion of its own in the
+ *  plan both started from, and no more than that one asked for, or each for its own sales order. `also`: both stand
+ *  because yours went to the supplier, or goods or a bill came on it; the page says so. */
+export function orderedOnce(base: Doc, mine: Doc, theirs: Doc, others = false): { mine: Doc; left: LeftOrder[]; also: string[] } {
+  const own = ordered(base, mine), first = ordered(base, theirs), left: LeftOrder[] = [], also: string[] = [], gone = new Set<Rec>();
+  const alike = (r: Rec) => first.filter((x) => x.kind === r.kind && place(x) === place(r) && (others || !same(x, r)));
+  if (!own.some((r) => alike(r).length)) return { mine, left, also };
   // an order of yours that went to the supplier, or that goods or a bill came on, can't be left out any more
   const sent = new Set(rows(mine, "purchase_orders").filter((p) => p.sent_on).map((p) => p.id)), acted = new Set([...added(base, mine, "movements").map((m) => m.reference), ...added(base, mine, "supplier_invoices").flatMap((i) => rows(i, "lines").map((l) => l.order))]);
-  for (const [key, own] of suggested) {
-    const fixed = sent.has(own.po) || acted.has(own.id);
-    let first = taken.get(key);
-    if (!first && !fixed) {
-      const like = [...taken].filter(([, x]) => x.kind === own.kind && place(x) === place(own));
-      first = (like.find(([k]) => !suggested.has(k)) ?? like.at(-1))?.[1];
-      if (first) moved.push(own);
-      if (!again.has(own.id)) first = undefined;
+  const key = new Map([...bySuggestion(base, mine), ...bySuggestion(base, theirs)].map(([k, r]) => [r, k]));
+  let plan: Map<string, number> | undefined;
+  const itsOwn = (r: Rec) => { plan ??= askedFor(base); return orderedOn(r) <= (plan.get(key.get(r) ?? "") ?? -1) + EPS; };
+  const heads = new Map(rows(mine, "purchase_orders").map((p) => [p.id, p]));
+  for (const r of own) {
+    const twice = alike(r).filter((x) => !(r.sales_order && x.sales_order && r.sales_order !== x.sales_order) && !(key.has(r) && key.has(x) && key.get(r) !== key.get(x) && itsOwn(r) && itsOwn(x)));
+    if (!twice.length) continue;
+    const there = twice.map((x) => ({ order: String(x.po ?? x.id), qty: r3(orderedOn(x)), due: String(x.due_date) }));
+    if (sent.has(r.po) || acted.has(r.id)) also.push(`${String(r.product)}: ${there.map((t) => `${t.qty} due ${t.due} on ${t.order}`).join(", ")}, and yours of ${r3(orderedOn(r))} due ${String(r.due_date)}`);
+    else {
+      gone.add(r);
+      left.push({ kind: String(r.kind), product: String(r.product), location: String(r.location), order: String(r.po ?? r.id), qty: r3(orderedOn(r)), due: String(r.due_date), theirs: there, line: r, head: heads.get(r.po) ?? null });
     }
-    if (!first || fixed) { kept.push(own); continue; }
-    const [a, b] = [orderedOn(first), orderedOn(own)];
-    gone.add(own);
-    used.add(first.id);
-    left.push(`${String(own.product)}, on ${String(first.po ?? first.id)}${Math.abs(a - b) > EPS ? ` (${a} ordered there, ${b} in yours)` : ""}`);
   }
-  kept.push(...ordered(base, mine).filter((r) => !r.planned_as && r.kind === "purchase"));
-  for (const r of kept) {
-    const more = ordered(base, theirs).filter((x) => !used.has(x.id) && x.kind === r.kind && place(x) === place(r) && (others || !same(x, r)));
-    if (more.length) also.push(`${String(r.product)}: ${r3(more.reduce((s, x) => s + orderedOn(x), 0))} due ${[...new Set(more.map((x) => String(x.due_date)))].join(", ")} on ${[...new Set(more.map((x) => String(x.po ?? x.id)))].join(", ")}, and yours of ${orderedOn(r)} due ${String(r.due_date)}`);
-  }
-  if (!gone.size) return { mine, left, also, moved };
+  if (!gone.size) return { mine, left, also };
   const receipts = rows(mine, "receipts").filter((r) => !gone.has(r)), orders = new Set([...gone].map((r) => r.po).filter(Boolean)), still = new Set(receipts.map((r) => r.po)), before = new Set(rows(base, "purchase_orders").map((p) => p.id));
-  return { left, also, moved, mine: { ...mine, receipts, ...(mine.purchase_orders ? { purchase_orders: rows(mine, "purchase_orders").filter((p) => before.has(p.id) || !orders.has(p.id) || still.has(p.id)) } : {}) } };
+  return { left, also, mine: { ...mine, receipts, ...(mine.purchase_orders ? { purchase_orders: rows(mine, "purchase_orders").filter((p) => before.has(p.id) || !orders.has(p.id) || still.has(p.id)) } : {}) } };
 }
-
 /** What a side counted: the place, the product and the batch, or no batch when all of it was counted together. */
 interface Count { at: string; batch: string | null; what: string }
 const newlyPosted = (base: Doc, side: Doc) => { const was = new Map(rows(base, "inventory_docs").map((d) => [d.id, d.status])); return rows(side, "inventory_docs").filter((d) => d.status === "posted" && was.get(d.id) !== "posted"); };

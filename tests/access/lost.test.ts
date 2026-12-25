@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import type { Dataset } from "../../server/types.ts";
+import { createOneOffPo } from "../../server/engine/buying.ts";
 import { postActual } from "../../server/engine/execution.ts";
 import { salesAction } from "../../server/engine/selling.ts";
 import { runActuals } from "../../server/engine/journal.ts";
@@ -27,6 +28,7 @@ class Browser {
   /** `old`: a page opened before the update: it marks no postings, numbers no saves, and says only which window it is. */
   constructor(who: Person, id: string, old = false) { this.who = who; this.id = id; this.old = old; }
   old: boolean;
+  window = "";
   async open() { const c = await this.who.open(this.id); this.ds = c.dataset; this.rev = c.meta.revision as number; return this; }
   post(action: string, req: Json): string {
     const had = new Set((this.ds.movements ?? []).map((m) => m.id)), r = postActual(structuredClone(this.ds), { action, date: DAY, location: "PLANT", product: "MOTOR", note: "test", ...req } as never), mark: string = randomUUID();
@@ -36,7 +38,7 @@ class Browser {
   }
   /** Save, or join with what a colleague saved. When the answer is lost, the browser knows nothing of it. */
   async save(lost = false): Promise<{ status: number; body: Json }> {
-    const path = `/api/companies/${this.id}`, body = { dataset: this.ds, base_revision: this.rev, note: "", ...(this.old ? {} : { sent: this.sent = [...this.sent, randomUUID()] }) }, window = { "x-client": `${this.who.name}${this.old ? "-old" : randomUUID()}` };
+    const path = `/api/companies/${this.id}`, body = { dataset: this.ds, base_revision: this.rev, note: "", ...(this.old ? {} : { sent: this.sent = [...this.sent, randomUUID()] }) }, window = { "x-client": `${this.who.name}${this.window || (this.old ? "-old" : randomUUID())}` };
     let r = await this.who.do("PUT", path, body, window);
     if (r.status === 409) r = await this.who.do("POST", `${path}/merge`, { ...body, clean_only: true }, window);
     if (!lost && r.status === 200) { this.sent = []; this.ds = r.body.dataset ?? this.ds; this.rev = r.body.meta.revision; }
@@ -141,6 +143,18 @@ test("144: an order typed once is there once, though the answer to the merge was
   assert.deepEqual(await orders(), [["SO-00001", 80], ["SO-00002", 5], ["SO-00003", 8]]);
 });
 
+test("103: an order that was left out is still told of when the answer that said so got lost", async () => {
+  // Both order 30 motors. Asha's 30 stand; the answer to Bala is lost, and the next one tells him.
+  const [a, b] = await two(), order = (x: Browser) => { const r = createOneOffPo(x.ds, "BUY-MOTOR", 30, null, DAY); assert.ok(r.dataset); x.ds = r.dataset as Dataset; };
+  order(a); order(b);
+  assert.equal((await a.save()).status, 200);
+  assert.equal((await b.save(true)).status, 200);
+  const again = await b.save();
+  assert.deepEqual([again.status, again.body.report.left_out.map((l: Json) => [l.product, l.qty, l.theirs.map((t: Json) => t.qty)])], [200, [["MOTOR", 30, [30]]]]);
+  const now = (await asha.open(a.id)).dataset;
+  assert.deepEqual(now.receipts!.map((r) => r.qty), [50, 50, 30]);
+});
+
 test("140: a page that was open during the update posts once too, when the line is bad", async () => {
   // 60 motors, 5 scrapped in a page without marks or numbers: 55. The answer is lost, Asha saves, and the page sends it again
   const [a, b] = await two(), old = await new Browser(bala, b.id, true).open();
@@ -153,6 +167,44 @@ test("140: a page that was open during the update posts once too, when the line 
   assert.equal((await old.save()).status, 200);
   const now = await saved(a.id);
   assert.deepEqual([now.stock, now.scraps, now.ds.settings.company_name], [53, 2, "Renamed again"]);
+});
+
+test("140: a page from before the update that was closed or loaded again posts once too", async () => {
+  // 60 motors, 5 scrapped in a page of before the update: 55. The answer never comes, and the page is loaded again: another window, the new app, the same work.
+  // Nobody saved since, or Asha did, or she had saved before him and his was joined to hers. Then he scraps 2 more: 53.
+  for (const other of ["nobody", "after", "before"]) for (const reopens of ["old", "new"]) {
+    const [a, b] = await two(), old = await new Browser(bala, b.id, true).open(), stays = `${other}, ${reopens} page`;
+    old.post("scrap", { qty: 5 });
+    if (other === "before") await rename(a, "Renamed");
+    assert.equal((await old.save(true)).status, 200);
+    if (other === "after") await rename(a, "Renamed");
+    const again = Object.assign(new Browser(bala, b.id, reopens === "old"), { ds: old.ds, rev: old.rev, window: randomUUID() });
+    const more = again.post("scrap", { qty: 2 });
+    const r = await again.save();
+    assert.deepEqual([r.status, r.body.detail ?? ""], [200, ""], stays);
+    const now = await saved(a.id);
+    assert.deepEqual([now.stock, now.scraps], [53, 2], stays);
+    assert.ok(more && (other === "nobody" || now.ds.settings.company_name === "Renamed"), stays);
+  }
+});
+
+test("140: work that was saved in part, or by another window of the same person, is not taken for the same", async () => {
+  // one old window scraps 5 and finds 3; another, from the same start, scraps 5 as well. Whether that is the same 5 nobody can tell: it is not posted
+  const [, b] = await two(), one = await new Browser(bala, b.id, true).open(), two2 = Object.assign(new Browser(bala, b.id, true), { ds: structuredClone(one.ds), rev: one.rev, window: randomUUID() });
+  one.post("scrap", { qty: 5 });
+  one.post("goods_in", { qty: 3 });
+  assert.equal((await one.save()).status, 200);
+  two2.post("scrap", { qty: 5 });
+  const no = await two2.save();
+  assert.equal(no.status, 409);
+  assert.match(no.body.cannot, /Some of this was saved before/);
+  assert.equal((await saved(b.id)).stock, 58);
+  // 4 scrapped in the other window is another posting: 60 - 5 + 3 - 4
+  const three = Object.assign(new Browser(bala, b.id, true), { ds: waiting(), rev: 1, window: randomUUID() });
+  three.ds = structuredClone((await bala.do("GET", `/api/companies/${b.id}/revisions/1`)).body as Dataset);
+  three.post("scrap", { qty: 4 });
+  assert.equal((await three.save()).status, 200);
+  assert.equal((await saved(b.id)).stock, 54);
 });
 
 test("144: goods invoiced by one person can't be taken back by another at the same moment", async () => {

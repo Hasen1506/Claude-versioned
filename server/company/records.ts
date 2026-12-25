@@ -13,6 +13,7 @@ import { Refused } from "../refused.ts";
 import type { CompanyMeta, Dataset, User } from "../types.ts";
 import { applyPatch, type Patch } from "../../scp/web/src/lib/patch.ts";
 import type { ItemResult } from "./incoming.ts";
+import { leftWords, type LeftOrder } from "./leftOut.ts";
 import { asJoined, inTurn, merge, type MergeReport, type NewNumbers } from "./merge.ts";
 import type { Mapping } from "./reading.ts";
 import { paymentProblem } from "../engine/buying.ts";
@@ -358,38 +359,68 @@ export const onCommit = (l: Listener) => { listeners.push(l); };
 
 // ---- merging, restoring, approving ------------------------------------------------------------------------------------
 const sentFile = (c: Company, revision: number) => `${dir(c.id)}/rev/${revision}.sent.json.gz`;
+/** The lists a posting or a document goes into: what is there twice was done twice. */
+const POSTED = ["movements", "invoices", "supplier_invoices", "payments", "deliveries", "returns", "supplier_returns", "challans"];
+const cannotTell = (c: Company) => new Refused("A part of this was saved before.", 409, { revision: c.revision, updated_by: c.updated_by, updated_at: c.updated_at,
+  cannot: "Some of this was saved before, together with other changes, so they can't be joined a second time. Open the saved company, see what it holds, and enter what is missing." });
+/** The last save that holds work of `mine` already, from a page of before the update: it numbered no saves and marked no
+ *  postings, and closed or loaded again it is another window. What such a save added is then in `mine` as well, and
+ *  reads the same. All of it: that save is where `mine` goes on from. A part of it: nobody can tell, and it is refused. */
+function savedByOldPage(c: Company, actor: Actor, mine: Doc, base: Doc, later: number[]): number | undefined {
+  const rows = (doc: Doc, name: string) => (Array.isArray(doc[name]) ? doc[name] : []) as Doc[];
+  const added = (from: Doc, to: Doc, name: string) => { const had = new Set(rows(from, name).map((r) => r.id)); return rows(to, name).filter((r) => r.id && !had.has(r.id)); };
+  const reads = (own: Doc, there: Doc) => !own.mark && !there.mark && Object.entries(own).every(([k, v]) => k === "id" || same(v ?? null, there[k] ?? null) || (isEmpty(v ?? null) && isEmpty(there[k] ?? null)));
+  const lists = [...new Set([...POSTED, ...Object.keys(mine).filter((k) => Array.isArray(mine[k]) && k !== "history")])], own = new Map(lists.map((k) => [k, added(base, mine, k)]));
+  let found: number | undefined;
+  for (const n of later) {
+    if (c.saves[n].by_id !== actor.id || c.saves[n].sent_as) continue;
+    const kept = files.read(sentFile(c, n)), before = later.filter((x) => x < n).at(-1);
+    const [from, to] = kept ? [base, (JSON.parse(zlib.gunzipSync(kept).toString("utf-8")) as { sent: Doc }).sent] : [before === undefined ? base : datasetAt(c, before) as unknown as Doc, datasetAt(c, n) as unknown as Doc];
+    const did = lists.map((k) => ({ k, there: added(from, to, k) })).filter((x) => x.there.length), posted = did.filter((x) => POSTED.includes(x.k));
+    let all = 0, here = 0;
+    for (const { k, there } of posted.length ? posted : did) {
+      const left = [...own.get(k)!];
+      for (const r of there) { all++; const at = left.findIndex((x) => reads(x, r)); if (at >= 0) { left.splice(at, 1); here++; } }
+    }
+    if (here && here === all) found = n;
+    else if (here && posted.length) throw cannotTell(c);
+  }
+  return found;
+}
+
 /** The save `mine` was really made from. When the answer to a save is lost, the browser sends the same work again on the
  *  save before it, with the numbers it gave the saves it heard nothing of (`sent`): the last of them that is here has all
  *  that was done until then, and only what was done since is new. A page from before that sends no numbers: what its own
  *  window saved after the save it knows is its own work too. Else postings are known by their marks. What was sent for
  *  a merge is kept beside it, as the save holds a colleague's work too. */
-function savedAlready(c: Company, actor: Actor, mine: Dataset, base: Dataset, baseRevision: number, sent?: string[]): { mine: Dataset; base: Dataset; baseRevision: number; before: NewNumbers } {
+function savedAlready(c: Company, actor: Actor, mine: Dataset, base: Dataset, baseRevision: number, sent?: string[]): { mine: Dataset; base: Dataset; baseRevision: number; before: NewNumbers; left: LeftOrder[] } {
   const marks = (ds: Dataset) => new Set((ds.movements ?? []).map((m) => m.mark).filter(Boolean)), had = marks(base), own = [...marks(mine)].filter((k) => !had.has(k));
   const there = (ds: Dataset) => { const all = marks(ds); return own.filter((k) => all.has(k)).length; }, now = own.length ? there(c.dataset) : 0;
   const later = Object.keys(c.saves).map(Number).filter((n) => n > baseRevision).sort((a, b) => a - b);
-  const known = later.filter((n) => { const s = c.saves[n]; return s.by_id === actor.id && (sent ? !!s.sent_as && sent.includes(s.sent_as) : !!actor.client && s.client === actor.client); }).at(-1);
-  if (!now && !known) return { mine, base, baseRevision, before: new Map() };
+  const known = later.filter((n) => { const s = c.saves[n]; return s.by_id === actor.id && (sent ? !!s.sent_as && sent.includes(s.sent_as) : !!actor.client && s.client === actor.client); }).at(-1) ?? (now ? undefined : savedByOldPage(c, actor, mine as unknown as Doc, base as unknown as Doc, later));
+  if (!now && !known) return { mine, base, baseRevision, before: new Map(), left: [] };
   const r = known ?? later.find((n) => there(datasetAt(c, n)) >= now)!;
   const kept = files.read(sentFile(c, r));
   if (kept) {
-    const { sent, moved } = JSON.parse(zlib.gunzipSync(kept).toString("utf-8")) as { sent: Doc; moved: [string, string][] };
+    const { sent, moved, left = [] } = JSON.parse(zlib.gunzipSync(kept).toString("utf-8")) as { sent: Doc; moved: [string, string][]; left?: LeftOrder[] };
     const j = asJoined(base as unknown as Doc, sent, mine as unknown as Doc, new Map(moved));
-    return { mine: j.mine as unknown as Dataset, base: j.base as unknown as Dataset, baseRevision: r, before: j.moved };
+    return { mine: j.mine as unknown as Dataset, base: j.base as unknown as Dataset, baseRevision: r, before: j.moved, left };
   }
   for (let n = baseRevision + 1; n <= r; n++) if (c.saves[n]?.by_id !== c.saves[r].by_id) {
-    throw new Refused("A part of this was saved before.", 409, { revision: c.revision, updated_by: c.updated_by, updated_at: c.updated_at,
-      cannot: "Some of this was saved before, together with other changes, so they can't be joined a second time. Open the saved company, see what it holds, and enter what is missing." });
+    throw cannotTell(c);
   }
-  return { mine, base: datasetAt(c, r), baseRevision: r, before: new Map() };
+  return { mine, base: datasetAt(c, r), baseRevision: r, before: new Map(), left: [] };
 }
 
 export function mergeInto(c: Company, actor: Actor, asMine: Dataset, asBase: Dataset, asBaseRevision: number,
   o: { cleanOnly?: boolean; choose?: Record<string, "mine" | "theirs">; preview?: boolean; sent?: string[] }) {
-  const { mine, base, baseRevision, before } = savedAlready(c, actor, asMine, asBase, asBaseRevision, o.sent);
+  const { mine, base, baseRevision, before, left } = savedAlready(c, actor, asMine, asBase, asBaseRevision, o.sent);
   const since = Object.entries(c.saves).filter(([r]) => Number(r) > baseRevision).map(([, s]) => s);
   const onlyMine = since.length === c.revision - baseRevision && since.every((s) => s.by_id === actor.id);
   const who = onlyMine ? "you" : c.updated_by;
   const { merged, report, moved } = merge(base as unknown as Doc, mine as unknown as Doc, c.dataset as unknown as Doc, o.choose, onlyMine, onlyMine ? "You, in another window," : who, since.every((s) => s.by_id !== actor.id));
+  const news = report.left_out.map(leftWords);
+  report.left_out = [...left, ...report.left_out];   // the answer that said what an earlier one left out never came
   if (report.cannot) throw new Refused(report.cannot, 409, { revision: c.revision, updated_by: who, updated_at: c.updated_at, cannot: report.cannot });
   if (o.cleanOnly && report.clashes.length && !onlyMine) {
     throw new Refused(`${who} saved this company after you opened it and changed ${report.clashes.length} of the same records.`, 409,
@@ -397,8 +428,8 @@ export function mergeInto(c: Company, actor: Actor, asMine: Dataset, asBase: Dat
   }
   const dataset = merged as unknown as Dataset;
   if (o.preview) return { dataset, report, merged_with: who, saved: false, held: null as HeldRow | null };
-  const r = commitCompanyDataset(c, actor, dataset, c.revision, { action: "merged", note: `merged with ${onlyMine ? "your own earlier save" : `${who}'s save`}`, sentAs: o.sent?.at(-1) });
-  if (r.saved) files.write(sentFile(c, c.revision), zlib.gzipSync(JSON.stringify({ sent: asMine, moved: [...inTurn(before, moved)] }), { level: 3 }));
+  const r = commitCompanyDataset(c, actor, dataset, c.revision, { action: "merged", note: `merged with ${onlyMine ? "your own earlier save" : `${who}'s save`}${news.length ? `; ordered already, so left out: ${news.join("; ")}` : ""}`, sentAs: o.sent?.at(-1) });
+  if (r.saved) files.write(sentFile(c, c.revision), zlib.gzipSync(JSON.stringify({ sent: asMine, moved: [...inTurn(before, moved)], left: report.left_out }), { level: 3 }));
   return { dataset: r.dataset ?? dataset, report, merged_with: who, saved: r.saved, held: r.held };
 }
 export type { MergeReport };
