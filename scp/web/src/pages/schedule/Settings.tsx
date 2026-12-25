@@ -4,6 +4,7 @@ import { api } from "../../api/client";
 import type { Changeover, CompareRow, Dataset, ScheduleCatalogue, ScheduleComparison, ScheduleResult } from "../../api/types";
 import { CardTable, Badge, cols, Edits, Empty, Panel, Reading } from "../../components/ui";
 import { useNames } from "../../lib/names";
+import { overtimeOn, setOvertime } from "../../lib/overtime";
 import { SchemaForm, type Obj } from "../../schema/SchemaForm";
 import { store, useStore } from "../../state/store";
 import { hours } from "./shared";
@@ -191,12 +192,13 @@ export function SettingsView({ ds }: { ds: Dataset }) {
   return (
     <div className="grid-2" style={{ alignItems: "start" }}>
       <Panel title="Scheduling rules">
-        <SchemaForm defName="ScheduleSettings" value={(ds.scheduling ?? {}) as unknown as Obj} errors={errors}
+        <SchemaForm defName="ScheduleSettings" value={{ ...ds.scheduling, overtime: overtimeOn(ds) } as unknown as Obj} errors={errors}
           onChange={(next) => store.update((d) => {
             // changing what a profile sets makes the settings your own
             const was = (d.scheduling ?? {}) as unknown as Obj;
             const own = PROFILE_FIELDS.some((k) => next[k] !== was[k]);
             d.scheduling = { ...next, ...(own ? { profile: "custom" } : {}) } as unknown as Dataset["scheduling"];
+            setOvertime(d, !!next.overtime);
           })} />
       </Panel>
       <Reading formula="Every run of the plan is scheduled, to the last one. The weights score a schedule for Improve and for the comparison: hours late, changeover hours, hours early and hours until everything is done. A profile on the Methods tab sets the four weights together; changing one here makes it your own."

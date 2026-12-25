@@ -1,11 +1,11 @@
 // The weekly load of the limited machines and crews against their hours, before anything is planned (guide 23.4): the open demand
-// taken through recipes and routings, each step's hours in the week the goods are needed. A rough count: it knows no
-// stock, no lots, no changeovers and no order of jobs.
+// less stock and open orders, taken through recipes and routings, each step's hours in the week the goods are needed.
+// A rough count: it knows no lots, no safety stock, no changeovers and no order of jobs.
 import type { Dataset, MachineWeek, WeekLoad } from "../types.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
-import { entering, unitNeed } from "./plan/structure.ts";
+import { coOutput, entering, unitNeed } from "./plan/structure.ts";
 import { nominalLeadTimeDays, resourceCalendar, locationCalendar } from "./plan/leadtime.ts";
-import { nodeLoc, nodeProd, type Data, type Node } from "./plan/model.ts";
+import { nodeKey, nodeLoc, nodeProd, type Data, type Node } from "./plan/model.ts";
 import { buildGraph, type SupplyOption } from "./plan/network.ts";
 import { independentDemand } from "./plan/rates.ts";
 import { hoursBetween, overtimeBetween, toIso, weekday, type Day } from "./plan/time.ts";
@@ -36,28 +36,50 @@ export function weekLoad(dataset: Dataset): WeekLoad {
   }
   const first = start - weekday(start), weeks = Math.ceil((end - first) / 7), weekOf = (d: Day) => Math.min(weeks - 1, Math.max(0, Math.floor((d - first) / 7)));
   const load = new Map<string, Map<string, { qty: number; hours: number }>[]>(), elsewhere = new Map<string, Set<string>>();
-  for (const node of net.order) for (const [day, qty] of want.get(node) ?? []) {
+  const counted = new Set<string>(); // where several steps are done: the goods are the same ones
+  const ask = (id: string | null, product: string, day: Day, q: number, hours: number) => {
+    if (!id || hours <= EPS || !ds.resourceById.get(id)?.finite) return;
+    const all = load.get(id) ?? load.set(id, Array.from({ length: weeks }, () => new Map())).get(id)!, at = all[weekOf(day)], had = at.get(product) ?? { qty: 0, hours: 0 };
+    at.set(product, { qty: had.qty + (counted.has(id) ? 0 : q), hours: had.hours + hours });
+    counted.add(id);
+  };
+  const work = (ps: Data["production_sources"][number], q: number, day: Day) => {
+    const enter = entering(ps);
+    counted.clear();
+    for (const op of ps.operations) {
+      if (!op.resource || op.subcontract) continue;
+      const goes = q * enter.get(op.seq)!;
+      ask(op.resource, ps.product, day, q, goes * (op.run_hours_per_unit + (op.batch_qty ? op.batch_hours / op.batch_qty : 0)));
+      if (op.labor_resource !== op.resource) ask(op.labor_resource, ps.product, day, q, goes * op.labor_hours_per_unit);
+      if (ds.resourceById.get(op.resource)?.finite) for (const a of op.alternatives) (elsewhere.get(op.resource) ?? elsewhere.set(op.resource, new Set()).get(op.resource)!).add(a);
+    }
+  };
+  // what is there and what is on order covers who needs it first; a run that is on order still takes its hours, and what was set aside for it is spoken for
+  const there = new Map<Node, [Day, number][]>(), comes = (node: Node, day: Day, qty: number) => void (there.get(node) ?? there.set(node, []).get(node)!).push([day, qty]);
+  for (const lp of ds.location_products) if (lp.on_hand > EPS && ds.locationType(lp.location) !== "customer") comes(nodeKey(lp.location, lp.product), -Infinity, lp.on_hand);
+  for (const rc of ds.receipts) {
+    const day = rc.confirmed_date ?? rc.due_date, ps = rc.kind === "production" ? ds.productionSourceById.get(rc.source ?? "") : undefined;
+    comes(nodeKey(rc.location, rc.product), day, rc.qty);
+    for (const r of rc.reservations) if (day < end) need(nodeKey(r.location, r.product), r.date, r.qty);
+    if (ps && day < end) work(ps, rc.qty, day);
+    for (const [co, q] of ps ? coOutput(ps, rc.qty) : []) comes(nodeKey(rc.location, co), day, q);
+  }
+  for (const node of net.order) for (const [day, wanted] of [...(want.get(node) ?? [])].sort((a, b) => a[0] - b[0])) {
+    let qty = wanted;
+    for (const s of (there.get(node) ?? []).sort((a, b) => a[0] - b[0])) if ((s[0] <= day || weekOf(s[0]) <= weekOf(day)) && qty > EPS) {
+      const n = Math.min(s[1], qty);
+      s[1] -= n;
+      qty -= n;
+    }
     if (qty <= EPS) continue;
     for (const [o, share] of shares(ds, net.options.get(node) ?? [], day)) {
       const q = qty * share, sooner = Math.round(nominalLeadTimeDays(ds, o, q) ?? 0);
       if (o.kind === "transfer") for (const up of o.upstream) need(up, day - sooner, q);
       if (o.kind !== "make") continue;
-      const ps = ds.productionSourceById.get(o.source_id)!, enter = entering(ps);
+      const ps = ds.productionSourceById.get(o.source_id)!;
       for (const c of new Set(o.upstream)) need(c, day - sooner, q * unitNeed(ds, ps, nodeProd(c), day));
-      const counted = new Set<string>(); // where several steps are done: the goods are the same ones
-      const ask = (id: string | null, hours: number) => {
-        if (!id || hours <= EPS || !ds.resourceById.get(id)?.finite) return;
-        const all = load.get(id) ?? load.set(id, Array.from({ length: weeks }, () => new Map())).get(id)!, at = all[weekOf(day)], had = at.get(ps.product) ?? { qty: 0, hours: 0 };
-        at.set(ps.product, { qty: had.qty + (counted.has(id) ? 0 : q), hours: had.hours + hours });
-        counted.add(id);
-      };
-      for (const op of ps.operations) {
-        if (!op.resource || op.subcontract) continue;
-        const goes = q * enter.get(op.seq)!;
-        ask(op.resource, goes * (op.run_hours_per_unit + (op.batch_qty ? op.batch_hours / op.batch_qty : 0)));
-        if (op.labor_resource !== op.resource) ask(op.labor_resource, goes * op.labor_hours_per_unit);
-        if (ds.resourceById.get(op.resource)?.finite) for (const a of op.alternatives) (elsewhere.get(op.resource) ?? elsewhere.set(op.resource, new Set()).get(op.resource)!).add(a);
-      }
+      for (const [co, n] of coOutput(ps, q)) comes(nodeKey(ps.location, co), day, n); // (comes before its own turn, see net.after)
+      work(ps, q, day);
     }
   }
   const machines = [...load].map(([id, byWeek]) => {
@@ -65,11 +87,12 @@ export function weekLoad(dataset: Dataset): WeekLoad {
     let asked = 0, has = 0, short = 0, short_by: string | null = null;
     const list: MachineWeek[] = byWeek.map((products, k) => {
       const from = Math.max(start, first + 7 * k), to = Math.min(end, first + 7 * (k + 1)), available = hoursBetween(r, cal, from, to, ds.day_start_hour), hours = [...products.values()].reduce((s, p) => s + p.hours, 0);
+      const more = overtimeBetween(r, cal, from, to), may = available + (ds.overtime ? more : 0);
       asked += hours;
-      has += available;
+      has += may;
       if (asked - has > short + 1e-6) (short = asked - has, short_by = toIso(to - 1));
-      return { from: toIso(from), to: toIso(to - 1), required_hours: cents(hours), available_hours: cents(available), overtime_hours: cents(overtimeBetween(r, cal, from, to)),
-        utilization: available > EPS ? hours / available : null, status: hours <= EPS || hours <= available + 1e-6 ? "ok" : available > EPS ? "over" : "blocked",
+      return { from: toIso(from), to: toIso(to - 1), required_hours: cents(hours), available_hours: cents(available), overtime_hours: cents(more),
+        utilization: available > EPS ? hours / available : null, status: hours <= EPS || hours <= may + 1e-6 ? "ok" : may > EPS ? "over" : "blocked",
         products: [...products].map(([product, p]) => ({ product, qty: cents(p.qty), hours: cents(p.hours) })).sort((a, b) => b.hours - a.hours || (a.product < b.product ? -1 : 1)) };
     });
     return { resource: id, location: r.location, crew: r.kind === "labor", weeks: list, weeks_over: list.filter((w) => w.status !== "ok").length, short_hours: cents(short), short_by, may_run_on: [...(elsewhere.get(id) ?? [])].sort() };

@@ -4994,6 +4994,7 @@ export interface components {
       "default_lot_policy": components["schemas"]["LotSizePolicy"];
       "default_lot_periods": number;
       "capacity_overtime": boolean;
+      "run_reserve_days"?: number;
       "working_day_fences": boolean;
       "rescheduling_horizon_days": number;
       "reschedule_out_tolerance_days": number;

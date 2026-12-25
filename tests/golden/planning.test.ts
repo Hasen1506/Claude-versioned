@@ -194,17 +194,18 @@ T("PR-01-ORDERTWICE", [1, 1, 0], () => {
   return [first.length, made.report.created.length, reqs(made.dataset).length];
 });
 // Fixed lead time 1 working day, 40 units x 1 h on one 8 h machine = 40 h = 5 machine days. The order cannot be made in its one day.
-// It would have to begin on Tue 01-19 to be done on Mon 01-25 at the last moment. A run that can't keep the plan's start has a week in hand:
-// Tue 01-12 to Mon 01-18, there on Tue 01-19, 8 h each day. 8 units = 8 h fit the one day: Fri 01-22 for Mon 01-25.
-for (const [n, start, there] of [[40, "2027-01-12", "2027-01-19"], [8, "2027-01-22", "2027-01-25"]] as const) T("PL-16-FIXEDLT-" + n, [start, there, 8], () => {
+// It would have to begin on Tue 01-19 to be done on Mon 01-25 at the last moment. A run that can't keep the plan's start has one working day
+// in hand (the setting's default): Mon 01-18 to Fri 01-22, there on Sat 01-23, 8 h each day. 8 units = 8 h fit the one day: Fri 01-22 for Mon 01-25.
+for (const [n, start, there] of [[40, "2027-01-18", "2027-01-23"], [8, "2027-01-22", "2027-01-25"]] as const) T("PL-16-FIXEDLT-" + n, [start, there, 8], () => {
   const p = runPlan(base({ settings: { capacity_constrained: true }, location_products: [lp()], resources: [res()], production_sources: [route({ lead_time_days: 1 })], demand: [dem(n, "2027-01-25")] }));
   const day = Math.max(...Object.values(p.resources[0].daily_load as Record<string, number>));
   return [p.orders[0].start_date, p.orders[0].available_date, day];
 });
-// A1 takes 10 h for every Monday and B1 needs 40 h for Mon 02-01 on the same 8 h machine. Counted back from the evening of that Monday B1 would
-// begin on Tue 01-26; with a week in hand it may begin a week sooner, but A1 for 02-01 stands on Thu 21 and Fri 22 for 10 h and what is
-// before that is too short. So Mon 01-25 to Fri 01-29, there on Sat 01-30, in time and never more than 8 h a day.
-T("PL-17-FREEHOURS", ["2027-01-25", "2027-01-30", 1, 8], () => {
+// A1 takes 10 h for every Monday and B1 needs 40 h for Mon 02-01 on the same 8 h machine. Counted back from the evening of that Monday B1 has
+// to begin on Tue 01-26, so A1 for 02-01 goes before it. A1 for 01-25 has Thu 21 (8 h) and Fri 22 until 8:00 (2 h); the next A1 takes the 6 h left
+// of Friday and Mon 25 until 10:00 (4 h). B1 follows at 10:00: 4 h on Mon 25, 32 h Tue to Fri, 4 h on Mon 02-01: done that day, in time, and never
+// more than 8 h a day.
+T("PL-17-FREEHOURS", ["2027-01-25", "2027-02-01", 1, 8], () => {
   const p = runPlan(base({ settings: { capacity_constrained: true, horizon_days: 56 }, products: ["A1", "B1"].map((id) => ({ id, type: "FG" })), location_products: ["A1", "B1"].map((product) => lp({ product })),
     resources: [res()], production_sources: ["A1", "B1"].map((product) => route({ id: "MK-" + product, product })),
     demand: [...["01-18", "01-25", "02-01"].map((d) => dem(10, "2027-" + d, { product: "A1" })), dem(40, "2027-02-01", { product: "B1" })] }));

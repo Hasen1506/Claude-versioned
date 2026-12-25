@@ -5,6 +5,7 @@ import type { Dataset, MachineWeek, WeekLoad } from "../api/types";
 import { Badge, Edits, Panel, Reading } from "../components/ui";
 import { day, dayShort, pct, plural, qty } from "../lib/format";
 import { Prod, useNames } from "../lib/names";
+import { overtimeOn, setOvertime } from "../lib/overtime";
 import { href } from "../lib/router";
 import { store, useStore } from "../state/store";
 
@@ -44,7 +45,7 @@ export function WeekLoadPanel({ ds }: { ds: Dataset }) {
         {over.length === 0 ? <p className="small" style={{ margin: 0 }}>Every week's work fits the hours the machines{crews ? " and crews" : ""} have in it.</p>
           : <ul className="plain small" style={{ margin: 0 }}>{over.slice(0, 5).map((m) => (
             <li key={m.resource}><b>{nm.res(m.resource)}</b> is asked for more than it has in {plural(m.weeks_over, "week")}.{" "}
-              {m.short_hours > 0 ? <>By {day(m.short_by)} it is <b className="neg">{qty(m.short_hours)} h short</b>, even when it works ahead every hour before that: something will be late unless you add {m.crew ? "people or shifts" : "hours"}{m.may_run_on.length ? <> or use {m.may_run_on.map((r) => nm.res(r)).join(" or ")}</> : null}.</>
+              {m.short_hours > 0 ? <>By {day(m.short_by)} it is <b className="neg">{qty(m.short_hours)} h short</b>, even when it works ahead every hour before that: expect something to be late unless you add {m.crew ? "people or shifts" : "hours"}{m.may_run_on.length ? <> or use {m.may_run_on.map((r) => nm.res(r)).join(" or ")}</> : null}.</>
                 : <>The weeks before have room for it, so working ahead is enough.</>}</li>))}
             {over.length > 5 && <li className="faint">and {over.length - 5} more</li>}</ul>}
       </div>
@@ -64,15 +65,15 @@ export function WeekLoadPanel({ ds }: { ds: Dataset }) {
       </table></div>
       {chosen && pick && <div style={{ padding: "10px 14px" }} data-testid="week-load-detail">
         <p className="small" style={{ margin: "0 0 6px" }}><b>{nm.res(pick.machine)}</b>, {day(chosen.from)} to {day(chosen.to)}: asked for <b>{qty(chosen.required_hours)} h</b>, has {qty(chosen.available_hours)} h
-          {chosen.overtime_hours > 0 && <> and {qty(chosen.overtime_hours)} h of overtime{ds.settings.capacity_overtime || ds.scheduling?.overtime ? "" : " that the plan may not use"}</>}.</p>
+          {chosen.overtime_hours > 0 && <> and {qty(chosen.overtime_hours)} h of overtime{overtimeOn(ds) ? "" : " that the plan may not use"}</>}.</p>
         <ul className="plain small" style={{ margin: 0 }}>{chosen.products.map((p) => <li key={p.product}><Prod id={p.product} />: {qty(p.qty)} units, {qty(p.hours)} h</li>)}</ul>
       </div>}
       <div style={{ padding: "4px 14px 12px" }}>
         <Edits><label className="row small" style={{ gap: 6, margin: "6px 0" }}>
-          <input type="checkbox" checked={!!ds.settings.capacity_overtime} onChange={(e) => store.update((d) => { d.settings.capacity_overtime = e.target.checked; })} />
+          <input type="checkbox" checked={overtimeOn(ds)} onChange={(e) => store.update((d) => setOvertime(d, e.target.checked))} />
           Let runs that would be late use the machines' overtime, at its cost</label></Edits>
         <Reading formula={<>A rough count, made before the plan and without it: every order and what is left of the forecast is taken through the recipes and routings, and the hours of each step
-          are put in the week the goods are needed. Stock, lot sizes, changeovers and the order of the runs are not counted, so the plan can need less (you have stock) or more (full lots, changeovers).
+          are put in the week the goods are needed. Stock and open orders are taken off first. Lot sizes, safety stock, changeovers and the order of the runs are not counted, so the plan can need more.
           Hours = shifts × machines or people × efficiency, less days off.</>}
           soWhat="Look here first. A machine or crew that is short of hours makes orders late however the plan is made: add a shift, overtime, people or another machine, or agree later dates, and then plan." />
       </div>

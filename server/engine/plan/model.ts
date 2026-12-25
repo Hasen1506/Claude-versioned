@@ -25,6 +25,7 @@ export interface Settings {
   default_lot_policy: LotPolicy;
   default_lot_periods: number;
   capacity_overtime: boolean;
+  run_reserve_days: number; // working days between the start of a run that begins sooner and its last moment
   working_day_fences: boolean;
   rescheduling_horizon_days: number;
   reschedule_out_tolerance_days: number;

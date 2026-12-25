@@ -31,6 +31,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
       default_lot_policy: { type: "string", enum: ["L4L", "FIXED", "POQ", "EOQ", "MIN_MAX"], default: "POQ", title: "Default lot-sizing rule", description: "Fallback order sizing rule for items that do not specify their own lot-sizing policy." },
       capacity_constrained: { type: "boolean", title: "Keep to weekly limits", default: false, description: "On: the plan never orders or ships more in a week than a supplier or a lane can take. Off: it does, and says so. Machine hours are not limited here: the Schedule always fits the runs into them." },
       capacity_overtime: { type: "boolean", title: "Overtime allowed", default: false, description: "Lets a run that would be late use the machine's overtime hours." },
+      run_reserve_days: { type: "integer", "x-unit": "days", title: "Working days in hand for long runs", default: 1, minimum: 0, maximum: 30, description: "A run that has to begin sooner than usual, because its hours or its machine ask for it, begins this many working days before the last moment. 0: at the last moment. More days: safer, and more stock." },
       rescheduling_horizon_days: { default: 10, type: "integer", title: "Rescheduling horizon (days)", minimum: 0, maximum: 365, description: "How far ahead the plan proposes to bring open orders forward or push them back." },
     },
   },

@@ -105,7 +105,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
       carrying_rate: or(s.wacc, 0.12) + or(s.holding_spread, HOLDING_SPREAD),
       default_service_level: or(s.default_service_level, 0.95), default_calendar: str(s.default_calendar),
       capacity_constrained: !!s.capacity_constrained,
-      default_lot_policy: defPolicy, default_lot_periods: defPeriods, capacity_overtime: !!s.capacity_overtime,
+      default_lot_policy: defPolicy, default_lot_periods: defPeriods, capacity_overtime: !!s.capacity_overtime, run_reserve_days: Math.max(0, Math.round(or(s.run_reserve_days, 1))),
       working_day_fences: s.working_day_fences ?? true,
       rescheduling_horizon_days: or(s.rescheduling_horizon_days, 10),
       reschedule_out_tolerance_days: or(s.reschedule_out_tolerance_days, 3),
