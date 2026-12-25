@@ -25,9 +25,13 @@ test("a late order has one date in Orders and Promise dates, and Improve changes
   const plan = () => page.evaluate(() => localStorage.getItem("scp.dataset.v1"));
   const before = await plan();
   await open(page, "schedule");
-  const run = page.getByRole("button", { name: /^(Run|Schedule)/ }).first();
-  if (await page.getByText("Not scheduled yet").isVisible()) { await run.click(); await settled(page); }
-  await page.getByTestId("optimize-sa-btn").click();
+  const run = page.getByRole("button", { name: /^(Run|Schedule)/ }).first(), improve = page.getByTestId("optimize-sa-btn");
+  await expect(async () => {   // the schedule may come by itself in the moment the page opens
+    if (!(await improve.isVisible())) await run.click({ timeout: 1_000 });
+    await expect(improve).toBeVisible({ timeout: 10_000 });
+  }).toPass({ timeout: 40_000 });
+  await settled(page);
+  await improve.click();
   await settled(page);
   await expect(page.getByRole("button", { name: "Back to the plan's own" })).toBeVisible();
   expect(await plan()).toBe(before);
