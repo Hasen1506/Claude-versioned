@@ -83,6 +83,7 @@ export interface OpenCompany {
   pending?: number;       // changes waiting for approval
   places?: string[];      // this person's rights are limited to these places (empty: all)
   families?: string[];    // … and these product groups
+  sent?: string[];        // the numbers of the saves there was no answer to yet
 }
 
 /** What the company's meta says about approval and one's own limits. */
@@ -448,6 +449,18 @@ function scheduleSave(delay = SAVE_DELAY) {
   saveTimer = setTimeout(() => { void saveNow(); }, delay);
 }
 
+/** A save gets a number of its own, kept with the working copy until the server has answered: work that is sent again, from
+ *  this page or after it was closed, says which saves may have it already. The same work keeps its number. */
+let numbered: { id: string; revision: number } | null = null;
+function sending(): string[] {
+  const c = state.company!, had = c.sent ?? [];
+  if (!numbered || numbered.revision !== state.revision || had.at(-1) !== numbered.id) numbered = { id: crypto.randomUUID(), revision: state.revision };
+  const sent = had.at(-1) === numbered.id ? had : [...had, numbered.id].slice(-200);
+  state.company = { ...c, sent };
+  persistCompany();
+  return sent;
+}
+
 async function saveNow(note = ""): Promise<void> {
   clearTimeout(saveTimer);
   if (saving) { await saving; if (unsaved(state)) scheduleSave(200); return; }
@@ -461,11 +474,11 @@ async function saveNow(note = ""): Promise<void> {
   set({ save: { ...state.save, status: "saving", error: null } });
   saving = (async () => {
     try {
-      const what = whatToSend(c, ds);
-      const r = await api.saveCompany(c.id, what, c.revision, note).catch((e) => {
+      const what = whatToSend(c, ds), sent = sending();
+      const r = await api.saveCompany(c.id, what, c.revision, sent, note).catch((e) => {
         // the changes did not fit the server's copy (it was not the save this copy was made from): send it whole
         if ("patch" in what && e instanceof ApiError && e.status === 409 && e.body.patch === "unfit") {
-          return api.saveCompany(c.id, { dataset: ds }, c.revision, note);
+          return api.saveCompany(c.id, { dataset: ds }, c.revision, sent, note);
         }
         throw e;
       });
@@ -473,7 +486,7 @@ async function saveNow(note = ""): Promise<void> {
       if (r.held && r.dataset) {
         // master data waits for approval: the server kept the rest; carry on from what it saved
         if (state.revision === rev) adopt(r.dataset as unknown as Dataset, r.meta, null, heldNote(r.held.summary));
-        else { setBase(r.dataset as unknown as Dataset, r.meta.revision); set({ company: { ...state.company, revision: r.meta.revision, ...fromMeta(r.meta) },
+        else { setBase(r.dataset as unknown as Dataset, r.meta.revision); set({ company: { ...state.company, revision: r.meta.revision, sent: [], ...fromMeta(r.meta) },
           save: { ...state.save, status: "saved", at: now(), waiting: heldNote(r.held.summary) } }); }
         return;
       }
@@ -485,7 +498,7 @@ async function saveNow(note = ""): Promise<void> {
         return;
       }
       setBase((r.dataset as unknown as Dataset | null) ?? ds, r.meta.revision);
-      set({ company: { ...state.company, revision: r.meta.revision, name: r.meta.name, role: r.meta.role, savedRevision: rev, ...fromMeta(r.meta) },
+      set({ company: { ...state.company, revision: r.meta.revision, name: r.meta.name, role: r.meta.role, savedRevision: rev, sent: [], ...fromMeta(r.meta) },
         save: { ...state.save, status: "saved", at: now(), error: null, newer: null, waiting: null } });
       persistCompany();
     } catch (failed) {
@@ -547,14 +560,15 @@ const passing = (e: unknown) => !(e instanceof SchemaRejected) && !(e instanceof
 async function mergeQuietly(c: OpenCompany, ds: Dataset, rev: number): Promise<boolean | string> {
   const context = store.captureContext();
   try {
-    let base: Dataset | undefined = baseDoc && baseRev === c.revision ? baseDoc : undefined;
+    const base: Dataset | undefined = baseDoc && baseRev === c.revision ? baseDoc : undefined;
     let mine = ds, mineRev = rev;
     // only what changed goes when the server has the save it was made from (it keeps every save)
     let r = await mergeOnServer(c, base, mine, c.revision, { cleanOnly: true });
     if (!store.currentContext(context)) return true;
     for (let i = 0; i < 3 && state.company?.id === c.id && state.revision !== mineRev; i++) {
-      base = mine; mine = state.dataset!; mineRev = state.revision;
-      r = await api.mergeCompany(c.id, { base, dataset: mine, baseRevision: c.revision, cleanOnly: true });
+      mine = state.dataset!; mineRev = state.revision;   // the server knows the merge before it by its number
+      sending();
+      r = await mergeOnServer(c, base, mine, c.revision, { cleanOnly: true });
       if (!store.currentContext(context)) return true;
     }
     if (state.company?.id !== c.id) return true;
@@ -584,7 +598,7 @@ function adopt(ds: Dataset, meta: CompanyMeta, note: string | null, waiting: str
   setBase(ds, meta.revision);
   persist(ds);
   advance(ds);
-  set({ company: { ...state.company!, revision: meta.revision, savedRevision: state.revision, ...fromMeta(meta) },
+  set({ company: { ...state.company!, revision: meta.revision, savedRevision: state.revision, sent: [], ...fromMeta(meta) },
     save: { ...state.save, status: "saved", at: now(), error: null, conflict: null, newer: null, merged: note, waiting } });
   persistCompany();
   scheduleCheck();
@@ -596,18 +610,18 @@ const heldNote = (summary: string) => `Your change (${summary}) waits for a seco
  *  keeps that save, else whole with its base. */
 async function mergeOnServer(c: OpenCompany, base: Dataset | undefined, mine: Dataset, baseRevision: number,
   o: { cleanOnly?: boolean; choose?: Record<string, "mine" | "theirs">; preview?: boolean }) {
-  const context = store.captureContext();
+  const context = store.captureContext(), sent = state.company?.sent ?? [];
   if (base) {
     try {
       return await api.mergeCompany(c.id, { patch: makePatch(base as unknown as Record<string, unknown>, mine as unknown as Record<string, unknown>),
-        baseRevision, ...o });
+        baseRevision, sent, ...o });
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 409 && (e.body.patch === "unfit" || e.body.base === "missing"))) throw e;
       store.assertWorking(context);
-      return api.mergeCompany(c.id, { base, dataset: mine, baseRevision, ...o });
+      return api.mergeCompany(c.id, { base, dataset: mine, baseRevision, sent, ...o });
     }
   }
-  return api.mergeCompany(c.id, { dataset: mine, baseRevision, ...o });   // the server finds the base itself
+  return api.mergeCompany(c.id, { dataset: mine, baseRevision, sent, ...o });   // the server finds the base itself
 }
 
 /** Look for a colleague's newer save of the open company. */
@@ -987,6 +1001,7 @@ export const store = {
     const ds = state.dataset;
     if (!c || !ds) throw new Error("Nothing to merge");
     const context = store.captureContext();
+    sending();
     const r = await mergeOnServer(c, baseDoc && baseRev === c.revision ? baseDoc : undefined, ds, c.revision, { choose }).catch(noBase);
     store.openCompany({ meta: r.meta, dataset: r.dataset }, context);
     set({ save: { ...state.save, status: "saved", at: now() } });
@@ -1284,7 +1299,7 @@ export const store = {
             baseDoc = b?.dataset ?? null;
             baseRev = b?.revision ?? -1;
           } catch { baseDoc = null; baseRev = -1; }
-          set({ company: { id: c.id, name: c.name, role: c.role, revision: c.revision, live: c.live, savedRevision: c.dirty ? -1 : rev },
+          set({ company: { id: c.id, name: c.name, role: c.role, revision: c.revision, live: c.live, savedRevision: c.dirty ? -1 : rev, sent: c.sent },
             save: { ...localSave(), status: c.role === "viewer" ? "readonly" : c.dirty ? "pending" : "saved" } });
           void store.refreshCompany();
         }

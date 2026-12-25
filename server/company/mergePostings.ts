@@ -156,12 +156,21 @@ function orderMoved(base: Doc, one: Doc, other: Doc): string | undefined {
   return undefined;
 }
 
+/** Goods one side billed to a customer while the other took back their delivery: the invoice would stand for nothing. */
+function billedAndBack(base: Doc, bills: Doc, takesBack: Doc): string | undefined {
+  const back = new Set(added(base, takesBack, "movements").flatMap((m) => /^Reversal of (.+)$/.exec(String(m.note ?? ""))?.[1] ?? []));
+  return added(base, bills, "invoices").filter((i) => i.kind === "invoice" && !i.cancelled).flatMap((i) => rows(i, "lines")).filter((l) => texts(l.movements).some((m) => back.has(m))).map((l) => String(l.order ?? l.product))[0];
+}
+
 /** Why the two can't both be kept, or null. `who` saved first. */
 export function cantBoth(base: Doc, mine: Doc, theirs: Doc, who: string): string | null {
   const first = actsOn(base, theirs), again = "Open the saved company, see what is still to do, and do that.";
   for (const [what] of actsOn(base, mine)) if (first.has(what)) return `${who} ${first.get(what)} at the same time, and doing it twice would be wrong. ${again}`;
   const twice = countedTwice(base, mine, theirs, who);
   if (twice) return twice;
+  const billed = billedAndBack(base, mine, theirs), undone = billed ? undefined : billedAndBack(base, theirs, mine);
+  if (billed) return `${who} took back the delivery of ${billed} while you invoiced it. ${again}`;
+  if (undone) return `${who} invoiced ${undone} while you took back its delivery. Open the saved company, and cancel that invoice first, or take the goods back as a customer return.`;
   const mineOn = orderMoved(base, mine, theirs), theirsOn = mineOn ? undefined : orderMoved(base, theirs, mine);
   if (mineOn) return `${who} changed or closed ${mineOn} while you posted goods on it. ${again}`;
   return theirsOn ? `${who} posted goods on ${theirsOn} while you changed or closed it. ${again}` : null;

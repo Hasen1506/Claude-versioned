@@ -6,7 +6,7 @@ import { Badge, Edits, Empty, Panel, Provenance, RunButton, SolverIO, StageHeade
 import { pct, plural, qty } from "../lib/format";
 import { go, href } from "../lib/router";
 import { isStale, store, useStore } from "../state/store";
-import { shown, when, hours, RULE_NAME } from "./schedule/shared";
+import { outcome, shown, when, hours, RULE_NAME } from "./schedule/shared";
 import { SettingsView, Methods, SetupMatrix } from "./schedule/Settings";
 import { Board } from "./schedule/Board";
 import { Orders, Resources } from "./schedule/Orders";
@@ -113,7 +113,7 @@ export function Schedule({ route }: { route: string[] }) {
       const timeNote = holdHour != null && res.origin ? ` at ${when(res.origin, holdHour)}` : "";
       setMoved(
         `${order} step ${step} ${from !== to ? `reassigned to ${to}` : "rescheduled"}${timeNote}`
-        + `${before ? ` (before ${before.split(/:(?=[^:]*$)/)[0]})` : " (end of lane)"} · `
+        + `${before ? ` (before ${before.split(/:(?=[^:]*$)/)[0]})` : " (end of lane)"}. ${outcome(res, next, key, to, all[to])} `
         + `Late ${k0.late_orders} → ${k1.late_orders} (${fmtDelta(dLate, (x) => `${x}`)}), `
         + `hours late ${fmtDelta(dTardy, hours)}, changeovers ${fmtDelta(dSetup, hours)}.`
       );

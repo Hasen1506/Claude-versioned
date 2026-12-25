@@ -136,9 +136,9 @@ export function situations(plan: PlanResult, ds: Dataset): Situation[] {
         break;
       case "FIRM_PARTS_LATE":
         s = {
-          title: `${plural(l.length, "firm run")} whose parts come too late`,
-          why: "The parts of these runs are not there in time for their dates. The plan leaves their dates as they are and still counts on them, so what depends on them may be later than it says. Bring the parts in sooner, or give the run a later date.",
-          items: l.map((e) => ({ label: `${e.order_id}: ${n(e.qty)} ${where(e)}`, detail: e.message.split(": ")[1].split(". ")[0], to: node(e) })),
+          title: `${plural(l.length, "firm order")} whose parts come too late`,
+          why: "What these runs and transfers need is not there in time for their dates. The plan shows them, and what depends on them, as late as they will be. Bring the parts in sooner, or give the order a later date.",
+          items: l.map((e) => ({ label: `${e.order_id}: ${n(e.qty)} ${where(e)}`, detail: e.message.slice(`${e.order_id}: `.length).replace(/\. It is (?:planned for|not planned to be done).*$/, ""), to: node(e) })),
           actions: [{ label: "See incoming orders", to: href("data", "receipts") }],
         };
         break;

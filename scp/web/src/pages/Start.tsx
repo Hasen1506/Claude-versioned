@@ -123,7 +123,8 @@ export function Start({ ds, asNew: wantsNew = false }: { ds: Dataset | null; asN
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   };
 
-  const nothing = !!read && read.files.every((f) => !f.used);
+  // a row that says an order is all delivered brings nothing new, but it closes the order here
+  const nothing = !!read && read.files.every((f) => !f.used) && !changes.length;
   const n = (k: "products" | "locations" | "history" | "receipts" | "demand") => (read?.dataset[k] ?? []).length;
   const unread = read?.files.reduce((a, f) => a + f.skipped.length, 0) ?? 0;
 
