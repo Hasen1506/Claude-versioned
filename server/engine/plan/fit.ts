@@ -163,7 +163,7 @@ export class Fit {
     // and so with the customers: who wants it first, then who matters more
     turns.forEach((t, i) => this.ranks.push({ j: null, t, claim: t.claim, by: this.morning(t.on + 1), on: t.on, day: t.on + 1 - this.origin, urgent: t.priority, wanted: t.on, nth: this.jobs.size + i }));
     this.ranks.sort(inTurn);
-    for (const { j } of [...this.ranks]) if (j) this.promisedFirst(j);
+    for (const { j } of [...this.ranks]) if (j) (this.promisedFirst(j), this.reserveLast(j));
     for (let i = 0; i < this.ranks.length; i++) {
       const { j, t, by, on, claim } = this.ranks[(this.at = i)];
       if (!j) { this.serve(t!); continue; }
@@ -251,6 +251,18 @@ export class Fit {
     if (j.kind !== "make" || !j.parts || this.done.has(j.id) || j.serves.every((s) => this.whose(j, s) > 0) || j.serves.every((s) => this.whose(j, s) === 0)) return;
     const { least, step } = j.parts, q = j.serves.reduce((sum, s) => sum + (this.whose(j, s) === 0 ? s.qty : 0), 0), go = Math.max(least, Math.ceil(q / step - 1e-6) * step);
     if (go <= EPS || go > j.qty - Math.max(least, EPS)) return;
+    this.apart(j, go);
+  }
+  /** What a run makes for the reserve doesn't hold up a customer who comes later and needs its machine: that part waits for its turn, after the customers. */
+  private reserveLast(j: Job): void {
+    if (j.kind !== "make" || j.firm || !j.parts || this.done.has(j.id) || !j.serves.length) return;
+    const { least, step } = j.parts, q = j.serves.reduce((sum, s) => sum + s.qty, 0), go = Math.max(least, Math.ceil(q / step - 1e-6) * step);
+    if (go > j.qty - Math.max(least, EPS)) return;
+    const steps = this.moves(j), on = new Set(steps.flatMap((s) => s.on)), end = this.forward(j, steps, Math.max(this.morning(this.origin), this.begins.get(j.id) ?? 0))?.end ?? Infinity, at = this.ranks.findIndex((r) => r.j === j);
+    if (this.ranks.some(({ j: x, claim }, i) => i > at && claim < 3 && x?.kind === "make" && (this.begins.get(x.id) ?? Infinity) < end && this.moves(x).some((s) => s.on.some((id) => on.has(id))))) this.apart(j, go);
+  }
+  /** A run in two, each with its turn. */
+  private apart(j: Job, go: number): void {
     const at = this.ranks.findIndex((r) => r.j === j), rest = this.rankOf(this.split(j, go), this.ranks[at].nth);
     let k = at + 1;
     while (k < this.ranks.length && inTurn(this.ranks[k], rest) < 0) k++;

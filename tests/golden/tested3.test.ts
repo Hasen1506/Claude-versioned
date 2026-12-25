@@ -238,3 +238,12 @@ const packed = (comes: string): any => { const ds = five({ products: [{ id: "FG"
   return { starts: computePlanBundle(ds).plan.orders.map((o) => o.start_date), ...has(ds) }; };
 T("LAST-CLOSED-DAY nothing is packed while the plant is closed", { starts: ["2027-01-11"], A: ["2027-01-11", 10] }, () => packed("2027-01-09"));
 T("LAST-CLOSED-DAY what is there on Friday is packed on Friday", { starts: ["2027-01-08"], A: ["2027-01-09", 0] }, () => packed("2027-01-08"));
+
+// ---- 23. a reserve in a run holds a customer up ----
+// One machine, 8 hours a day, a piece an hour. FG keeps a reserve of 40 and has none; A wants 8 FG on Wed 6 and B wants 8 G on Thu 7. A run of 48 FG takes from Mon 4 to Mon 11 and B's come on Tue 12. So A's 8 are made on Mon 4, B's on Wed 6
+// (hours 54 to 62) and the 40 for the reserve from Thu 7 to Wed 13 (78 to 230). The variant: G has a machine of its own, nobody is held up and the 48 stay one run.
+const shelfAfter = (machines: string[]): any => { const ds = five({ products: [{ id: "FG", type: "FG" }, { id: "G", type: "FG" }], location_products: [lp({ safety_stock: { method: "fixed", qty: 40 } }), lp({ product: "G" })], resources: [res(), res({ id: "R2" })],
+  production_sources: ["FG", "G"].map((product, i) => route({ id: `M${product}`, product, operations: [{ seq: 10, resource: machines[i], run_hours_per_unit: 1 }] })), demand: [dem(8, "2027-01-06", { id: "A" }), dem(8, "2027-01-07", { id: "B", product: "G" })] }), { plan, placed } = computePlanBundle(ds);
+  return { FG: plan.orders.filter((o) => o.product === "FG").map((o) => [o.qty, ...placed.get(o.id)!.steps.map((s) => [s.start, s.end])]).sort((a: any, b: any) => a[0] - b[0]), ...has(ds) }; };
+T("LAST-RESERVE-RUN what a run makes for the shelf waits for the customer after it", { FG: [[8, [6, 14]], [40, [78, 230]]], A: ["2027-01-06", 0], B: ["2027-01-07", 0] }, () => shelfAfter(["R1", "R1"]));
+T("LAST-RESERVE-RUN where nobody waits it stays one run", { FG: [[48, [6, 182]]], A: ["2027-01-06", 0], B: ["2027-01-07", 0] }, () => shelfAfter(["R1", "R2"]));
