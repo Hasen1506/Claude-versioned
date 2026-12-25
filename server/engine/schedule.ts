@@ -61,11 +61,14 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
     const turn = inTurn([...(asRun?.order ?? inPlace.map((x) => x.id)), ...lists.flatMap(([, keys]) => keys.map(orderOf))].filter((id) => known.has(id)));
     result = inOrder(turn);
     if (result.resources.some((r) => wanted[r.id] && r.sequence.join() !== wanted[r.id].join())) {
-      // somebody moved a step: next is always a run that is first on every machine it needs, else in the turn it had
-      const left = new Set(turn.keys()), next: string[] = [];
+      // somebody moved a step: next is always a run that is first on every machine it needs. A run goes over all its machines in one turn, so where the
+      // others still list it as it was, the machine it was moved on decides, and what is made from a run moved back waits for it; else in the turn it had
+      const makers = new Map(runs.map((x) => [x.id, x.steps.flatMap((st) => st.parts.flatMap((q) => q.made.map((m) => m.id)))])), shown = asRun && !asRun.plan ? result : plan, off = new Set(shown.resources.filter((r) => wanted[r.id] && r.sequence.join() !== wanted[r.id].join()).map((r) => r.id));
+      const left = new Set(turn.keys()), next: string[] = [], moved = lists.flatMap(([id], i) => (off.has(id) ? [i] : []));
       while (left.size) {
         const waiting = lists.map(([, keys]) => keys.map(orderOf).filter((id) => left.has(id))), heads = new Set(waiting.map((ids) => ids[0]));
-        const id = [...left].find((x) => waiting.every((ids) => ids[0] === x || !ids.includes(x))) ?? [...left].find((x) => heads.has(x)) ?? [...left][0];
+        const free = (x: string) => !makers.get(x)?.some((m) => left.has(m)), first = (ids: string[], x: string) => ids[0] === x || !ids.includes(x);
+        const id = [...left].find((x) => waiting.every((ids) => first(ids, x)) && free(x)) ?? [...left].find((x) => moved.every((i) => first(waiting[i], x)) && free(x)) ?? [...left].find((x) => heads.has(x)) ?? [...left][0];
         next.push(id);
         left.delete(id);
       }

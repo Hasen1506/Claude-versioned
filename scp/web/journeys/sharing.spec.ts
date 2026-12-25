@@ -95,6 +95,27 @@ test("85: goods scrapped once are scrapped once, though the answer to the save w
   expect([stock(dataset, "MOTOR"), dataset.movements!.filter((m) => m.type === "scrap").length]).toEqual([55, 1]);
 });
 
+test("139: a page closed before the answer to its save came opens again with the invoice saved, once", async ({ browser }) => {
+  const [asha, bala] = await Promise.all([person(browser, "Asha"), person(browser, "Bala")]);
+  const id = await shared(asha, postActual(plant(), { action: "deliver", order: "SO-00001", qty: 30, date: "2026-01-05" } as never).dataset as Dataset, bala), page = bala.page;
+  await open(page);
+  let lost = 0;
+  await page.context().route("**/api/companies/*", async (r) => {
+    if (r.request().method() !== "PUT" || lost++) return r.fallback();
+    expect((await r.fetch()).status()).toBe(200);          // the server has it; the page never hears
+    return r.abort();
+  });
+  await page.goto("/#/selling/bill");
+  await page.getByRole("button", { name: /^Invoice/ }).first().click();
+  await expect.poll(async () => (await now(asha, id)).dataset.invoices?.length, { timeout: 20_000 }).toBe(1);
+  const next = await page.context().newPage();
+  await page.close();
+  await open(next);
+  await expect(next.locator("header, .topbar").first()).toContainText(/Saved/, { timeout: 20_000 });
+  await expect(banner(next).filter({ hasText: "Not saved" })).toHaveCount(0);
+  expect((await now(asha, id)).dataset.invoices!.map((i) => i.lines.map((l) => l.qty))).toEqual([[30]]);
+});
+
 test("a planner made a viewer keeps the unsaved change through a colleague's save, and can keep it as a copy", async ({ browser }) => {
   const [asha, ravi] = await Promise.all([person(browser, "Asha"), person(browser, "Ravi")]), page = ravi.page;
   const id = await shared(asha, plant(), ravi);

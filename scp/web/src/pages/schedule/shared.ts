@@ -33,4 +33,14 @@ export function groupColors(res: ScheduleResult): Record<string, string> {
   return Object.fromEntries(groups.map((g, i) => [g, i < 7 ? `var(--gantt-${i + 1})` : "var(--surface-3)"]));
 }
 
+/** What became of a step that was put before or after others on a machine: whether it is there, and whether it starts at another time. */
+export function outcome(was: ScheduleResult, now: ScheduleResult, key: string, machine: string, wanted: string[]): string {
+  const got = now.resources.find((r) => r.id === machine)?.sequence ?? [], at = wanted.indexOf(key), i = got.indexOf(key), run = (k: string) => k.slice(0, k.lastIndexOf(":"));
+  const first = wanted.slice(at + 1).filter((k) => got.includes(k) && got.indexOf(k) < i), later = wanted.slice(0, at).filter((k) => got.indexOf(k) > i);
+  const starts = (res: ScheduleResult) => res.ops.find((o) => o.key === key)?.setup_start ?? 0, on = when(now.origin ?? "", starts(now)), same = Math.abs(starts(now) - starts(was)) < 0.01;
+  if (first.length) return `It could not go there: ${run(first[first.length - 1])} still runs before it. It ${same ? "still starts" : "starts"} on ${on}.`;
+  if (later.length) return `It could not go there: ${run(later[0])} still runs after it. It ${same ? "still starts" : "starts"} on ${on}.`;
+  return same ? `It still starts on ${on}: it was not the order on this machine that held it.` : `It starts on ${on}.`;
+}
+
 export type Move = (key: string, to: string, before: string | null, holdHour?: number | null) => void;

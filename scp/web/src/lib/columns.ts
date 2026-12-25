@@ -1,10 +1,10 @@
 // The headings planners' files use, and how a sheet becomes a plain table: title rows above the headings and total rows
 // are taken off, months across the top become rows. Both ways in read their files here: "Bring in files" (workbook.ts)
 // and a table's upload (importer.ts).
-import { isTotalHeading, isTotalRow, isWorth, plain, readBatch, readDate, readHeading, readNumber, readPeriod, readUnit, type Heading } from "../../../../server/cells";
+import { countsIt, isTotalHeading, isTotalRow, isWorth, plain, readBatch, readDate, readHeading, readNumber, readPeriod, readUnit, type Heading } from "../../../../server/cells";
 import { lineOf, type Grid } from "./tabular";
 
-export { callsIt, canCount, roughly, FAR_MORE, titleFits, isWorth, plain, readBatch, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, unitsIn, type Heading, type Unit } from "../../../../server/cells";
+export { canCount, roughly, FAR_MORE, titleFits, isWorth, plain, readBatch, surely, titleOf, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, unitsIn, type Heading, type Unit } from "../../../../server/cells";
 
 // ---- the words, best first -----------------------------------------------------------------------------------------
 export const ITEM = ["product", "productid", "productcode", "sku", "skucode", "skuid", "itemcode", "itemno", "itemid", "item", "stockitem", "material", "materialcode", "materialnumber", "materialno", "partnumber", "partno", "article", "productname", "itemname", "itemdescription", "particulars"];
@@ -20,6 +20,8 @@ export const DUE = ["requesteddate", "deliverydate", "deliverby", "deliverbydate
 export const ORDERED = ["orderdate", "sodate", "podate", "ordered", "orderedon", "dateoforder", "createdon", "documentdate", "docdate", "bookingdate"];
 export const PERIOD = [...["month", "week", "period"].flatMap((p) => ["", "of", "start", "starting", "startdate", "startingdate", "beginning", "commencing", "from", "date", "end", "ending", "enddate", "endingdate"].map((w) => p + w)),
   "wc", "forecastdate", "startdate", "startingdate"];
+/** An order's quantity is what was ordered: what has been shipped of it is another number. */
+export const ORDER_QTY = ["orderedqty", "orderedquantity", "qtyordered", "quantityordered", ...QTY.filter((w) => w !== "shippedqty")];
 /** What has already come of an order: the quantity beside it is what was ordered. */
 export const COME_QTY = ["receivedqty", "qtyreceived", "received", "receivedquantity", "grnqty", "grqty", "grn", "goodsreceived", "inwardqty", "deliveredqty", "qtydelivered", "delivered", "deliveredquantity", "suppliedqty"];
 /** And of a customer's order what has gone. What a supplier has shipped is still to come. */
@@ -30,7 +32,9 @@ export const stillOpen = (qtyHeading: string, qty: number, done: number) => (/op
 /** Does a status say nothing more is to come? What a supplier has shipped still is, and a customer's order that is received or made has yet to go. */
 export const isOver = (status: string, purchase: boolean) => {
   // an order, an advance or an invoice that is received, or goods that are made, have not come yet
-  const t = status.toLowerCase().replace(/\b(?:(?:po|order|advance|invoice)\s+received|production\s+completed)\b/g, " ");
+  const t = status.toLowerCase().replace(/\b(?:(?:po|order|advance|invoice|payment)\s+received|(?:production|manufacturing|assembly|packing|work|job|payment)\s+completed?)\b/g, " ");
+  // a customer's order is over when it is completed, not when only its production, packing or testing is
+  if (!purchase && /^\W*(?:(?:so|sales|order|line|item|delivery|dispatch|shipment|supply|all|fully|100)\b\W*)*completed?\b[^a-z]*$/.test(t)) return true;
   return !/part|open|pending|await|progress|\bnot\b|\bun|\bto be\b/.test(t) && (purchase ? /\b(closed|cancel+ed|completed?|received|delivered|rejected|void)\b/ : /\b(closed|cancel+ed|delivered|dispatched|despatched|shipped|invoiced|billed)\b/).test(t);
 };
 
@@ -87,7 +91,9 @@ export interface Table {
 /** Find the headings (a report often has its name and dates above them) and leave out the rows that are totals. */
 export function tableIn(grid: Grid, known: (heading: string) => boolean): Table {
   const line = (i: number) => lineOf(grid, i);
-  const hits = (row: string[]) => row.filter((c) => c.trim() && readNumber(c) === null && (known(c) || readPeriod(c) !== null || readDate(c, true) !== null)).length;
+  // "Batch Size | 50 | Nos" are words of a heading with a number between them: a title in cells of its own
+  const titled = (cells: string[]) => (cells.length <= 2 || (cells.length === 3 && readNumber(cells[1]) !== null && !!readUnit(cells[2]))) ? readBatch(cells.join(" ")) : null;
+  const hits = (row: string[]) => (titled(row.filter((c) => c.trim())) ? 0 : row.filter((c) => c.trim() && readNumber(c) === null && (known(c) || readPeriod(c) !== null || readDate(c, true) !== null)).length);
   const first = grid.slice(0, 15).map(hits), most = Math.max(0, ...first);
   const head = first[0] >= 2 && first[0] * 2 >= most ? 0 : Math.max(0, most >= 2 ? first.findIndex((n) => n >= 2 && n * 2 >= most) : 0);
   const out: Table = { grid: [grid[head] ?? []], lines: [line(head)], above: grid.slice(0, head).map((r) => r.filter((c) => c.trim()).join(" ")), under: new Map(), totals: [] };
@@ -102,7 +108,11 @@ export function tableIn(grid: Grid, known: (heading: string) => boolean): Table 
     const cells = row.filter((c) => c.trim());
     if (!cells.length || top.every((h, k) => h === plain(row[k] ?? ""))) return;
     // the next recipe's own title, and its headings once more; only a parts list has recipes
-    if (wide > 2 && names[names.length - 1].length && (cells.length <= 2 || (cells.length === 3 && readNumber(cells[1]) !== null && readUnit(cells[2]))) && readBatch(cells.join(" "))) { under = [cells.join(" ")]; return; }
+    if (wide > 2 && names[names.length - 1].length) {
+      const title = titled(cells), below = title?.last ? grid.slice(head + 2 + i).find((r) => r.filter((c) => c.trim()).length > 2 && !top.every((h, k) => h === plain(r[k] ?? ""))) : null;
+      // "PUMP - 100 Nos" is a title when the pump's parts follow
+      if (title && (!title.last || below?.some((c) => countsIt(title, c)))) { under = [cells.join(" ")]; return; }
+    }
     out.under.set(line(head + 1 + i), under);
     if (isTotalRow(row, (v, c) => seen.has(`${c}|${v.toLowerCase()}`), names, () => sum(row))) { part.length = 0; out.totals.push({ line: line(head + 1 + i), why: "a total of the rows above" }); return; }
     for (const [k, n] of numbers(row)) { all[k] = (all[k] ?? 0) + n; part[k] = (part[k] ?? 0) + n; }
