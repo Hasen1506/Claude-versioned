@@ -61,9 +61,6 @@ test("103: a suggestion a colleague already ordered is not ordered twice: the pa
   await expect(both).toHaveCount(0);
   await expect.poll(async () => (await now(asha, id)).dataset.receipts!.map((r) => [r.po, r.qty]), { timeout: 15_000 }).toEqual([["PO-00001", 30], ["PO-00002", 30]]);
 });
-  await expect(banner(ravi.page)).not.toContainText("both sets of changes are kept");
-  expect((await now(asha, id)).dataset.purchase_orders).toHaveLength(1);
-});
 
 test("goods both received on one line: the page says why the two can't be merged, and offers no way to count them twice", async ({ browser }) => {
   const [asha, ravi] = await Promise.all([person(browser, "Asha"), person(browser, "Ravi")]);
