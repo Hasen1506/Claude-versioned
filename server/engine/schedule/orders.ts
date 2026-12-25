@@ -46,6 +46,7 @@ export interface SchedOrderSpec {
   totalWorkHours: number;
   placed: Placed | null; // where the plan put it
   after: ((hr: number) => number) | null; // what follows the last machine: waiting, or a step done outside
+  rests: boolean; // the last step is followed by days of waiting: the goods are there on a morning
   parts: PartNeed[]; // of a run that is on no machine: it begins when they are there
   steps: {
     seq: number;
@@ -336,6 +337,7 @@ export function buildOrderSpecs(
       totalWorkHours,
       placed: placed.get(ord.id) ?? null,
       after: tail,
+      rests: !!source?.operations.at(-1)?.queue_workdays,
       parts: loose,
       steps,
     });

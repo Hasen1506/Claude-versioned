@@ -3467,6 +3467,8 @@ export interface components {
       "start_qty": number;
       "source_id": string;
       "origin": (string | null);
+      /** The day the need for it was found; `need_date` can move to the day of the run that takes it. */
+      "made_for": string;
       "need_date": string;
       "start_date": string;
       "due_date": string;

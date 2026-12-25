@@ -439,7 +439,7 @@ export function evaluateSequence(
     if (spec.after) orderCursor = spec.after(orderCursor);
     const leadHr = spec.readyFrom ? spec.readyFrom(ops[ops.length - spec.steps.length]?.setup_start ?? earliestStart) : 0;
     const idle = asPlanned && !spec.steps.length && spec.placed?.out ? spec.placed : null; // on no machine: the days the plan has for it
-    const byLead = !!idle || (!spec.steps.length && !spec.after) || leadHr > orderCursor + 1e-6; // a lead time in days ends on the morning of a day, not with the night before
+    const byLead = !!idle || spec.rests || (!spec.steps.length && !spec.after) || leadHr > orderCursor + 1e-6; // a lead time in days, or a wait after the last step, ends on the morning of a day, not with the night before
     orderCursor = idle ? diffDays(origin, idle.due) * 24 + spec.dayStart : Math.max(orderCursor, leadHr);
     const own = lastRun as { from: number; end: number; inOneGo: boolean; share: (at: number) => number } | null;
     const units = (x: number) => (spec.whole ? Math.floor(x + 1e-6) : x);

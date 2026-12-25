@@ -130,7 +130,7 @@ export class Fit {
   private divide: (j: Job, first: number, second?: number) => Job;
 
   /** `divide` leaves `first` of a planned run and gives the rest back as a run of its own. */
-  constructor(ds: Data, jobs: Map<string, Job>, stock: { node: Node; id: string; qty: number }[], beyond: Day, follows: Map<string, Want>, divide: (j: Job, first: number, second?: number) => Job) {
+  constructor(ds: Data, jobs: Map<string, Job>, stock: { node: Node; id: string; qty: number; last?: Day }[], beyond: Day, follows: Map<string, Want>, divide: (j: Job, first: number, second?: number) => Job) {
     this.divide = divide;
     this.ds = ds;
     this.jobs = jobs;
@@ -140,7 +140,7 @@ export class Fit {
     this.turn = dayTurns(ds);
     this.machines = new Machines(ds, this.origin, this.turn);
     this.group = new Map(ds.products.map((p) => [p.id, p.setup_group || p.family || p.id]));
-    for (const s of stock) this.shelf(s.node).lots.push({ supply: s.id, kind: "on_hand", hr: -1, day: this.origin, out: this.origin, left: s.qty });
+    for (const s of stock) this.shelf(s.node).lots.push({ supply: s.id, kind: "on_hand", hr: -1, day: this.origin, out: this.origin, left: s.qty, last: s.last });
     for (const j of jobs.values()) for (const g of j.gives) if (g.free) this.shelf(g.node).jobs.push(j);
     for (const s of this.shelves.values()) s.jobs.sort((a, b) => this.last(a) - this.last(b));
   }
@@ -563,7 +563,12 @@ export class Fit {
       const by = Math.min(g.day, this.beyond) - w.date;
       if (by > late) (late = by, waits = { want: w.id, day: g.day });
     }
-    const comes = j.comes.map(([d, q, last]): [Day, number, Day?] => [Math.min(this.beyond, d + late), q, last]);
+    let left = j.wants.length === 1 && nodeProd(j.wants[0].node) === nodeProd(j.node) ? j.qty - j.wants[0].qty : 0; // of a load, what has left the other place keeps its day
+    const comes = j.comes.flatMap(([d, q, last]): [Day, number, Day?][] => {
+      const n = Math.min(q, Math.max(0, left));
+      left -= n;
+      return [[d, n, last], [Math.min(this.beyond, d + late), q - n, last]].filter((c) => c[1]! > EPS) as [Day, number, Day?][];
+    }).sort((x, y) => x[0] - y[0]);
     this.finish(j, { start: Math.min(this.beyond, j.start + late), end: this.morning(comes.at(-1)![0]), due: comes.at(-1)![0], ready: comes.at(-1)![0], out: comes.at(-1)![0], moved: late > 0, steps: [], windows: new Map(), waits, missing: comes.at(-1)![0] >= this.beyond }, this.lots(comes));
   }
 
@@ -754,13 +759,20 @@ export class Fit {
       if (sooner < start) (start = sooner, sch = by({ start }));
     }
     const w = j.wants[0], got = this.obtain(w, w.qty, { hr: this.morning(start), day: start }), short = w.qty - got.reduce((s, g) => s + g.qty, 0);
-    let waits: Done["waits"] = null, due = 0;
-    const parts = new Map<string, [Day, number, Day?]>(), each = j.qty / w.qty;
+    let waits: Done["waits"] = null, due = 0, left = j.firm ? Math.max(0, j.qty - w.qty) : 0;
+    const parts = new Map<string, [Day, number, Day?]>(), each = left > EPS ? 1 : j.qty / w.qty;
     const add = (day: Day, q: number, last?: Day) => {
       const had = parts.get(`${day}|${last}`);
       if (had) had[1] += q; else parts.set(`${day}|${last}`, [day, q, last]);
     };
     const planned = (sch ? [[sch.available_date, j.qty]] : j.comes).map((c) => [c[0], c[1]]);
+    while (left > EPS && planned.length) { // what has left the other place keeps its day
+      const n = Math.min(left, planned[0][1]);
+      add(planned[0][0], n);
+      planned[0][1] -= n;
+      left -= n;
+      if (planned.length > 1 && planned[0][1] <= EPS) planned.shift(); else break;
+    }
     for (const g of [...got].sort((a, b) => a.day - b.day)) {
       if (g.day >= this.beyond) { add(this.beyond, g.qty * each); waits = { want: w.id, day: g.day }; continue; }
       const at = g.day > start ? by({ start: g.day }) : null;

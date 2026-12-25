@@ -459,3 +459,11 @@ test("the last answer about a recipe is proposed when one part of it changed", (
     assert.notDeepEqual(batchAsked(read(other, "2027-01-11", structuredClone(first), { replace: false })), [answer], bom);
   }
 });
+
+// ---- #119, 1 -------------------------------------------------------------------------------------------------------------
+// Three rows are three materials, however they are headed. 400 + 300 + 50 are there. In the other list of a recipe "PUMP - 100 Nos" alone in its row still is the title of what follows.
+test("a stock list of raw materials keeps every row", () => {
+  const there = (text: string) => (read({ "stock.csv": text }).dataset.location_products ?? []).map((l) => l.on_hand);
+  assert.deepEqual(there("Raw Material,Stock,Unit\nBolt M8,400,Nos\nBolt M10,300,Nos\nNut,50,Nos\n"), [400, 300, 50]);
+  assert.deepEqual(there("Component Name,Stock,UOM\nSheet,400,Kg\nRod,300,Kg\n"), [400, 300]);
+});

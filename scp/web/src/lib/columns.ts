@@ -124,7 +124,8 @@ export function tableIn(grid: Grid, known: (heading: string) => boolean, product
     if (!cells.length || top.every((h, k) => h === plain(row[k] ?? ""))) return;
     // the next recipe's own title, and its headings once more; only a parts list has recipes
     if (wide > 2 && names[names.length - 1].length) {
-      const title = titled(cells), below = title?.last ? grid.slice(head + 2 + i).find((r) => r.filter((c) => c.trim()).length > 2 && !top.every((h, k) => h === plain(r[k] ?? ""))) : null;
+      // BOLT | 400 | Nos in the columns of a parts list is a part with how much there is of it, not a title in cells of its own
+      const isPart = cells.length > 1 && names[5].includes(row.findIndex((c) => c.trim())), read = titled(cells), title = isPart && read?.last ? null : read, below = title?.last ? grid.slice(head + 2 + i).find((r) => r.filter((c) => c.trim()).length > 2 && !top.every((h, k) => h === plain(r[k] ?? ""))) : null;
       // "PUMP - 100 Nos" is a title when the pump's parts follow, or those of another product than above: its rows may only
       // have codes. Between two rows of one recipe "Fasteners - 12 nos" is no title, and "BOLT | 12 nos" is a part
       const next = (below?.[made] ?? "").trim(), other = next && next !== last && names[5].every((k) => !(row[k] ?? "").trim() || cells.length === 1);

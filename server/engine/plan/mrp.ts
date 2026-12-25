@@ -49,6 +49,7 @@ export interface Peg {
 }
 export interface Order {
   id: string; kind: OrderKind; location: string; product: string; qty: number; start_qty: number; source_id: string; origin: string | null;
+  made_for: Day; // the day the need for it was found; `need_date` can move to the day of the run that takes it
   need_date: Day; start_date: Day; due_date: Day; available_date: Day; start_in_past: boolean; wanted_start: Day | null;
   fence_shifted: boolean; convertible: boolean; sales_order: string | null; unit_cost: number; total_cost: number;
   costs: Record<string, number>; shipments: number | null; delay_days: number; projected_available_date: Day | null;
@@ -1164,7 +1165,7 @@ class Planner {
       try {
         let sch = schedule(this.ds, opt, qty, { available: target }), on = target;
         if (sch.start_date < this.start) on = (sch = schedule(this.ds, opt, qty, { start: this.start })).available_date;
-        return parts ? on + Math.max(0, ...this.partsOf(opt, qty, sch).map(([n, q, d]) => this.partsThere(n, q, d) - d)) : on;
+        return parts ? on + Math.max(0, ...this.partsOf(opt, this.orderable(st, opt, qty), sch).map(([n, q, d]) => this.partsThere(n, q, d) - d)) : on;
       } catch (e) {
         if (!(e instanceof NoWorkingTime)) throw e;
         excluded.add(`${opt.kind}|${opt.source_id}`);
@@ -1172,6 +1173,12 @@ class Planner {
     }
   }
 
+  /** What is ordered when `qty` is wanted: the fixed lot or the smallest run, in whole packs. */
+  private orderable(st: State, opt: SupplyOption, qty: number): number {
+    const ls = st.lp.lot_sizing, ps = opt.kind === "make" ? this.ds.productionSourceById.get(opt.source_id) : undefined, pu = opt.kind === "buy" ? this.ds.purchasingSourceById.get(opt.source_id) : undefined;
+    const step = Math.max(0, ls.rounding_qty ?? 0, pu?.rounding_qty ?? 0), fixed = ls.policy === "FIXED" ? ls.fixed_qty ?? 0 : 0, q = Math.max(fixed ? Math.ceil(qty / fixed - 1e-9) * fixed : qty, ls.min_qty, pu?.moq ?? 0, ps?.min_lot ?? 0);
+    return step ? Math.ceil(q / step - 1e-9) * step : q;
+  }
   /** How much others take of a part by a day: the orders, firm and planned, that go before, and what places that aren't planned yet will need for theirs. */
   private taken(node: Node, by: Day, depth = 0): number {
     const st = this.state.get(node)!, due = (d: Day | null) => d !== null && d <= by;
@@ -1577,7 +1584,7 @@ class Planner {
       : opt.kind === "buy" ? ds.purchasingSourceById.get(opt.source_id)!.supplier : null;
     const order: Order = { id: oid, kind: opt.kind, location: loc, product: prod, qty,
       start_qty: opt.kind === "make" ? Math.round(qty * startedFactor(ds.productionSourceById.get(opt.source_id)!) * 1e6) / 1e6 : qty, source_id: opt.source_id, origin,
-      need_date: need, start_date: sch.start_date, due_date: sch.due_date, available_date: sch.available_date,
+      made_for: need, need_date: need, start_date: sch.start_date, due_date: sch.due_date, available_date: sch.available_date,
       start_in_past: past, wanted_start: past ? wanted : null, fence_shifted: fenced, convertible: true, sales_order: null,
       unit_cost: 0, total_cost: 0, costs: {}, shipments: null, delay_days: 0, projected_available_date: null,
       projected_on_time_qty: null, limited_by: null, limited_at: null, limited_until: null, lot_excess: 0, for_buffer: 0,
@@ -1937,7 +1944,7 @@ class Planner {
   // ------------------------------------------------------------------ the Schedule's dates
   /** Fit the runs into the hours of the machines, and give every order, receipt and requirement the dates that come out. */
   private toSchedule(): void {
-    const ds = this.ds, beyond = this.b.end + 3650, jobs = new Map<string, Job>(), wants = new Map<string, Want>(), stock: { node: Node; id: string; qty: number }[] = [];
+    const ds = this.ds, beyond = this.b.end + 3650, jobs = new Map<string, Job>(), wants = new Map<string, Want>(), stock: { node: Node; id: string; qty: number; last?: Day }[] = [];
     const wantOf = (r: Req, seq: number | null = null): Want => {
       let w = wants.get(r.id);
       if (!w) wants.set(r.id, (w = { id: r.id, node: nodeKey(r.location, r.product), date: r.date, qty: r.qty, held: [], seq, until: this.untilMemo.has(r.id) ? Math.min(...this.untilMemo.get(r.id)!.map((x) => x[1])) : r.date }));
@@ -1950,7 +1957,7 @@ class Planner {
       const none = st.lp.strategy === "ATO" || ds.variantsOf.has(nodeProd(node)) || st.supplies.some((s) => s.kind === "follow_up"), all = !!st.barred || none;
       for (const s of st.supplies) if (none || s.segment !== null || (s.kind === "order" && this.orderById.get(s.id)!.sales_order !== null)) only.add(`${node} ${s.id}`);
       for (const s of st.supplies) if (all || s.segment !== null || (s.kind === "order" && this.orderById.get(s.id)!.sales_order !== null)) owned.add(`${node} ${s.id}`);
-      for (const s of st.supplies) if (s.kind === "on_hand" && !owned.has(`${node} ${s.id}`)) stock.push({ node, id: s.id, qty: Math.max(0, s.qty - (gone.get(s.id) ?? 0)) });
+      for (const s of st.supplies) if (s.kind === "on_hand" && !owned.has(`${node} ${s.id}`)) stock.push({ node, id: s.id, qty: Math.max(0, s.qty - (gone.get(s.id) ?? 0)), last: this.shelfLeft(node) !== null && !this.tracked(node) ? this.start + this.shelfLeft(node)! : undefined });
       for (const r of st.reqs) if (r.qty > EPS) wantOf(r);
     }
     for (const p of this.pegs) {
@@ -2560,7 +2567,7 @@ class Planner {
       ok: true, currency: s.currency, carrying_rate: s.carrying_rate,
       buckets: this.b.items.map((b) => ({ index: b.index, start: toIso(b.start), end: toIso(b.end), label: b.label })),
       nodes,
-      orders: this.orders.map((o) => ({ ...o, need_date: toIso(o.need_date), start_date: toIso(o.start_date),
+      orders: this.orders.map((o) => ({ ...o, made_for: toIso(o.made_for), need_date: toIso(o.need_date), start_date: toIso(o.start_date),
         due_date: toIso(o.due_date), available_date: toIso(o.available_date), wanted_start: iso(o.wanted_start),
         projected_available_date: iso(o.projected_available_date), limited_until: iso(o.limited_until), parts: said(this.comesOn(o)),
         open_later: o.kind === "buy" ? (open.get(nodeKey(o.location, o.product)) ?? []).filter((r) => expectedDate(r) > o.need_date).map((r) => r.id) : [] })),
