@@ -897,7 +897,8 @@ export class Fit {
       if (sooner < first) at = this.forward(j, steps, sooner) ?? at;
     }
     if (at && at.end > by + 1e-6 && this.standsStill(j, steps)) {
-      // a firm run keeps its day, but not where its machine is being repaired: late after that, it goes just before
+      // a firm run keeps its day, but not where its machine is being repaired: late after that, it goes just before, or begins today where it is too long for that
+      floor = Math.min(first, today);
       for (let d = j.start - 1; this.morning(d) >= today - 1e-6; d--) if ((this.forward(j, steps, this.morning(d))?.end ?? Infinity) <= by + 1e-6) { floor = this.morning(d); break; }
     }
     if (at && at.end > by + 1e-6) {

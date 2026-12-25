@@ -211,3 +211,11 @@ T("LAST-FRESH one run is enough where they keep long enough", { runs: [[50, "202
 const made = (more: any[]) => { const { runs, ...who } = fresh(9, 0.1, 20, [dem(10, "2027-01-12", { id: "A" }), dem(15, "2027-01-12", { id: "C" }), dem(20, "2027-01-15", { id: "B" }), ...more]); return { made: runs.reduce((s: number, r: any) => s + r[0], 0), ...who }; };
 T("LAST-FRESH what goes off first goes first", { made: 30, A: ["2027-01-12", 0], C: ["2027-01-12", 0], B: ["2027-01-15", 0], D: ["2027-01-18", 0] }, () => made([dem(5, "2027-01-18", { id: "D" })]));
 T("LAST-FRESH and the one who comes sooner has them", { made: 40, A: ["2027-01-12", 0], C: ["2027-01-12", 0], B: ["2027-01-15", 0], D: ["2027-01-07", 0] }, () => made([dem(15, "2027-01-07", { id: "D" })]));
+
+// ---- 23. a firm run too long for the days before a repair ----
+// R1 works 8 h a day and stands still from Mon 11 to Fri 15. 48 of an hour each are firm from Thu 7 to Wed 13 for A, who wants them on the 13th. From Thu 7 only 16 are done before the repair and the rest on Thu 21 (hours 78 to 422). Begun
+// today, Mon 4, 40 are done by Fri 8 and the last 8 on Mon 18 (hours 6 to 350): 8 late instead of 32. The variant: 40 fit before it, done on Fri 8 (hour 110), nobody late.
+const stopped = (qty: number) => { const ds = five({ resources: [res({ capacity_changes: [{ valid_from: "2027-01-11", valid_to: "2027-01-15", units: 0 }] })], production_sources: [route()], demand: [dem(qty, "2027-01-13", { id: "A" })],
+  receipts: [{ id: "F", kind: "production", location: "P", product: "FG", qty, start_date: "2027-01-07", due_date: "2027-01-13", source: "MK" }] }), { placed } = computePlanBundle(ds); return { F: placed.get("F")!.steps.map((s) => [s.start, s.end]), ...has(ds) }; };
+T("LAST-REPAIR too long for the days before it, a firm run begins today", { F: [[6, 350]], A: ["2027-01-18", 8] }, () => stopped(48));
+T("LAST-REPAIR what fits before it is done before it", { F: [[6, 110]], A: ["2027-01-13", 0] }, () => stopped(40));
