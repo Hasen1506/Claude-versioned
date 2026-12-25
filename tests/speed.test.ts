@@ -39,14 +39,13 @@ const cost = (f: () => void) => {
   return (user + system) / 1000;
 };
 let turn = 0;
-/** Work of the same kind as planning: numbers kept by name, put in order, looked up and added. */
+/** Work of the same kind as planning, and with as much to remember: numbers kept by name, put in order, looked up and added. (With a tenth of
+ *  the rows it all stayed in the processor's own memory, and one computer took 23 ms for it and then 32.) */
 const fixed = () => {
   let x = 1, sum = 0;
-  for (let turn = 0; turn < 2; turn++) {
-    const rows = Array.from({ length: 20_000 }, (_, i) => ((x = (x * 48271) % 2147483647), { id: `N${x % 5000}`, at: x % 977, i })), by = new Map<string, { id: string; at: number; i: number }[]>();
-    for (const r of rows.sort((a, b) => a.at - b.at || a.i - b.i)) (by.get(r.id) ?? by.set(r.id, []).get(r.id)!).push(r);
-    for (const list of by.values()) for (const r of list) sum += r.at;
-  }
+  const rows = Array.from({ length: 200_000 }, (_, i) => ((x = (x * 48271) % 2147483647), { id: `N${x % 50_000}`, at: x % 977, i })), by = new Map<string, { id: string; at: number; i: number }[]>();
+  for (const r of rows.sort((a, b) => a.at - b.at || a.i - b.i)) (by.get(r.id) ?? by.set(r.id, []).get(r.id)!).push(r);
+  for (const list of by.values()) for (const r of list) sum += r.at;
   assert.ok(sum > 0);
 };
 const least = (n: number, f: () => number) => Math.min(...Array.from({ length: n }, f));
@@ -57,10 +56,11 @@ const quick = (name: string, was: number, times: number, company: () => any) => 
     ds.products[0].price += (turn += 1); // another company each time: a plan kept from the time before would take no time
     return cost(() => { assert.ok(computePlanBundle(ds).plan.orders.length > 0); assert.ok(runSchedule(ds).orders.length > 0); });
   };
-  least(2, plan); least(10, () => cost(fixed));
-  const before = least(15, () => cost(fixed)), ms = least(times, plan), unit = Math.min(before, least(15, () => cost(fixed))), took = ms / unit;
-  console.log(`${name}: ${took.toFixed(1)} (${Math.round(ms)} ms, unit ${unit.toFixed(1)} ms)`);
-  assert.ok(took <= was * 1.5, `took ${took.toFixed(1)} turns of the fixed work (${Math.round(ms)} ms here), against ${was} when it was measured`);
+  least(2, plan); least(2, () => cost(fixed));
+  // turn about, and the middle one of each: whatever else the computer does meets both
+  const both = Array.from({ length: times }, () => [plan(), cost(fixed)]), middle = (k: number) => both.map((x) => x[k]).sort((a, b) => a - b)[times >> 1], ms = middle(0), unit = middle(1), took = ms / unit;
+  console.log(`${name}: ${took.toFixed(2)} (${Math.round(ms)} ms, unit ${unit.toFixed(1)} ms)`);
+  assert.ok(took <= was * 1.5, `took ${took.toFixed(2)} turns of the fixed work (${Math.round(ms)} ms here), against ${was} when it was measured`);
 });
-quick("SPEED-1000 a thousand orders short of machine hours and parts, plan and Schedule", 33, 5, () => shortOfHours(1000));
-quick("SPEED-LEVELS sixty orders over four levels of parts, plan and Schedule", 1.7, 20, manyLevels);
+quick("SPEED-1000 a thousand orders short of machine hours and parts, plan and Schedule", 4.7, 5, () => shortOfHours(1000));
+quick("SPEED-LEVELS sixty orders over four levels of parts, plan and Schedule", 0.4, 11, manyLevels);
