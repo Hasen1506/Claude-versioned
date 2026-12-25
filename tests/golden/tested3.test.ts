@@ -127,3 +127,16 @@ const loads = (second: boolean): any => five({ locations: [{ id: "P", type: "pla
   receipts: [["TO-1", "D1", "2027-01-04", "2027-01-06"], ...(second ? [["TO-2", "D2", "2027-01-11", "2027-01-13"]] : [])].map(([id, location, start_date, due_date]) => ({ id, kind: "transfer", location, product: "FG", qty: 20, start_date, due_date, source: `L${location}`, reservations: [{ location: "P", product: "FG", qty: 20, date: start_date }] })),
   demand: [dem(20, "2027-01-15", { id: "A", location: "D1" }), ...(second ? [dem(20, "2027-01-13", { id: "B", location: "D2" })] : [])] });
 T("LAST-PUSH-OUT a load is not pushed behind another that would take its goods", [[], ["TO-1: arrives 2027-01-06 but is first needed 2027-01-15; push it out by 9 d"]], () => [told(loads(true)), told(loads(false))]);
+
+// ---- 18. everything is firm, and one new order comes ----
+// FG are 0.1 h each and take 1 RM; RM comes 100 at a time in 14 days. A wants 100 on Mon 25: its RM is there on Mon 25 at the latest. B wants 10 on Fri 5 Feb and has 100 RM of its own. All of it is made firm. Then N wants 20 on Wed 20.
+// RM ordered today is there on Mon 18: in time for N. Bringing in A's RM for N instead would leave A 20 short until B's RM comes in February. So N gets RM of its own, and nobody is late.
+// The variant: RM comes 120 at a time, so 20 of A's are over, and N wants 30.
+const oneMore = (lot: number, qty: number) => {
+  const ds = five({ settings: { run_reserve_days: 0 }, products: [{ id: "FG", type: "FG" }, { id: "RM", type: "RM" }], location_products: [lp(), lp({ product: "RM", lot_sizing: { policy: "FIXED", fixed_qty: lot } })], purchasing_sources: [buy({ product: "RM", lead_time_days: 14 })],
+    production_sources: [route({ components: [{ product: "RM", qty: 1 }], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.1 }] })], demand: [dem(100, "2027-01-25", { id: "A" }), dem(10, "2027-02-05", { id: "B" })] });
+  const firm = firmOrders(ds, { within_days: 60 }).dataset!, then: any = { ...firm, demand: [...firm.demand!, dem(qty, "2027-01-20", { id: "N" })] };
+  return { late: has(then), RM: orders(then).filter((o) => o[1] === "RM").map((o) => [o[2], o[3]! <= "2027-01-20"]) };
+};
+for (const [lot, qty] of [[100, 20], [120, 30]])
+  T(`LAST-ONE-MORE ${qty} more, wanted sooner, get parts of their own and take nobody's`, { late: { A: ["2027-01-25", 0], B: ["2027-02-05", 0], N: ["2027-01-20", 0] }, RM: [[lot, true]] }, () => oneMore(lot, qty));

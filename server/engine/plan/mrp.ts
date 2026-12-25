@@ -1287,7 +1287,9 @@ class Planner {
         if (got >= short - EPS) return out();
         if (s.kind !== "receipt" || s.date <= d || s.date > reach || worth(s) <= EPS) continue;
         if (elsewhere(s)) continue;
-        if (oneMore && (this.firm.get(s.id)?.planned_for ?? null) === null && missed(s) && (this.earliestNew(node, st, d, lot, true) ?? s.date) < s.date) return out();
+        const { planned_for: meant = null } = this.firm.get(s.id) ?? {}; // bought for a later day it stays there, when something new needs goods too and one more can be here in time
+        if (meant !== null && meant > d && !made && st.reqs.some((r) => r.date < s.date && !this.firm.has(r.parent_order ?? "")) && missed(s) && (this.earliestNew(node, st, d, lot, true) ?? s.date) <= d) return out();
+        if (oneMore && meant === null && missed(s) && (this.earliestNew(node, st, d, lot, true) ?? s.date) < s.date) return out();
         expedite(s, `it is due within the ${g(horizon)}-working-day rescheduling horizon, so it is brought in rather than ordered again`);
       }
     }
@@ -2825,9 +2827,13 @@ export function planData(ds: Data): Planned {
   // An order made firm as the plan had it is the same order: as long as the plan still has it, being firm changes nothing for anybody
   const asPlanned = new Set(ds.receipts.filter((r) => r.planned_for !== null && r.qty > EPS && r.qty === (r.ordered_qty ?? r.qty) && !r.batches.length && (r.start_date ?? r.due_date) >= ds.settings.planning_start &&
     (r.confirmed_date ?? r.due_date) === r.due_date && (r.confirmed_qty ?? r.qty) === r.qty).map((r) => r.id));
-  for (let n = 0; n < 2 && asPlanned.size; n++) {
+  // each time without those that aren't: twice, and up to six times while it is only a few that something new has changed
+  for (let n = 0, lost = 0; asPlanned.size && n < (lost <= Math.max(3, asPlanned.size * 0.05) ? 6 : 2); n++) {
+    lost = asPlanned.size;
     const less = new Data({ ...ds, receipts: ds.receipts.filter((r) => !asPlanned.has(r.id)) }), plan = new Planner(less, buildGraph(less)).run(asPlanned, ds);
-    if (plan) return plan;
+    // (one bought or made for nothing now, because the plan orders it anew: not that way)
+    if (plan && ds.receipts.every((r) => r.planned_for === null || asPlanned.has(r.id) || plan.plan.pegs.some((p) => p.supply_id === r.id))) return plan;
+    lost -= asPlanned.size;
   }
   return new Planner(ds, buildGraph(ds)).run()!;
 }
