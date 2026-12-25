@@ -92,19 +92,16 @@ function LeftOut() {
       {many && <button className="btn sm" onClick={() => store.answerLeftOut(left.orders, true)}>Order all of mine too</button>}
       <button className="btn sm ghost" onClick={() => store.answerLeftOut(left.orders, false)}>Leave {n === 1 ? "it" : "them"} out</button>
     </div>
-    <div className="clash-list"><div className="table-wrap"><table className="t small">
-      <thead><tr><th>Goods</th><th>{by === "You" ? "First order" : `${by}'s order`}</th><th>Yours, left out</th><th /></tr></thead>
-      <tbody>{left.orders.map((l, i) => {
-        const lines = left.orders.filter((x) => x.order === l.order), one = left.orders.findIndex((x) => x.order === l.order) === i;
-        return <tr key={`${l.order} ${i}`}>
-          <td><Prod id={l.product} /><div className="muted"><Loc id={l.location} /></div></td>
-          <td>{l.theirs.map((t, k) => <div key={k}>{qty(t.qty)} due {dayName(t.due)} <span className="muted">{t.order}</span></div>)}</td>
-          <td>{qty(l.qty)} due {dayName(l.due)}</td>
-          <td>{one && <button className="btn sm accent" title={`Adds your ${made(l)} beside the first, under the next free number`}
-            onClick={() => store.answerLeftOut(lines, true)}>Order mine too{lines.length > 1 ? ` (${lines.length} lines)` : ""}</button>}</td>
-        </tr>;
-      })}</tbody>
-    </table></div></div>
+    <ul className="clash-list left-rows">{left.orders.map((l, i) => {
+      const lines = left.orders.filter((x) => x.order === l.order), one = left.orders.findIndex((x) => x.order === l.order) === i;
+      return <li key={`${l.order} ${i}`} className="clash">
+        <span><b><Prod id={l.product} /></b> <span className="muted"><Loc id={l.location} /></span></span>
+        <span><span className="muted">{by === "You" ? "First order" : `${by}'s order`}: </span>{l.theirs.map((t) => `${qty(t.qty)} due ${dayName(t.due)} (${t.order})`).join(", ")}</span>
+        <span><span className="muted">Yours, left out: </span>{qty(l.qty)} due {dayName(l.due)}</span>
+        {one && <button className="btn sm accent" title={`Adds your ${made(l)} beside the first, under the next free number`}
+          onClick={() => store.answerLeftOut(lines, true)}>Order mine too{lines.length > 1 ? ` (${lines.length} lines)` : ""}</button>}
+      </li>;
+    })}</ul>
   </div>;
 }
 

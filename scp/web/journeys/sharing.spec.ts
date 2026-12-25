@@ -52,8 +52,8 @@ test("103: a suggestion a colleague already ordered is not ordered twice: the pa
   await ravi.page.getByRole("button", { name: /^Create purchase orders/ }).click();
   const both = ravi.page.getByRole("alert", { name: "Ordered by both of you" });
   await expect(both).toContainText("Asha ordered the same goods first", { timeout: 15_000 });
-  await expect(both.locator("tbody tr")).toHaveCount(1);
-  await expect(both.locator("tbody tr")).toContainText(/30 due .* PO-00001\s*30 due/);
+  await expect(both.getByRole("listitem")).toHaveCount(1);
+  await expect(both.getByRole("listitem")).toContainText(/Asha's order: 30 due .*PO-00001.*Yours, left out: 30 due/);
   expect((await now(asha, id)).dataset.purchase_orders).toHaveLength(1);
   await ravi.page.reload();                              // it waits for an answer
   await expect(both).toBeVisible();

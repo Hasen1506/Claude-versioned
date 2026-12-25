@@ -16,6 +16,9 @@ body:has(.save-banner:not(.info)) .md-drawer-body { padding-bottom: 170px; }
 .clash-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .clash-list { display: flex; flex-direction: column; gap: 10px; max-height: 55vh; overflow: auto; }
 .clash { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px 8px; margin: 0; background: var(--surface); min-width: 0; }
+.left-rows { list-style: none; margin: 0; padding: 0; }
+.left-rows .clash { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; padding: 8px 10px; color: var(--text); flex: none; }
+.left-rows .btn { margin-left: auto; }
 .clash legend { font-weight: 600; font-size: 13px; padding: 0 4px; overflow-wrap: anywhere; }
 .clash td.strong { font-weight: 700; }
 .clash th label { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; }
