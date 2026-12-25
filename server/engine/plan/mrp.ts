@@ -25,7 +25,7 @@ import * as rates from "./rates.ts";
 import { consume, type IndependentReq } from "./consumption.ts";
 import { sizeAll, type Buffer } from "./ddbuffer.ts";
 import { limitedOrders, type OrderPart } from "./limits.ts";
-import { Fit, type Draw, type Job, type Step, type Turn, type Want } from "./fit.ts";
+import { Fit, type Draw, type Job, type Step, type Turn, type Want, type Way } from "./fit.ts";
 import { expiringLots, onShelf, Shelf, spoilage, underWay, type Lot, type Use } from "./lots.ts";
 
 const EPS = 1e-9;
@@ -248,9 +248,11 @@ class Planner {
   private deliveries = new Map<string, { date: string; qty: number }[]>();
   private ds: Data;
   private net: NetworkGraph;
+  private way: Way;
 
-  constructor(ds: Data, net: NetworkGraph) {
+  constructor(ds: Data, net: NetworkGraph, way: Way = { sooner: 0, whole: false }) {
     this.ds = ds;
+    this.way = way;
     this.net = net;
     this.b = new Buckets(ds.settings);
     this.start = ds.settings.planning_start;
@@ -1310,8 +1312,8 @@ class Planner {
         if (got >= short - EPS) return out();
         if (s.kind !== "receipt" || s.date <= d || s.date > reach || worth(s) <= EPS) continue;
         if (elsewhere(s)) continue;
-        const { planned_for: meant = null } = this.firm.get(s.id) ?? {}; // bought for a later day it stays there, when it is still needed then, something new needs goods too and one more can be here in time
-        if (meant !== null && meant > d && !made && usedThen(s) && st.reqs.some((r) => r.date < s.date && !this.firm.has(r.parent_order ?? "")) && missed(s) && (this.earliestNew(node, st, d, lot, true) ?? s.date) <= d) return out();
+        const { planned_for: meant = null } = this.firm.get(s.id) ?? {}; // bought or made for a later day it stays there, when it is still needed then, something new needs goods too and one more can be here sooner
+        if (meant !== null && meant > d && usedThen(s) && st.reqs.some((r) => r.date < s.date && !this.firm.has(r.parent_order ?? "")) && missed(s) && (this.earliestNew(node, st, d, lot, true) ?? s.date) < s.date) return out();
         if (oneMore && meant === null && missed(s) && (this.earliestNew(node, st, d, lot, true) ?? s.date) < s.date) return out();
         expedite(s, `it is due within the ${g(horizon)}-working-day rescheduling horizon, so it is brought in rather than ordered again`);
       }
@@ -1929,6 +1931,20 @@ class Planner {
     };
   }
 
+  /** What the Schedule says another try could be better for: by how many days a run is late behind one that was held back to its last moment, and
+   *  whether something was taken apart because only a part of it was promised. */
+  get again(): { behind: number; cut: boolean } {
+    return { behind: this.fit.lateBehind, cut: this.fit.cutForPromise };
+  }
+  /** What customers get too late, and what was promised and doesn't come on the day it was promised for. */
+  late(): { qty: number; broken: number } {
+    const all = [...this.state.values()].flatMap((st) => st.reqs).filter((r) => r.parent_order === null && (r.kind === "forecast" || r.kind === "sales_order"));
+    const broken = (r: Req) => {
+      const told = r.kind === "sales_order" ? this.promisedOf(r).filter((u) => u.kept) : [], comes = told.length ? this.pegsOn(r).flatMap((p) => this.pegChunks(p)) : [];
+      return Math.max(0, ...told.map((u) => sum(told, (x) => (x.on <= u.on ? x.need : 0)) - sum(comes, ([d, q]) => (d <= u.on ? q : 0))));
+    };
+    return { qty: sum(all, (r) => this.coverage(r).lateQty), broken: sum(all, broken) };
+  }
   /** `asPlanned`: orders made firm from the plan, which `whole` has and this plan was not told of. Where it has the very same ones, they take their
    *  places. Null: one of them isn't there any more, and is taken out of the list. */
   run(asPlanned?: Set<string>, whole = this.ds): Planned | null {
@@ -2037,7 +2053,7 @@ class Planner {
         if ((parts[0].need -= n) <= EPS && parts.length > 1) parts.shift();
       }
     }
-    this.fit = new Fit(ds, jobs, stock, beyond, follows, (j, first, second) => this.inTwo(j, first, wantOf, second)).run(turns);
+    this.fit = new Fit(ds, jobs, stock, beyond, follows, (j, first, second) => this.inTwo(j, first, wantOf, second), this.way).run(turns);
     this.forTheDay(jobs);
     this.noWaste(jobs);
     this.takeDates(jobs, beyond);
@@ -2845,6 +2861,28 @@ class Planner {
   }
 }
 
+/** Runs are held back to begin no sooner than they have to. Where another one is late behind them, the plan is made again with that many days more
+ *  in hand, and then without holding any back. Where something was taken apart for a promise, also with it in one piece. The one with the fewest
+ *  goods late stays, as long as it keeps the promises as well. */
+function planned(ds: Data, asPlanned?: Set<string>, whole?: Data): Planned | null {
+  const once = (way: Way, firm = asPlanned) => {
+    const planner = new Planner(ds, buildGraph(ds), way);
+    return { planner, plan: planner.run(firm, whole), way };
+  };
+  let best = once({ sooner: 0, whole: false });
+  if (!best.plan) return null;
+  const { behind, cut } = best.planner.again;
+  if (!behind && !cut) return best.plan;
+  let late = best.planner.late();
+  const tryWay = (way: Way) => {
+    const next = once(way, asPlanned && new Set(asPlanned)), n = next.plan && late.qty > EPS ? next.planner.late() : null;
+    if (n && n.qty < late.qty - EPS && n.broken <= late.broken + EPS) (best = next, late = n);
+  };
+  if (behind) for (const sooner of [behind, Infinity]) if (late.qty > EPS) tryWay({ sooner, whole: false });
+  if (cut && late.qty > EPS) tryWay({ sooner: best.way.sooner, whole: true });
+  return best.plan;
+}
+
 /** Plan a validated dataset. coverage: per requirement, how much is on time and what holds up the rest. */
 export function planData(ds: Data): Planned {
   // An order made firm as the plan had it is the same order: as long as the plan still has it, being firm changes nothing for anybody
@@ -2853,10 +2891,10 @@ export function planData(ds: Data): Planned {
   // each time without those that aren't: twice, and up to six times while it is only a few that something new has changed
   for (let n = 0, lost = 0; asPlanned.size && n < (lost <= Math.max(3, asPlanned.size * 0.05) ? 6 : 2); n++) {
     lost = asPlanned.size;
-    const less = new Data({ ...ds, receipts: ds.receipts.filter((r) => !asPlanned.has(r.id)) }), plan = new Planner(less, buildGraph(less)).run(asPlanned, ds);
+    const less = new Data({ ...ds, receipts: ds.receipts.filter((r) => !asPlanned.has(r.id)) }), plan = planned(less, asPlanned, ds);
     // (one bought or made for nothing now, because the plan orders it anew: not that way)
     if (plan && ds.receipts.every((r) => r.planned_for === null || asPlanned.has(r.id) || plan.plan.pegs.some((p) => p.supply_id === r.id))) return plan;
     lost -= asPlanned.size;
   }
-  return new Planner(ds, buildGraph(ds)).run()!;
+  return planned(ds)!;
 }
