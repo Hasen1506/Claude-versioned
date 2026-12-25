@@ -325,10 +325,11 @@ export class Fit {
       if (list.length < 2) continue;
       const lots = list.flatMap(({ got }) => got.map((g): Lot => ({ supply: g.supply, kind: g.kind, hr: this.hours.get(g)!, day: g.day, out: g.made, left: g.qty, last: g.last }))).sort((a, b) => a.hr - b.hr || a.out - b.out);
       const now: Draw[] = [], when: number[] = [];
-      for (const { turn, got } of list) for (let q = got.reduce((sum, g) => sum + g.qty, 0); q > EPS;) {
-        const lot = this.pick(lots, { hr: this.morning(turn.on + 1), day: turn.on, sale: true }, turn.want.until);
+      for (const [at, { turn, got }] of list.entries()) for (let q = got.reduce((sum, g) => sum + g.qty, 0); q > EPS;) {
+        const need: Need = { hr: this.morning(turn.on + 1), day: turn.on, sale: true }, old = this.goesFirst(lots, need, turn.want.until, (day) => list.reduce((sum, x, i) => sum + (i > at && x.turn.on <= day ? x.turn.qty : 0), 0));
+        const lot = old?.lot ?? this.pick(lots, need, turn.want.until);
         if (!lot) { now.length = 0; break; }
-        const n = Math.min(q, lot.left), had = now.at(-1);
+        const n = Math.min(q, old?.spare ?? lot.left), had = now.at(-1);
         lot.left -= n;
         q -= n;
         if (had && had.want === turn.want.id && had.supply === lot.supply && had.made === lot.out && had.last === lot.last) had.qty += n;
@@ -417,6 +418,17 @@ export class Fit {
     }
     const shelf = this.shelves.get(want.node);
     for (let q = left(); shelf && q > EPS;) {
+      const old = need.sale && this.goesFirst(shelf.lots, need, want.until, (day) => this.ranks.reduce((sum, { j, t }, i) => {
+        if (i <= this.at || t?.want.node !== want.node && !j?.wants.some((w) => w.node === want.node)) return sum;
+        return t ? sum + (t.on <= day ? t.qty : 0) : sum + (!this.done.has(j!.id) && j!.start <= day ? j!.wants.reduce((s, w) => s + (w.node === want.node ? w.qty : 0), 0) : 0);
+      }, 0));
+      if (old) {
+        const n = Math.min(q, old.spare);
+        take(old.lot, n);
+        if (old.lot.left <= EPS) shelf.lots.splice(shelf.lots.indexOf(old.lot), 1);
+        q -= n;
+        continue;
+      }
       const lot = this.pick(shelf.lots, need, want.until), inTime = !!lot && there(lot, need);
       // still to be made: what the plan has later than that, but in time; else whatever it has before the first that is there
       let k = -1;
@@ -515,6 +527,16 @@ export class Fit {
     return q;
   }
   private shared = (j: Job) => j.wants.some((w) => this.after(j, w) > EPS);
+  /** Goods that go off before those whose turn comes later can use them all go first, or they are thrown away while others are made. */
+  private goesFirst(lots: Lot[], need: Need, until: Day | undefined, asked: (by: Day) => number): { lot: Lot; spare: number } | null {
+    const other = this.pick(lots, need, until), good = lots.filter((l) => l.left > EPS && l.last !== undefined && l.last < (other?.last ?? Infinity) && there(l, need) && keeps(l, until)).sort((a, b) => a.last! - b.last!);
+    let sum = 0;
+    for (const lot of good) {
+      const spare = Math.min(lot.left, (sum += lot.left) - asked(lot.last!));
+      if (spare > EPS) return { lot, spare };
+    }
+    return null;
+  }
   /** The newest goods that are there in time, else the first to come. */
   private pick(lots: Lot[], need: Need, until?: Day): Lot | null {
     let i = lots.length - 1;

@@ -1054,6 +1054,8 @@ class Planner {
       if (keeps !== null) we = Math.min(we, keeps);
       we = this.shortLived(node, d, we, shortage);
       window = Math.max(0, between(reqOn, we) - between(recOn, we));
+      const days = keeps !== null && window > EPS ? this.daysOf(node, d, shortage + window) : 0;
+      if (days && we > keeps! - days) (we = this.keepsTill(d, we, shortage, shelf!, reqOn, (qty) => this.daysOf(node, d, qty)), window = Math.max(0, between(reqOn, we) - between(recOn, we)));
     } else if (DYNAMIC.has(ls.policy) && !mto) {
       window = this.dynamicWindow(node, lp, d, shortage, reqOn, recOn, keeps);
     }
@@ -1067,6 +1069,22 @@ class Planner {
     return [q, gap];
   }
 
+  /** A run of several days ends before the customer whose first piece, made for him after those of the ones before, would be too old for him. */
+  private keepsTill(d: Day, end: Day, shortage: number, shelf: number, reqOn: Map<Day, number>, daysOf: (qty: number) => number): Day {
+    const list = [[d, shortage], ...[...reqOn].filter(([on]) => on > d && on < end)].sort((a, b) => a[0] - b[0]);
+    for (let n = 1, all = shortage; n < list.length; n++) {
+      const days = daysOf((all += list[n][1]));
+      for (let i = n, q = 0; i > 0; i--) if (list[i][0] > d - Math.ceil((days * (q += list[i][1])) / all) + shelf) return list[n][0];
+    }
+    return end;
+  }
+  /** The days from the first piece of a run to its last. */
+  private daysOf(node: Node, d: Day, qty: number): number {
+    const opt = this.choose(node, d, qty);
+    if (opt?.kind !== "make") return 0;
+    const { start_date, available_date } = schedule(this.ds, opt, qty, { available: d });
+    return available_date - start_date;
+  }
   /** A load for several days ends where goods that don't keep long can still come along: sent before they are there, it takes
    *  others, and they go to waste. (What keeps for as many days again finds a use later.) */
   private shortLived(node: Node, d: Day, end: Day, qty: number): Day {

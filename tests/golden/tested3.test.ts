@@ -180,7 +180,7 @@ T("LAST-RESERVE only what fills the reserve waits", { A: ["2027-01-20", 0], B: [
 // ---- 21. Improve says what it did ----
 // Another order of the runs than the plan's is "Best found", the plan's own is "As planned": in these workshops the one or the other, and never the plan's name on a changed board.
 T("LAST-IMPROVE-SAYS a changed board is never called as planned", [], () => ([[twoStages, 57], [twoStages, 48], [workshop, 21], [workshop, 33], [workshop, 51], [workshop, 3]] as const).flatMap(([make, seed]) => {
-  const ds: any = make(seed), was = runSchedule(ds), now = runSchedule(ds, { forceOptimize: true }), board = (r: any) => JSON.stringify(r.ops.map((o: any) => [o.order, o.seq, o.resource, o.start]).sort());
+  const ds: any = make(seed), was = runSchedule(ds), now = runSchedule(ds, { forceOptimize: true }), board = (r: any) => JSON.stringify(r.ops.map((o: any) => [o.order, o.seq, o.resource, o.setup_start]).sort());
   return (board(was) !== board(now)) === (now.search.moves_accepted > 0) ? [] : [seed];
 }));
 
@@ -196,3 +196,18 @@ const tooled = (units: number): any => five({ settings: { run_reserve_days: 0 },
 const steps = (ds: any) => { const { plan, placed } = computePlanBundle(ds); return Object.fromEntries(plan.orders.filter((o) => o.kind === "make").map((o) => [o.product, placed.get(o.id)!.steps.map((s) => [s.start, s.end])])); };
 T("LAST-TOOL-ONCE a longer changeover doesn't take a tool from another run", { N: [[78, 83]], X: [[54, 62]], A: [[83, 103]] }, () => steps(tooled(1)));
 T("LAST-TOOL-ONCE with a tool for each both have theirs", { N: [[59, 83]], X: [[54, 62]], A: [[54, 58]] }, () => steps(tooled(2)));
+
+// ---- 23. goods that keep a few days: nobody goes without because his went off ----
+// 10 pieces a day, Mon to Fri, 5 days to keep. A wants 30 on Mon 11, B 20 on Fri 15. All 50 in one run (Tue 5 to Mon 11) would give B pieces of Fri 8, good until Wed 13: two runs, 30 done on Mon 11 (Thu 7, Fri 8, Mon 11)
+// and 20 done on Fri 15 (Thu 14, Fri 15). The variant keeps 9 days: those of Fri 8 are good until Sun 17, one run of 50 serves both.
+const fresh = (keeps: number, hours: number, on_hand: number, demand: any[]): any => { const ds = base({ calendars: [{ id: "C5", workdays: [0, 1, 2, 3, 4], holidays: [] }], settings: { default_calendar: "C5" }, products: [{ id: "FG", type: "FG", shelf_life_days: keeps, batch_managed: true }],
+  location_products: [lp({ on_hand })], resources: [res()], production_sources: [route({ operations: [{ seq: 10, resource: "R1", run_hours_per_unit: hours }] })], demand }), { plan } = computePlanBundle(ds);
+  return { runs: plan.orders.map((o) => [o.qty, o.start_date, o.available_date]), ...has(ds) }; };
+const thirtyTwenty = [dem(30, "2027-01-11", { id: "A" }), dem(20, "2027-01-15", { id: "B" })];
+T("LAST-FRESH a run doesn't begin with pieces too old for its last customer", { runs: [[30, "2027-01-07", "2027-01-11"], [20, "2027-01-14", "2027-01-15"]], A: ["2027-01-11", 0], B: ["2027-01-15", 0] }, () => fresh(5, 0.8, 0, thirtyTwenty));
+T("LAST-FRESH one run is enough where they keep long enough", { runs: [[50, "2027-01-05", "2027-01-11"]], A: ["2027-01-11", 0], B: ["2027-01-15", 0] }, () => fresh(9, 0.8, 0, thirtyTwenty));
+// 20 are there, good until Wed 13 (9 days from today). 25 are wanted on Tue 12, 20 on Fri 15, 5 on Mon 18: 50 in all. The 20 go on the 12th, so 30 are to be made. Taking fresh ones first left the 20 to spoil.
+// The variant: 15 wanted on Thu 7 and none on the 18th: 60 in all, 40 to be made.
+const made = (more: any[]) => { const { runs, ...who } = fresh(9, 0.1, 20, [dem(10, "2027-01-12", { id: "A" }), dem(15, "2027-01-12", { id: "C" }), dem(20, "2027-01-15", { id: "B" }), ...more]); return { made: runs.reduce((s: number, r: any) => s + r[0], 0), ...who }; };
+T("LAST-FRESH what goes off first goes first", { made: 30, A: ["2027-01-12", 0], C: ["2027-01-12", 0], B: ["2027-01-15", 0], D: ["2027-01-18", 0] }, () => made([dem(5, "2027-01-18", { id: "D" })]));
+T("LAST-FRESH and the one who comes sooner has them", { made: 40, A: ["2027-01-12", 0], C: ["2027-01-12", 0], B: ["2027-01-15", 0], D: ["2027-01-07", 0] }, () => made([dem(15, "2027-01-07", { id: "D" })]));
