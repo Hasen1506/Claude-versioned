@@ -114,6 +114,20 @@ T("NEXT-BOOKS-UPDATE the first bill after the update leaves the days before it a
   return [until(kept, "2027-01-06"), until(now, "2027-01-06"), until(now)];
 });
 
+// ---- the day of the update itself. 12 castings at 100 come on Mon 4 Jan: 1,200. They are billed at 130 on the 5th, wrongly: 1,560. On the 6th that bill is cancelled, 1,200 again, and
+// the app is updated. The right bill, 12 at 120, comes in on the same 6th: 1,440, all of it in stock. Then, still on the 6th, all 12 go to the shop. They cost what was paid for them:
+// 1,440, with nothing left in stock, nothing to bill and no price difference. Sold before the update instead, the books of that day have them going out ahead of the cancellation, and that
+// stays: at 1,560, less the 360 of the wrong bill, and with the 240 of the right one. The 120 too much are taken off as a price difference (5220): 1,440 in all.
+T("BOOKS-UPDATE-DAY a bill entered on the day of the update is in the stock before goods sold after it", [[0, 0, 1440, 0], [0, 0, 1560, -120]], () => [false, true].map((before) => {
+  const ds0 = base({ location_products: [lp({ unit_cost: 100 })], purchasing_sources: [buy({ price: 100 })], receipts: [{ id: "PO1", kind: "purchase", source: "PU", location: "P", product: "FG", qty: 12, due_date: "2027-01-04", price: 100 }],
+    locations: [{ id: "P", type: "plant" }, { id: "SUP", type: "supplier" }, { id: "C", type: "customer" }], demand: [{ id: "SO1", kind: "sales_order", location: "C", product: "FG", qty: 12, date: "2027-01-08" }], lanes: [{ id: "PC", origin: "P", destination: "C", modes: [{ mode: "road", transit_days: 1 }] }] });
+  const bill = (ds: any, date: string, price: number) => supplier({ ...ds, settings: { ...ds.settings, planning_start: date } }, { action: "enter_invoice", date, tax: 0, lines: [{ id: "PO1", qty: 12, price }] });
+  const sell = (ds: any) => post(ds, { action: "deliver", order: "SO1", ship_from: "P", qty: 12, date: "2027-01-06" });
+  const wrong = supplier(bill(post(ds0, { action: "receive", order: "PO1", qty: 12, date: "2027-01-04" }), "2027-01-05", 130), { action: "cancel_invoice", po: "SI-00001", date: "2027-01-06" }), old = before ? sell(wrong) : wrong;
+  const kept = { ...old, supplier_invoices: old.supplier_invoices.map(({ booked_after: _, booked_on: __, cancelled_entry: ___, ...i }: any) => i) }, right = bill(kept, "2027-01-06", 120), all = before ? right : sell(right);
+  return ["1400", "2110", "5100", "5220"].map((a) => Math.round((buildAccountingView(all).balances.find((b) => b.account === a)?.balance ?? 0) * 100) / 100);
+}));
+
 // ---- 138: SO-1 is due at the depot itself on Fri 8 Jan, two days on the road from the factory. It is picked up at the depot, from the 30 there, on the 8th; on the list for three
 // days ahead it stands from Tue 5 Jan on, not on the 4th. SO-2 goes to a customer a day from the depot: it leaves there on the 7th for the 8th, so it stands on the list on the 4th already.
 T("NEXT-138 an order due at a depot leaves from the depot on its day, not from the factory before it", [[["SO-2", "DC", "2027-01-07", 10]], [["SO-2", "DC", "2027-01-07", 10], ["SO-1", "DC", "2027-01-08", 20]]], () => {

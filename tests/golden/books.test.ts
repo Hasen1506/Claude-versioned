@@ -145,7 +145,7 @@ test("BOOKS-59 two payments of one bill have two numbers, in the books and in Ta
 });
 
 test("BOOKS-RANDOM over random orders the books agree, no voucher changes afterwards, and what is still to pay is what is left of the orders", () => {
-  for (let seed = 1; seed <= 400; seed++) {   // from the 151st on the books were begun before the update, which kept no bill's place among the vouchers
+  for (let seed = 1; seed <= 700; seed++) {   // from the 151st on the books were begun before the update, which kept no bill's place among the vouchers; from the 401st on it comes in the middle of a day
     const pick = ((d) => (n: number) => d.int(0, n - 1))(dice(seed)), qty = 10 + pick(40), price = 100, foreign = seed % 3 === 0, stock = pick(3) * 50;
     let ds = castings(stock, qty), day = START, wanted = qty, billed = 0, owed = 0, paidIn = 0, back = 0, worth = stock * 100, plain = true;
     if (foreign) { ds.settings.fx_rates = { USD: 80 }; ds.purchasing_sources[0] = buy({ price: 1.25, currency: "USD" }); Object.assign(ds.receipts[0], { price: 1.25 }); }
@@ -154,7 +154,7 @@ test("BOOKS-RANDOM over random orders the books agree, no voucher changes afterw
     const open = () => ds.receipts.find((r: any) => r.id === "PO1")?.qty ?? 0, here = () => ds.location_products.find((l: any) => l.location === "P" && l.product === "FG")?.on_hand ?? 0;
     let last = START;
     for (let k = 0; k < 9; k++) {
-      day = new Date(Date.parse(last) + (pick(3) + (seed > 150 && k === 5 ? 1 : 0)) * 864e5).toISOString().slice(0, 10);   // (the update comes overnight)
+      day = new Date(Date.parse(last) + (pick(3) + (seed > 150 && seed <= 400 && k === 5 ? 1 : 0)) * 864e5).toISOString().slice(0, 10);   // (the update comes overnight, or during the day)
       ds = at(ds, last = day);
       if (seed > 150 && k === 5) {
         ds = { ...ds, supplier_invoices: ds.supplier_invoices?.map(({ booked_after: _, booked_on: __, cancelled_entry: ___, ...i }: any) => i) }; say.push("the update");
