@@ -1,5 +1,6 @@
 // Faults found when the planner that works in steps was tested (draft #118), the second list, each worked out by hand.
 // Mon 4 Jan 2027 is the first day. Machines and crews work Monday to Friday, 6:00 to 14:00, 40 h a week; one unit is one hour's work unless a case says otherwise.
+import { buildMd04Timeline } from "../../scp/web/src/lib/planningViews.ts";
 import { setOvertime } from "../../scp/web/src/lib/overtime.ts";
 import { computePlanBundle, runWeekLoad } from "../../server/engine/core.ts";
 import { base, buy, dem, lp, res, route, T } from "./fixtures.ts";
@@ -38,6 +39,12 @@ T("TESTED-NOT-OUT nobody is asked to push out an order a customer waits for", { 
     demand: [dem(100, "2027-01-08", { id: "A" }), dem(100, "2027-01-29", { id: "B" })] });
   return { ...has(ds), out: says(ds, "RESCHEDULE_OUT", "RECEIPT_NOT_NEEDED") };
 });
+// 40 FG are wanted on Mon 25 and have a lead time of one day, so the plan first asks for their 40 RM on Fri 22. They are 40 h of work and begin on Mon 18 (see TESTED-IN-HAND),
+// the day PO-1 brings the RM: it isn't 4 days too soon.
+T("TESTED-NOT-OUT-RUN nobody is asked to push out parts that a run takes on the day they come", { A: ["2027-01-25", 0], made: ["FG R1 342-446"], out: [] }, () => {
+  const ds = parts({ production_sources: [route({ lead_time_days: 1, components: [{ product: "RM", qty: 1 }] })], receipts: [{ id: "PO-1", kind: "purchase", location: "P", product: "RM", qty: 40, due_date: "2027-01-18" }], demand: [dem(40, "2027-01-25", { id: "A" })] });
+  return { A: has(ds).A, made: made(ds), out: says(ds, "RESCHEDULE_OUT", "RECEIPT_NOT_NEEDED") };
+});
 // 10 FG are wanted on Fri 8. RM takes 14 days: there on Mon 18, 10 days after it. Mon 18 8 h, Tue 19 2 h: done on the 19th, 11 days late. Both orders say so.
 T("TESTED-LATE-SAYS a run that comes late because it waits for its parts says so, with the day", { A: ["2027-01-19", 10], run: ["MO: the RM it needs comes only on 2027-01-18. It is available 2027-01-19, 11 d after it is needed"], silent: [] }, () => {
   const ds = parts({ purchasing_sources: [buy({ product: "RM", lead_time_days: 14 })], demand: [dem(10, "2027-01-08", { id: "A" })] }), { plan } = computePlanBundle(ds);
@@ -59,6 +66,34 @@ T("TESTED-PARTS-RESERVE parts that also fill the reserve are not put off", "2027
   const ds = parts({ location_products: [lp(), lp({ product: "G" }), lp({ product: "RM", safety_stock: { method: "fixed", qty: 8 } })], purchasing_sources: [buy({ product: "RM", lead_time_days: 1 })], demand: [dem(40, "2027-01-08", { product: "G", priority: 1 }), dem(8, "2027-01-08", { priority: 9 })] });
   return computePlanBundle(ds).plan.orders.filter((x) => x.product === "RM").map((o) => o.available_date).sort()[0];
 });
+
+// ---- 16. a night shift with a break ----
+// R1 works from 22:00 to 6:00 with a break from 2:00 to 2:30: 7.5 h. 15 FG at half an hour each fill the night that begins on Mon 4 and are done at 6:00: Monday's work, for Monday's customer.
+// The next 15 are the Tuesday night's.
+T("TESTED-NIGHT-BREAK what a night shift does after its break belongs to the day it began on", { A: ["2027-01-04", 0], B: ["2027-01-05", 0], load: { "2027-01-04": 7.5, "2027-01-05": 7.5 } }, () => {
+  const ds = five({ resources: [res({ shifts: [{ start: "22:00", end: "06:00", break_start: "02:00", break_minutes: 30 }] })], production_sources: [route({ operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.5 }] })],
+    demand: [dem(15, "2027-01-04", { id: "A" }), dem(15, "2027-01-05", { id: "B" })] });
+  return { ...has(ds), load: computePlanBundle(ds).plan.resources[0].daily_load };
+});
+
+// ---- 17. a load in parts ----
+// 80 FG are wanted at the depot on Fri 8 and 40 are at the plant. The other 40 are made 8 a day from Mon 4 to Fri 8 and can leave the next morning; the way takes two days, and nothing leaves on a weekend.
+// Wed 6: 40 + Monday's 8 + Tuesday's 8 = 56 leave and are there on Fri 8. Then 8 leave on Thu 7 (there Sat 9), 8 on Fri 8 (there Sun 10) and the last 8, done on Friday, on Mon 11 (there Wed 13).
+// At the end of the first week the depot is 80 - 56 - 8 - 8 = 8 short and the plant has the last 8; it was 80 short and 0. The page of the product has a line for each part.
+const depot = (o: any = {}) => five({ products: [{ id: "FG", type: "FG", price: 100 }], location_products: [lp({ on_hand: 40 }), lp({ location: "DC" })], production_sources: [route()], lanes: [{ id: "L", origin: "P", destination: "DC", modes: [{ mode: "truck", transit_days: 2, cost_per_unit: 1, default: true }] }], demand: [dem(80, "2027-01-08", { id: "A", location: "DC" })], ...o });
+const listed = (ds: any, at: string, kind: string) => { const { plan, requirements } = computePlanBundle(ds); return buildMd04Timeline(ds, plan, requirements, "FG", at, { prod: (x) => x, loc: (x) => x }).rows.filter((r) => r.elementLabel.startsWith(kind)).map((r) => [r.date, r.qty]); };
+const left = (ds: any, at: string) => computePlanBundle(ds).plan.nodes.find((n) => n.location === at && n.product === "FG")!.buckets[0].projected_on_hand;
+const leaves = [["2027-01-06", -56], ["2027-01-07", -8], ["2027-01-08", -8], ["2027-01-11", -8]], comes = [["2027-01-08", 56], ["2027-01-09", 8], ["2027-01-10", 8], ["2027-01-13", 8]];
+T("TESTED-LOAD-PARTS a load that goes in parts is shown and counted part by part", { leaves, comes, plant: 8, depot: -8 }, () => ({ leaves: listed(depot(), "P", "Transfer out"), comes: listed(depot(), "DC", "Transfer"), plant: left(depot(), "P"), depot: left(depot(), "DC") }));
+// The same as a load that is firm already, for Wed 6, with nothing at the plant and 24 to bring: Monday's and Tuesday's 16 leave on Wed 6, Wednesday's 8 on Thu 7. Nothing leaves before it is made.
+T("TESTED-LOAD-FIRM a firm load leaves when its goods are made, not before", { leaves: [["2027-01-06", -16], ["2027-01-07", -8]], comes: [["2027-01-08", 16], ["2027-01-09", 8]] }, () => {
+  const ds = depot({ location_products: [lp(), lp({ location: "DC" })], demand: [dem(24, "2027-01-08", { id: "A", location: "DC" })],
+    receipts: [{ id: "TO-9", kind: "transfer", location: "DC", product: "FG", qty: 24, start_date: "2027-01-06", due_date: "2027-01-08", source: "L", reservations: [{ location: "P", product: "FG", qty: 24, date: "2027-01-06" }] }] });
+  return { leaves: listed(ds, "P", "Transfer out"), comes: listed(ds, "DC", "Transfer") };
+});
+// Where the lane isn't known the load goes whole, when the last of it is there: Thu 7, not Wed 6.
+T("TESTED-LOAD-WHOLE a firm load without a lane leaves when all of it is there", [["2027-01-07", -24]], () => listed(depot({ location_products: [lp(), lp({ location: "DC" })], demand: [dem(24, "2027-01-08", { id: "A", location: "DC" })],
+  receipts: [{ id: "TO-9", kind: "transfer", location: "DC", product: "FG", qty: 24, start_date: "2027-01-06", due_date: "2027-01-08", reservations: [{ location: "P", product: "FG", qty: 24, date: "2027-01-06" }] }] }), "P", "Transfer out"));
 
 // ---- 20. the weekly load ----
 const week = (ds: any) => { const m = runWeekLoad(ds).machines.find((x) => x.resource === "R1"); return m ? [m.weeks[0].required_hours, m.weeks[0].status, m.short_hours] : null; };

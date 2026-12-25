@@ -2103,7 +2103,7 @@ class Planner {
     for (const o of this.orders) {
       const d = done.get(o.id)!, node = nodeKey(o.location, o.product), about = { node, order: o.id, when: o.need_date, qty: o.qty }, waits = waitsFor(o.id);
       const planned = o.available_date, began = o.start_date, never = d.ready >= beyond;
-      this.readyBy.set(o.id, d.lots.map(([on, q, last]) => [on, q, last]));
+      this.readyBy.set(o.id, d.lots.map(([on, q, last, out]) => [on, q, last, out]));
       this.outBy.set(o.id, d.lots.map(([on, q, , out]) => [out, q, undefined, on]));
       if (o.kind === "transfer" && !never && new Set(d.lots.map((l) => l[0])).size > 1) {
         this.deliveries.set(o.id, [...group(d.lots, (l) => String(l[0]))].map(([on, lots]) => ({ date: toIso(grBefore(ds, o.location, o.product, +on)), qty: sum(lots, (l) => l[1]) })));
@@ -2188,7 +2188,7 @@ class Planner {
       if (d.ready >= beyond && !d.steps.length) continue;
       if (day > r.date && d.waits) r.asked ??= r.date;
       r.date = Math.max(this.start, day);
-      for (const p of this.pegsOn(r)) for (const c of this.chunks.get(p)!) if (c[0] === r.date + 1 && (c[3] ?? c[0]) <= r.date) c[0] = r.date; // done that morning
+      if (j.kind !== "transfer") for (const p of this.pegsOn(r)) for (const c of this.chunks.get(p)!) if (c[0] === r.date + 1 && (c[3] ?? c[0]) <= r.date) c[0] = r.date; // done that morning
     }
     this.sayNotYet();
     this.resDaily.clear();
@@ -2256,8 +2256,10 @@ class Planner {
     this.ds = whole;
     this.firm = new Map(whole.receipts.map((r) => [r.id, r]));
     const inputs = new Map<string, string>(); // what they take has a name of its own
+    const bits = new Map<string, [Day, number][]>();
     for (const [rc, o] of pairs) {
-      const node = nodeKey(rc.location, rc.product), on = o.available_date;
+      const node = nodeKey(rc.location, rc.product), on = o.available_date, some = this.comesOn(o);
+      if (some) bits.set(rc.id, some);
       for (const [k, c] of Object.entries(costs)) this.kpi[c] -= o.costs[k] ?? 0;
       this.orderById.delete(o.id);
       this.receiptsAt.set(node, [...(this.receiptsAt.get(node) ?? []), rc]);
@@ -2283,6 +2285,7 @@ class Planner {
       const id = names.get(sp.id);
       if (id && (sp.kind === "order" || sp.kind === "co_product")) Object.assign(sp, { id, kind: sp.kind === "order" ? "receipt" : sp.kind, fixed: this.firm.get(id)!.scheduled });
     }
+    for (const st of this.state.values()) st.supplies = st.supplies.flatMap((sp) => (names.size && sp.kind === "receipt" && bits.has(sp.id) ? bits.get(sp.id)!.map(([day, qty]): Supply => ({ ...sp, qty, date: day, avail_date: day })) : [sp]));
     this.pegsOfSupply.clear();
     this.byRequirement = null;
     for (const p of this.pegs) {
@@ -2474,6 +2477,29 @@ class Planner {
     return out;
   }
 
+  /** The days a supply comes on, with how much, where that is more than one: a load goes as its goods are there. A run counts when it is done,
+   *  unless somebody takes of it before that. */
+  private comesOn(o: Order): [Day, number][] | null {
+    if (o.projected_available_date === null) return null;
+    const by = new Map<Day, number>(), taken = (this.pegsOfSupply.get(o.id) ?? []).filter((p) => p.supply_kind === "order").flatMap((p) => this.pegChunks(p)), soon = new Map<Day, number>(); // taken on the day it was done
+    if (o.kind !== "transfer" && !taken.some(([d]) => d < o.available_date)) return null;
+    for (const [d, q, , made] of taken) if (made === d) add(soon, d, q);
+    for (const [on, q, , out = on] of this.readyBy.get(o.id) ?? []) {
+      const n = out < on ? Math.min(q, soon.get(out) ?? 0) : 0;
+      if (n > EPS) (add(by, out, n), add(soon, out, -n));
+      if (q - n > EPS) add(by, Math.min(on, o.available_date), q - n);
+    }
+    return by.size < 2 && by.has(o.available_date) ? null : [...by].sort((a, b) => a[0] - b[0]);
+  }
+  /** The same for what a load takes: it leaves as it comes. */
+  private leaves(r: Req): [Day, number][] | null {
+    if (r.kind !== "transfer") return null;
+    const by = new Map<Day, number>(), got = this.pegsOn(r).flatMap((p) => this.pegChunks(p)).filter(([d]) => d < this.b.end + 3650);
+    for (const [d, q] of got) add(by, d > r.date ? locationCalendar(this.ds, r.location).nextWorkday(d) : r.date, q);
+    const rest = r.qty - sum(got, (c) => c[1]);
+    if (rest > 1e-6) add(by, Math.max(...by.keys(), r.date), rest);
+    return by.size < 2 ? null : [...by].sort((a, b) => a[0] - b[0]);
+  }
   // ------------------------------------------------------------------ outputs
   private result(): PlanResult {
     const ds = this.ds;
@@ -2519,7 +2545,9 @@ class Planner {
     const sev = { error: 0, warning: 1, info: 2 };
     this.exceptions.sort((a, b) => sev[a.severity] - sev[b.severity] || cmp(a.code, b.code) || cmp(a.location ?? "", b.location ?? "") ||
       cmp(a.product ?? "", b.product ?? "") || (a.date ?? this.start) - (b.date ?? this.start));
-    const iso = (d: Day | null) => (d === null ? null : toIso(d));
+    const iso = (d: Day | null) => (d === null ? null : toIso(d)), said = (parts: [Day, number][] | null) => parts?.filter(([d]) => d < this.b.end + 3650).map(([d, qty]) => ({ date: toIso(d), qty })) ?? null;
+    const comes = group([...this.state.values()].flatMap((st) => st.supplies.filter((x) => x.kind === "receipt")), (x) => x.id);
+    const inBits = (id: string) => { const by = new Map<Day, number>(); for (const x of comes.get(id) ?? []) add(by, x.avail_date, x.qty); return by.size < 2 && by.has(this.receiptDates.get(id)!) ? null : [...by].sort((a, b) => a[0] - b[0]); };
     // open purchase orders that would cover a planned purchase if they came sooner
     const open = new Map<Node, ScheduledReceipt[]>();
     for (const r of ds.receipts) {
@@ -2534,10 +2562,10 @@ class Planner {
       nodes,
       orders: this.orders.map((o) => ({ ...o, need_date: toIso(o.need_date), start_date: toIso(o.start_date),
         due_date: toIso(o.due_date), available_date: toIso(o.available_date), wanted_start: iso(o.wanted_start),
-        projected_available_date: iso(o.projected_available_date), limited_until: iso(o.limited_until),
+        projected_available_date: iso(o.projected_available_date), limited_until: iso(o.limited_until), parts: said(this.comesOn(o)),
         open_later: o.kind === "buy" ? (open.get(nodeKey(o.location, o.product)) ?? []).filter((r) => expectedDate(r) > o.need_date).map((r) => r.id) : [] })),
-      requirements: [...this.state.values()].flatMap((st) => [...st.reqs, ...this.refusedAt(st)].map(({ held_by, ...r }) => ({ ...r, date: toIso(r.date), asked: r.asked === undefined ? null : toIso(r.asked), held_by: held_by ?? null }))),
-      receipts: ds.receipts.map((r) => ({ id: r.id, kind: r.kind, location: r.location, product: r.product, qty: expectedQty(r), date: iso(this.receiptDates.get(r.id)! < this.b.end + 3650 ? this.receiptDates.get(r.id)! : this.b.end) })),
+      requirements: [...this.state.values()].flatMap((st) => [...st.reqs, ...this.refusedAt(st)].map(({ held_by, ...r }) => ({ ...r, date: toIso(r.date), asked: r.asked === undefined ? null : toIso(r.asked), held_by: held_by ?? null, parts: said(this.leaves(r)) }))),
+      receipts: ds.receipts.map((r) => ({ id: r.id, kind: r.kind, location: r.location, product: r.product, qty: expectedQty(r), date: iso(this.receiptDates.get(r.id)! < this.b.end + 3650 ? this.receiptDates.get(r.id)! : this.b.end), parts: said(inBits(r.id)) })),
       pegs: this.pegs.map(({ last: _, ...p }) => p),
       resources,
       exceptions: this.exceptions.map((e) => ({ ...e, date: iso(e.date) })),
@@ -2560,18 +2588,23 @@ class Planner {
       target_stock: targetAt(st.targets, b.end - 1), below_safety: 0, shortage: 0, holding_cost: 0, at_risk: 0 }));
     // the free stock: what is held for a sales order, and what it covers, is that order's alone
     for (const r of st.netted ?? st.reqs) {
-      const bi = this.b.indexOf(r.date);
-      if (bi < 0 || bi >= n) continue;
-      if (r.kind === "forecast" || r.kind === "sales_order") bks[bi].gross_independent += r.qty;
-      else if (r.kind === "expiry") bks[bi].expiring += r.qty;
-      else bks[bi].gross_dependent += r.qty;
+      for (const [day, q] of this.leaves(r) ?? [[r.date, r.qty]]) {
+        const bi = this.b.indexOf(day);
+        if (bi < 0 || bi >= n) continue;
+        if (r.kind === "forecast" || r.kind === "sales_order") bks[bi].gross_independent += q;
+        else if (r.kind === "expiry") bks[bi].expiring += q;
+        else bks[bi].gross_dependent += q;
+      }
     }
     for (const sp of st.supplies) {
       if (sp.kind === "on_hand" || sp.segment !== null) continue;
-      const bi = this.b.indexOf(sp.avail_date);
-      if (bi < 0 || bi >= n) continue;
-      if (sp.kind === "receipt") bks[bi].scheduled_receipts += sp.qty;
-      else bks[bi].planned_receipts += sp.qty;
+      const o = sp.kind === "order" || sp.kind === "co_product" ? this.orderById.get(sp.id) : undefined, parts = o ? this.comesOn(o) : null;
+      for (const [day, q] of parts?.map(([d, q]) => [d, (q * sp.qty) / o!.qty]) ?? [[sp.avail_date, sp.qty]]) {
+        const bi = this.b.indexOf(day);
+        if (bi < 0 || bi >= n) continue;
+        if (sp.kind === "receipt") bks[bi].scheduled_receipts += q;
+        else bks[bi].planned_receipts += q;
+      }
     }
     const customer = this.isCustomer(node);
     const onhand = customer ? 0 : lp.on_hand;

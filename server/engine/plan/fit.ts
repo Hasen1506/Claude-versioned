@@ -20,10 +20,10 @@ const SHORT_LIFE = 7;
 export function dayTurns(ds: Data): number {
   let turn = 24, night = false;
   for (const r of ds.resources) for (let d = 0; d < 14; d++) for (const [a, b] of dayCapacity(r, resourceCalendar(ds, r.id), ds.settings.planning_start + d, ds.day_start_hour).windows) {
-    turn = Math.min(turn, a % 24);
+    if (a < 24) turn = Math.min(turn, a); // after midnight a night shift comes back from its break: no shift begins there
     night ||= b > 24 + EPS;
   }
-  return night ? turn : 0;
+  return night ? turn % 24 : 0;
 }
 
 export interface Peg { kind: "on_hand" | "receipt" | "co_product" | "order" | "follow_up"; supply: string; qty: number; last?: Day }
@@ -561,7 +561,7 @@ export class Fit {
       if (by > late) (late = by, waits = { want: w.id, day: g.day });
     }
     const comes = j.comes.map(([d, q, last]): [Day, number, Day?] => [Math.min(this.beyond, d + late), q, last]);
-    this.finish(j, { start: j.start, end: this.morning(comes.at(-1)![0]), due: comes.at(-1)![0], ready: comes.at(-1)![0], out: comes.at(-1)![0], moved: late > 0, steps: [], windows: new Map(), waits, missing: comes.at(-1)![0] >= this.beyond }, this.lots(comes));
+    this.finish(j, { start: Math.min(this.beyond, j.start + late), end: this.morning(comes.at(-1)![0]), due: comes.at(-1)![0], ready: comes.at(-1)![0], out: comes.at(-1)![0], moved: late > 0, steps: [], windows: new Map(), waits, missing: comes.at(-1)![0] >= this.beyond }, this.lots(comes));
   }
 
   /** A purchase that is only planned comes when it is wanted, or as soon after as it can when it is ordered today. */

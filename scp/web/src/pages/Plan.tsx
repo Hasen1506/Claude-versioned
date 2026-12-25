@@ -484,7 +484,7 @@ function OrderTable({ plan, orders, sel, onSelect, compact }: {
             <td className="small">{o.origin ? <Loc id={o.origin} /> : "made here"}</td>
             <td className="num">{qty(o.qty)}{o.start_qty > o.qty && <div className="faint small">{qty(o.start_qty)} started</div>}</td>
             <td className="small">{day(o.start_date)}{o.start_in_past && <> <Badge sev="warning">past</Badge></>}</td>
-            <td className="small">{day(o.available_date)}{o.fence_shifted && <> <Badge sev="info">after the fixed period</Badge></>}
+            <td className="small">{day(o.available_date)}{(o.parts?.length ?? 0) > 1 && <div className="faint small">in {o.parts!.length} parts, the first on {day(o.parts![0].date)}</div>}{o.fence_shifted && <> <Badge sev="info">after the fixed period</Badge></>}
               {o.capacity_shift_days !== 0 && <> <Badge sev={o.capacity_shift_days > 0 ? "warning" : "info"}>{o.capacity_shift_days > 0 ? `+${o.capacity_shift_days}` : o.capacity_shift_days} days to fit</Badge></>}
               {Object.keys(o.step_resources ?? {}).length > 0 && <> <Badge sev="info">other machine</Badge></>}</td>
             <td className="num">{o.delay_days === -1 ? <Badge sev="error">no date</Badge> : (o.delay_days ?? 0) > 0 ? <><Badge sev="warning">{o.delay_days} d</Badge>{partOnTime(o) && <div className="faint small">{qty(o.projected_on_time_qty ?? 0)} on time</div>}</> : "·"}</td>
@@ -567,6 +567,7 @@ function PegTree({ plan, orderId }: { plan: PlanResult; orderId: string }) {
           {o.origin && <>From {nm.loc(o.origin)}. </>}Start {day(o.start_date)}, ready to use {day(o.available_date)}, needed {day(o.need_date)}
           {o.projected_available_date && o.projected_available_date !== o.available_date && <>. Expected {partOnTime(o)
             ? <>{qty(o.projected_on_time_qty ?? 0)} on time, the rest by {day(o.projected_available_date)}</> : day(o.projected_available_date)}</>}
+          {(o.parts?.length ?? 0) > 1 && <>. It comes in parts: {o.parts!.map((p) => `${qty(p.qty)} on ${day(p.date)}`).join(", ")}</>}
         </div>
         <div className="muted small">Costs {money(o.total_cost, plan.currency)}{o.shipments ? ` in ${plural(o.shipments, "shipment")}` : ""}</div>
         {(buffer > 1e-6 || rounding > 1e-6) && (

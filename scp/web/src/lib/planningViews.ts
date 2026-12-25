@@ -235,8 +235,18 @@ export function buildMd04Timeline(
     });
   }
 
+  // what comes or goes in parts is a line for each part, on its day
+  const bits = new Map<string, { date: string; qty: number }[]>([...plan.receipts.map((r) => [`rec-${r.id}`, r.parts ?? []] as const), ...plan.orders.map((o) => [`ord-${o.id}`, o.parts ?? []] as const),
+    ...reqs.map((r) => [`req-${r.id}-${r.date}`, (r.parts ?? []).map((p) => ({ date: p.date, qty: -p.qty }))] as const)]);
+  for (const o of plan.orders) for (const c of o.parts?.length ? (ds.production_sources ?? []).find((x) => x.id === o.source_id)?.co_products ?? [] : []) // comes as the run does
+    if (c.product === prod) bits.set(`co-${o.id}-${prod}`, o.parts!.map((p) => ({ date: p.date, qty: (p.qty * (raw.find((e) => e.id === `co-${o.id}-${prod}`)?.qty ?? 0)) / o.qty })));
+  const lines = raw.flatMap((e) => {
+    const parts = bits.get(e.id) ?? [];
+    return parts.length ? parts.map((p, i) => ({ ...e, id: i ? `${e.id}-${i + 1}` : e.id, date: p.date, qty: p.qty, dataText: parts.length > 1 ? `${e.dataText}, part ${i + 1} of ${parts.length}` : e.dataText })) : [e];
+  });
+
   const rank = { stock: 0, in: 1, out: 2 };
-  raw.sort((a, b) => {
+  lines.sort((a, b) => {
     const aStock = a.kind === "stock" ? 0 : 1;
     const bStock = b.kind === "stock" ? 0 : 1;
     if (aStock !== bStock) return aStock - bStock;
@@ -252,7 +262,7 @@ export function buildMd04Timeline(
   let exceptionCount = 0;
   const rows: Md04Row[] = [];
 
-  for (const e of raw) {
+  for (const e of lines) {
     if (e.held) continue;
     bal += e.qty;
     if (e.kind === "in") totalReceipts += e.qty;

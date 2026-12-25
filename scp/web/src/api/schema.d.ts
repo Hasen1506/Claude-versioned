@@ -3482,6 +3482,7 @@ export interface components {
       "shipments": (number | null);
       "delay_days": number;
       "projected_available_date": (string | null);
+      "parts"?: ({ "date": string; "qty": number }[] | null);
       "projected_on_time_qty": (number | null);
       "limited_by": (string | null);
       "limited_at": (string | null);
@@ -4271,6 +4272,7 @@ export interface components {
       "consumed_forecast": number;
       "past_due": boolean;
       "asked"?: (string | null);
+      "parts"?: ({ "date": string; "qty": number }[] | null);
     };
     "Requisition": {
       "id": string;
@@ -4888,6 +4890,7 @@ export interface components {
       "product": string;
       "qty": number;
       "date": string;
+      "parts"?: ({ "date": string; "qty": number }[] | null);
     };
     "SearchInfo": {
       "mode": ("plan" | "rule" | "manual" | "optimized");

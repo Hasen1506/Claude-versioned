@@ -25,8 +25,9 @@ test("RANDOM-STOCK stock adds up: what was there and came in is what went out an
     const { plan, requirements, pegs } = computePlanBundle(ds), made = plan.orders.filter((o) => o.kind === "make");
     for (const l of ds.location_products) {
       const here = (x: any) => x.location === l.location && x.product === l.product, at = `${seed} ${l.product} at ${l.location}`;
-      const inTime = plan.orders.filter((o) => here(o) && o.projected_available_date && o.projected_available_date < addDays(ds.settings.planning_start, ds.settings.horizon_days)); // what comes after the last day is not in its stock
-      const came = l.on_hand + total(ds.receipts.filter(here), (r) => r.qty) + total(inTime, (o) => o.qty);
+      const end = addDays(ds.settings.planning_start, ds.settings.horizon_days), late = (x: any) => total(x.parts ?? [], (p: any) => (p.date < end ? 0 : p.qty)); // what comes or leaves after the last day is not in its stock
+      const came = l.on_hand + total(ds.receipts.filter(here), (r) => r.qty) + total(plan.orders.filter(here), (o) => (o.parts ? o.qty - late(o) : o.projected_available_date && o.projected_available_date < end ? o.qty : 0));
+      const stays = total(requirements.filter((r) => here(r) && r.kind === "transfer"), late);
       const sold = total(ds.demand.filter(here), (d) => d.qty);
       const sentOn = total(plan.orders.filter((o) => o.kind === "transfer" && o.origin === l.location && o.product === l.product), (o) => o.qty);
       const used = total(made.filter((o) => o.location === l.location), (o) => {
@@ -34,7 +35,7 @@ test("RANDOM-STOCK stock adds up: what was there and came in is what went out an
         return total(src.components.filter((c: any) => c.product === l.product), (c) => (c.qty * o.qty) / src.yield_rate);
       });
       const node = plan.nodes.find(here)!, last = node.buckets.at(-1)!;
-      near(last.projected_on_hand, came - sold - sentOn - used, `${at}: stock at the end`, 0.05);
+      near(last.projected_on_hand, came - sold - sentOn - used + stays, `${at}: stock at the end`, 0.05);
       near(total(requirements.filter(here), (r) => r.qty), sold + sentOn + used, `${at}: needs`, 0.05);
       let stock = l.on_hand;
       for (const b of node.buckets) {
