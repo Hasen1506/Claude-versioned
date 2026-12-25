@@ -70,8 +70,10 @@ function CapacityPage({ ds, sel }: { ds: Dataset; sel?: string }) {
       right={<>{plan && <Provenance kind="solved" at={run.at} stale={stale} />}
         <RunButton running={run.running} has={!!plan} onClick={() => store.run("plan")} disabled={blocking} /></>} />
   );
+  // who had it on, or off, has to know that it decides something else now
+  const limits = <p className="small muted" style={{ margin: 0 }} data-testid="machine-limits-note">The plan always keeps to the hours of machines, crews and tools. The setting &quot;Plan within machine capacity&quot; no longer counts for that: it is now &quot;Keep to the weekly limits of suppliers and lanes&quot;, and here it is {ds.settings.capacity_constrained ? "on" : "off"}.</p>;
   if (!plan) {
-    return <div>{head}<div className="content stack"><WeekLoadPanel ds={ds} /><Panel><Empty title={blocking ? "Fix the data check first" : "No supply plan yet"}>
+    return <div>{head}<div className="content stack">{limits}<WeekLoadPanel ds={ds} /><Panel><Empty title={blocking ? "Fix the data check first" : "No supply plan yet"}>
       {blocking ? <a className="btn" href={href("readiness")}>Open the data check</a>
         : <button className="btn" onClick={() => store.run("plan")} disabled={run.running}>Calculate the supply plan</button>}
     </Empty></Panel></div></div>;
@@ -82,6 +84,7 @@ function CapacityPage({ ds, sel }: { ds: Dataset; sel?: string }) {
   }
   return (
     <div>{head}<div className="content stack">
+      {limits}
       <WeekLoadPanel ds={ds} />
       {loads.length === 0 ? <Panel><Empty title="No machines or crews">Add resources and routings to see their load.</Empty></Panel> : <>
         <div className="row wrap" role="tablist" aria-label="Machines and crews">

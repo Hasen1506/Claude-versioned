@@ -256,9 +256,9 @@ export function WorkSchedulingView({ ds, prod, loc, lp }: { ds: Dataset; prod: s
     <div className="stack" data-testid="material-work-scheduling-view">
       <div className="md04-kpi-bar">
         <div className={`md04-kpi ${isPpds ? "ok" : ""}`}>
-          <span className="md04-kpi-lbl">Scheduling Mode</span>
-          <span className="md04-kpi-val" style={{ fontSize: 16 }}>{isPpds ? "In detail" : "In the plan only"}</span>
-          <span className="md04-kpi-sub">{isPpds ? "On the shop-floor schedule" : "Turn on under Ordering"}</span>
+          <span className="md04-kpi-lbl">Marked for scheduling</span>
+          <span className="md04-kpi-val" style={{ fontSize: 16 }}>{isPpds ? "Yes" : "No"}</span>
+          <span className="md04-kpi-sub">{isPpds ? "Listed by the Schedule's filter" : "Every run is on the Schedule all the same"}</span>
         </div>
         <div className="md04-kpi">
           <span className="md04-kpi-lbl">Setup Group</span>

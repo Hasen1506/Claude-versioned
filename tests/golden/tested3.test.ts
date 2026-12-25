@@ -4,7 +4,7 @@ import { applySchedule, runSchedule } from "../../server/engine/schedule.ts";
 import { computePlanBundle } from "../../server/engine/core.ts";
 import { commitPromise, firmOrders } from "../../server/engine/orders.ts";
 import { examples } from "./cases.ts";
-import { workshop } from "./random.ts";
+import { twoStages, workshop } from "./random.ts";
 import { base, buy, dem, lp, res, route, T } from "./fixtures.ts";
 
 const five = (o: any = {}): any => base({ calendars: [{ id: "C5", workdays: [0, 1, 2, 3, 4], holidays: [] }], products: [{ id: "FG", type: "FG", price: 100 }], resources: [res()], location_products: [lp()], ...o, settings: { default_calendar: "C5", horizon_days: 56, ...o.settings } });
@@ -176,3 +176,10 @@ const reserved = (there: number, more: any[] = []): any => five({ products: [{ i
   demand: [dem(100, "2027-01-20", { id: "A" }), ...more] });
 T("LAST-RESERVE a run for the reserve leaves an order its parts", { A: ["2027-01-20", 0] }, () => has(reserved(100)));
 T("LAST-RESERVE only what fills the reserve waits", { A: ["2027-01-20", 0], B: ["2027-01-27", 0] }, () => has(reserved(130, [dem(30, "2027-01-27", { id: "B", product: "G" })])));
+
+// ---- 21. Improve says what it did ----
+// Another order of the runs than the plan's is "Best found", the plan's own is "As planned": in these workshops the one or the other, and never the plan's name on a changed board.
+T("LAST-IMPROVE-SAYS a changed board is never called as planned", [], () => ([[twoStages, 57], [twoStages, 48], [workshop, 21], [workshop, 33], [workshop, 51], [workshop, 3]] as const).flatMap(([make, seed]) => {
+  const ds: any = make(seed), was = runSchedule(ds), now = runSchedule(ds, { forceOptimize: true }), board = (r: any) => JSON.stringify(r.ops.map((o: any) => [o.order, o.seq, o.resource, o.start]).sort());
+  return (board(was) !== board(now)) === (now.search.moves_accepted > 0) ? [] : [seed];
+}));

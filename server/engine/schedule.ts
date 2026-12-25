@@ -99,6 +99,7 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
     // an order of the runs that would leave customers worse off once its dates are sent is not an improvement
     if (mode === "optimized" && result !== plan && sent.kpis.late_qty > plan.kpis.late_qty + 1e-3) (result = plan, accepted = 0, trace = [plan.kpis.objective]);
     else if (result !== plan) result = sent;
+    if (mode === "optimized" && result !== plan) accepted = Math.max(1, accepted); // a better order it began from is one too
   }
 
   const seconds = Math.max(0.001, Math.round(((Date.now() - t0) / 1000) * 1000) / 1000), hours = result.otHoursByRes, used = Object.keys(hours).length > 0;
@@ -132,7 +133,7 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
             steps: result.ops.length,
             machines_changed: 0,
             kept: accepted > 0,
-            note: accepted ? `Better order found: ${tried} tried, ${accepted} improvements` : `No better order found in ${tried} tries: the plan's own stays`,
+            note: accepted ? `Better order found: ${tried} tried, ${accepted} improvement${accepted === 1 ? "" : "s"}` : `No better order found in ${tried} tries: the plan's own stays`,
           }
         : null,
     },

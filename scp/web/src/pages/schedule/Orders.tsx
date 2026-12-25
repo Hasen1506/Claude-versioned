@@ -45,12 +45,12 @@ export function OrderDetail({ res, id, busy, onMove }: {
       }
     >
       <div className="grid-auto" style={{ marginBottom: 12 }}>
-        <StatTile label="Released" value={when(origin, o.release)} sub={o.firm ? "firm production order" : `MRP start ${o.mrp_start_date}`} />
+        <StatTile label="Released" value={when(origin, o.release)} sub={o.firm ? "firm production order" : `planned to start ${day(o.mrp_start_date)}`} />
         <StatTile label="Due" value={when(origin, o.due)} sub="when customers need the first of it" />
         <StatTile label="Finishes" value={when(origin, o.completion)} sub={o.tardy ? `${qty(o.late_qty)} of ${qty(o.qty)} late for customers` : `${hours(-o.lateness_hours)} to spare`} />
-        <StatTile label="Usable from" value={o.available_date ? day(o.available_date) : "—"} sub={o.days_late ? `${plural(o.days_late, "day")} after the plan's date` : "as the plan expects"}
+        <StatTile label="Usable from" value={o.available_date ? day(o.available_date) : "—"} sub={o.days_late ? `${plural(o.days_late, "day")} after the plan's date` : "no later than the plan has it"}
           tone={o.days_late ? "hl" : undefined} />
-        <StatTile label="Against due-date order" value={hours(o.completion - o.baseline_completion)} sub={o.completion < o.baseline_completion - 1e-6 ? "earlier" : o.completion > o.baseline_completion + 1e-6 ? "later" : "unchanged"} />
+        <StatTile label="Against the plan" value={hours(o.completion - o.baseline_completion)} sub={o.completion < o.baseline_completion - 1e-6 ? "earlier" : o.completion > o.baseline_completion + 1e-6 ? "later" : "unchanged"} />
         {o.hold != null && <StatTile label="Held back until" value={when(origin, o.hold)} sub="not started earlier, so stock isn't built ahead of need" />}
       </div>
       {o.frozen && <p className="small" style={{ marginTop: 0 }}><Badge>frozen</Badge> Dated by an earlier schedule and starting inside the frozen zone
@@ -129,7 +129,7 @@ export function Orders({ res }: { res: ScheduleResult }) {
         <div className="table-wrap" style={{ maxHeight: 620 }}>
           <CardTable className="nowrap">
             <thead><tr><th>Order</th><th>Product</th><th className="num">Qty</th><th>Released</th><th>Parts</th><th>Due</th><th>Finishes</th>
-              <th className="num">Units late</th><th className="num">Lateness</th><th style={{ width: 200 }}>early ◀ │ ▶ late</th><th className="num">Against due-date order</th></tr></thead>
+              <th className="num">Units late</th><th className="num">Lateness</th><th style={{ width: 200 }}>early ◀ │ ▶ late</th><th className="num">Against the plan</th></tr></thead>
             <tbody>
               {res.orders.map((o) => {
                 const w = (Math.abs(o.lateness_hours) / maxAbs) * 50;

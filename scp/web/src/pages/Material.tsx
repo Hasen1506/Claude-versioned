@@ -93,7 +93,7 @@ function MaterialPage({ ds, prod, loc, tab }: { ds: Dataset; prod: string; loc: 
     <div>
       <StageHeader title={`${nm.prod(prod)} at ${nm.loc(loc)}`}
         kicker={<>{p ? TYPE_LABEL[p.type] ?? p.type : "Unknown product"} · <b>{stratSpec.title}</b>
-          {isPpds ? <> · <Badge sev="ok">Scheduled in detail</Badge></> : <> · Planned without a machine limit</>}
+          {isPpds ? <> · <Badge sev="ok">Marked for scheduling</Badge></> : null}
           {lp?.mrp_controller ? <> · planned by <b>{lp.mrp_controller}</b></> : null}
           {lp?.phantom ? <> · phantom assembly</> : null}{lp?.withdraw_from ? <> · taken from <b>{nm.loc(lp.withdraw_from)}</b>'s stock</> : null}
           {lp?.direct_production ? <> · made for each order</> : null}

@@ -143,7 +143,7 @@ export function LandingPage() {
           <div><h2>What it does</h2><ul>
             <li>Forecasts sales from your history and tells you how far off it would have been.</li>
             <li>Plans purchases, production and transfers over every step of the product and every warehouse.</li>
-            <li>Holds the plan to machine hours when you ask it to, and shows what then runs late.</li>
+            <li>Holds the plan to the hours of your machines and crews, and shows what runs late.</li>
             <li>Compares what-if cases side by side: a late supplier, more demand, another shift.</li>
             <li>Lets a team share one company, with owners, planners and viewers, and keeps every saved version.</li>
           </ul></div>

@@ -33,3 +33,11 @@ test("a firm order's late part is named in full", () => {
   for (const part of ["ROTOR", "M.No. 5 MOTOR", "Size: 5. It fits all"]) assert.equal(says(part), `40 of ${part} it needs come only on 2026-10-12`);
   assert.equal(says("M.No. 5 MOTOR", "Job: 7"), "40 of M.No. 5 MOTOR it needs come only on 2026-10-12");
 });
+
+test("a planned order that waits for a part names the part and its day", () => {
+  const all = situations({ orders: [], kpis: {}, exceptions: [{ code: "PARTS_LATE", severity: "warning", order_id: "MO-1", location: "P", product: "A", qty: 10, date: "2026-10-05",
+    message: "MO-1: the ROTOR it needs comes only on 2026-10-12. It is available 2026-10-13, 8 d after it is needed" }] } as never, ds()), s = all.find((x) => x.code === "PARTS_LATE")!;
+  assert.match(s.title, /1 planned order whose parts come too late/);
+  assert.match(s.items[0].detail!, /ROTOR it needs comes only on 2026-10-12/);
+  assert.ok(s.items[0].to!.includes("MO-1"), "and leads to the order");
+});
