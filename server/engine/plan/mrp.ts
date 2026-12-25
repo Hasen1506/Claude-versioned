@@ -1299,14 +1299,19 @@ class Planner {
       const days = [...new Set([...reqOn.keys(), ...recOn.keys()])].filter((x) => x > d && x < s.date).sort((a, b) => a - b);
       return there < -EPS || days.some((x) => (there += (recOn.get(x) ?? 0) - (reqOn.get(x) ?? 0)) < -EPS);
     };
+    // until the next one comes, all of it but what is short now isn't enough for those it was bought for
+    const usedThen = (s: Supply) => {
+      const next = Math.min(...receipts.filter((x) => x !== s && x.date > s.date).map((x) => x.date)), till = (on: Map<Day, number>) => sum([...on].filter(([x]) => x > d && x < next), (x) => x[1]);
+      return till(reqOn) - till(recOn) + Math.min(short - got, worth(s)) > EPS;
+    };
     if (horizon > EPS && !promised) {
       const reach = locationCalendar(this.ds, nodeLoc(node)).addWorkdays(d, horizon);
       for (const s of receipts) {
         if (got >= short - EPS) return out();
         if (s.kind !== "receipt" || s.date <= d || s.date > reach || worth(s) <= EPS) continue;
         if (elsewhere(s)) continue;
-        const { planned_for: meant = null } = this.firm.get(s.id) ?? {}; // bought for a later day it stays there, when something new needs goods too and one more can be here in time
-        if (meant !== null && meant > d && !made && st.reqs.some((r) => r.date < s.date && !this.firm.has(r.parent_order ?? "")) && missed(s) && (this.earliestNew(node, st, d, lot, true) ?? s.date) <= d) return out();
+        const { planned_for: meant = null } = this.firm.get(s.id) ?? {}; // bought for a later day it stays there, when it is still needed then, something new needs goods too and one more can be here in time
+        if (meant !== null && meant > d && !made && usedThen(s) && st.reqs.some((r) => r.date < s.date && !this.firm.has(r.parent_order ?? "")) && missed(s) && (this.earliestNew(node, st, d, lot, true) ?? s.date) <= d) return out();
         if (oneMore && meant === null && missed(s) && (this.earliestNew(node, st, d, lot, true) ?? s.date) < s.date) return out();
         expedite(s, `it is due within the ${g(horizon)}-working-day rescheduling horizon, so it is brought in rather than ordered again`);
       }

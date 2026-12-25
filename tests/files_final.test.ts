@@ -466,4 +466,5 @@ test("a stock list of raw materials keeps every row", () => {
   const there = (text: string) => (read({ "stock.csv": text }).dataset.location_products ?? []).map((l) => l.on_hand);
   assert.deepEqual(there("Raw Material,Stock,Unit\nBolt M8,400,Nos\nBolt M10,300,Nos\nNut,50,Nos\n"), [400, 300, 50]);
   assert.deepEqual(there("Component Name,Stock,UOM\nSheet,400,Kg\nRod,300,Kg\n"), [400, 300]);
+  assert.deepEqual(there("Part,Stock,Unit\nBolt M8,400,Nos\nBolt M10,300,Nos\n"), [400, 300]);
 });
