@@ -2,7 +2,9 @@
 // Mon 4 Jan 2027 is the first day. Machines work Monday to Friday, 6:00 to 14:00; one unit is one hour's work unless a case says otherwise.
 import { applySchedule, runSchedule } from "../../server/engine/schedule.ts";
 import { computePlanBundle } from "../../server/engine/core.ts";
-import { firmOrders } from "../../server/engine/orders.ts";
+import { commitPromise, firmOrders } from "../../server/engine/orders.ts";
+import { examples } from "./cases.ts";
+import { workshop } from "./random.ts";
 import { base, buy, dem, lp, res, route, T } from "./fixtures.ts";
 
 const five = (o: any = {}): any => base({ calendars: [{ id: "C5", workdays: [0, 1, 2, 3, 4], holidays: [] }], products: [{ id: "FG", type: "FG", price: 100 }], resources: [res()], location_products: [lp()], ...o, settings: { default_calendar: "C5", horizon_days: 56, ...o.settings } });
@@ -65,3 +67,47 @@ const motors = (fan: number, there: number): any => five({ products: [{ id: "PUM
 T("LAST-SMALLEST-RUN a run that has to be 200 doesn't take the parts of a customer for the 50 that are wanted", { F: ["2027-01-12", 50], L: ["2027-02-15", 0], P: ["2027-01-08", 0] }, () => has(motors(50, 250)));
 // The variant: with 300 MOT there is enough for both, and nobody waits.
 T("LAST-SMALLEST-RUN with parts for both nobody waits", { F: ["2027-01-07", 0], L: ["2027-02-15", 0], P: ["2027-01-08", 0] }, () => has(motors(50, 300)));
+
+// ---- 7. two depots, and a load for four weeks ----
+// 80 are there, more come from the supplier in three weeks: Mon 25, on the road that night, Tue 26. D1 wants 20 on each of the Wednesdays 6, 13, 20 and 27, and has them brought four weeks at a time. D2 wants 40 on Wed 6.
+// D2 gets its 40 and D1 20 for the 6th and 20 for the 13th: that is 80. The 20 for the 20th come on the 26th, late, and those for the 27th are in time. The variant: with 120 there, nobody is late.
+const weeks = (there: number): any => five({ locations: [{ id: "P", type: "plant" }, { id: "D1", type: "dc" }, { id: "D2", type: "dc" }, { id: "SUP", type: "supplier" }], lanes: ["D1", "D2"].map((d) => ({ id: `L${d}`, origin: "P", destination: d, modes: [{ mode: "road", transit_days: 1 }] })),
+  location_products: [lp({ on_hand: there }), lp({ location: "D1", lot_sizing: { policy: "POQ", periods: 4 } }), lp({ location: "D2" })], purchasing_sources: [buy({ lead_time_days: 21 })],
+  demand: [...["2027-01-06", "2027-01-13", "2027-01-20", "2027-01-27"].map((d, i) => dem(20, d, { id: `A${i}`, location: "D1" })), dem(40, "2027-01-06", { id: "B", location: "D2", priority: 9 })] });
+T("LAST-FOUR-WEEKS a load for four weeks leaves what another depot needs today", { A0: ["2027-01-06", 0], A1: ["2027-01-13", 0], A2: ["2027-01-26", 20], A3: ["2027-01-27", 0], B: ["2027-01-06", 0] }, () => has(weeks(80)));
+T("LAST-FOUR-WEEKS with enough for the time until more comes nobody is late", { A0: 0, A1: 0, A2: 0, A3: 0, B: 0 }, () => Object.fromEntries(Object.entries(has(weeks(120))).map(([k, v]) => [k, v[1]])));
+
+// ---- 10. days to make beside machine hours ----
+// 2,000 FG are one run at 0.1 h: 80 a day from Mon 4 on, 25 days. Beside the hours, making takes 3 working days: nothing is there before Thu 7. By Wed 6 there are 240, on Thu 7 320, on Fri 8 400, on Mon 11 480.
+// A has its 200 on Thu 7, B its 200 on Fri 8, C its 50 on Mon 11, a working day late. Nobody waits for the whole run.
+// The variant: 10 working days, so the first is there on Mon 18, when 10 days' work is done.
+const dayLead = (days: number, demand: any[]): any => five({ location_products: [lp({ lot_sizing: { policy: "L4L", min_qty: 2000 } })], production_sources: [route({ fixed_lead_time_workdays: days, operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.1 }] })], demand });
+T("LAST-DAYS-TO-MAKE a customer waits for the days to make and his own pieces, not for the whole run", { A: ["2027-01-07", 0], B: ["2027-01-08", 0], C: ["2027-01-11", 50] }, () =>
+  has(dayLead(3, [dem(200, "2027-01-07", { id: "A", priority: 1 }), dem(200, "2027-01-08", { id: "B", priority: 2 }), dem(50, "2027-01-08", { id: "C", priority: 9 })])));
+T("LAST-DAYS-TO-MAKE nothing is there before the days to make are over", { A: ["2027-01-18", 200] }, () => has(dayLead(10, [dem(200, "2027-01-06", { id: "A" })])));
+
+// ---- 12. one step moved on the Schedule, and 21, promised customers ----
+// Nothing comes of a move but what Home says once its dates are sent: the page counts customers the same way before the move and after it. The dairy and the clothing company have hours to spare: no swap makes anybody late.
+const home = (ds: any) => Object.values(has(ds)).length && computePlanBundle(ds).requirements.filter((r) => r.kind === "sales_order" || r.kind === "forecast").reduce((t, r) => t + computePlanBundle(ds).reqCoverage.get(r.id)!.lateQty, 0);
+const example = (name: string) => examples().find(([n]) => n === name)![1] as any;
+/** The first two steps of each machine change places, one machine at a time: units late on the page and on Home, before and after. */
+const swaps = (ds: any) => {
+  const was = runSchedule(ds), all = Object.fromEntries(was.resources.map((r) => [r.id, r.sequence]));
+  return was.resources.filter((r) => r.sequence.length > 1).map((r) => {
+    const move = { sequence: { ...all, [r.id]: [r.sequence[1], r.sequence[0], ...r.sequence.slice(2)] }, hold: was.holds, asRun: was.as_run };
+    return [was.kpis.late_qty, runSchedule(ds, move).kpis.late_qty, home(ds), home(applySchedule(ds, move).dataset)].map((x) => Math.round(x));
+  });
+};
+T("LAST-MOVE-COUNT a step moved in a company with hours to spare makes nobody late", [], () => ["cpg_fresh_dairy", "apparel_omnichannel", "single_product_plant"].flatMap((n) => swaps(example(n)).filter((x) => x.some((q) => q > 0)).map((x) => [n, ...x])));
+// The variant, with too few hours: the electric-car parts have units late, and page and Home change by the same number.
+T("LAST-MOVE-COUNT where units are late the page and Home change alike", [], () => ["auto_tier1_ev", "chennai_port_pumps"].flatMap((n) => swaps(example(n)).filter(([a, b, c, d]) => Math.abs(b - a - (d - c)) > 1)));
+// P was promised 16 FG for Tue 5, both days' work from Mon 4 on. B asks for 16 on Mon 4 and has them after that, on Thu 7: 16 late, on Home and on the Schedule. (B asks first, and would get Monday's 8 if the page went by that.)
+T("LAST-PROMISED-COUNT the Schedule counts who waits for a promised customer", { P: ["2027-01-05", 0], B: ["2027-01-07", 16], page: 16 }, () => {
+  const ds = five({ settings: { run_reserve_days: 0 }, production_sources: [route()], demand: [dem(16, "2027-01-05", { id: "P" }), dem(16, "2027-01-04", { id: "B" })], confirmations: [{ order: "P", ship_from: "P", ship_date: "2027-01-05", date: "2027-01-05", qty: 16, method: "atp" }] });
+  return { ...has(ds), page: runSchedule(ds).kpis.late_qty };
+});
+// The variant: 50 workshops where everything is made on the machines, once every order has been promised.
+T("LAST-PROMISED-COUNT everything late on Home is late on the Schedule where all of it is made there", [], () => Array.from({ length: 50 }, (_, i) => i + 1).filter((n) => {
+  const ds = workshop(n), given = commitPromise(ds, "bop"), next = { ...ds, ...given.patch, ...given.dataset };
+  return Math.abs(runSchedule(next).kpis.late_qty - home(next)) > 0.5;
+}));

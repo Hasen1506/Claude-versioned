@@ -94,6 +94,13 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
     else accepted = 0;
   }
 
+  if (mode !== "plan") {
+    const sent = whenSent(ds, result);
+    // an order of the runs that would leave customers worse off once its dates are sent is not an improvement
+    if (mode === "optimized" && result !== plan && sent.kpis.late_qty > plan.kpis.late_qty + 1e-3) (result = plan, accepted = 0, trace = [plan.kpis.objective]);
+    else if (result !== plan) result = sent;
+  }
+
   const seconds = Math.max(0.001, Math.round(((Date.now() - t0) / 1000) * 1000) / 1000), hours = result.otHoursByRes, used = Object.keys(hours).length > 0;
   return {
     ok: true,
@@ -144,6 +151,21 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
     },
     issues: [],
   };
+}
+
+/** Who is late by these dates: the plan is made once more with them, so the page says what Home says once they are sent. */
+function whenSent<R extends Pick<ScheduleResult, "ops" | "orders" | "kpis">>(ds: Dataset, result: R): R {
+  const { dataset, report } = send(ds, result);
+  if (!dataset || !report.applied.length) return result;
+  const after = runSchedule(dataset), then = new Map(after.orders.map((o) => [o.id, o])), as = new Map(report.applied.map((a) => [a.order, a.receipt]));
+  const orders = result.orders.map((o) => {
+    const x = then.get(as.get(o.id) ?? "");
+    if (!x) return o;
+    const by = Math.round((o.completion - x.due) * 100) / 100;
+    return { ...o, due: x.due, tardy: x.tardy, late_qty: x.late_qty, lateness_hours: x.tardy ? Math.max(0, by) : Math.min(0, by) };
+  });
+  const tardy = new Set(orders.filter((o) => o.tardy).map((o) => o.id)), { late_qty, objective, tardiness_hours } = after.kpis;
+  return { ...result, orders, ops: result.ops.map((o) => ({ ...o, late: tardy.has(o.order) })), kpis: { ...result.kpis, late_qty, objective, tardiness_hours, late_orders: tardy.size, max_lateness_hours: Math.max(0, ...orders.map((o) => o.lateness_hours)) } };
 }
 
 export function compareSchedules(ds: Dataset): ScheduleComparison {
@@ -202,8 +224,12 @@ export function applySchedule(
     ids?: string[] | null;
   },
 ): S["ScheduleApplyResponse"] {
-  const sched = runSchedule(ds, { sequence: opts?.sequence, hold: opts?.hold, asRun: opts?.asRun });
-  if (!sched.ok) {
+  return send(ds, runSchedule(ds, { sequence: opts?.sequence, hold: opts?.hold, asRun: opts?.asRun }), opts?.ids);
+}
+
+/** The company with the dates of a schedule made firm. */
+function send(ds: Dataset, sched: Pick<ScheduleResult, "ops" | "orders"> & { ok?: boolean; origin?: string | null }, ids?: string[] | null): S["ScheduleApplyResponse"] {
+  if (sched.ok === false) {
     return {
       dataset: null,
       patch: null,
@@ -213,8 +239,8 @@ export function applySchedule(
 
   const next = JSON.parse(JSON.stringify(ds)) as Dataset;
   if (!next.receipts) next.receipts = [];
-  const idFilter = opts?.ids && opts.ids.length > 0 ? new Set(opts.ids) : null;
-  const origin = next.settings?.planning_start ?? sched.origin;
+  const idFilter = ids && ids.length > 0 ? new Set(ids) : null;
+  const origin = next.settings?.planning_start ?? sched.origin ?? new Date().toISOString().slice(0, 10);
 
   const opsByOrder = new Map<string, ScheduleResult["ops"]>();
   for (const op of sched.ops) {

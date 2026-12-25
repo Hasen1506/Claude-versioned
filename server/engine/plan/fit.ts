@@ -1005,7 +1005,7 @@ export class Fit {
     const last = j.keeps === null ? undefined : j.keeps;
     let made = 0;
     const r = run as { slot: Step; inOneGo: boolean } | null;
-    if (r && !r.inOneGo && lead === null) {
+    if (r && !r.inOneGo) {
       const hours = this.machines.hours(r.slot.resource, r.slot.unit), whole = this.ds.whole(product), days = r.slot.days ?? byDay(hours, r.slot.run, r.slot.end, ot, this.turn), all = days.reduce((sum, [, h]) => sum + h, 0);
       let worked = 0, k = 0;
       for (let d = this.dayOf(r.slot.run); this.morning(d + 1) < r.slot.end - 1e-6 && all > EPS; d++) {

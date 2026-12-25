@@ -1026,8 +1026,7 @@ test("Invariant 16: PP/DS tooling exclusivity, labour pool utilization & finite-
   // Finite-capacity CTP: zero out finished stock & receipts, quote two huge sales orders sequentially
   const ctpDs = JSON.parse(JSON.stringify(getExample("single_product_plant"))) as Dataset;
   for (const lp of ctpDs.location_products ?? []) {
-    // made as ordered: in one lot of 20,000 everybody would wait for the whole lot
-    if (lp.product === ctpDs.production_sources![0].product) Object.assign(lp, { on_hand: 0, lot_sizing: { policy: "L4L" }, safety_stock: undefined });
+    if (lp.product === ctpDs.production_sources![0].product) lp.on_hand = 0;
   }
   ctpDs.receipts = [];
   const ctpPs = ctpDs.production_sources![0];
@@ -1050,8 +1049,7 @@ test("Invariant 16: PP/DS tooling exclusivity, labour pool utilization & finite-
   const reqDate = new Date(new Date(start + "T00:00:00Z").getTime() + 2 * 86400000).toISOString().slice(0, 10);
   ctpDs.demand = [
     { id: "SO-CTP-1", kind: "sales_order", location: custId, product: ctpPs.product, date: reqDate, qty: 200, priority: 1 },
-    { id: "SO-CTP-2", kind: "sales_order", location: custId, product: ctpPs.product, date: addDays(reqDate, 1), // a run of its own
-      qty: 200, priority: 1 },
+    { id: "SO-CTP-2", kind: "sales_order", location: custId, product: ctpPs.product, date: reqDate, qty: 200, priority: 1 },
   ] as Dataset["demand"];
 
   const prom = runPromise(ctpDs, "entry");

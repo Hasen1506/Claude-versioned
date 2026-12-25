@@ -447,7 +447,7 @@ export function evaluateSequence(
     // without its parts nothing of it is on time.
     const ready = (at: number) => (spec.missingParts.length ? 0
       : at >= orderCursor - 1e-6 ? Infinity
-      : !own || own.inOneGo || spec.readyFrom ? 0
+      : !own || own.inOneGo || at < leadHr - 1e-6 ? 0
       : units(spec.qty * own.share(at)));
     const needHr = Math.min(Infinity, ...partsFrom.map((p) => p.needHr)), heldForParts = Math.max(0, Math.round((partsReady - (partsFrom.length ? needHr : partsReady)) * 100) / 100);
     if (heldForParts > 0.1 || spec.missingParts.length > 0) waitingForParts += 1;
@@ -482,8 +482,9 @@ export function evaluateSequence(
       hold: holds[spec.id] ?? null,
     };
     ordersOut.push(row);
-    if (!runs.has(spec.pool)) runs.set(spec.pool, []);
-    runs.get(spec.pool)!.push({ spec, row, done: orderCursor, ready });
+    const pool = asPlanned ? spec.wants : spec.pool; // as planned, a run serves whom the plan has it serve
+    if (!runs.has(pool)) runs.set(pool, []);
+    runs.get(pool)!.push({ spec, row, done: orderCursor, ready });
     // what draws on it here can start on it once it is done, or the morning it is through goods receipt
     doneAt.set(spec.id, orderCursor + spec.afterHr);
     if (own && ready(own.end - 1e-3) > 0) {
@@ -533,8 +534,9 @@ export function evaluateSequence(
   // Who gets it in the goods of another run is late when that one is: a part that comes later in the day than it was to be keeps nobody waiting by itself
   const atEnd = new Map<string, number>();
   for (const { parts } of gets) for (const { w, short } of parts.flat()) if (!w.through && short > 1e-6) atEnd.set(w.leaf, (atEnd.get(w.leaf) ?? 0) + (w.units * short) / w.qty);
+  const latePools = new Map<Want[], Map<string, number>>(); // product by product
   for (const { made, parts } of gets) {
-    const left = new Map(atEnd), late = new Map<string, number>(), usual = made.reduce((t, m) => t + m.spec.qty, 0) / made.length;
+    const of = made[0].spec.pool, left = new Map(atEnd), late = latePools.get(of) ?? latePools.set(of, new Map()).get(of)!, usual = made.reduce((t, m) => t + m.spec.qty, 0) / made.length;
     for (const x of parts.flat().reverse()) if (x.w.through && x.short > 1e-6) {
       const units = (x.w.units * x.short) / x.w.qty, may = left.get(x.w.leaf) ?? 0;
       if (units > may) x.short *= may / units;
@@ -568,8 +570,8 @@ export function evaluateSequence(
       if (first === null) weighedTardiness += (tard * spec.qty) / usual / 10; // late for stock, not for a customer
       totalEarliness += Math.max(0, due - done);
     }
-    for (const [leaf, q] of late) lateLeaves.set(leaf, Math.max(lateLeaves.get(leaf) ?? 0, q));
   }
+  for (const late of latePools.values()) for (const [leaf, q] of late) lateLeaves.set(leaf, Math.max(lateLeaves.get(leaf) ?? 0, q));
   // units late, line by line: what two runs one after the other are late for is late once
   const lines = new Map<string, number>();
   for (const [leaf, q] of lateLeaves) lines.set(lineOf.get(leaf)!.of, (lines.get(lineOf.get(leaf)!.of) ?? 0) + q);
