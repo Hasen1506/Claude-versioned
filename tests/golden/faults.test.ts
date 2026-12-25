@@ -8,6 +8,7 @@ import { answers, saved } from "./cases.ts";
 import { addDays, computePlanBundle } from "../../server/engine/core.ts";
 import { firmOrders } from "../../server/engine/orders.ts";
 import { applySchedule, runSchedule } from "../../server/engine/schedule.ts";
+import { runFinance } from "../../server/engine/analytics.ts";
 import { findProblems } from "../../server/engine/tower.ts";
 
 const start = "2027-01-04", day = (n: number) => addDays(start, n);
@@ -72,12 +73,34 @@ T("FAULT-5-LATE a customer who waits does not get goods that go off on the way",
 }));
 // Milk keeps for 2 days and is there the day after it is ordered. Four yogurts of 8 hours are all wanted today, on one line of 8 hours a day: with milk from Tue 5 Jan they run on
 // Tue, Wed, Thu and Fri. Milk of the 5th is good until the 7th: 24 for three runs. The 8 of Friday come on the 6th at the soonest, to be good on the 8th.
-T("FAULT-5-RUN milk is bought for the day the run has the line, not for the day it was wished for", [["2027-01-05", "2027-01-06", "2027-01-07", "2027-01-08"], [[24, "2027-01-05"], [8, "2027-01-06"]]], () => {
-  const made = ["A", "B", "C", "D"], b = plan(base({ settings: { capacity_constrained: true }, products: [...made.map((id) => ({ id, type: "FG" })), { id: "MILK", type: "RM", shelf_life_days: 2 }], location_products: [...made, "MILK"].map((product) => lp({ product })),
+const line = (safety_stock?: object) => {
+  const made = ["A", "B", "C", "D"], b = plan(base({ settings: { capacity_constrained: true }, products: [...made.map((id) => ({ id, type: "FG" })), { id: "MILK", type: "RM", shelf_life_days: 2 }], location_products: [...made.map((product) => lp({ product })), lp({ product: "MILK", ...(safety_stock ? { safety_stock } : {}) })],
     production_sources: made.map((product) => ({ id: `M-${product}`, location: "P", product, components: [{ product: "MILK", qty: 1 }], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 1 }] })), resources: [res()],
     purchasing_sources: [buy({ product: "MILK", lead_time_days: 1 })], batches: [{ id: "OLD", product: "MILK", made_on: "2026-12-01", expires_on: "2026-12-03" }], demand: made.map((product) => so(`SO-${product}`, 8, start, { product })) }));
   return [b.plan.orders.filter((o) => o.kind === "make").map((o) => o.start_date).sort(), b.plan.orders.filter((o) => o.kind === "buy").map((o) => [o.qty, o.available_date]).sort((x, y) => String(x[1]).localeCompare(String(y[1])))];
-});
+};
+const four = ["2027-01-05", "2027-01-06", "2027-01-07", "2027-01-08"];
+T("FAULT-5-RUN milk is bought for the day the run has the line, not for the day it was wished for", [four, [[24, "2027-01-05"], [8, "2027-01-06"]]], () => line());
+// The same with a reserve of what the first days of the week use. Of one day: on Monday no milk is used, so nothing is kept, and 24 and 8 are enough (counted on the wished day it was
+// 32 more, for the bin). Of two days: Monday and Tuesday use 8, so 8 have to be left each evening. On Tue 16 of the 24 are left, on Wed 8 and what comes, on Thu what came on Wed. On Fri the
+// yogurt takes 8 of that, so 16 have to come on Wed.
+T("FAULT-5-RESERVE the reserve is what the runs use on the days they have the line", [[four, [[24, "2027-01-05"], [8, "2027-01-06"]]], [four, [[24, "2027-01-05"], [16, "2027-01-06"]]]], () => [1, 2].map((days) => line({ method: "days_of_supply", days })));
+
+// Whatever the company: nobody uses more of a supply than there is of it, nothing is used after its last day, and the costs of the plan are all told once.
+T("FAULT-5-BOOKS goods that go off are used once, and in time, and the books agree", [], () => Array.from({ length: 300 }, (_, i) => i + 1).flatMap((seed) => {
+  const d = dice(seed), made = ["A", "B", "C"], keeps = d.int(1, 5), pick = <X>(list: X[]) => list[d.int(0, list.length - 1)];
+  const ds = base({ settings: { capacity_constrained: true, horizon_days: 42 }, products: [...made.map((id) => ({ id, type: "FG", price: 9, shelf_life_days: d.int(4, 20) })), { id: "MILK", type: "RM", shelf_life_days: keeps }],
+    location_products: [...made.map((product) => lp({ product, on_hand: d.int(0, 1) * 8, lot_sizing: pick([{ policy: "L4L" }, { policy: "L4L", min_qty: 20 }, { policy: "POQ", periods: 1 }]) })), lp({ product: "MILK", on_hand: d.int(0, 3) * 10, safety_stock: pick([{ method: "none" }, { method: "days_of_supply", days: d.int(1, 3) }, { method: "fixed", qty: d.int(1, 20) }]), lot_sizing: pick([{ policy: "L4L" }, { policy: "L4L", min_qty: 30 }, { policy: "L4L", rounding_qty: 25 }, { policy: "POQ", periods: 1 }]) })],
+    production_sources: made.map((product) => ({ id: `M-${product}`, location: "P", product, components: [{ product: "MILK", qty: 1 }], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: d.int(2, 8) / 8 }] })), resources: [res()], purchasing_sources: [buy({ product: "MILK", lead_time_days: d.int(1, 5), price: 3 })],
+    receipts: d.chance(0.5) ? [{ id: "PO-1", kind: "purchase", location: "P", product: "MILK", qty: d.int(1, 6) * 10, source: "SUP", due_date: day(d.int(1, 12)) }] : [], demand: Array.from({ length: d.int(3, 9) }, (_, i) => so(`SO-${i}`, d.int(1, 4) * 6, day(d.int(0, 25)), { product: pick(made) })) });
+  const b = plan(ds), used = new Map<string, number>(), out: string[] = [];
+  for (const p of b.pegs) used.set(p.supply_id, (used.get(p.supply_id) ?? 0) + p.qty);
+  for (const o of b.plan.orders) if ((used.get(o.id) ?? 0) > o.qty + 0.01) out.push(`${seed}: ${used.get(o.id)} of the ${o.qty} of ${o.id} used`);
+  const comes = new Map(b.plan.orders.map((o) => [o.id, o.available_date])), when = new Map(b.requirements.map((r) => [r.id, r]));
+  for (const p of b.pegs) { const r = when.get(p.requirement_id)!; if (r.product === "MILK" && r.kind !== "expiry" && comes.has(p.supply_id) && r.date > addDays(comes.get(p.supply_id)!, keeps)) out.push(`${seed}: ${p.supply_id} used on ${r.date}`); }
+  if (!runFinance(ds).reconciliation?.reconciled) out.push(`${seed}: the books differ`);
+  return out;
+}));
 
 // ---- 6: SO-1 wants 50 fans on Fri 8 Jan, 100 come on Tue 12 Jan. A new run is of 200, and its motors take 28 days, to 1 Feb. 200 motors lie there, but 200 pumps take them, firm or only
 // planned, on Wed 6 Jan: a new run of fans cannot come before the 100 on their way, so SO-1 has 50 of those on the 12th. Pumps for 28 Jan leave the motors for a run now

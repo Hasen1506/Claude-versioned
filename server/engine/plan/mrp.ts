@@ -523,7 +523,7 @@ class Planner {
     }
     if (pol.method === "days_of_supply") {
       const days = pol.days ?? 0;
-      for (const bk of this.b.items) st.ssByBucket[bk.index] = sum(st.reqs, (r) => (r.date >= bk.start && r.date < bk.start + days ? r.qty : 0));
+      st.ssByBucket = this.nextDays(st.reqs.map((r) => [r.date, r.qty]), days);
       st.ssNote = `What is needed in the next ${g(days)} days`;
       return;
     }
@@ -1021,17 +1021,15 @@ class Planner {
   private lotExpires(node: Node, st: State, last: Day, qty: number, what: string, shelf: number): void {
     const day = last + 1;
     if (day >= this.b.end) return;
-    const prefix = `EXP:${nodeLoc(node)}:${nodeProd(node)}:`;
-    const n = st.reqs.filter((r) => r.kind === "expiry" && r.id.startsWith(prefix)).length;
-    this.addReq(node, this.expiryReq(node, `${prefix}+${n + 1}`, day, qty));
-    if (!what) {
-      this.exc("STOCK_EXPIRES", "warning", `${f1(qty)} of the stock on hand passes its ${shelf} days' shelf life unused on ` +
-        `${toIso(last)}. It has no batch date, so it is counted from the planning start`, { node, when: day, qty });
-      return;
-    }
-    this.exc("LOT_EXPIRES", "warning", `${f1(qty)} of ${what} would expire unused on ${toIso(last)}: ` + (this.orderById.has(what)
-      ? `the lot is more than ${Number.isFinite(shelf) ? `${shelf} days' use` : "is used by then"} (a smaller fixed batch, minimum or rounding avoids it)` : "more comes than is needed by then"),
-      { node, order: this.orderById.has(what) ? what : undefined, when: day, qty });
+    const prefix = `EXP:${nodeLoc(node)}:${nodeProd(node)}:+`;
+    let n = 1;
+    while (this.reqById.has(prefix + n)) n++;
+    const r = this.expiryReq(node, prefix + n, day, qty), order = this.orderById.has(what) ? what : undefined;
+    this.addReq(node, r);
+    const say = (q: number) => (!what ? `${f1(q)} of the stock on hand passes its ${shelf} days' shelf life unused on ${toIso(last)}. It has no batch date, so it is counted from the planning start`
+      : `${f1(q)} of ${what} would expire unused on ${toIso(last)}: ` + (order ? `the lot is more than ${Number.isFinite(shelf) ? `${shelf} days' use` : "is used by then"} (a smaller fixed batch, minimum or rounding avoids it)` : "more comes than is needed by then"));
+    this.exc(what ? "LOT_EXPIRES" : "STOCK_EXPIRES", "warning", say(qty), { node, order, when: day, qty });
+    this.wasted.set(r.id, { e: this.exceptions.at(-1)!, say });
   }
 
   /** The lot a shortage on d is ordered in, and the room left to the maximum stock. */
@@ -1260,7 +1258,7 @@ class Planner {
     // nor when one more order is needed anyway and customers run short before the day it really comes: that one can come first. A run made firm
     // from the plan says itself what it is for: meant for later it stays there, and needed by now but late, because the machines are full, it is counted
     const later = (on: Map<Day, number>) => sum([...on].filter(([x]) => x > d), (x) => x[1]), made = (this.net.options.get(node) ?? []).some((x) => x.kind === "make"), lacks = later(reqOn) - later(recOn) - avail, oneMore = lacks >= short - EPS;
-    const elsewhere = (s: Supply) => lacks > EPS && (this.firm.get(s.id)?.planned_for ?? d) > d;
+    const elsewhere = (s: Supply) => lacks > EPS && (this.firm.get(s.id)?.planned_for ?? d) > d && later(reqOn) - later(recOn) + worth(s) > EPS;
     const missed = (s: Supply) => {
       let there = avail + got;
       const days = [...new Set([...reqOn.keys(), ...recOn.keys()])].filter((x) => x > d && x < s.date).sort((a, b) => a - b);
@@ -1996,6 +1994,7 @@ class Planner {
       }
     }
     this.fit = new Fit(ds, jobs, stock, beyond, follows, (j, first, second) => this.inTwo(j, first, wantOf, second)).run(turns);
+    this.noWaste(jobs);
     this.takeDates(jobs, beyond);
   }
   /** In what amounts part of a run can be made on its own. Null: a batch, a fixed lot, or parts it takes for the whole order. */
@@ -2188,7 +2187,7 @@ class Planner {
   }
   /** Give the firm orders the places of the planned ones they were made from. False: not all of them have one. */
   private putFirm(ids: Set<string>, whole: Data): boolean {
-    const beyond = this.b.end + 3650, kinds = { make: "production", buy: "purchase", transfer: "transfer" }, same = (a: number, b: number) => Math.abs(a - b) <= 1e-6;
+    const all = ids.size, beyond = this.b.end + 3650, kinds = { make: "production", buy: "purchase", transfer: "transfer" }, same = (a: number, b: number) => Math.abs(a - b) <= 1e-6;
     const what = (x: { location: string; product: string }) => `${nodeKey(x.location, x.product)}`;
     // on its dates in the plan, or on those the Schedule showed when it was applied: the day its first step begins and the day it is done
     const dated = (o: Order, rc: ScheduledReceipt) => {
@@ -2207,7 +2206,7 @@ class Planner {
       });
       if (at < 0) ids.delete(rc.id); else pairs.push([rc, list.splice(at, 1)[0]]);
     }
-    if (pairs.length < ids.size || !whole.receipts.filter((r) => ids.has(r.id)).length) return false;
+    if (pairs.length < all) return false;
     const names = new Map(pairs.map(([rc, o]) => [o.id, rc.id])), gone = new Set(names.keys()), costs = { purchase: "purchase_cost", transport: "transport_cost", ordering: "ordering_cost", handling: "handling_cost", production: "production_cost", setup: "setup_cost", overtime: "production_cost" } as const;
     const waited = new Set(pairs.flatMap(([, o]) => (this.keepsWaiting(o.id) ? [o.id] : [])));
     this.ds = whole;
@@ -2270,6 +2269,87 @@ class Planner {
     const r = this.reqById.get(p.requirement_id);
     return r?.kind === "forecast" || r?.kind === "sales_order";
   }
+
+  private nextDays(uses: [Day, number][], days: number): number[] {
+    return this.b.items.map((bk) => sum(uses, ([d, q]) => (d >= bk.start && d < bk.start + days ? q : 0)));
+  }
+  /** Runs that wait for their machine use their parts later than they asked for them. Goods that go off, bought as if all were used at once, would
+   *  go to waste: a planned purchase brings what is used of it, and what is to be kept in reserve on the days it is good. */
+  private noWaste(jobs: Map<string, Job>): void {
+    const { done, draws } = this.fit, at = new Map<Node, Job[]>(), given = new Map<string, number>(), used = new Map<string, Day>(), nodeOf = new Map<string, Node>();
+    for (const [id, j] of jobs) {
+      if (j.kind === "buy" && !j.firm && j.keeps !== null && done.has(id)) at.set(j.node, [...(at.get(j.node) ?? []), j]);
+      const d = done.get(id);
+      for (const w of d ? j.wants : []) (used.set(w.id, d!.windows.get(w.seq ?? [...d!.windows.keys()][0]) ?? d!.start), nodeOf.set(w.id, w.node));
+    }
+    for (const g of draws) add(given, `${g.kind}|${g.supply}|${g.kind === "co_product" ? this.reqById.get(g.want)?.product : ""}`, g.qty);
+    // a run that waits also takes what was thought to go to waste
+    for (const p of this.pegs.filter((p) => this.reqById.get(p.requirement_id)?.kind === "expiry")) {
+      const r = this.reqById.get(p.requirement_id)!, st = this.state.get(nodeKey(r.location, r.product))!, all = sum(st.supplies.filter((s) => s.id === p.supply_id && s.kind === p.supply_kind), (s) => s.qty);
+      const rest = Math.max(0, all - (given.get(`${p.supply_kind}|${p.supply_id}|${p.supply_kind === "co_product" ? r.product : ""}`) ?? 0));
+      if (p.qty > rest + EPS) this.notWasted(st, p, rest);
+    }
+    for (const [node, buys] of at) {
+      const st = this.state.get(node)!, free = (id: string, kind: string) => st.supplies.some((s) => s.id === id && s.kind === kind && s.segment === null), left = (j: Job) => Math.max(0, j.qty - (given.get(`order|${j.id}|`) ?? 0)), goes = (j: Job) => done.get(j.id)!.ready + j.keeps! + 1;
+      const uses = draws.filter((g) => nodeOf.get(g.want) === node || this.reqById.get(g.want)?.parent_order === null && nodeKey(this.reqById.get(g.want)!.location, this.reqById.get(g.want)!.product) === node)
+        .filter((g) => g.kind === "on_hand" || free(g.supply, g.kind)).map((g): [Day, number] => [Math.max(g.day, used.get(g.want) ?? g.day), g.qty]);
+      const { safety_stock: pol } = st.lp;
+      if (pol.method === "days_of_supply" && st.ssByBucket.some((q) => q > 0)) st.ssByBucket = this.nextDays(uses, pol.days ?? 0);
+      const bought = new Set(buys.map((j) => j.id)), gone = this.pegs.filter((p) => bought.has(p.supply_id) && this.reqById.get(p.requirement_id)?.kind === "expiry");
+      for (const p of gone) this.notWasted(st, p, 0);
+      const moves: [Day, number][] = [[this.start, this.isCustomer(node) ? 0 : st.lp.on_hand], ...uses.map(([d, q]): [Day, number] => [d, -q]), ...st.reqs.filter((r) => r.kind === "expiry").map((r): [Day, number] => [r.date, -r.qty])];
+      for (const s of st.supplies) if (s.segment === null && s.kind !== "on_hand") for (const [d, q] of done.get(s.id)?.lots.length ? done.get(s.id)!.lots.map((l) => [l[0], (l[1] / jobs.get(s.id)!.qty) * s.qty]) : [[s.avail_date, s.qty]]) moves.push([d, q]);
+      for (const j of buys) if (free(j.id, "order")) moves.push([goes(j), -left(j)]);
+      for (const j of buys.sort((a, b) => done.get(a.id)!.ready - done.get(b.id)!.ready)) {
+        const from = done.get(j.id)!.ready, end = goes(j), o = this.orderById.get(j.id)!, over = left(j);
+        if (over <= EPS || end >= this.b.end) continue;
+        let cut = 0;
+        if (j.parts && free(j.id, "order")) {
+          const days = [from, ...moves.map(([d]) => d), ...this.b.items.map((bk) => bk.start)].filter((d) => d >= from && d < end);
+          const spare = Math.min(...days.map((d) => sum(moves, ([on, q]) => (on <= d ? q : 0)) - this.keptOn(st, st.lp, false, d))), { least, step } = j.parts, want = j.qty - Math.min(over, Math.max(0, spare));
+          cut = Math.max(0, j.qty - (want <= EPS ? 0 : Math.max(least, Math.ceil(want / step - 1e-6) * step)));
+        }
+        if (cut > EPS) {
+          const share = 1 - cut / j.qty, s = st.supplies.find((x) => x.id === j.id && x.kind === "order")!;
+          moves.push([from, -cut], [end, cut]);
+          Object.assign(o, { qty: o.qty - cut, start_qty: Math.round(o.start_qty * share * 1e6) / 1e6 });
+          j.qty = s.qty = o.qty;
+          j.gives = j.gives.map((g) => ({ ...g, qty: o.qty }));
+          done.get(j.id)!.lots = done.get(j.id)!.lots.map((l) => [l[0], l[1] * share, l[2], l[3]]);
+          if (o.qty <= EPS) {
+            this.orders.splice(this.orders.indexOf(o), 1);
+            this.orderById.delete(o.id);
+            this.orderInputs.delete(o.id);
+            st.supplies.splice(st.supplies.indexOf(s), 1);
+            jobs.delete(o.id);
+            done.delete(o.id);
+            this.exceptions = this.exceptions.filter((e) => e.order_id !== o.id);
+            continue;
+          }
+        }
+        if (left(j) > EPS) {
+          this.lotExpires(node, st, end - 1, left(j), j.id, j.keeps!);
+          this.pegs.push({ supply_kind: "order", supply_id: j.id, requirement_id: st.reqs.at(-1)!.id, qty: left(j) });
+        }
+      }
+    }
+  }
+  /** Less of a supply goes to waste than was thought. */
+  private notWasted(st: State, p: Peg, qty: number): void {
+    const r = this.reqById.get(p.requirement_id)!, w = this.wasted.get(r.id), out = <T>(list: T[] | null, x: T) => { const i = list?.indexOf(x) ?? -1; if (i >= 0) list!.splice(i, 1); };
+    r.qty -= p.qty - qty;
+    p.qty = qty;
+    if (p.qty <= EPS) out(this.pegs, p);
+    if (r.qty > EPS) {
+      if (w) Object.assign(w.e, { qty: r.qty, message: w.say(r.qty) });
+      return;
+    }
+    if (w) out(this.exceptions, w.e);
+    out(st.reqs, r);
+    out(st.netted, r);
+    this.reqById.delete(r.id);
+  }
+  private wasted = new Map<string, { e: Exc; say: (qty: number) => string }>();
 
   /** The last day of use of what each transfer brings: the batches it takes where it starts, place by place on the way down. */
   private carried(uses: (id: string) => Use[]): Map<string, [Day, number][]> {

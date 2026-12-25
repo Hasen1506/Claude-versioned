@@ -494,18 +494,29 @@ export function evaluateSequence(
     made.sort((a, b) => Number(a.spec.missingParts.length > 0) - Number(b.spec.missingParts.length > 0) || a.done - b.done);
     const late = new Map<string, number>(), usual = made.reduce((t, m) => t + m.spec.qty, 0) / made.length;
     let i = 0, used = 0; // the next want, and how much of it the runs before served
-    const planLate = new Map<string, number>(); // the plan as it stands: nobody is late here who is in time there
-    for (const { spec, row, done, ready } of made) {
-      let taken = 0, lateQty = 0, first: number | null = null, lateFrom: number | null = null;
-      while (i < pool.length && taken < spec.qty - 1e-9) {
+    const parts = made.map(({ spec, ready }) => { // what each run gives to whom, and how much of it too late
+      const out: { w: Want; short: number }[] = [];
+      for (let taken = 0; i < pool.length && taken < spec.qty - 1e-9;) {
         const w = pool[i], qty = Math.min(w.qty - used, spec.qty - taken);
+        out.push({ w, short: Math.min(qty, Math.max(0, taken + qty - ready(w.byHr))) });
+        taken += qty;
+        used += qty;
+        if (used >= w.qty - 1e-9) (i++, (used = 0));
+      }
+      return out;
+    });
+    if (asPlanned) { // the plan as it stands: nobody is late here who is in time there. What a customer has too late is what comes last
+      const planLate = new Map<string, number>();
+      for (const x of parts.flat().reverse()) if (x.short > 1e-6) {
+        const units = (x.w.units * x.short) / x.w.qty, left = planLate.get(x.w.of) ?? x.w.late;
+        if (units > left) x.short *= left / units;
+        planLate.set(x.w.of, Math.max(0, left - units));
+      }
+    }
+    for (const [n, { spec, row, done }] of made.entries()) {
+      let lateQty = 0, first: number | null = null, lateFrom: number | null = null;
+      for (const { w, short } of parts[n]) {
         first ??= w.byHr;
-        let short = Math.min(qty, Math.max(0, taken + qty - ready(w.byHr)));
-        if (asPlanned && short > 1e-6) {
-          const units = (w.units * short) / w.qty, left = planLate.get(w.of) ?? w.late;
-          if (units > left) short *= left / units;
-          planLate.set(w.of, Math.max(0, left - units));
-        }
         if (short > 1e-6) {
           lateQty += short;
           lateFrom ??= w.byHr;
@@ -517,9 +528,6 @@ export function evaluateSequence(
           late.set(w.leaf, (late.get(w.leaf) ?? 0) + (w.units * short) / w.qty);
           lineOf.set(w.leaf, w);
         }
-        taken += qty;
-        used += qty;
-        if (used >= w.qty - 1e-9) (i++, (used = 0));
       }
       if (first === null && done > spec.dueHr + 0.1) lateFrom = spec.dueHr; // for stock: late against its date
       const due = lateFrom ?? first ?? spec.dueHr, tard = lateFrom === null ? 0 : Math.max(0, done - lateFrom);

@@ -4,7 +4,7 @@
 // in time, so that what is there earlier stays for whoever needs it earlier; what is still to be made or sent for them is
 // scheduled then, its parts first. A run starts on the day the plan gives it, or sooner when it would be late, and never
 // before all the parts of a step are there. What serves no customer comes after them.
-import { group, type Data, type Node, type ProductionSource } from "./model.ts";
+import { group, nodeLoc, nodeProd, type Data, type Node, type ProductionSource } from "./model.ts";
 import { Machines, type Slot } from "./hours.ts";
 import { grAfter, grBefore, grDays, locationCalendar, runHours, schedule, scheduleMake, type Schedule } from "./leadtime.ts";
 import type { SupplyOption } from "./network.ts";
@@ -542,6 +542,12 @@ export class Fit {
     const sch = schedule(this.ds, j.opt!, j.qty, { available: need.day });
     return sch.start_date < this.origin ? schedule(this.ds, j.opt!, j.qty, { start: this.origin }) : sch;
   }
+  /** A purchase to be there on a day, or as shortly before it as the place takes goods in. An order can be placed on a working day only: placed
+   *  before the weekend it is for a day after it. */
+  private delivered(j: Job, on: Day): Schedule {
+    const sch = schedule(this.ds, j.opt!, j.qty, { available: on }), [at, product] = [nodeLoc(j.node), nodeProd(j.node)], due = locationCalendar(this.ds, at).prevWorkday(grBefore(this.ds, at, product, on)), there = grAfter(this.ds, at, product, due);
+    return there > sch.available_date && there <= on ? { ...sch, due_date: due, available_date: there } : sch;
+  }
   /** A run that waits for its machine can wait longer than its parts keep. So what goes off first is given to whoever takes it first, and what
    *  is only planned to be bought comes later: as late as the last of it needs to still be good, never after the first of it is used, and
    *  in two when it is used over more days than it keeps. */
@@ -574,7 +580,7 @@ export class Fit {
     for (let j = buys.shift(); j; j = buys.shift()) {
       const d = this.done.get(j.id)!, k = j.keeps!, list = from.get(j.id) ?? [], first = Math.min(...list.map(on)), last = Math.max(...list.map(on));
       if (!list.length || d.ready >= this.beyond || last <= d.ready + k) continue;
-      const by = (available: Day) => schedule(this.ds, j.opt!, j.qty, { available }), soon = by(Math.min(first, last - k)), sch = soon.available_date + k < last ? by(first) : soon;
+      const by = (available: Day) => this.delivered(j, available), soon = by(Math.min(first, last - k)), sch = soon.available_date + k < last ? by(first) : soon;
       const day = Math.max(d.ready, sch.available_date), late = list.filter((g) => on(g) > day + k);
       if (late.length && late.length < list.length && j.parts) {
         const { least, step } = j.parts, up = (q: number) => Math.max(least, Math.ceil(q / step - 1e-6) * step), need = late.reduce((t, g) => t + g.qty, 0), go = up(list.reduce((t, g) => t + g.qty, 0) - need);
