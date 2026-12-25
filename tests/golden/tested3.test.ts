@@ -183,3 +183,16 @@ T("LAST-IMPROVE-SAYS a changed board is never called as planned", [], () => ([[t
   const ds: any = make(seed), was = runSchedule(ds), now = runSchedule(ds, { forceOptimize: true }), board = (r: any) => JSON.stringify(r.ops.map((o: any) => [o.order, o.seq, o.resource, o.start]).sort());
   return (board(was) !== board(now)) === (now.search.moves_accepted > 0) ? [] : [seed];
 }));
+
+// ---- 23. a tool, and the changeover of the run after it ----
+// One T, used by N on R1 and X on R2. X's part is there on Wed 6: X has T from 6:00 to 14:00 that day (hours 54 to 62). N's part is there on Thu 7: an hour to make ready, then 4 h (78 to 83).
+// A, 4 h on R1 without T, is wanted on Thu 7 as well and matters least. On Wed 6 before N, it would make N's changeover 4 h instead of 1: N would need T from 11:00 on Wednesday, when X has it. So A follows N: from 83 to Fri 8 at 7:00 (103).
+// The variant: with two T there is one for each, A has Wed 6 from 6:00 to 10:00, and N is made ready from 11:00 on (59) for its work at 7:00 on Thursday.
+const tooled = (units: number): any => five({ settings: { run_reserve_days: 0 }, products: [{ id: "N", type: "FG", setup_group: "D" }, { id: "X", type: "FG" }, { id: "A", type: "FG", setup_group: "L" }, { id: "RN", type: "RM" }, { id: "RX", type: "RM" }], location_products: ["N", "X", "A", "RN", "RX"].map((product) => lp({ product })),
+  resources: [res(), res({ id: "R2" }), res({ id: "T", kind: "tool", units, shifts_per_day: 3 })], purchasing_sources: [buy({ id: "BN", product: "RN", lead_time_days: 3 }), buy({ id: "BX", product: "RX", lead_time_days: 2 })],
+  changeovers: [{ resource: "R1", from_group: "L", to_group: "D", hours: 4 }, { resource: "R1", from_group: "D", to_group: "L", hours: 0 }],
+  production_sources: [route({ id: "MN", product: "N", components: [{ product: "RN", qty: 1 }], operations: [{ seq: 10, resource: "R1", setup_hours: 1, run_hours_per_unit: 0.5, tools: ["T"] }] }), route({ id: "MX", product: "X", components: [{ product: "RX", qty: 1 }], operations: [{ seq: 10, resource: "R2", run_hours_per_unit: 1, tools: ["T"] }] }), route({ id: "MA", product: "A" })],
+  demand: [dem(8, "2027-01-07", { id: "N", product: "N", priority: 1 }), dem(8, "2027-01-07", { id: "X", product: "X", priority: 2 }), dem(4, "2027-01-07", { id: "A", product: "A", priority: 9 })] });
+const steps = (ds: any) => { const { plan, placed } = computePlanBundle(ds); return Object.fromEntries(plan.orders.filter((o) => o.kind === "make").map((o) => [o.product, placed.get(o.id)!.steps.map((s) => [s.start, s.end])])); };
+T("LAST-TOOL-ONCE a longer changeover doesn't take a tool from another run", { N: [[78, 83]], X: [[54, 62]], A: [[83, 103]] }, () => steps(tooled(1)));
+T("LAST-TOOL-ONCE with a tool for each both have theirs", { N: [[59, 83]], X: [[54, 62]], A: [[54, 58]] }, () => steps(tooled(2)));
