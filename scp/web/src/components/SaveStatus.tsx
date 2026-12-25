@@ -85,9 +85,9 @@ function LeftOut() {
   if (!left) return null;
   const orders = [...new Set(left.orders.map((l) => l.order))], many = orders.length > 1, { by } = left, n = left.orders.length;
   const made = (l: { kind: string }) => (l.kind === "purchase" ? "order" : l.kind === "transfer" ? "transfer" : "production order");
-  return <div className="banner warning save-banner clash-chooser" role="alert" aria-label="Ordered by both of you">
+  return <div className="banner warning left-out clash-chooser" role="alert" aria-label="Ordered by both of you">
     <div className="clash-head">
-      <span><b>{by === "You" ? "You had ordered" : `${by} ordered`} the same goods first{by === "You" ? ", in another window" : ""}.</b> The first order stands and {n === 1 ? "yours is" : "yours are"} left out, so nothing is bought twice.</span>
+      <span><b>{by === "You" ? "You had ordered" : `${by} ordered`} the same goods first{by === "You" ? ", in another window" : ""}.</b> The first order stands and {n === 1 ? "yours is" : "yours are"} left out, so nothing is bought twice. Everything else you both changed is kept.</span>
       <span className="spacer" />
       {many && <button className="btn sm" onClick={() => store.answerLeftOut(left.orders, true)}>Order all of mine too</button>}
       <button className="btn sm ghost" onClick={() => store.answerLeftOut(left.orders, false)}>Leave {n === 1 ? "it" : "them"} out</button>

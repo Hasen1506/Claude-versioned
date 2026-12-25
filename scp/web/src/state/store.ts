@@ -584,7 +584,7 @@ async function mergeQuietly(c: OpenCompany, ds: Dataset, rev: number): Promise<b
     const rep = r.report;
     const note = r.merged_with === "you"
       ? "You saved this company from another window too; both are kept, and where both changed a record your later change is."
-      : [`${r.merged_with || "Someone"} saved while you were working; both sets of changes are kept${rep.left_out?.length ? ", but for what you had both ordered" : ` (${rep.summary})`}.`,
+      : [rep.left_out?.length ? "" : `${r.merged_with || "Someone"} saved while you were working; both sets of changes are kept (${rep.summary}).`,   // (the orders left out have a banner of their own)
         rep.also?.length ? `Both of you ordered the same goods, so check that you need both: ${rep.also.join("; ")}.` : "",
         rep.renumbered.length ? `Renumbered: ${rep.renumbered.join(", ")}.` : ""].filter(Boolean).join(" ");
     // undo would bring back a copy without the colleague's changes, and autosave would then undo them on the server

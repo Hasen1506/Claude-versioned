@@ -38,7 +38,7 @@ const failSaves = (page: Page) => page.route("**/api/companies/*", (r) => (r.req
 const closeRecord = (page: Page) => page.goto("/#/home");
 const ourStock = async (page: Page) => { await closeRecord(page); await page.locator(".twin-switcher-btn").click(); return page.getByRole("menuitem", { name: /Test Plant/ }); };
 
-test("a suggestion a colleague already ordered is not ordered twice, and the page says whose order stands", async ({ browser }) => {
+test("103: a suggestion a colleague already ordered is not ordered twice: the page shows both, and orders mine too when asked", async ({ browser }) => {
   const [asha, ravi] = await Promise.all([person(browser, "Asha"), person(browser, "Ravi")]);
   const id = await shared(asha, plant(), ravi);
   await open(ravi.page);
@@ -50,7 +50,17 @@ test("a suggestion a colleague already ordered is not ordered twice, and the pag
     return r.dataset as Dataset;
   });
   await ravi.page.getByRole("button", { name: /^Create purchase orders/ }).click();
-  await expect(banner(ravi.page)).toContainText(/Asha had already ordered the same suggestions.*MOTOR, on PO-00001/, { timeout: 15_000 });
+  const both = ravi.page.getByRole("alert", { name: "Ordered by both of you" });
+  await expect(both).toContainText("Asha ordered the same goods first", { timeout: 15_000 });
+  await expect(both.locator("tbody tr")).toHaveCount(1);
+  await expect(both.locator("tbody tr")).toContainText(/30 due .* PO-00001\s*30 due/);
+  expect((await now(asha, id)).dataset.purchase_orders).toHaveLength(1);
+  await ravi.page.reload();                              // it waits for an answer
+  await expect(both).toBeVisible();
+  await both.getByRole("button", { name: "Order mine too" }).click();
+  await expect(both).toHaveCount(0);
+  await expect.poll(async () => (await now(asha, id)).dataset.receipts!.map((r) => [r.po, r.qty]), { timeout: 15_000 }).toEqual([["PO-00001", 30], ["PO-00002", 30]]);
+});
   await expect(banner(ravi.page)).not.toContainText("both sets of changes are kept");
   expect((await now(asha, id)).dataset.purchase_orders).toHaveLength(1);
 });
