@@ -115,8 +115,8 @@ export class Shelf {
   }
 }
 
-/** The stock that is there now, on its shelf: what has no batch keeps (it was there before batches were kept) and is used first,
- *  then the batches. More in batches than there is: the first to expire are the ones gone. */
+/** The stock that is there now, on its shelf: the batches, the first to expire first, and then what has no batch: nothing says when that goes
+ *  off, so using it first would let a batch go off beside it. More in batches than there is: the first to expire are the ones gone. */
 export function onShelf(lots: Lot[], onHand: number): Shelf {
   const out = new Shelf();
   let left = onHand;
@@ -125,7 +125,7 @@ export function onShelf(lots: Lot[], onHand: number): Shelf {
     left -= Math.max(0, there);
     if (there > 1e-9) out.add(exp, there, b);
   }
-  if (left > 1e-9) out.lots.unshift({ last: Infinity, qty: left, what: "" });
+  if (left > 1e-9) out.lots.push({ last: Infinity, qty: left, what: "" });
   return out;
 }
 

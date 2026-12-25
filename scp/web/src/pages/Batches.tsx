@@ -90,7 +90,7 @@ export function Batches({ ds }: { ds: Dataset }) {
         </CardTable></div>}
         <MoreRows shown={Math.min(shown.length, ROW_LIMIT)} total={shown.length} what="batches" how="Find a batch, product or order to narrow the list." />
       </Panel>
-      <Reading formula="Goods leave first to expire, first out. Stock without a batch leaves before any batch, because it is the oldest."
+      <Reading formula="Goods leave first to expire, first out. Stock without a batch leaves last: no date says when it goes off, and a batch that waited behind it could."
         soWhat="To recall a batch: block what is left of it, then use its trace to tell every customer who got it, also inside a product made of it." />
     </div>
   );

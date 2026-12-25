@@ -56,11 +56,11 @@ test("STOCK-01 a receipt gets a batch of its day, and it keeps as long as the pr
   assert.deepEqual(lots(ds, "P", "MILK"), [["FARM-7", "unrestricted", 10], ["260105-1", "unrestricted", 60], ["260105-2", "unrestricted", 30]]);
 });
 
-test("STOCK-02 goods leave first to expire first, and what has no batch before them", () => {
-  // 45 sold: the 10 without a batch, all 20 of B2 (the 12th), 15 of B1 (the 20th). 15 of B1 stay.
+test("STOCK-02 goods leave first to expire first, and what has no batch after them", () => {
+  // 45 sold: all 20 of B2 (the 12th), 25 of B1 (the 20th). 5 of B1 stay, and the 10 without a batch.
   const ds = must(cellar({ demand: [sold("SO1", 45)] }), "deliver", { order: "SO1", ship_from: "P" });
-  assert.deepEqual(last(ds, 3), [["sale", null, 10], ["sale", "B2", 20], ["sale", "B1", 15]]);
-  assert.deepEqual(lots(ds), [["B1", "unrestricted", 15]]);
+  assert.deepEqual(last(ds, 2), [["sale", "B2", 20], ["sale", "B1", 25]]);
+  assert.deepEqual(lots(ds), [["B1", "unrestricted", 5], [null, "unrestricted", 10]]);
 });
 
 test("STOCK-03 what is past its date is not sold, promised or planned", () => {
@@ -77,11 +77,11 @@ test("STOCK-03 what is past its date is not sold, promised or planned", () => {
 });
 
 test("STOCK-04 a transfer arrives in the batches it left with, and the rest is still on the way", () => {
-  // 35 leave: 10 without a batch, 20 of B2, 5 of B1. 32 arrive, so 3 of B1 are on the way. B2 keeps its date at the depot.
+  // 35 leave: 20 of B2, 15 of B1. 32 arrive, so 3 of B1 are on the way. B2 keeps its date at the depot.
   let ds = must(cellar({ receipts: [{ id: "T1", kind: "transfer", location: "D", product: "CHEESE", qty: 35, due_date: "2026-01-06", source: "PD" }] }), "ship", { order: "T1" });
   assert.equal(stock(ds, "D").in_transit, 35);
   ds = must(ds, "receive", { order: "T1", qty: 32, date: "2026-01-06" });
-  assert.deepEqual(lots(ds, "D").sort(), [["B1", "unrestricted", 2], ["B2", "unrestricted", 20], [null, "unrestricted", 10]].sort());
+  assert.deepEqual(lots(ds, "D").sort(), [["B1", "unrestricted", 12], ["B2", "unrestricted", 20]].sort());
   assert.equal(stock(ds, "D").lots.find((l) => l.batch === "B2")!.expires_on, "2026-01-12");
   assert.deepEqual([stock(ds).master_on_hand, stock(ds, "D").master_on_hand, stock(ds, "D").in_transit], [25, 32, 3]);
 });
@@ -184,12 +184,12 @@ test("STOCK-12 a short receipt names the orders it leaves short, and shortening 
 });
 
 test("STOCK-13 a reversed delivery comes back in its own batches and opens the order again", () => {
-  let ds = must(cellar({ demand: [sold("SO1", 25)] }), "deliver", { order: "SO1", ship_from: "P" });   // 10 without a batch, 15 of B2
+  let ds = must(cellar({ demand: [sold("SO1", 25)] }), "deliver", { order: "SO1", ship_from: "P" });   // 20 of B2, 5 of B1
   const sale = ds.movements!.at(-1)!;
   ds = must(ds, "reverse", { movement: sale.id });
-  assert.equal(stock(ds).lots.find((l) => l.batch === "B2")!.qty, 20);
-  assert.equal(ds.demand!.find((d) => d.id === "SO1")!.qty, 15);
-  assert.equal(stock(ds).master_on_hand, 50);
+  assert.equal(stock(ds).lots.find((l) => l.batch === "B1")!.qty, 30);
+  assert.equal(ds.demand!.find((d) => d.id === "SO1")!.qty, 5);
+  assert.equal(stock(ds).master_on_hand, 40);
 });
 
 test("STOCK-14 every unit of a serialised product has its number, in and out", () => {
@@ -287,15 +287,15 @@ test("STOCK-22 what the plan cannot use before its date is shown as left over, a
 });
 
 test("STOCK-23 goods a customer sends back keep the batch and the date they were sold with", () => {
-  // 25 sold: 10 without a batch, 15 of B2 (the 12th). 5 come back as B2: 10 there again, still good until the 12th. After that they are not sold.
+  // 15 sold, all of B2 (the 12th). 5 come back as B2: 10 there again, still good until the 12th. After that they are not sold.
   let ds = cellar({ demand: [sold("SO1", 35)] });
   const sell = (action: string, q: object) => { const r = salesAction(ds, { action, date: "2026-01-08", ...q } as never); assert.ok(r.report.ok, r.report.message); ds = r.dataset!; };
-  ds = must(ds, "deliver", { order: "SO1", ship_from: "P", qty: 25 });
+  ds = must(ds, "deliver", { order: "SO1", ship_from: "P", qty: 15 });
   sell("create_return", { customer: "K", product: "CHEESE", qty: 5, order: "SO1", stock_type: "unrestricted" });
   sell("receive_return", { id: "RET-00001" });
   const b2 = stock(ds).lots.find((l) => l.batch === "B2")!;
   assert.deepEqual([b2.qty, b2.expires_on], [10, "2026-01-12"]);
-  // 35 sold are 10 without a batch, 20 of B2 and 5 of B1: which of the two comes back has to be said.
+  // 35 sold are 20 of B2 and 15 of B1: which of the two comes back has to be said.
   ds = must(cellar({ demand: [sold("SO2", 35)] }), "deliver", { order: "SO2", ship_from: "P" });
   const two = salesAction(ds, { action: "create_return", date: "2026-01-09", customer: "K", product: "CHEESE", qty: 1, order: "SO2" } as never);
   assert.equal(two.report.ok, false);
@@ -313,8 +313,8 @@ test("STOCK-24 a promise does not count on a batch that has expired by the day i
   const late = runPromise(shelf([sold("SO1", 60, "2026-01-16")])).orders[0];
   assert.deepEqual([late.confirmed, late.unconfirmed], [40, 20]);
   assert.match(late.reason, /20 of the stock at P are past the expiry date by 2026-01-15/);
-  // SO1 ships 25 on the 9th: the 10 without a batch and 15 of B2. The last 5 of B2 go off, so SO2 gets B1's 30, not 35.
-  assert.deepEqual(promised(shelf([sold("SO1", 25, "2026-01-12"), sold("SO2", 35, "2026-01-16")])), [["SO1", 25], ["SO2", 30]]);
+  // SO1 ships 25 on the 9th: all 20 of B2, which nobody could have after the 12th, and 5 of B1. SO2 gets the other 25 of B1 and the 10 without a batch: 35.
+  assert.deepEqual(promised(shelf([sold("SO1", 25, "2026-01-12"), sold("SO2", 35, "2026-01-16")])), [["SO1", 25], ["SO2", 35]]);
 });
 
 test("STOCK-25 what expires soon can still be promised for a day before that, without touching a later promise", () => {

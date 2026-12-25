@@ -422,8 +422,9 @@ export function evaluateSequence(
     // a recipe with a lead time of its own is not ready before that, however short its steps are
     if (spec.after) orderCursor = spec.after(orderCursor);
     const leadHr = spec.readyFrom ? spec.readyFrom(ops[ops.length - spec.steps.length]?.setup_start ?? earliestStart) : 0;
-    const byLead = leadHr > orderCursor + 1e-6; // a lead time in days ends on the morning of a day, not with the night before
-    orderCursor = Math.max(orderCursor, leadHr);
+    const idle = asPlanned && !spec.steps.length && spec.placed?.out ? spec.placed : null; // on no machine: the days the plan has for it
+    const byLead = !!idle || leadHr > orderCursor + 1e-6; // a lead time in days ends on the morning of a day, not with the night before
+    orderCursor = idle ? diffDays(origin, idle.due) * 24 + spec.dayStart : Math.max(orderCursor, leadHr);
     const own = lastRun as { rId: string; from: number; end: number; inOneGo: boolean } | null;
     const units = (x: number) => (spec.whole ? Math.floor(x + 1e-6) : x);
     // A run hands over what it finishes, so a long one can serve the first customers in time and be late for the rest;
@@ -443,7 +444,7 @@ export function evaluateSequence(
       product: spec.product,
       group: spec.group,
       qty: spec.qty,
-      release: Math.round(spec.releaseHr * 100) / 100,
+      release: idle ? diffDays(origin, idle.start) * 24 + spec.dayStart : Math.round(spec.releaseHr * 100) / 100,
       due: 0,
       completion: Math.round(orderCursor * 100) / 100,
       lateness_hours: 0,
