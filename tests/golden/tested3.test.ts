@@ -77,6 +77,22 @@ const weeks = (there: number): any => five({ locations: [{ id: "P", type: "plant
 T("LAST-FOUR-WEEKS a load for four weeks leaves what another depot needs today", { A0: ["2027-01-06", 0], A1: ["2027-01-13", 0], A2: ["2027-01-26", 20], A3: ["2027-01-27", 0], B: ["2027-01-06", 0] }, () => has(weeks(80)));
 T("LAST-FOUR-WEEKS with enough for the time until more comes nobody is late", { A0: 0, A1: 0, A2: 0, A3: 0, B: 0 }, () => Object.fromEntries(Object.entries(has(weeks(120))).map(([k, v]) => [k, v[1]])));
 
+// ---- 8. parts without a supplier ----
+// FG needs RM and RN, neither has a supplier, and 3 days' work outside. G takes Wed 6 and is in time. Both parts are named, FG has no date, and the rest is planned.
+T("LAST-NO-SUPPLIER each part without a supplier is named, and the rest is planned", { G: ["2027-01-06", 0], late: 20, comes: null, named: ["RM", "RN"] }, () => {
+  const ds = five({ products: [{ id: "FG", type: "FG" }, { id: "G", type: "FG" }, { id: "RM", type: "RM" }, { id: "RN", type: "RM" }], location_products: ["FG", "G", "RM", "RN"].map((product) => lp({ product })),
+    production_sources: [route({ components: ["RM", "RN"].map((product) => ({ product, qty: 1 })), operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.1 }, { seq: 20, subcontract: { supplier: "SUP", workdays: 3, cost_per_unit: 1 } }] }), route({ id: "MG", product: "G" })],
+    demand: [dem(20, "2027-01-11", { id: "A" }), dem(8, "2027-01-06", { id: "G", product: "G" })] }), { plan, reqCoverage } = computePlanBundle(ds);
+  return { G: has(ds).G, late: has(ds).A[1], comes: runSchedule(ds) && reqCoverage.get("D:A")!.arrives, named: [...new Set(plan.exceptions.filter((e) => e.product?.startsWith("R") && e.severity === "error").map((e) => e.product))].sort() };
+});
+
+// ---- 9. crews ----
+// FG on R1 and G on R2, 8 h each for Wed 6, and each hour takes an operator. A run has the day before its customer comes, Tue 5 (hours 30 to 38). With one operator only one run can: the other has Wed 6 (54 to 62), still in time. With two both are made on Tue 5.
+const operators = (units: number): any => five({ settings: { run_reserve_days: 0 }, products: [{ id: "FG", type: "FG" }, { id: "G", type: "FG" }], location_products: [lp(), lp({ product: "G" })], resources: [res(), res({ id: "R2" }), res({ id: "OP", kind: "labor", units })],
+  production_sources: [["FG", "R1"], ["G", "R2"]].map(([product, resource]) => route({ id: `M${product}`, product, operations: [{ seq: 10, resource, run_hours_per_unit: 1, labor_resource: "OP", labor_hours_per_unit: 1 }] })), demand: [dem(8, "2027-01-06", { id: "A" }), dem(8, "2027-01-06", { id: "B", product: "G", priority: 9 })] });
+const hours = (ds: any) => [...computePlanBundle(ds).placed.values()].flatMap((p) => p.steps.map((s) => [s.resource, s.start, s.end])).sort();
+T("LAST-CREWS as many runs at a time as there are operators", [[["R1", 30, 38], ["R2", 54, 62]], [["R1", 30, 38], ["R2", 30, 38]]], () => [hours(operators(1)), hours(operators(2))]);
+
 // ---- 10. days to make beside machine hours ----
 // 2,000 FG are one run at 0.1 h: 80 a day from Mon 4 on, 25 days. Beside the hours, making takes 3 working days: nothing is there before Thu 7. By Wed 6 there are 240, on Thu 7 320, on Fri 8 400, on Mon 11 480.
 // A has its 200 on Thu 7, B its 200 on Fri 8, C its 50 on Mon 11, a working day late. Nobody waits for the whole run.
@@ -111,6 +127,17 @@ T("LAST-PROMISED-COUNT everything late on Home is late on the Schedule where all
   const ds = workshop(n), given = commitPromise(ds, "bop"), next = { ...ds, ...given.patch, ...given.dataset };
   return Math.abs(runSchedule(next).kpis.late_qty - home(next)) > 0.5;
 }));
+
+// ---- 13. a set packed on no machine, from a set packed on no machine ----
+// SA is 8 h for BOX, BOX goes into KIT, both without a machine; X is 16 h. KIT for Wed 6 is in time. On the page SA is moved behind X: X has Mon 4 and Tue 5 or later, and SA what comes after. KIT is there no sooner than SA is done, on the page and on Home alike.
+T("LAST-KIT a set of sets waits for the part at the bottom", { sooner: false, same: true, late: 8 }, () => {
+  const all = ["KIT", "BOX", "SA", "X"], ds = five({ products: all.map((id) => ({ id, type: id === "KIT" || id === "X" ? "FG" : "SFG" })), location_products: all.map((product) => lp({ product })),
+    production_sources: [route({ id: "MK", product: "KIT", components: [{ product: "BOX", qty: 1 }], operations: [] }), route({ id: "MB", product: "BOX", components: [{ product: "SA", qty: 1 }], operations: [] }), route({ id: "MS", product: "SA" }), route({ id: "MX", product: "X" })],
+    demand: [dem(8, "2027-01-06", { id: "K", product: "KIT" }), dem(16, "2027-01-08", { id: "X", product: "X" })] });
+  const was = runSchedule(ds), move = { sequence: { R1: [...was.resources[0].sequence].reverse() }, hold: was.holds, asRun: was.as_run }, now = runSchedule(ds, move), kit = now.orders.find((o) => o.product === "KIT")!, sa = now.ops.find((o) => o.product === "SA")!;
+  const made = new Date(Date.parse("2027-01-04") + Math.floor(sa.end / 24) * 864e5).toISOString().slice(0, 10), sent = applySchedule(ds, move).dataset!;
+  return { sooner: kit.available_date! < made, same: has(sent).K[0] === kit.available_date, late: kit.late_qty };
+});
 
 // ---- 14. "push it out" ----
 // WO-1 makes 8 FG on Tue 5, there on Wed 6. The customer wants them on Fri 15. X needs the machine from Mon 11 to Fri 15, 40 hours. Nine days later WO-1 would run on Thu 14, in the hours of X: nobody is asked to push it out.
