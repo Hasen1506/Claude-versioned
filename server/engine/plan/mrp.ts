@@ -1175,7 +1175,7 @@ class Planner {
     const st = this.state.get(node)!, due = (d: Day | null) => d !== null && d <= by;
     let q = sum(st.reqs, (r) => (due(r.date) ? r.qty : 0));
     if (!this.begun.has(node)) {
-      q += sum(this.reservedAt.get(node) ?? [], ([, rv]) => (due(rv.date) ? rv.qty : 0));
+      q += sum(this.reservedAt.get(node) ?? [], ([rc, rv]) => (due(rv.date) && due(this.latest(rc)) ? rv.qty : 0));
       for (const [r, days] of this.indep.get(node) ?? []) q += sum(this.wantedOn(node, r, days), ([d, n]) => (due(d) ? n : 0));
     }
     for (const c of depth > 8 ? [] : this.net.consumers.get(node) ?? []) {
@@ -1192,16 +1192,29 @@ class Planner {
   private begun = new Set<Node>();
   private stockOf = (node: Node) => (this.isCustomer(node) ? 0 : this.state.get(node)!.lp.on_hand);
   private comingTo = (node: Node): Chunk[] => (this.receiptsAt.get(node) ?? []).flatMap((rc) => expectedParts(rc).map(([d, q]): Chunk => [this.available(rc, d), q])).sort((a, b) => a[0] - b[0]);
-  /** The day that much of a part can be there: in stock or on its way and nobody else's by then, or ordered now. */
+  /** The last day a firm run can begin and still be done when it is to be. */
+  private latest(rc: ScheduledReceipt): Day {
+    const had = this.latestOf.get(rc.id), ps = rc.kind === "production" ? this.ds.productionSourceById.get(rc.source ?? "") : undefined;
+    if (had !== undefined) return had;
+    let on = rc.start_date ?? this.start;
+    try {
+      if (ps) on = Math.max(on, scheduleMake(this.ds, ps, rc.qty, { available: expectedDate(rc) }).start_date);
+    } catch (e) {
+      if (!(e instanceof NoWorkingTime)) throw e;
+    }
+    this.latestOf.set(rc.id, on);
+    return on;
+  }
+  private latestOf = new Map<string, Day>();
+  /** The day that much of a part can be there: in stock or on its way and nobody else's, or ordered now. What others need before a new
+   *  order for the part can be there is theirs: taken now, it would be missing then. */
   private partsThere(node: Node, qty: number, need: Day): Day {
     const st = this.state.get(node);
     if (!st) return need;
-    let left = qty + this.taken(node, need) - this.stockOf(node);
-    for (const [d, q] of this.comingTo(node)) {
-      if (left <= EPS) break;
-      if ((left -= q) <= EPS) return d;
-    }
-    return left <= EPS ? need : this.earliestNew(node, st, need, left, true) ?? this.b.end + 3650;
+    const stock = this.stockOf(node), comes = this.comingTo(node), anew = this.earliestNew(node, st, need, qty) ?? this.b.end + 3650;
+    const spare = (by: Day) => stock + sum(comes, ([d, q]) => (d <= by ? q : 0)) - this.taken(node, by) - qty;
+    for (const on of [need, ...comes.map(([d]) => d).filter((d) => d > need && d < anew)]) if (spare(on) >= -EPS && spare(Math.max(on, anew)) >= -EPS) return on;
+    return this.earliestNew(node, st, need, Math.max(EPS, Math.min(qty, -spare(need))), true) ?? this.b.end + 3650;
   }
 
   /** Bring later firm receipts forward to d (for netting) instead of planning new supply beside them: those due within
@@ -2196,6 +2209,7 @@ class Planner {
     }
     if (pairs.length < ids.size || !whole.receipts.filter((r) => ids.has(r.id)).length) return false;
     const names = new Map(pairs.map(([rc, o]) => [o.id, rc.id])), gone = new Set(names.keys()), costs = { purchase: "purchase_cost", transport: "transport_cost", ordering: "ordering_cost", handling: "handling_cost", production: "production_cost", setup: "setup_cost", overtime: "production_cost" } as const;
+    const waited = new Set(pairs.flatMap(([, o]) => (this.keepsWaiting(o.id) ? [o.id] : [])));
     this.ds = whole;
     this.firm = new Map(whole.receipts.map((r) => [r.id, r]));
     const inputs = new Map<string, string>(); // what they take has a name of its own
@@ -2235,12 +2249,22 @@ class Planner {
       this.pegsOfSupply.set(p.supply_id, [...(this.pegsOfSupply.get(p.supply_id) ?? []), p]);
     }
     for (const [id, by] of this.resOrders) this.resOrders.set(id, new Map([...by].map(([key, x]) => (names.has(x.order) ? [`${names.get(x.order)}\u0002${x.product}\u0002true`, { ...x, order: names.get(x.order)!, firm: true }] : [key, x]))));
-    this.exceptions = this.exceptions.filter((e) => !gone.has(e.order_id ?? "") || (e.code !== "START_IN_PAST" && e.code !== "FENCE_SHIFT"));
+    // the machines are why it has the day it has now: that is only worth a word when a customer waits
+    this.exceptions = this.exceptions.filter((e) => !gone.has(e.order_id ?? "") || !["START_IN_PAST", "FENCE_SHIFT", "CAPACITY_LATE", "CAPACITY_EARLIER"].includes(e.code) || (e.code === "CAPACITY_LATE" && waited.has(e.order_id!)));
     for (const e of this.exceptions) {
       e.order_id = names.get(e.order_id ?? "") ?? e.order_id;
       e.message = e.message.replace(/\b(?:MO|PR|TO)-\d+-\d+\b/g, (id) => names.get(id) ?? id);
     }
     return true;
+  }
+  /** Whether a customer waits for this supply, or for something that itself waits for it. */
+  private keepsWaiting(id: string, seen = new Set<string>()): boolean {
+    return !seen.has(id) && !!seen.add(id) && (this.pegsOfSupply.get(id) ?? []).some((p) => {
+      const r = this.reqById.get(p.requirement_id);
+      if (!r) return false;
+      if (r.parent_order !== null) return this.fit.done.get(r.parent_order)?.waits?.want === r.id && this.keepsWaiting(r.parent_order, seen);
+      return this.isFor(p) && this.pegChunks(p).some(([d]) => d > (r.asked ?? r.date));
+    });
   }
   private isFor(p: Peg): boolean {
     const r = this.reqById.get(p.requirement_id);
