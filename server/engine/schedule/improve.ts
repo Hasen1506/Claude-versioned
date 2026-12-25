@@ -1,6 +1,7 @@
 // The first sequence by a rule, and the searches that improve on it.
 import type { Dataset } from "../../types.ts";
 import type { SchedOrderSpec } from "./orders.ts";
+import type { Shifts } from "../plan/crews.ts";
 import type { MachineClock } from "./clock.ts";
 import { type EvalOutput, evaluateSequence } from "./evaluate.ts";
 
@@ -89,6 +90,7 @@ export function runLocalSearch(
   ds: Dataset,
   initialOrder: SchedOrderSpec[],
   clocks: Map<string, MachineClock>,
+  shifts: Shifts,
   origin: string,
   dayStart: number,
   minorFactor: number,
@@ -112,6 +114,7 @@ export function runLocalSearch(
     ds,
     bestOrder,
     clocks,
+    shifts,
     origin,
     dayStart,
     minorFactor,
@@ -142,6 +145,7 @@ export function runLocalSearch(
         ds,
         cand,
         clocks,
+        shifts,
         origin,
         dayStart,
         minorFactor,
@@ -189,6 +193,7 @@ export function runLocalSearch(
           ds,
           cand,
           clocks,
+          shifts,
           origin,
           dayStart,
           minorFactor,
@@ -223,6 +228,7 @@ export function runLocalSearch(
           ds,
           cand,
           clocks,
+          shifts,
           origin,
           dayStart,
           minorFactor,
@@ -261,7 +267,7 @@ export function runLocalSearch(
         cand.splice(to, 0, { ...run, releaseHr: run.couldHr, early: true }); // late, it may start before its release
         left -= 1;
         movesTried += 1;
-        const ev = evaluateSequence(ds, cand, clocks, origin, dayStart, minorFactor, weights, allowOvertime, holds, backwardMode, backwardBufferDays, baselineCompletionMap);
+        const ev = evaluateSequence(ds, cand, clocks, shifts, origin, dayStart, minorFactor, weights, allowOvertime, holds, backwardMode, backwardBufferDays, baselineCompletionMap);
         if (ev.kpis.objective < bestEval.kpis.objective - 1e-4) {
           bestOrder = cand;
           bestEval = ev;
@@ -300,6 +306,7 @@ export function runMetaheuristicOptimize(
   ds: Dataset,
   specs: SchedOrderSpec[],
   clocks: Map<string, MachineClock>,
+  shifts: Shifts,
   origin: string,
   dayStart: number,
   minorFactor: number,
@@ -324,6 +331,7 @@ export function runMetaheuristicOptimize(
     ds,
     bestOrder,
     clocks,
+    shifts,
     origin,
     dayStart,
     minorFactor,
@@ -345,6 +353,7 @@ export function runMetaheuristicOptimize(
       ds,
       ord,
       clocks,
+      shifts,
       origin,
       dayStart,
       minorFactor,
@@ -457,6 +466,7 @@ export function runMetaheuristicOptimize(
         ds,
         cand,
         clocks,
+        shifts,
         origin,
         dayStart,
         minorFactor,
@@ -487,6 +497,7 @@ export function runMetaheuristicOptimize(
     ds,
     bestOrder,
     clocks,
+    shifts,
     origin,
     dayStart,
     minorFactor,

@@ -2573,6 +2573,7 @@ export interface components {
     "MachineLoad": {
       "resource": string;
       "location": string;
+      "crew": boolean;
       "weeks": (components["schemas"]["MachineWeek"])[];
       "weeks_over": number;
       "short_hours": number;

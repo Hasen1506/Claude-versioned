@@ -1,5 +1,6 @@
 // The working hours of each machine, and moving through them.
 import { overtimeExtra } from "../plan/costing.ts";
+import { Hours } from "../plan/hours.ts";
 import { resourceCalendar } from "../plan/leadtime.ts";
 import type { Data } from "../plan/model.ts";
 import { dayCapacity } from "../plan/time.ts";
@@ -19,6 +20,8 @@ export interface MachineClock {
   windows: ShiftWindow[];
   /** The clock of one of its units: some have days when fewer of them run. */
   unit: (n: number) => MachineClock;
+  /** The same hours as the plan reads them. */
+  hours: (n: number) => Hours;
   otRate: number;
   availableRegularHours: number;
   /** The hour the period those hours are counted over ends: the last shift that begins in it. */
@@ -51,9 +54,10 @@ export function buildResourceClock(
       if (d < horizonDays) periodEnd = Math.max(periodEnd, windows.at(-1)!.overtimeEnd);
     });
   }
-  const own = new Map<number, MachineClock>(), all = windows.every((w) => w.units >= units);
+  const read: Hours[] = [], own = new Map<number, MachineClock>(), all = windows.every((w) => w.units >= units);
   const clock: MachineClock = {
     resourceId: res.id, units, finite: res.finite !== false, windows, otRate: overtimeExtra(res), availableRegularHours: Math.round(availReg * 100) / 100, periodEnd,
+    hours: (n) => (read[n] ??= new Hours(data, r, n, origin)),
     unit: (n) => {
       if (all) return clock;
       if (!own.has(n)) own.set(n, { ...clock, windows: windows.filter((w) => w.units > n) });

@@ -7,6 +7,7 @@ import { toDay } from "./plan/time.ts";
 import { needs } from "./plan/structure.ts";
 import type { Dataset, S, ScheduleComparison, ScheduleResult } from "../types.ts";
 import { type StartRule, orderByRule, runMetaheuristicOptimize } from "./schedule/improve.ts";
+import { Shifts } from "./plan/crews.ts";
 import { buildResourceClock, dayTurn } from "./schedule/clock.ts";
 import { buildOrderSpecs, type SchedOrderSpec } from "./schedule/orders.ts";
 import { evaluateSequence } from "./schedule/evaluate.ts";
@@ -40,12 +41,13 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
   const lastHr = Math.max(0, ...[...placed.values()].flatMap((p) => p.steps.map((s) => s.end)));
   const horizonDays = Math.max(ds.settings?.horizon_days ?? 182, Math.ceil(lastHr / 24));
   const clocks = new Map((ds.resources ?? []).map((r) => [r.id, buildResourceClock(data, r, toDay(origin), horizonDays, dayStart)]));
+  const shifts = new Shifts(data, toDay(origin), dayTurn(clocks.values(), dayStart));
   const { specs, withoutRouting } = buildOrderSpecs(ds, origin, dayStart, cfg?.frozen_days ?? 0, clocks);
   const startOf = (x: SchedOrderSpec) => x.placed?.steps[0]?.start ?? Infinity;
   const inPlace = [...specs].sort((a, b) => startOf(a) - startOf(b) || a.id.localeCompare(b.id));
   const sooner = (x: SchedOrderSpec): SchedOrderSpec => ({ ...x, releaseHr: x.couldHr, early: true });
   const evaluate = (order: SchedOrderSpec[], o: { backward?: boolean; overtime?: boolean; machines?: Map<string, string> | null; compare?: Map<string, number>; plan?: boolean; strict?: boolean } = {}) =>
-    evaluateSequence(ds, order, clocks, origin, dayStart, minorFactor, weights, o.overtime ?? allowOvertime, holds, o.backward ?? false, backwardBufferDays, o.compare, o.machines, o.plan ?? false, o.strict);
+    evaluateSequence(ds, order, clocks, shifts, origin, dayStart, minorFactor, weights, o.overtime ?? allowOvertime, holds, o.backward ?? false, backwardBufferDays, o.compare, o.machines, o.plan ?? false, o.strict);
 
   const plan = evaluate(inPlace, { plan: true }), before = new Map(plan.orders.map((o) => [o.id, o.completion]));
   const held = Object.values(holds).some((hr) => hr > 0), same = plan.resources.every((r) => !wanted[r.id] || r.sequence.join() === wanted[r.id].join());
@@ -64,7 +66,7 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
     if (!asked(result)) {
       // somebody moved a step: next is always a run that is first on every machine it needs. A run goes over all its machines in one turn, so where the
       // others still list it as it was, the machine it was moved on decides, and what is made from a run moved back waits for it; else in the turn it had
-      const makers = new Map(runs.map((x) => [x.id, x.steps.flatMap((st) => st.parts.flatMap((q) => q.made.map((m) => m.id)))])), shown = asRun && !asRun.plan ? result : plan, off = new Set(shown.resources.filter((r) => wanted[r.id] && r.sequence.join() !== wanted[r.id].join()).map((r) => r.id));
+      const makers = new Map(runs.map((x) => [x.id, [...x.parts, ...x.steps.flatMap((st) => st.parts)].flatMap((q) => q.made.map((m) => m.id))])), shown = asRun && !asRun.plan ? result : plan, off = new Set(shown.resources.filter((r) => wanted[r.id] && r.sequence.join() !== wanted[r.id].join()).map((r) => r.id));
       const left = new Set(turn.keys()), next: string[] = [], moved = lists.flatMap(([id], i) => (off.has(id) ? [i] : []));
       while (left.size) {
         const waiting = lists.map(([, keys]) => keys.map(orderOf).filter((id) => left.has(id))), heads = new Set(waiting.map((ids) => ids[0]));
@@ -83,11 +85,12 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
     mode = "rule";
     result = evaluate(orderByRule(specs, startRule, backwardBufferDays, null), { backward: startRule === "backward", compare: before });
   } else if (opts?.forceOptimize) {
-    // the plan's own schedule stays unless something better is found
-    const search = runMetaheuristicOptimize(ds, specs, clocks, origin, dayStart, minorFactor, weights, allowOvertime, holds, backwardBufferDays, before);
+    // the plan's own schedule stays unless customers gain: fewer units late, or as many that wait less. Less changing over alone is no reason to move everybody's dates
+    const search = runMetaheuristicOptimize(ds, specs, clocks, shifts, origin, dayStart, minorFactor, weights, allowOvertime, holds, backwardBufferDays, before);
     mode = "optimized";
     ({ movesTried: tried, movesAccepted: accepted, passes } = search);
-    if (search.bestEval.kpis.objective < plan.kpis.objective - 1e-4) (result = search.bestEval, trace = [plan.kpis.objective, ...search.trace]);
+    const { kpis, waited } = search.bestEval, gain = plan.kpis.late_qty - kpis.late_qty;
+    if (kpis.objective < plan.kpis.objective - 1e-4 && (gain > 1e-3 || (gain > -1e-3 && waited < plan.waited - 1e-3))) (result = search.bestEval, trace = [plan.kpis.objective, ...search.trace]);
     else accepted = 0;
   }
 

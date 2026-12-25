@@ -1,4 +1,4 @@
-// The weekly load of the limited machines against their hours, before anything is planned (guide 23.4): the open demand
+// The weekly load of the limited machines and crews against their hours, before anything is planned (guide 23.4): the open demand
 // taken through recipes and routings, each step's hours in the week the goods are needed. A rough count: it knows no
 // stock, no lots, no changeovers and no order of jobs.
 import type { Dataset, MachineWeek, WeekLoad } from "../types.ts";
@@ -44,13 +44,19 @@ export function weekLoad(dataset: Dataset): WeekLoad {
       if (o.kind !== "make") continue;
       const ps = ds.productionSourceById.get(o.source_id)!, enter = entering(ps);
       for (const c of new Set(o.upstream)) need(c, day - sooner, q * unitNeed(ds, ps, nodeProd(c), day));
+      const counted = new Set<string>(); // where several steps are done: the goods are the same ones
+      const ask = (id: string | null, hours: number) => {
+        if (!id || hours <= EPS || !ds.resourceById.get(id)?.finite) return;
+        const all = load.get(id) ?? load.set(id, Array.from({ length: weeks }, () => new Map())).get(id)!, at = all[weekOf(day)], had = at.get(ps.product) ?? { qty: 0, hours: 0 };
+        at.set(ps.product, { qty: had.qty + (counted.has(id) ? 0 : q), hours: had.hours + hours });
+        counted.add(id);
+      };
       for (const op of ps.operations) {
-        if (!op.resource || op.subcontract || !ds.resourceById.get(op.resource)?.finite) continue;
-        const goes = q * enter.get(op.seq)!, hours = goes * (op.run_hours_per_unit + (op.batch_qty ? op.batch_hours / op.batch_qty : 0));
-        if (hours <= EPS) continue;
-        const all = load.get(op.resource) ?? load.set(op.resource, Array.from({ length: weeks }, () => new Map())).get(op.resource)!, at = all[weekOf(day)], had = at.get(ps.product) ?? { qty: 0, hours: 0 };
-        at.set(ps.product, { qty: had.qty + q, hours: had.hours + hours });
-        for (const a of op.alternatives) (elsewhere.get(op.resource) ?? elsewhere.set(op.resource, new Set()).get(op.resource)!).add(a);
+        if (!op.resource || op.subcontract) continue;
+        const goes = q * enter.get(op.seq)!;
+        ask(op.resource, goes * (op.run_hours_per_unit + (op.batch_qty ? op.batch_hours / op.batch_qty : 0)));
+        if (op.labor_resource !== op.resource) ask(op.labor_resource, goes * op.labor_hours_per_unit);
+        if (ds.resourceById.get(op.resource)?.finite) for (const a of op.alternatives) (elsewhere.get(op.resource) ?? elsewhere.set(op.resource, new Set()).get(op.resource)!).add(a);
       }
     }
   }
@@ -66,14 +72,14 @@ export function weekLoad(dataset: Dataset): WeekLoad {
         utilization: available > EPS ? hours / available : null, status: hours <= EPS || hours <= available + 1e-6 ? "ok" : available > EPS ? "over" : "blocked",
         products: [...products].map(([product, p]) => ({ product, qty: cents(p.qty), hours: cents(p.hours) })).sort((a, b) => b.hours - a.hours || (a.product < b.product ? -1 : 1)) };
     });
-    return { resource: id, location: r.location, weeks: list, weeks_over: list.filter((w) => w.status !== "ok").length, short_hours: cents(short), short_by, may_run_on: [...(elsewhere.get(id) ?? [])].sort() };
+    return { resource: id, location: r.location, crew: r.kind === "labor", weeks: list, weeks_over: list.filter((w) => w.status !== "ok").length, short_hours: cents(short), short_by, may_run_on: [...(elsewhere.get(id) ?? [])].sort() };
   });
   const worst = (m: { weeks: MachineWeek[] }) => Math.max(...m.weeks.map((w) => (w.status === "blocked" ? Infinity : w.utilization ?? 0)));
   machines.sort((a, b) => b.short_hours - a.short_hours || worst(b) - worst(a) || (a.resource < b.resource ? -1 : 1));
   return { ok: true, machines, issues: [] };
 }
 
-/** The machine and the week that are asked for the largest share of their hours; null: no limited machine has work. */
+/** The machine or crew and the week that are asked for the largest share of their hours; null: no limited one has work. */
 export function busiest(load: WeekLoad): { resource: string; week: MachineWeek; share: number } | null {
   let top: { resource: string; week: MachineWeek; share: number } | null = null;
   for (const m of load.machines) for (const week of m.weeks) if (week.utilization !== null && (!top || week.utilization > top.share)) top = { resource: m.resource, week, share: week.utilization };

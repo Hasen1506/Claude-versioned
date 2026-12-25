@@ -1,4 +1,4 @@
-// The weekly load of the machines before anything is planned: what the open demand asks of each, against its hours.
+// The weekly load of the machines and crews before anything is planned: what the open demand asks of each, against its hours.
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, MachineWeek, WeekLoad } from "../api/types";
@@ -32,26 +32,27 @@ export function WeekLoadPanel({ ds }: { ds: Dataset }) {
   const title = <h3>Before the plan: hours asked for each week</h3>;
   if (err) return <Panel title={title}><div className="banner error" role="alert"><Badge sev="error">That didn't work</Badge>{err}</div></Panel>;
   if (blocking || !load?.ok) return blocking ? null : <Panel title={title}><p className="muted small" role="status" style={{ margin: 0 }}>Adding up the hours…</p></Panel>;
-  if (!load.machines.length) return <Panel title={title}><p className="muted small" style={{ margin: 0 }}>The demand asks no work of a machine that is limited by its hours.</p></Panel>;
+  if (!load.machines.length) return <Panel title={title}><p className="muted small" style={{ margin: 0 }}>The demand asks no work of a machine or crew that is limited by its hours.</p></Panel>;
 
   const full = load.machines.filter(critical), shown = all || !full.length ? load.machines : full, over = load.machines.filter((m) => m.weeks_over > 0);
+  const crews = load.machines.some((m) => m.crew);
   const chosen = pick ? load.machines.find((m) => m.resource === pick.machine)?.weeks.find((w) => w.from === pick.week) : undefined;
   return (
     <Panel flush title={title} actions={full.length > 0 && full.length < load.machines.length
-      ? <button className="btn sm" onClick={() => setAll(!all)}>{all ? "Only the full ones" : `Show all ${load.machines.length} machines`}</button> : undefined}>
+      ? <button className="btn sm" onClick={() => setAll(!all)}>{all ? "Only the full ones" : `Show all ${load.machines.length}${crews ? "" : " machines"}`}</button> : undefined}>
       <div style={{ padding: "0 14px 10px" }} data-testid="week-load-answer">
-        {over.length === 0 ? <p className="small" style={{ margin: 0 }}>Every week's work fits the hours the machines have in it.</p>
+        {over.length === 0 ? <p className="small" style={{ margin: 0 }}>Every week's work fits the hours the machines{crews ? " and crews" : ""} have in it.</p>
           : <ul className="plain small" style={{ margin: 0 }}>{over.slice(0, 5).map((m) => (
             <li key={m.resource}><b>{nm.res(m.resource)}</b> is asked for more than it has in {plural(m.weeks_over, "week")}.{" "}
-              {m.short_hours > 0 ? <>By {day(m.short_by)} it is <b className="neg">{qty(m.short_hours)} h short</b>, even when it works ahead every hour before that: something will be late unless you add hours{m.may_run_on.length ? <> or use {m.may_run_on.map((r) => nm.res(r)).join(" or ")}</> : null}.</>
+              {m.short_hours > 0 ? <>By {day(m.short_by)} it is <b className="neg">{qty(m.short_hours)} h short</b>, even when it works ahead every hour before that: something will be late unless you add {m.crew ? "people or shifts" : "hours"}{m.may_run_on.length ? <> or use {m.may_run_on.map((r) => nm.res(r)).join(" or ")}</> : null}.</>
                 : <>The weeks before have room for it, so working ahead is enough.</>}</li>))}
-            {over.length > 5 && <li className="faint">and {plural(over.length - 5, "more machine")}</li>}</ul>}
+            {over.length > 5 && <li className="faint">and {over.length - 5} more</li>}</ul>}
       </div>
       <div className="table-wrap"><table className="t nowrap" data-testid="week-load">
         <thead><tr><th className="stub">Share of its hours, week from</th>{shown[0].weeks.map((w) => <th key={w.from} className="num">{dayShort(w.from)}</th>)}</tr></thead>
         <tbody>{shown.map((m) => (
           <tr key={m.resource}>
-            <td className="stub"><a href={href("machines", m.resource)}>{nm.res(m.resource)}</a></td>
+            <td className="stub"><a href={href("machines", m.resource)}>{nm.res(m.resource)}</a>{m.crew && <span className="faint"> crew</span>}</td>
             {m.weeks.map((w) => (
               <td key={w.from} className={`num ${w.status !== "ok" ? "neg" : (w.utilization ?? 0) >= NEARLY_FULL ? "warnc" : ""}`}>
                 {w.required_hours <= 0 ? <span className="faint">·</span>
@@ -72,8 +73,8 @@ export function WeekLoadPanel({ ds }: { ds: Dataset }) {
           Let runs that would be late use the machines' overtime, at its cost</label></Edits>
         <Reading formula={<>A rough count, made before the plan and without it: every order and what is left of the forecast is taken through the recipes and routings, and the hours of each step
           are put in the week the goods are needed. Stock, lot sizes, changeovers and the order of the runs are not counted, so the plan can need less (you have stock) or more (full lots, changeovers).
-          Hours = shifts × machines × efficiency, less days off.</>}
-          soWhat="Look here first. A machine that is short of hours makes orders late however the plan is made: add a shift, overtime or another machine, or agree later dates, and then plan." />
+          Hours = shifts × machines or people × efficiency, less days off.</>}
+          soWhat="Look here first. A machine or crew that is short of hours makes orders late however the plan is made: add a shift, overtime, people or another machine, or agree later dates, and then plan." />
       </div>
     </Panel>
   );
