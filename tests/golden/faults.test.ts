@@ -167,3 +167,54 @@ test("FAULT-8-SENT the Schedule applied as it stands makes nobody later", () => 
   for (let seed = 1; seed <= 40; seed++) for (const kind of [0, 1]) { const ds = chance(dice(seed), kind), sent = applySchedule(ds).dataset; if (sent && late(sent) > late(ds) + 1e-6) bad.push(`${kind} ${seed}: ${late(ds)} to ${late(sent)}`); }
   assert.deepEqual(bad, []);
 });
+
+// ---- 141: goods past their last day are nobody's, however late the customer is served already
+// 30 wanted at C on Wed 6 Jan; 80 at the plant, two days from the depot, which is two days from C. Sent on Mon 4 Jan they are at the depot on the 6th
+// and at C on the 8th. Good until the 8th they will do. Good until the 7th they will not: 30 are bought on the 4th, there after 24 days on Thu 28 Jan,
+// at the depot on Sat 30, leave on Mon 1 Feb and are at C on Wed 3 Feb.
+T("FAULT-141 a customer who waits does not get goods that go off on the way", { "2027-01-08": [0, "2027-01-08"], "2027-01-07": [30, "2027-02-03"] }, () => Object.fromEntries(["2027-01-08", "2027-01-07"].map((last) => {
+  const lane = (origin: string, destination: string) => ({ id: `${origin}-${destination}`, origin, destination, modes: [{ mode: "road", transit_days: 2 }] });
+  const ds = base({ settings: { horizon_days: 56 }, products: [{ id: "FG", type: "FG", price: 100, shelf_life_days: 60 }],
+    location_products: [lp({ on_hand: 80 }), lp({ location: "DC" })], purchasing_sources: [buy({ lead_time_days: 24 })], lanes: [lane("P", "DC"), lane("DC", "C")],
+    batches: [{ id: "B1", product: "FG", made_on: "2026-12-01", expires_on: last }], movements: [{ id: "GM-1", date: "2027-01-01", type: "opening", location: "P", product: "FG", qty: 80, batch: "B1" }],
+    demand: [{ id: "SO", kind: "sales_order", location: "C", product: "FG", qty: 30, date: "2027-01-06" }] });
+  return [last, [bought(ds), computePlanBundle(ds).plan.orders.find((o) => o.location === "C")!.projected_available_date]];
+})));
+
+// ---- 137: a firm run whose machine stands still on its days
+// 16 units of an hour each, 8 hours a day from 06:00. Firm for Mon 11 and Tue 12 Jan, the customer wants them on Wed 13, and the machine is repaired from Mon 11 to
+// Fri 15. The last 16 hours before that are Thu 7 (hour 78 of the plan) and Fri 8 Jan (until hour 110). After it they would come on Tue 19. A second run of 8
+// for the 12th goes before the first or after it: Wed 6 to Fri 8 for both, from hour 54. Without the repair the run keeps its day: Mon 11 (174) and Tue 12 (206).
+T("FAULT-137 it runs before the stop when it would be late after it", [[[78, 110]], [54, 110, 0], [[174, 206]]], () => {
+  const ds = (stop: boolean, second = 0) => base({ settings: { capacity_constrained: true }, location_products: [lp()], production_sources: [{ id: "MK", location: "P", product: "FG", components: [], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 1 }] }],
+    resources: [res({ capacity_changes: stop ? [{ valid_from: "2027-01-11", valid_to: "2027-01-15", units: 0 }] : [] })], demand: [{ id: "SO", kind: "sales_order", location: "P", product: "FG", qty: 16 + second, date: "2027-01-13" }],
+    receipts: [["WO-1", 16, "2027-01-11"], ...(second ? [["WO-2", second, "2027-01-12"]] : [])].map(([id, qty, start_date]) => ({ id, kind: "production", location: "P", product: "FG", qty, source: "MK", start_date, due_date: "2027-01-12" })) });
+  const ops = (x: any) => runSchedule(x).ops.map((o) => [o.setup_start, o.end]), two = runSchedule(ds(true, 8));
+  return [ops(ds(true)), [Math.min(...two.ops.map((o) => o.setup_start)), Math.max(...two.ops.map((o) => o.end)), two.kpis.late_qty], ops(ds(false))];
+});
+
+// ---- 134: one machine makes the part and the product
+// One line of 8 hours. A motor is 0.1 h, the fan made of it 0.04 h. The wire is ordered on Mon 4 Jan and is there 10 days later, on Thu 14 from 06:00.
+// The 40 of SO-1, wanted first, by the 6th and the only ones of priority 1: 4 h of motors and 1.6 h of fans, done at 11:36 that same Thu 14 Jan. The motors for later
+// orders (1,140 of them, 114 h) can all wait those 1.6 hours.
+T("FAULT-134 an urgent order does not wait for the parts of later ones", ["2027-01-14", 0], () => {
+  const step = (h: number) => [{ seq: 10, resource: "L", setup_hours: 0, run_hours_per_unit: h }], make = (id: string, product: string, h: number, part: string) => ({ id, location: "P", product, operations: step(h), components: [{ product: part, qty: 1 }] });
+  const b = computePlanBundle(base({ settings: { horizon_days: 84, capacity_constrained: true }, resources: [res({ id: "L" })],
+    products: [{ id: "FG", type: "FG" }, { id: "M", type: "SFG" }, { id: "W", type: "RM" }], location_products: [lp(), lp({ product: "M" }), lp({ product: "W" })],
+    production_sources: [make("MF", "FG", 0.04, "M"), make("MM", "M", 0.1, "W")], purchasing_sources: [{ id: "B", product: "W", location: "P", supplier: "SUP", lead_time_days: 10, price: 1 }],
+    demand: [[40, "2027-01-06"], [320, "2027-01-18"], [280, "2027-01-22"], [280, "2027-01-29"], [260, "2027-02-05"]].map(([qty, date], i) => ({ id: `SO-${i + 1}`, kind: "sales_order", location: "P", product: "FG", qty, date, priority: i ? 5 : 1 })) }));
+  const got = [...b.reqCoverage].find(([id]) => id.includes("SO-1"))![1];
+  return [got.availDate, got.onTimeQty];
+});
+
+// ---- the rest of 127: as LAST-127, and 200 motors lie there, but 200 pumps are firm for Wed 6 Jan and take them that day. New motors take 28 days, to 1 Feb, so a new run
+// of 200 fans cannot come before the 100 on their way: SO-1 has 50 of those on Tue 12 Jan. Pumps firm for 28 Jan leave the motors for a run now
+// (200 x 0.02 h = 4 h: SO-1 on its day, Fri 8 Jan), and have the new ones on 1 Feb, 4 hours before the 5th.
+T("FAULT-127 motors a firm run takes are not there for a new run", { "2027-01-06": ["2027-01-12", 0], "2027-01-28": ["2027-01-08", 0] }, () => Object.fromEntries([["2027-01-06", "2027-01-08", "2027-01-11"], ["2027-01-28", "2027-02-04", "2027-02-05"]].map(([start_date, due_date, date]) => {
+  const ds = structuredClone(saved("n4-minimum-lot-open-order")), place = (product: string, on_hand: number) => ({ location: "P", product, on_hand });
+  Object.assign(ds, { products: [...ds.products, { id: "PUMP", type: "FG" }], location_products: [...ds.location_products.filter((x: any) => x.product !== "MOTOR"), place("MOTOR", 200), place("PUMP", 0)],
+    production_sources: [...ds.production_sources, { ...ds.production_sources[0], id: "M2", product: "PUMP" }], demand: [...ds.demand, { id: "SO-P", kind: "sales_order", location: "P", product: "PUMP", qty: 200, date }],
+    receipts: [...ds.receipts, { id: "WO-1", kind: "production", location: "P", product: "PUMP", qty: 200, source: "M2", start_date, due_date }] });
+  const cover = (id: string) => [...computePlanBundle(ds).reqCoverage].find(([k]) => k === `D:${id}`)![1];
+  return [start_date, [cover("SO-1").availDate, cover("SO-P").lateQty]];
+})));

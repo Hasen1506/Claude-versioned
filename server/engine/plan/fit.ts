@@ -711,9 +711,18 @@ export class Fit {
     return !gr && !after && !queue ? need.hr : this.morning(day);
   }
 
+  /** Whether one of a firm run's machines has no hours at all on a working day between its dates. */
+  private standsStill(j: Job, steps: Move[]): boolean {
+    if (!j.firm || j.frozen) return false;
+    const cal = locationCalendar(this.ds, j.ps!.location), all = steps.flatMap((s) => (s.days === null && s.setup + s.work > EPS && s.on.length ? [s.on] : []));
+    const off = (id: string, d: Day) => !dayCapacity(this.ds.resourceById.get(id)!, resourceCalendar(this.ds, id), d, this.ds.day_start_hour).windows.length;
+    for (let d = j.start; d <= this.last(j); d++) if (cal.nextWorkday(d) === d && all.some((on) => on.every((id) => off(id, d)))) return true;
+    return false;
+  }
   private make(j: Job, need: Need | null, whole = false): void {
     const { cal, before, lead } = this.margins(j), steps = this.moves(j), idle = this.idle(j);
-    const today = this.morning(before ? cal.addWorkdays(cal.nextWorkday(this.origin), before) : this.origin), first = this.morning(j.start), floor = j.firm ? first : Math.min(first, today);
+    const today = this.morning(before ? cal.addWorkdays(cal.nextWorkday(this.origin), before) : this.origin), first = this.morning(j.start);
+    let floor = j.firm ? first : Math.min(first, today);
     const due = need ? this.doneBy(j, need) : Infinity, by = Math.min(due, this.latest.get(j.id) ?? Infinity);
     const leads = (from: number) => (lead === null || !need ? false : this.ready(j, this.dayOf(from), idle ? null : from).out > need.day);
     let at = this.forward(j, steps, first), ot = 0; // the hour until which overtime is worked
@@ -721,6 +730,10 @@ export class Fit {
       // a lead time in days: as much sooner as it takes
       const sooner = Math.max(floor, this.morning(this.dated(j, { available: need.day }).start));
       if (sooner < first) at = this.forward(j, steps, sooner) ?? at;
+    }
+    if (at && at.end > by + 1e-6 && this.standsStill(j, steps)) {
+      // a firm run keeps its day, but not where its machine is being repaired: late after that, it goes just before
+      for (let d = j.start - 1; this.morning(d) >= today - 1e-6; d--) if ((this.forward(j, steps, this.morning(d))?.end ?? Infinity) <= by + 1e-6) { floor = this.morning(d); break; }
     }
     if (at && at.end > by + 1e-6) {
       const begin = Math.max(floor, (this.begins.get(j.id) ?? floor) - 24 * IN_HAND), just = begin < first ? this.forward(j, steps, begin) : null;
