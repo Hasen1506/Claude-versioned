@@ -89,8 +89,8 @@ test("85: goods scrapped once are scrapped once, though the answer to the save w
   await page.getByLabel("Why").fill("Broken");
   await page.getByRole("button", { name: "Post", exact: true }).click();
   await expect.poll(async () => (await now(asha, id)).dataset.settings.company_name, { timeout: 20_000 }).toBe("Test Plant Two");
-  await page.reload();
-  await expect(banner(page)).toContainText(/Asha saved while you were working/, { timeout: 20_000 });
+  // the page tries again by itself after 15 seconds; on a reload it would send it once more on its way out, and the message could go with the old page
+  await expect(banner(page)).toContainText(/Asha saved while you were working/, { timeout: 40_000 });
   const { dataset } = await now(asha, id);
   expect([stock(dataset, "MOTOR"), dataset.movements!.filter((m) => m.type === "scrap").length]).toEqual([55, 1]);
 });
