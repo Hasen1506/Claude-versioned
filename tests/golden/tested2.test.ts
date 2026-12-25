@@ -3,6 +3,7 @@
 import { buildMd04Timeline } from "../../scp/web/src/lib/planningViews.ts";
 import { setOvertime } from "../../scp/web/src/lib/overtime.ts";
 import { computePlanBundle, runWeekLoad } from "../../server/engine/core.ts";
+import { applySchedule } from "../../server/engine/schedule.ts";
 import { base, buy, dem, lp, res, route, T } from "./fixtures.ts";
 
 const five = (o: any = {}): any => base({ calendars: [{ id: "C5", workdays: [0, 1, 2, 3, 4], holidays: [] }], products: ["FG", "G"].map((id) => ({ id, type: "FG", price: 100 })), resources: [res()], location_products: [lp(), lp({ product: "G" })],
@@ -94,6 +95,30 @@ T("TESTED-LOAD-FIRM a firm load leaves when its goods are made, not before", { l
 // Where the lane isn't known the load goes whole, when the last of it is there: Thu 7, not Wed 6.
 T("TESTED-LOAD-WHOLE a firm load without a lane leaves when all of it is there", [["2027-01-07", -24]], () => listed(depot({ location_products: [lp(), lp({ location: "DC" })], demand: [dem(24, "2027-01-08", { id: "A", location: "DC" })],
   receipts: [{ id: "TO-9", kind: "transfer", location: "DC", product: "FG", qty: 24, start_date: "2027-01-06", due_date: "2027-01-08", reservations: [{ location: "P", product: "FG", qty: 24, date: "2027-01-06" }] }] }), "P", "Transfer out"));
+
+// ---- 18. dates sent from the Schedule ----
+// FG is made 6 at a time. A wants 6 on Mon 4, B and C 4 each on Wed 6: three runs, the first Mon 6:00 to 12:00, the second Tue 6:00 to 12:00 and the third after it to Wed 10:00. All are in time.
+// Sent to the plan, the three are orders with those days and hours. The rows they stand in say nothing: upside down, A still has the first.
+T("TESTED-ROWS the order of the rows changes nobody's date after Send dates", [1, 2].map(() => ({ A: ["2027-01-04", 0], B: ["2027-01-06", 0], C: ["2027-01-06", 0] })), () => {
+  const ds = five({ location_products: [lp({ lot_sizing: { policy: "FIXED", fixed_qty: 6 } })], products: [{ id: "FG", type: "FG" }], production_sources: [route()], demand: [dem(6, "2027-01-04", { id: "A" }), dem(4, "2027-01-06", { id: "B" }), dem(4, "2027-01-06", { id: "C" })] }), sent = applySchedule(ds).dataset!;
+  return [sent, { ...sent, receipts: [...sent.receipts!].reverse() }].map(has);
+});
+// Two firm runs for customers of the same day, Tue 5, on one machine: G, 10 h, begins on Mon 4 and FG, 6 h, on Tue 5. G: Mon 8 h, Tue 6:00 to 8:00. FG: Tue 8:00 to 14:00. Both are in time.
+// Were FG first in turn it would have Tue 6:00 to 12:00, and G's last 2 h would come after it.
+T("TESTED-FIRM-START of two firm runs for one day the one that begins first goes first", ["FG R1 32-38", "G R1 6-32"], () => {
+  const wo = (id: string, product: string, source: string, qty: number, start_date: string) => ({ id, kind: "production", location: "P", product, qty, start_date, due_date: "2027-01-05", source, reservations: [] });
+  return made(five({ receipts: [wo("WO-1", "FG", "MK", 6, "2027-01-05"), wo("WO-2", "G", "MG", 10, "2027-01-04")], demand: [dem(6, "2027-01-05", { id: "A" }), dem(10, "2027-01-05", { id: "B", product: "G" })] }));
+});
+
+// ---- 19. a firm run and the rest of its order ----
+// A wants 100 FG on Fri 8, 10 an hour. There are 80 RM and the next come on Mon 18 (14 days). WO-1 makes 80 of them from the 80 RM: Mon 4 6:00 to 14:00. The other 20 wait for their RM: Mon 18 6:00 to 8:00, 20 late.
+// Were the 20 to take 20 of the 80 RM, WO-1 would have 60, wait for the 18th and bring all its 80 then.
+T("TESTED-FIRM-PARTS a firm run keeps its parts from the rest of its order", { A: ["2027-01-18", 20], made: ["FG R1 342-344", "FG R1 6-14"] }, () => {
+  const ds = parts({ location_products: [lp(), lp({ product: "G" }), lp({ product: "RM", on_hand: 80 })], purchasing_sources: [buy({ product: "RM", lead_time_days: 14 })], demand: [dem(100, "2027-01-08", { id: "A" })],
+    production_sources: [route({ operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.1 }], components: [{ product: "RM", qty: 1 }] })],
+    receipts: [{ id: "WO-1", kind: "production", location: "P", product: "FG", qty: 80, start_date: "2027-01-04", due_date: "2027-01-08", source: "MK", reservations: [{ location: "P", product: "RM", date: "2027-01-04", qty: 80 }] }] });
+  return { A: has(ds).A, made: made(ds) };
+});
 
 // ---- 20. the weekly load ----
 const week = (ds: any) => { const m = runWeekLoad(ds).machines.find((x) => x.resource === "R1"); return m ? [m.weeks[0].required_hours, m.weeks[0].status, m.short_hours] : null; };

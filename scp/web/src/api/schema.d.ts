@@ -4862,6 +4862,7 @@ export interface components {
       "delivery_target_qty"?: (number | null);
       "due_date": string;
       "start_date"?: (string | null);
+      "start_hour"?: (number | null);
       "source"?: (string | null);
       "reservations"?: (components["schemas"]["Reservation"])[];
       "original_reservations"?: (components["schemas"]["Reservation"])[];

@@ -232,7 +232,7 @@ export function applySchedule(
     if (idFilter && !idFilter.has(ord.id)) continue;
     const orderOps = opsByOrder.get(ord.id) ?? [];
     const firstStartHr = orderOps.length > 0 ? Math.min(...orderOps.map((o) => o.setup_start)) : ord.release;
-    const newStartDate = addDays(origin, dayOf(firstStartHr));
+    const newStartDate = addDays(origin, dayOf(firstStartHr)), start_hour = Math.round((firstStartHr - dayOf(firstStartHr) * 24) * 1e4) / 1e4;
     const newDueDate = ord.finish_date ?? ord.mrp_due_date;
 
     const existing = next.receipts.find((r) => r.id === ord.id), proposal = planned.get(ord.id);
@@ -252,6 +252,7 @@ export function applySchedule(
       existing.step_resources = step_resources;
       existing.due_date = newDueDate;
       existing.start_date = newStartDate;
+      existing.start_hour = start_hour;
       existing.scheduled = true;
       applied.push({
         order: ord.id,
@@ -276,6 +277,7 @@ export function applySchedule(
         qty: ord.qty,
         ordered_qty: ord.qty,
         start_date: newStartDate,
+        start_hour,
         due_date: newDueDate,
         source: proposal!.source_id,
         reservations: reservationsOf(requirements, ord.id, (r) => drawnOn(r.product), origin),

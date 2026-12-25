@@ -11,7 +11,7 @@
 // A missing calendar means Monday to Friday, as in Python. The input is never changed.
 import type { Dataset } from "../../types.ts";
 import { leftOfForecast } from "../core.ts";
-import { Data, type LotSizing, type LotPolicy, type SafetyStockPolicy, type Shift } from "./model.ts";
+import { Data, type ScheduledReceipt, type LotSizing, type LotPolicy, type SafetyStockPolicy, type Shift } from "./model.ts";
 import { grAfter, planningMode, scheduleMake, transitWholeDays } from "./leadtime.ts";
 import { needs } from "./structure.ts";
 import { finishedRules } from "../validate/unfinished.ts";
@@ -77,6 +77,9 @@ const bomItem = (c: Raw) => ({
   product: c.product, qty: pick(1, c.qty_per, c.qty) ?? 1, scrap: pick(0, c.scrap_rate, c.scrap) ?? 0,
   operation: num(c.operation), fixed_qty: !!c.fixed_qty, valid_from: day(c.valid_from), valid_to: day(c.valid_to),
 });
+
+/** Firm orders in the order they begin, so that nobody's date hangs on the rows they stand in: by day and hour, then by the day they are done, then by number. */
+const asTheyRun = (a: ScheduledReceipt, b: ScheduledReceipt): number => (a.start_date ?? a.due_date) - (b.start_date ?? b.due_date) || (a.start_hour ?? 0) - (b.start_hour ?? 0) || a.due_date - b.due_date || a.id.localeCompare(b.id, "en", { numeric: true });
 
 export function canonicalPlanInput(ds: Dataset): Data {
   const d = ds as unknown as Raw;
@@ -239,12 +242,12 @@ export function canonicalPlanInput(ds: Dataset): Data {
     receipts: list(d.receipts).filter((r) => str(r.due_date)).map((r) => ({
       id: r.id, kind: r.kind ?? "purchase", location: r.location, product: r.product, qty: Math.max(0, or(r.qty, 0)),
       ordered_qty: num(r.ordered_qty), delivery_target_qty: num(r.delivery_target_qty), due_date: toDay(r.due_date),
-      start_date: day(r.start_date), source: str(r.source),
+      start_date: day(r.start_date), start_hour: num(r.start_hour), source: str(r.source),
       reservations: list(r.reservations).map((v) => ({ location: v.location, product: v.product, date: toDay(v.date), qty: or(v.qty, 0) })),
       step_resources: r.step_resources ?? {}, scheduled: !!r.scheduled, po: str(r.po), sales_order: str(r.sales_order), planned_for: day(r.planned_for),
       confirmed_date: day(r.confirmed_date), confirmed_qty: num(r.confirmed_qty),
       confirmations: list(r.confirmations).map((c) => ({ date: toDay(c.date), qty: or(c.qty, 0) })), batches: isRework(r) || r.batch ? (reworkBatches(ds, r as never) ?? []).map((b): [string, number] => [b.batch, b.qty]) : [],
-    })),
+    })).sort(asTheyRun),
     closed_orders: list(d.closed_orders).map((c) => ({
       kind: c.kind, id: c.id, location: c.location, product: c.product, delivered_qty: or(c.delivered_qty, 0),
       due_date: toDay(c.due_date), last_delivery: day(c.last_delivery) ?? toDay(c.due_date),

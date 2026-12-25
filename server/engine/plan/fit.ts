@@ -42,6 +42,7 @@ export interface Job {
   node: Node;
   qty: number;
   start: Day;
+  hour?: number; // when a firm run begins: its day, and its hour where the Schedule or the plan gave one
   /** Comes in, as planned; more than one when it comes in parts. */
   comes: [Day, number, Day?][];
   gives: { node: Node; qty: number; free: boolean; kind: Peg["kind"] }[];
@@ -80,7 +81,9 @@ interface Rank { j: Job | null; t?: Turn; claim: Claim; by: number; on: Day; day
 /** Looking back from the last day, what goes off gets its place first of those for one day: the others can be made sooner, it can't. */
 const fromLast = (a: Rank, b: Rank) => (a.claim - b.claim || a.day - b.day || Number(goesOff(a)) - Number(goesOff(b)) || inTurn(a, b));
 const goesOff = (r: Rank) => r.j?.kind === "make" && r.j.keeps !== null && r.j.keeps < SHORT_LIFE;
-const inTurn = (a: Rank, b: Rank) => a.claim - b.claim || a.day - b.day || a.urgent - b.urgent || a.by - b.by || a.wanted - b.wanted || a.nth - b.nth;
+const inTurn = (a: Rank, b: Rank) => a.claim - b.claim || a.day - b.day || a.urgent - b.urgent || a.by - b.by || a.wanted - b.wanted || firmOf(a) - firmOf(b) || hourOf(a) - hourOf(b) || a.nth - b.nth; // of one order's runs the firm one first: its parts are its own
+const firmOf = (r: Rank) => (r.j?.firm ? 0 : 1);
+const hourOf = (r: Rank) => r.j?.hour ?? 1e9;
 /** The last in turn first. */
 class Heap {
   private list: Rank[] = [];
