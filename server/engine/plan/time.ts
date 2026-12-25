@@ -7,8 +7,14 @@ export type Day = number;
 export function toDay(iso: string): Day {
   return Math.round(Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 86_400_000);
 }
+const written = new Map<Day, string>();
 export function toIso(d: Day): string {
-  return new Date(d * 86_400_000).toISOString().slice(0, 10);
+  let s = written.get(d);
+  if (s === undefined) {
+    s = new Date(d * 86_400_000).toISOString().slice(0, 10);
+    if (written.size < 50_000) written.set(d, s);
+  }
+  return s;
 }
 /** 0 = Monday … 6 = Sunday (1970-01-01 was a Thursday). */
 export function weekday(d: Day): number {

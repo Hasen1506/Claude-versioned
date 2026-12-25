@@ -121,7 +121,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
       id: p.id, family: str(p.family), base_uom: p.base_uom ?? "EA", weight_kg: num(p.weight_kg), volume_m3: num(p.volume_m3),
       shelf_life_days: positive(num(p.shelf_life_days)), batches: p.batches ?? null, whole_units: p.whole_units ?? null,
       standard_cost: num(p.standard_cost), planning_material: str(p.planning_material),
-      planning_factor: positive(num(p.planning_factor)) ?? 1,
+      planning_factor: positive(num(p.planning_factor)) ?? 1, setup_group: str(p.setup_group),
     })),
     location_products: list(d.location_products).map((lp) => finishedRules(lp).policy).map((lp) => ({
       location: lp.location, product: lp.product, procurement: lp.procurement ?? "any", phantom: !!lp.phantom,
@@ -266,7 +266,10 @@ export function canonicalPlanInput(ds: Dataset): Data {
       ...Object.fromEntries(Object.entries(d.inventory ?? {}).filter(([, v]) => typeof v === "number")),
     },
     processing_workdays: or(d.purchasing?.processing_workdays, 0),
-    day_start_hour: or(d.scheduling?.day_start_hour, 6),
+    day_start_hour: or(d.scheduling?.day_start_hour, 6), frozen_days: or(d.scheduling?.frozen_days, 0),
+    minor_setup_factor: or(d.scheduling?.minor_setup_factor, 0.2), wait_for_parts: d.scheduling?.wait_for_parts ?? true,
+    overtime: !!(d.scheduling?.overtime || s.capacity_overtime),
+    changeovers: list(d.changeovers).map((c) => ({ resource: str(c.resource) ?? "", from_group: c.from_group, to_group: c.to_group, hours: or(c.hours, 0) })),
     quality_in_planning: inspected,
     inspection: list((ds as unknown as Raw).quality_lots).filter((l) => l.status !== "closed" && l.remaining_qty > 0).map((l) => ({ location: l.location, product: l.product, qty: l.remaining_qty })),
   });

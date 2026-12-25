@@ -1025,7 +1025,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
     title: "ScheduleSettings",
     type: "object",
     properties: {
-      horizon_days: { default: 42, type: "integer", "x-unit": "days", minimum: 1, maximum: 90, title: "Schedule ahead", description: "Days from today that get a start and an end time." },
+      horizon_days: { default: 42, type: "integer", "x-unit": "days", minimum: 1, maximum: 900, title: "Schedule ahead", description: "Days from today that get a start and an end time." },
       day_start_hour: { default: 6, type: "number", "x-unit": "hours", minimum: 0, maximum: 23, title: "First shift starts at", description: "Hour of the day, 0 to 23, for machines without shift times of their own." },
       start_rule: { type: "string", enum: ["edd", "spt", "slack", "cr", "campaign", "backward"], default: "edd", title: "Order of jobs", description: "Which job goes first when several want the same machine." },
       optimizer: { default: false, type: "boolean", title: "Improve the order automatically", description: "After the first schedule, try other orders of jobs and keep what is less late or needs fewer changeovers." },

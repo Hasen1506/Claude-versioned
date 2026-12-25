@@ -75,42 +75,10 @@ export function dayTurn(clocks: Iterable<MachineClock>, dayStartHour: number): n
 export function shareDone(clock: MachineClock | undefined, from: number, end: number, at: number, overtime: boolean): number {
   if (at >= end - 1e-6) return 1;
   if (at <= from) return 0;
-  if (!clock || !clock.finite || !clock.windows.length) return (at - from) / (end - from);
+  if (!clock || !clock.windows.length) return (at - from) / (end - from);
   const worked = (until: number) => clock.windows.reduce((s, w) => s + w.rate * Math.max(0, Math.min(until, overtime ? w.overtimeEnd : w.end) - Math.max(from, w.start)), 0);
   const all = worked(end);
   return all > 1e-9 ? worked(at) / all : 0;
-}
-
-/** The latest hour a run can start and still have no more than `workHours` of it done by `by`. */
-export function backOnClock(clock: MachineClock | undefined, by: number, workHours: number, overtime: boolean): number {
-  if (!clock || !clock.finite || !clock.windows.length) return by - workHours;
-  let left = workHours;
-  if (left <= 1e-9) return by;
-  for (let i = clock.windows.length - 1; i >= 0; i--) {
-    const w = clock.windows[i], end = Math.min(by, overtime ? w.overtimeEnd : w.end);
-    if (end <= w.start) continue;
-    if (left <= (end - w.start) * w.rate + 1e-9) return end - left / w.rate;
-    left -= (end - w.start) * w.rate;
-  }
-  return -Infinity;
-}
-
-/** The first hour a step can start and never stop for its parts: it uses them up unit by unit, so those that come later hold it up
- *  only as far as what is there first runs out. A batch takes all of them at once. `parts`: what of each comes at which hour. */
-export function partsStart(st: { qty: number; whole: boolean; inOneGo: boolean; runHours: number }, parts: [hr: number, qty: number][][], clock: MachineClock | undefined, setupHours: number, overtime: boolean): number {
-  let from = 0;
-  for (const comes of parts) {
-    const all = comes.reduce((s, c) => s + c[1], 0);
-    let had = 0;
-    for (const [hr, qty] of [...comes].sort((a, b) => a[0] - b[0])) {
-      if (hr > from && qty > 1e-9) {
-        const units = (had / all) * st.qty, enough = st.inOneGo ? 0 : st.whole ? Math.floor(units + 1e-6) / st.qty : had / all;
-        from = Math.max(from, enough > 0 ? backOnClock(clock, hr, setupHours + enough * st.runHours, overtime) : hr);
-      }
-      had += qty;
-    }
-  }
-  return from;
 }
 
 /**
@@ -123,14 +91,19 @@ export function advanceOnClock(
   workHours: number,
   allowOvertime: boolean,
 ): { startHr: number; endHr: number; overtimeUsed: number } {
-  if (!clock || !clock.finite || clock.windows.length === 0) {
+  if (!clock || clock.windows.length === 0) {
     const startHr = Math.max(0, earliestHr);
     return { startHr, endHr: startHr + workHours, overtimeUsed: 0 };
   }
+  let first = 0; // the first window that ends after it
+  for (let hi = clock.windows.length; first < hi;) {
+    const mid = (first + hi) >> 1;
+    if (clock.windows[mid].overtimeEnd <= earliestHr) first = mid + 1; else hi = mid;
+  }
   if (workHours <= 1e-9) {
     // Snap to next working window start if currently outside shift
-    for (const w of clock.windows) {
-      const capEnd = allowOvertime ? w.overtimeEnd : w.end;
+    for (let i = first; i < clock.windows.length; i++) {
+      const w = clock.windows[i], capEnd = allowOvertime ? w.overtimeEnd : w.end;
       if (capEnd > earliestHr + 1e-9) {
         const s = Math.max(earliestHr, w.start);
         return { startHr: s, endHr: s, overtimeUsed: 0 };
@@ -144,8 +117,8 @@ export function advanceOnClock(
   let endHr = earliestHr;
   let otUsed = 0;
 
-  for (const w of clock.windows) {
-    const capEnd = allowOvertime ? w.overtimeEnd : w.end;
+  for (let i = first; i < clock.windows.length; i++) {
+    const w = clock.windows[i], capEnd = allowOvertime ? w.overtimeEnd : w.end;
     if (capEnd <= earliestHr + 1e-9) continue;
     const segStart = Math.max(earliestHr, w.start);
     if (segStart >= capEnd - 1e-9) continue;

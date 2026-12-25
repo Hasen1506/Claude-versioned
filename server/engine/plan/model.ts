@@ -39,7 +39,7 @@ export interface Location {
 export interface Product {
   id: string; family: string | null; base_uom: string; weight_kg: number | null; volume_m3: number | null; shelf_life_days: number | null;
   batches: boolean | null; whole_units: boolean | null; standard_cost: number | null;
-  planning_material: string | null; planning_factor: number;
+  planning_material: string | null; planning_factor: number; setup_group?: string | null;
 }
 export interface LotSizing {
   policy: LotPolicy; fixed_qty: number | null; periods: number | null; min_qty: number; max_qty: number | null;
@@ -179,6 +179,11 @@ export interface CanonicalData {
   inventory: InventorySettings;
   processing_workdays: number; // purchasing.processing_workdays
   day_start_hour: number; // scheduling.day_start_hour
+  frozen_days: number; // scheduling: released runs that start by then keep their place
+  minor_setup_factor: number; // share of a changeover between two products of one setup group
+  wait_for_parts: boolean;
+  overtime: boolean; // a run that would be late may use overtime
+  changeovers?: { resource: string; from_group: string; to_group: string; hours: number }[];
   quality_in_planning: boolean; // execution.quality_in_planning
   inspection?: { location: string; product: string; qty: number }[]; // open inspection lots, inside on_hand
 }

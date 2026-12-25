@@ -5,12 +5,14 @@ import {
   computePlanBundle,
   diffDays,
   runPlan,
+  runWeekLoad,
   runPlanTrace,
   requirementPrice,
   sellingPriceOf,
   toCompanyCurrency,
   validateDataset,
 } from "./core.ts";
+import { busiest } from "./roughcut.ts";
 import { runForecast, runInventory, runPromise, runSchedule, runSop } from "./planning.ts";
 import { buildAccountingView } from "./commercial.ts";
 import { buildSalesView, creditsDue, invoiceTotals } from "./selling.ts";
@@ -706,9 +708,7 @@ function evaluateScenarioRow(
     else verdict = "trade-off";
   }
 
-  // service counts work the machines cannot do as done, unless the plan is held to their hours
-  const over = ds.settings?.capacity_constrained || k.max_utilization <= 1.005 ? null
-    : p.resources.reduce((a, b) => (Math.max(...b.buckets.map((x) => x.utilization)) > Math.max(...a.buckets.map((x) => x.utilization)) ? b : a));
+  const top = busiest(runWeekLoad(ds)); // before the plan: what the demand asks of the machines
   return {
     row: {
       label,
@@ -717,7 +717,7 @@ function evaluateScenarioRow(
       total_cost: k.total_cost,
       service: k.on_time_fill_rate,
       inventory_value_avg: k.inventory_value_avg,
-      capacity_peak: k.max_utilization,
+      capacity_peak: top?.share ?? 0,
       late_units: lateUnits,
       late_revenue: lateRevRounded,
       sales_value: salesValRounded,
@@ -733,7 +733,7 @@ function evaluateScenarioRow(
       cost_per_service_point:
         costDelta !== null && serviceDelta !== null ? costPerPoint(costDelta, serviceDelta * 100) : null,
       verdict,
-      note: over ? `${nameOf(ds, over.resource)} would have to work ${Math.round(k.max_utilization * 100)}% of its hours in the busiest week. On-time service here assumes it can; turn on "Plan within machine hours" on Load levelling to see what really fits.` : "",
+      note: top && top.share > 1.005 ? `${nameOf(ds, top.resource)} is asked for ${Math.round(top.share * 100)}% of its hours in the week of ${top.week.from}. What doesn't fit is made in other weeks, and what comes too late counts as late.` : "",
     },
     plan: p,
   };
@@ -843,7 +843,7 @@ export function runWhatIfSweep(
     else read.push(!falls ? `On-time service doesn't fall at any of them (today ${percent(base1.service)}).`
       : `On-time service falls from ${percent(base1.service)} to ${percent(falls.service)} at ${falls.label}${worst !== falls ? `, and to ${percent(worst.service)} at ${worst.label}` : ""}.`);
     const full = base1.capacity_peak > 1.005 ? undefined : planned.find((p) => p.capacity_peak > 1.005);
-    if (full && !base.settings?.capacity_constrained) read.push(`At ${full.label} the busiest machine would need ${percent(full.capacity_peak)} of its hours. On-time service here assumes it can.`);
+    if (full) read.push(`At ${full.label} the busiest machine is asked for ${percent(full.capacity_peak)} of its hours in one week. What doesn't fit is made in other weeks.`);
   }
 
   return {

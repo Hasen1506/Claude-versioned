@@ -14,7 +14,7 @@ import { getExample, normalizeDataset } from "./examples.ts";
 import {
   addDays,
   computePlanBundle,
-  runLevelPreview,
+  runWeekLoad,
   runPlan,
   runPlanTrace,
   validateDataset,
@@ -129,8 +129,8 @@ test("Company 1 [kitchenware_network]: Cohesive Demand -> S&OP -> MRP -> PP/DS -
   assert.ok(plan.pegs.length > 0, "C1-13: MRP produces full supply-demand pegging");
   const advice = runStrategyAdvisor(ds);
   assert.ok(advice.rows.length > 0 && advice.rows.every((r) => r.scratch_days >= r.from_stock_days), "C1-14: CODP Strategy Advisor computes cumulative vs assembly lead times");
-  const lvl = runLevelPreview(ds);
-  assert.ok(Array.isArray(lvl.moves), "C1-15: Rough-cut capacity levelling preview executes");
+  const load = runWeekLoad(ds);
+  assert.ok(load.ok && Array.isArray(load.machines), "C1-15: the weekly load of the machines is there before the plan");
 
   // 16-19: PP/DS Scheduling, Multi-Rule Comparison & Apply Dates Back to Plan
   const sched = runSchedule(ds);

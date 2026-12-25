@@ -1,4 +1,5 @@
-import { buildBuckets, computePlanBundle, requirementPrice, validateDataset } from "./core.ts";
+import { buildBuckets, computePlanBundle, requirementPrice, runWeekLoad, validateDataset } from "./core.ts";
+import { busiest } from "./roughcut.ts";
 import { runSop } from "./sop.ts";
 import type { CycleFigures, Dataset } from "../types.ts";
 
@@ -158,9 +159,8 @@ export function computeCycleFigures(ds: Dataset, stepRaw: string): CycleFigures 
     const factor = ds.sop?.demand_factor ?? 1;
     if (Math.abs(factor - 1) > 1e-9) notes.push(`The capacity plan is set to ${percent(factor)} of the demand, so supply is worked out for that.`);
     // a month can have room while one of its weeks has none
-    const peak = (r: NonNullable<typeof bundle>["plan"]["resources"][number]) => r.buckets.reduce((a, b) => Math.max(a, b.utilization), 0);
-    const over = bundle!.plan.resources.filter((r) => peak(r) > 1.0001).sort((a, b) => peak(b) - peak(a))[0];
-    if (over) notes.push(`${(ds.resources ?? []).find((r) => r.id === over.resource)?.name || over.resource} is asked for ${Math.round(peak(over) * 100)}% of its hours in its busiest ${ds.settings?.bucket === "day" ? "day" : ds.settings?.bucket === "month" ? "period" : "week"} of the supply plan. Counted by month that is not a limit; Load levelling shows what to move.`);
+    const top = busiest(runWeekLoad(ds));
+    if (top && top.share > 1.0001) notes.push(`${(ds.resources ?? []).find((r) => r.id === top.resource)?.name || top.resource} is asked for ${Math.round(top.share * 100)}% of its hours in the week of ${top.week.from}. Counted by month that is not a limit; Machine load shows every week.`);
   }
 
   if (budgets.length === 0) {

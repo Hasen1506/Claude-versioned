@@ -2,7 +2,7 @@
  * Every calculation a page can ask for, by path. Each reads a company's data from the request and answers what the
  * engine works out; none keeps anything. They run in worker threads (`worker.ts`), so a long plan stops nobody else.
  */
-import { buildNetworkView, runLevelPreview, runPlan, runPlanTrace, validateDataset } from "../engine/core.ts";
+import { buildNetworkView, runWeekLoad, runPlan, runPlanTrace, validateDataset } from "../engine/core.ts";
 import { applySchedule, compareSchedules, releaseForecast, releaseSop, runActuals, runForecast, runInventory, runInventoryPolicy, applyInventoryPolicy, applyPlacement, serviceFrontier, runPromise, runPurchasing, runSales, runSchedule, runSop, runValueAdd } from "../engine/planning.ts";
 import { createOneOffPo, createPurchaseOrders, purchasingAction } from "../engine/buying.ts";
 import { batchBook } from "../engine/journal.ts";
@@ -67,7 +67,7 @@ export const CALLS: Record<string, Call> = {
   "/plan/trace": ({ b }) => runPlanTrace(datasetIn(b), b as Parameters<typeof runPlanTrace>[1]),
   "/plan/strategy-advisor": ({ b }) => runStrategyAdvisor(datasetIn(b)),
   "/plan/strategy-advice": ({ b }) => runStrategyAdvisor(datasetIn(b)),
-  "/capacity/level": ({ b }) => runLevelPreview(datasetIn(b)),
+  "/capacity/load": ({ b }) => runWeekLoad(datasetIn(b)),
 
   // ---- demand
   "/forecast": ({ b }) => runForecast(datasetIn(b)),

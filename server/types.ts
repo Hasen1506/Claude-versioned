@@ -51,7 +51,8 @@ export type WorkItem = S["WorkItem"];
 export type AskAnswer = S["AskAnswer"];
 export type WhatIfResult = S["WhatIfResult"];
 export type Comparison = S["Comparison"];
-export type LevelPreview = S["LevelPreview"];
+export type WeekLoad = S["WeekLoad"];
+export type MachineWeek = S["MachineWeek"];
 export type AuthConfig = S["AuthConfig"];
 export type Session = S["Session"];
 export type Me = S["Me"];
@@ -80,5 +81,4 @@ export type FixResult = S["FixResult"];
 export type KeepResult = S["KeepResult"];
 export type SweepPoint = S["SweepPoint"];
 export type SweepResult = S["SweepResult"];
-export type LevelMove = S["LevelMove"];
 

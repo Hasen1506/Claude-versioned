@@ -2,7 +2,7 @@
 import { addDays, diffDays, isWorkday, resourceHoursPerDay } from "../core.ts";
 import type { Dataset, S, ScheduleResult } from "../../types.ts";
 import type { PartNeed, SchedOrderSpec, Want } from "./orders.ts";
-import { type MachineClock, advanceOnClock, dayTurn, partsStart, shareDone } from "./clock.ts";
+import { type MachineClock, advanceOnClock, dayTurn, shareDone } from "./clock.ts";
 
 export interface EvalOutput {
   ops: ScheduleResult["ops"];
@@ -61,6 +61,7 @@ export function evaluateSequence(
   backwardBufferDays: number,
   baselineCompletionMap?: Map<string, number>,
   manualOpMachine?: Map<string, string> | null,
+  asPlanned = false, // every run where the plan put it
 ): EvalOutput {
   // Per (resourceId, unitIdx) cursor & last product/group
   const unitCursor = new Map<string, number[]>();
@@ -166,7 +167,7 @@ export function evaluateSequence(
       if (specById.has(m.id)) place(specById.get(m.id)!);
       return slice(m.id, m.from, m.qty).map(([hr, qty]) => ({ hr, qty, supply: m.id, made: true, ...of }));
     });
-    const shelf = part.pool === null ? null : shelves.get(part.pool)!;
+    const shelf = part.pool === null || asPlanned ? null : shelves.get(part.pool)!;
     if (!shelf) return [...part.comes.map(([hr, qty, supply]) => ({ hr, qty, supply, made: false, run, priority })), ...made(part.made, { run, priority })];
     for (;;) {
       const own = shelf.toCome.findIndex((x) => x.run === run);
@@ -246,7 +247,10 @@ export function evaluateSequence(
     let orderCursor = earliestStart;
     let lastRun: { rId: string; from: number; end: number; inOneGo: boolean } | null = null;
 
+    const fixed = new Map((asPlanned ? spec.placed?.steps ?? [] : []).map((x) => [x.seq, x]));
     for (const st of spec.steps) {
+      if (asPlanned && !fixed.has(st.seq)) continue; // never done: a part of it never comes
+      if (st.before) orderCursor = Math.max(earliestStart, st.before(orderCursor));
       const opKey = `${spec.id}:${st.seq}`;
       const allCandidates = [st.resource, ...st.alternatives];
       const pinned = manualOpMachine?.get(opKey);
@@ -264,7 +268,12 @@ export function evaluateSequence(
         partsHr: number;
       } | null = null;
 
-      for (const candRes of candidates) {
+      const plannedAt = fixed.get(st.seq);
+      if (plannedAt) {
+        ensureRes(plannedAt.resource);
+        bestChoice = { rId: plannedAt.resource, unitIdx: plannedAt.unit, setupStart: plannedAt.start, runStart: plannedAt.run, endHr: plannedAt.end, setupH: plannedAt.setup, runH: plannedAt.hours, prevProd: null, otUsed: plannedAt.ot,
+          partsHr: Math.min(plannedAt.start, Math.max(0, ...comes.get(st)!.flatMap((c) => c.map(([hr]) => hr)))) };
+      } else for (const candRes of candidates) {
         ensureRes(candRes);
         const clock = clocks.get(candRes);
         const cursors = unitCursor.get(candRes)!;
@@ -273,8 +282,9 @@ export function evaluateSequence(
 
         for (let u = 0; u < cursors.length; u++) {
           const clk = clock?.unit(u);
-          const prevP = lastProds[u];
-          const prevG = lastGroups[u];
+          const queue = clock?.finite !== false; // without a limit, runs don't wait for each other
+          const prevP = queue ? lastProds[u] : null;
+          const prevG = queue ? lastGroups[u] : null;
           const setupH = lookupChangeoverHours(
             ds,
             candRes,
@@ -285,8 +295,8 @@ export function evaluateSequence(
             st.setupHours,
             minorFactor,
           );
-          const partsHr = partsStart(st, comes.get(st)!, clk, setupH, allowOvertime);
-          let readyAt = Math.max(orderCursor, cursors[u], partsHr);
+          const partsHr = Math.max(0, ...comes.get(st)!.flatMap((c) => c.map(([hr]) => hr))); // all of them, before the machine is set up
+          let readyAt = Math.max(orderCursor, queue ? cursors[u] : 0, partsHr);
           let setupAdv = advanceOnClock(clk, readyAt, setupH, allowOvertime);
           let runAdv = advanceOnClock(clk, setupAdv.endHr, st.runHours, allowOvertime);
 
@@ -381,9 +391,7 @@ export function evaluateSequence(
       if (chosenResObj?.kind === "labor") {
         addLaborLoad(chosen.rId, chosen.setupStart, chosen.endHr, chosen.setupH + chosen.runH);
       } else if (st.laborHours > 0) {
-        const pool =
-          laborResources.find((lr) => lr.location === spec.location) ??
-          laborResources[0];
+        const pool = resById.get(st.labor ?? "") ?? laborResources.find((lr) => lr.location === spec.location) ?? laborResources[0];
         if (pool) {
           addLaborLoad(pool.id, chosen.runStart, chosen.endHr, st.laborHours);
           resBusy.set(pool.id, (resBusy.get(pool.id) ?? 0) + st.laborHours);
@@ -414,6 +422,7 @@ export function evaluateSequence(
     }
 
     // a recipe with a lead time of its own is not ready before that, however short its steps are
+    if (spec.after) orderCursor = spec.after(orderCursor);
     const leadHr = spec.readyFrom ? spec.readyFrom(ops[ops.length - spec.steps.length]?.setup_start ?? earliestStart) : 0;
     const byLead = leadHr > orderCursor + 1e-6; // a lead time in days ends on the morning of a day, not with the night before
     orderCursor = Math.max(orderCursor, leadHr);
@@ -451,7 +460,7 @@ export function evaluateSequence(
       parts_from: partsFrom.map(({ needHr: _, ...p }) => p),
       missing_parts: spec.missingParts,
       finish_date: finishDate,
-      available_date: finishDate,
+      available_date: (asPlanned && spec.placed?.out) || addDays(finishDate, Math.round(spec.afterHr / 24)),
       days_late: Math.max(0, diffDays(spec.mrpDueDate, finishDate)),
       frozen: spec.frozen,
       hold: holds[spec.id] ?? null,
@@ -468,6 +477,17 @@ export function evaluateSequence(
     }
   };
   for (const spec of orderedSpecs) place(spec);
+  if (asPlanned) { // what a run was changed over from, now that all have their place
+    for (const [id, keys] of resSeq) if (resById.get(id)?.kind !== "tool") keys.length = 0;
+    const last = new Map<string, string>();
+    ops.sort((a, b) => a.setup_start - b.setup_start || a.end - b.end);
+    for (const op of ops) {
+      const unit = `${op.resource}|${op.unit}`;
+      if (clocks.get(op.resource)?.finite) op.setup_from = last.get(unit) ?? null;
+      last.set(unit, op.product);
+      resSeq.get(op.resource)!.push(op.key);
+    }
+  }
 
   // What is not there when it is wanted, product by product: the run that is done first serves who asks first.
   for (const [pool, made] of runs) {
@@ -585,6 +605,6 @@ export function evaluateSequence(
     kpis,
     otHoursByRes,
     otCost: Math.round(totalOtCost * 100) / 100,
-    as_run: { order: orderedSpecs.map((s) => s.id), early: orderedSpecs.filter((s) => s.early).map((s) => s.id), backward: backwardMode, overtime: allowOvertime },
+    as_run: { order: orderedSpecs.map((s) => s.id), early: orderedSpecs.filter((s) => s.early).map((s) => s.id), backward: backwardMode, overtime: allowOvertime, ...(asPlanned ? { plan: true } : {}) },
   };
 }

@@ -2560,40 +2560,6 @@ export interface components {
       "address": string;
       "invoice_prefix": string;
     };
-    "LevelMove": {
-      "order": string;
-      "location": string;
-      "product": string;
-      "qty": number;
-      "need_date": string;
-      "was_start": string;
-      "was_available": string;
-      "start": string;
-      "available": string;
-      "shift_days": number;
-      "late_days": number;
-      "step_resources": Record<number, string>;
-    };
-    "LevelPreview": {
-      "ok": boolean;
-      "active": boolean;
-      "moves": (components["schemas"]["LevelMove"])[];
-      "resources": (components["schemas"]["LevelResource"])[];
-      "late_before": number;
-      "late_after": number;
-      "fill_before": number;
-      "fill_after": number;
-      "issues": (components["schemas"]["Issue"])[];
-    };
-    "LevelResource": {
-      "resource": string;
-      "finite": boolean;
-      "peak_before": number;
-      "peak_after": number;
-      "overloaded_days_before": number;
-      "overloaded_days_after": number;
-      "hours": number;
-    };
     "Lever": {
       "what": string;
     };
@@ -2603,6 +2569,30 @@ export interface components {
       "removed": number;
       "changed": number;
       "names": (string)[];
+    };
+    "MachineLoad": {
+      "resource": string;
+      "location": string;
+      "weeks": (components["schemas"]["MachineWeek"])[];
+      "weeks_over": number;
+      "short_hours": number;
+      "short_by": (string | null);
+      "may_run_on": (string)[];
+    };
+    "MachineWeek": {
+      "from": string;
+      "to": string;
+      "required_hours": number;
+      "available_hours": number;
+      "overtime_hours": number;
+      "utilization": (number | null);
+      "status": ("ok" | "over" | "blocked");
+      "products": ({ "product": string; "qty": number; "hours": number })[];
+    };
+    "WeekLoad": {
+      "ok": boolean;
+      "machines": (components["schemas"]["MachineLoad"])[];
+      "issues": (components["schemas"]["Issue"])[];
     };
     "LoadGroup": {
       "lane": string;
@@ -3438,7 +3428,6 @@ export interface components {
       "exceptions": (components["schemas"]["PlanException"])[];
       "kpis": components["schemas"]["Kpis"];
       "issues": (components["schemas"]["Issue"])[];
-      "planned_again": (number | null);
       "firming_sha256": (string | null);
     };
     "PlanSummary": {
@@ -4782,7 +4771,7 @@ export interface components {
       "holds": Record<string, number>;
       "violations": (string)[];
       "beyond_horizon": number;
-      "as_run": { order: string[]; early: string[]; backward: boolean; overtime: boolean };
+      "as_run": { order: string[]; early: string[]; backward: boolean; overtime: boolean; plan?: boolean };
       "without_routing": number;
       "overtime": components["schemas"]["OvertimeUse"];
       "issues": (components["schemas"]["Issue"])[];
@@ -4890,7 +4879,7 @@ export interface components {
       "date": string;
     };
     "SearchInfo": {
-      "mode": ("improved" | "edd" | "rule" | "manual" | "optimized");
+      "mode": ("plan" | "improved" | "edd" | "rule" | "manual" | "optimized");
       "start_rule": string;
       "moves_tried": number;
       "moves_accepted": number;

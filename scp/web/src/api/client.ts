@@ -2,7 +2,7 @@ import type {
   Cycle, CycleFigures, CycleSummary, StrategyAdvisor, ValueAdd,
   ProductionUsageInput,
   AskAnswer, Comparison, FinanceResult, FixComparison, FixResult, KeepResult, TowerResult, WorkItem, WorkItemEntry, VersionDoc, VersionMeta, ActualsView, FirmResponse, RollResponse, Dataset, DemandRecord, ExampleInfo, ForecastModels, ForecastResult, InventoryResult, PlacementResponse, PromiseCommitResponse, PromiseResult, ScheduleResult, SopReleaseResponse, SopResult, NetworkView, PlanResult, ReleaseResponse, RuleInfo,
-  PlanTrace, ScenarioInfo, ScenarioReport, SchemaError, ValidationResult, ScheduleApplyResponse, LevelPreview, ScheduleCatalogue, ScheduleComparison,
+  PlanTrace, ScenarioInfo, ScenarioReport, SchemaError, ValidationResult, ScheduleApplyResponse, WeekLoad, ScheduleCatalogue, ScheduleComparison,
   PurchasingView, CreatePoResponse, PoActionResponse, PoAction, PoActionInput, RequisitionPick, PostAction, CountInput, UsageInput, StockType, SalesOrderChange, SalesOrderResponse,
   SalesView, SalesAction, SalesActionInput, SalesActionResponse,
   AuthConfig, Session, Me, CompanyMeta, CompanyDoc, CompanyCommand, CompanyCommandResult, CompanyCommandRecord,
@@ -362,7 +362,7 @@ export const api = {
   /** Every start rule, the local search and the optimiser on the same orders and weights. */
   compareSchedules: (ds: Dataset) => planPost<ScheduleComparison>("/api/schedule/compare", ds),
   /** What planning within machine capacity would move (runs the plan both ways; changes nothing). */
-  level: (ds: Dataset) => planPost<LevelPreview>("/api/capacity/level", ds),
+  weekLoad: (ds: Dataset) => planPost<WeekLoad>("/api/capacity/load", ds),
   actuals: (dataset: Dataset, asOf?: string) =>
     withDataset<ActualsView>("/api/actuals", dataset, { as_of: asOf ?? null }),
   /** What papers saved without their own exchange rate stand at now, for when a rate changes. */

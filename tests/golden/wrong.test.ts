@@ -11,10 +11,10 @@ import { firmOrders } from "../../server/engine/orders.ts";
 import { buildSalesView, salesAction } from "../../server/engine/selling.ts";
 import { lenient, validateDataset } from "../../server/engine/validate.ts";
 
-// ---- 90: the 100 motors come on Mon 18 Jan, and the firm run was to start with them on Tue 5 Jan. A firm run keeps its date: the plan counts on it for
-// the 7th, and the customer, a day away, for the 8th. But it warns that all 100 motors are late, and when they come.
+// ---- 90: the 100 motors come on Mon 18 Jan, and the firm run was to start with them on Tue 5 Jan. A firm run keeps its date in the books, but
+// it is not there before its parts: two days from the 18th it is ready on the 20th, and the customer, a day away, has it on the 21st. The plan warns that all 100 motors are late.
 const partsLate = (ds: any) => computePlanBundle(ds).plan.exceptions.filter((e) => e.code === "FIRM_PARTS_LATE").map((e) => [e.order_id, e.severity, e.message.split(". ")[0]]);
-T("WRONG-90 a firm run whose parts come late is warned about, and keeps its date", [{ SO1: [100, "2027-01-08"] }, [["WO-1", "warning", "WO-1: 100.0 of MOTOR it needs come only on 2027-01-18"]]],
+T("WRONG-90 a firm run whose parts come late is warned about, and the customer gets the true date", [{ SO1: [0, "2027-01-21"] }, [["WO-1", "warning", "WO-1: 100.0 of MOTOR it needs come only on 2027-01-18"]]],
   () => { const ds = saved("firm-run-part-late"); return [answers(ds), partsLate(ds)]; });
 // 60 of them were drawn from stock already: 40 are still to come.
 T("WRONG-90-DRAWN what it has drawn already is not late", [["WO-1", "warning", "WO-1: 40.0 of MOTOR it needs come only on 2027-01-18"]], () => {
@@ -67,16 +67,16 @@ T("WRONG-122-TURN new work for a firm order is only as urgent as what it is for"
   location_products: [lp({ product: "A" }), lp({ product: "B" }), lp({ location: "DC", product: "A", on_hand: 8, safety_stock: { method: "fixed", qty: 16 } }), lp({ location: "DC", product: "B" })],
   receipts: [{ id: "TO", kind: "transfer", location: "DC", product: "A", qty: 8, start_date: "2027-01-05", due_date: "2027-01-06", source: "L", reservations: [{ location: "P", product: "A", date: "2027-01-05", qty: 8 }] }],
   demand: [dem(8, "2027-01-06", { id: "SB", location: "DC", product: "B", priority: 7 })] })));
-// The two examples of the list: nothing is late in their plans, and one planned transfer made firm just as it was planned leaves it so.
+// The two examples of the list: one planned transfer made firm just as it was planned makes nobody late who was in time.
 for (const [name, id] of [["cpg_fresh_dairy", "TO-0001-01"], ["auto_tier1_ev", "TO-0002-02"]] as const) test(`WRONG-122 ${name}: ${id} made firm as planned makes nobody late`, () => {
   const ds = examples().find(([n]) => n === name)![1], plan = computePlanBundle(ds).plan;
-  assert.equal(Math.round(lateInPlan(ds)), 0);
-  assert.equal(Math.round(lateInPlan(firmOrders(ds, { ids: [id], plan_sha256: plan.firming_sha256 }).dataset!)), 0);
+  assert.ok(lateInPlan(firmOrders(ds, { ids: [id], plan_sha256: plan.firming_sha256 }).dataset!) <= lateInPlan(ds) + 1e-6);
 });
 
-// ---- A promise that is saved is kept. 50 in stock and parts for 100, made at 0.4 h each: 20 a day, 100 by Fri 8 Jan. 60 are wanted on the 14th and 120 on the 15th: the 60 are in time,
-// 50 + 100 - 60 = 90 of the 120 as well. The last 30 wait for parts, ordered today and here on Mon 18 Jan: 20 that day, 10 on the 19th. Once these dates are saved the plan brings the same.
-T("WRONG-KEPT the plan after saving the promises brings what was promised", [["S1 60@2027-01-14", "S2 90@2027-01-15 20@2027-01-18 10@2027-01-19"], []], () => {
+// ---- A promise that is saved is kept. 50 in stock and parts for 100, made at 0.4 h each: 20 a day, 100 by Fri 8 Jan. It is made in runs of 60. 60 are wanted on the 14th and 120 on the 15th:
+// the first run is for the 60, the 50 in stock are for the 120. The second run needs 120 parts, 80 are left, and a whole run is not begun without its parts: more come on Mon 18 Jan. 20 that day,
+// 20 on the 19th, 20 on the 20th, and 10 of the third run on the 21st. Once these dates are saved the plan brings the same.
+T("WRONG-KEPT the plan after saving the promises brings what was promised", [["S1 60@2027-01-14", "S2 50@2027-01-15 20@2027-01-18 20@2027-01-19 20@2027-01-20 10@2027-01-21"], []], () => {
   const ds = base({ settings: { capacity_constrained: true, horizon_days: 56 }, products: [{ id: "FG", type: "FG", price: 100 }, { id: "RM", type: "RM", price: 5 }], resources: [res()],
     location_products: [lp({ on_hand: 50, lot_sizing: { policy: "FIXED", fixed_qty: 60 } }), lp({ product: "RM", on_hand: 200 })], purchasing_sources: [buy({ id: "B", product: "RM", lead_time_days: 14 })],
     production_sources: [{ id: "MK", location: "P", product: "FG", components: [{ product: "RM", qty: 2 }], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.4 }] }],

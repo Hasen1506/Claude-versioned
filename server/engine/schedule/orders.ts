@@ -1,11 +1,12 @@
 // The orders to put in sequence, with their operations, dates and parts.
 import { computePlanBundle, diffDays } from "../core.ts";
 import { canonicalPlanInput } from "../plan/input.ts";
-import { grAfter, grBefore, schedule as leadSchedule, scheduleMake } from "../plan/leadtime.ts";
+import { grAfter, grBefore, locationCalendar, runHours, schedule as leadSchedule, scheduleMake } from "../plan/leadtime.ts";
 import { nodeKey } from "../plan/model.ts";
 import type { SupplyOption } from "../plan/network.ts";
 import { entering, needs } from "../plan/structure.ts";
-import { type MachineClock, dayTurn, partsStart } from "./clock.ts";
+import type { Placed } from "../plan/mrp.ts";
+import { type MachineClock, dayTurn } from "./clock.ts";
 import { NoWorkingTime, toDay, toIso, type Day } from "../plan/time.ts";
 import type { Dataset } from "../../types.ts";
 
@@ -41,6 +42,8 @@ export interface SchedOrderSpec {
   partsReadyHr: number;
   missingParts: string[];
   totalWorkHours: number;
+  placed: Placed | null; // where the plan put it
+  after: ((hr: number) => number) | null; // what follows the last machine: waiting, or a step done outside
   steps: {
     seq: number;
     qty: number; // what enters the step
@@ -53,6 +56,8 @@ export interface SchedOrderSpec {
     setupHours: number;
     runHours: number;
     laborHours: number;
+    labor: string | null;
+    before: ((hr: number) => number) | null; // the same between the machine before it and this one
   }[];
 }
 
@@ -60,12 +65,11 @@ export function buildOrderSpecs(
   ds: Dataset,
   origin: string,
   dayStart: number,
-  horizonDays: number,
   frozenDays: number,
   waitForParts: boolean,
   clocks: Map<string, MachineClock>,
-): { specs: SchedOrderSpec[]; beyondHorizon: number; withoutRouting: number } {
-  const { plan, requirements, pegs, reqCoverage } = computePlanBundle(ds), data = canonicalPlanInput(ds);
+): { specs: SchedOrderSpec[]; withoutRouting: number } {
+  const { plan, requirements, pegs, reqCoverage, placed } = computePlanBundle(ds), data = canonicalPlanInput(ds);
   const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
   const psById = new Map((ds.production_sources ?? []).map((p) => [p.id, p]));
   const reqById = new Map(requirements.map((r) => [r.id, r]));
@@ -200,19 +204,14 @@ export function buildOrderSpecs(
   }
 
   const allMakePlanned = plan.orders.filter((o) => o.kind === "make");
-  let beyondHorizon = 0;
   for (const o of allMakePlanned) {
-    if (diffDays(origin, o.start_date) > horizonDays) {
-      beyondHorizon += 1;
-      continue;
-    }
     rawOrders.push({
       id: o.id,
       location: o.location,
       product: o.product,
       qty: o.qty,
-      startDate: o.start_date,
-      dueDate: o.due_date,
+      startDate: placed.get(o.id)?.planned_start ?? o.start_date,
+      dueDate: placed.get(o.id)?.planned_due ?? o.due_date,
       needDate: o.need_date,
       sourceId: o.source_id,
       firm: false,
@@ -225,43 +224,28 @@ export function buildOrderSpecs(
   const here = new Set(rawOrders.map((o) => o.id));
   let withoutRouting = 0;
   const specs: SchedOrderSpec[] = [];
-  const defaultResId = ds.resources?.[0]?.id ?? "RES-1";
 
   for (const ord of rawOrders) {
     const ps = psById.get(ord.sourceId) ?? (ds.production_sources ?? []).find((p) => p.location === ord.location && p.product === ord.product);
-    const routing = ps?.operations ?? [];
-    if (routing.length === 0) withoutRouting += 1;
-
     const source = data.productionSourceById.get(ps?.id ?? ""), enter = source ? entering(source) : null;
-    const steps = (
-      routing.length > 0
-        ? routing
-        : [{ seq: 10, resource: defaultResId, alternatives: [], tools: [], setup_hours: 0.5, run_hours_per_unit: 0.002, labor_hours_per_unit: 0, batch_qty: null, batch_hours: 0 }]
-    ).map((st) => {
-      const rId = st.resource || defaultResId;
-      // a step runs everything that enters it: the good units and what this step and the ones after it lose
-      const enters = Math.round(ord.qty * (enter?.get(st.seq ?? 10) ?? 1) * 1e6) / 1e6;
-      let runH = (st.run_hours_per_unit ?? 0) * enters;
-      if (st.batch_qty && st.batch_qty > 0 && st.batch_hours > 0) {
-        const batches = Math.ceil(enters / st.batch_qty - 1e-9);
-        runH += batches * st.batch_hours;
+    const steps: SchedOrderSpec["steps"] = [], cal = locationCalendar(data, ord.location), rank = new Map((source?.operations ?? []).map((op, i) => [op.seq, i]));
+    let tail: ((hr: number) => number) | null = null;
+    const then = (f: (on: Day) => Day) => { // the morning of a day some working days on
+      const was = tail;
+      tail = (hr) => (f(toDay(origin) + Math.max(0, Math.floor(((was ? was(hr) : hr) - 1e-6 - turn) / 24))) - toDay(origin)) * 24 + turn;
+    };
+    for (const op of source?.operations ?? []) {
+      const enters = Math.round(ord.qty * enter!.get(op.seq)! * 1e6) / 1e6, runHoursOf = runHours(op, enters);
+      if (op.subcontract) then((on) => cal.addWorkdays(cal.nextWorkday(on), Math.ceil(op.subcontract!.workdays - 1e-9)));
+      else if (op.resource && clocks.has(op.resource) && runHoursOf + op.setup_hours > 1e-9) {
+        // a step runs everything that enters it: the good units and what this step and the ones after it lose
+        steps.push({ seq: op.seq, qty: enters, whole: data.whole(ord.product), parts: [], inOneGo: !!op.batch_qty, resource: op.resource, alternatives: op.alternatives.filter((a) => a !== op.resource && clocks.has(a)),
+          tools: op.tools.filter((t) => clocks.has(t)), setupHours: op.setup_hours, runHours: runHoursOf, labor: op.labor_resource, laborHours: Math.round(op.labor_hours_per_unit * enters * 1000) / 1000, before: tail });
+        tail = null;
       }
-      runH = Math.max(0.25, Math.round(runH * 1000) / 1000);
-      const laborH = Math.max(0, Math.round((st.labor_hours_per_unit ?? 0) * enters * 1000) / 1000);
-      return {
-        seq: st.seq ?? 10,
-        qty: enters,
-        whole: data.whole(ord.product),
-        parts: [] as PartNeed[],
-        inOneGo: !!st.batch_qty,
-        resource: rId,
-        alternatives: (st.alternatives ?? []).filter((a) => a && a !== rId),
-        tools: (st.tools ?? []).filter(Boolean),
-        setupHours: Math.max(0, st.setup_hours ?? 0),
-        runHours: runH,
-        laborHours: laborH,
-      };
-    });
+      if (op.queue_workdays) then((on) => cal.addWorkdays(cal.nextWorkday(on + 1), op.queue_workdays));
+    }
+    if (!steps.length) withoutRouting += 1;
 
     const prod = prodById.get(ord.product);
     const group = prod?.setup_group || prod?.family || ord.product;
@@ -285,7 +269,7 @@ export function buildOrderSpecs(
           missingParts.push(r.product);
           continue;
         }
-        const step = steps.find((x) => x.seq === usedAt.get(r.product)) ?? steps[0], needHr = Math.max(releaseHr, day(r.date) * 24 + dayStart);
+        const at = rank.get(usedAt.get(r.product) ?? -1) ?? 0, step = steps.find((x) => rank.get(x.seq)! >= at) ?? steps[0], needHr = Math.max(releaseHr, day(r.date) * 24 + dayStart);
         const part: PartNeed = { product: r.product, qty: r.qty, needHr, pool: null, comes: [], made: [] };
         for (const { supply, day: on, qty } of cover.comes ?? []) {
           if (supply && here.has(supply)) {
@@ -303,9 +287,8 @@ export function buildOrderSpecs(
         // what goes off, what is bought or made for one order, and what a released run has set aside is no other run's to take
         const own = ord.firm || goesOff(r.product) || (cover.comes ?? []).some((c) => c.supply && (planned.get(c.supply)?.sales_order ?? firm.get(c.supply)?.sales_order));
         if (!own) part.pool = [r.location, r.product].join("\u0001");
-        step.parts.push(part);
-        const bound = partsStart(step, [part.comes.map(([hr, qty]) => [hr, qty])], clocks.get(step.resource), step.setupHours, false);
-        partsReadyHr = Math.max(partsReadyHr, bound);
+        step?.parts.push(part);
+        partsReadyHr = Math.max(partsReadyHr, ...part.comes.map(([hr]) => hr));
       }
     }
 
@@ -348,10 +331,12 @@ export function buildOrderSpecs(
       partsReadyHr,
       missingParts,
       totalWorkHours,
+      placed: placed.get(ord.id) ?? null,
+      after: tail,
       steps,
     });
   }
 
   for (const p of pools.values()) p.sort((a, b) => a.byHr - b.byHr || a.priority - b.priority);
-  return { specs, beyondHorizon, withoutRouting };
+  return { specs, withoutRouting };
 }
