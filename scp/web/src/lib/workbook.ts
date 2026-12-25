@@ -5,7 +5,7 @@
 import type { Dataset } from "../api/types";
 import { settleForecasts } from "./forecasts";
 import { localToday } from "./today";
-import { canCount, roughly, COME_QTY, DONE_QTY, DUE, FAR_MORE, isOver, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY, PERIOD, periodHeading, periodUnder, rhythm, plain, PLACE, QTY, readBatch, titleFits, titleOf, surely, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
+import { canCount, roughly, COME_QTY, DONE_QTY, SHIPPED_QTY, OPEN_QTY, orderedBeside, afterDiscount, DUE, FAR_MORE, isOver, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY, PERIOD, periodHeading, periodUnder, rhythm, plain, PLACE, QTY, readBatch, countsIt, titleFits, titleOf, surely, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
   unitsIn, unpivotPeriods, UOM, type Heading } from "./columns";
 import type { Grid, WorkbookSheet } from "./tabular";
 
@@ -41,10 +41,10 @@ const FIELDS: Record<Exclude<Kind, "skip">, Partial<Record<Field, string[]>>> = 
     price: ["sellingprice", "salesprice", "saleprice", "listprice", "mrp", "unitprice", "price", "rate"], cost: ["standardcost", "stdcost", "unitcost", "purchaseprice", "buyingprice", "cogs", "cost"], currency: CURRENCIES, supplier: ["supplier", "suppliercode", "vendor", "vendorcode"] },
   places: { id: [...PLACE, "id", "code"], name: ["sitename", "plantname", "locationname", ...NAMES], type: ["sitetype", "locationtype", "type", "kind", "category"], region: ["region", "city", "state", "zone", "country", "area"] },
   stock: { product: ITEM, location: PLACE, on_hand: [...STOCK, ...QTY], safety_stock: ["safetystock", "safetystockqty", "ssqty", "minstock", "minimumstock", "buffer"], unit: UOM, pack: PACK, cost: ["unitcost", "standardcost", "cost"], currency: CURRENCIES },
-  sales: { date: ["date", "salesdate", "invoicedate", "billingdate", "shipdate", ...PERIOD], product: ITEM, location: [...PLACE, ...PARTY], qty: QTY, unit: UOM, pack: PACK, price: ["unitprice", "sellingprice", "price", "rate"], discount: DISCOUNT, currency: CURRENCIES },
+  sales: { date: ["date", "salesdate", "invoicedate", "billingdate", "shipdate", "dispatchdate", "despatchdate", ...PERIOD], product: ITEM, location: [...PLACE, ...PARTY], qty: QTY, unit: UOM, pack: PACK, price: ["unitprice", "sellingprice", "price", "rate"], discount: DISCOUNT, currency: CURRENCIES },
   forecast: { date: ["date", ...PERIOD, "duedate"], product: ITEM, location: [...PLACE, ...PARTY], qty: QTY, unit: UOM, pack: PACK },
-  orders: { number: ["salesorder", "salesorderno", "salesordernumber", "sonumber", "sono", "orderno", "ordernumber", "orderid", "so", "order", "id"], ordered: ORDERED, date: [...DUE, "date"], product: ITEM, location: [...PARTY, ...PLACE], qty: ["openqty", "pendingqty", "balanceqty", ...ORDER_QTY], unit: UOM, pack: PACK, price: ["unitprice", "sellingprice", "price", "rate"], discount: DISCOUNT, currency: CURRENCIES, received: DONE_QTY, state: STATE },
-  purchases: { number: ["ponumber", "pono", "purchaseorder", "poid", "po", "orderno", "ordernumber", "documentno", "id"], supplier: ["suppliercode", "supplierid", "supplier", "vendorcode", "vendorid", "vendor"], ordered: ORDERED, date: [...DUE, "date"], product: ITEM, location: [...PLACE, "deliverto", "shipto"], qty: ["openqty", "pendingqty", "balanceqty", ...ORDER_QTY], unit: UOM, pack: PACK, cost: ["unitcost", "unitprice", "purchaseprice", "price", "rate"], discount: DISCOUNT, currency: CURRENCIES, received: COME_QTY, state: STATE },
+  orders: { number: ["salesorder", "salesorderno", "salesordernumber", "sonumber", "sono", "orderno", "ordernumber", "orderid", "so", "order", "id"], ordered: ORDERED, date: [...DUE, "date"], product: ITEM, location: [...PARTY, ...PLACE], qty: [...OPEN_QTY, ...ORDER_QTY], unit: UOM, pack: PACK, price: ["unitprice", "sellingprice", "price", "rate"], discount: DISCOUNT, currency: CURRENCIES, received: DONE_QTY, state: STATE },
+  purchases: { number: ["ponumber", "pono", "purchaseorder", "poid", "po", "orderno", "ordernumber", "documentno", "id"], supplier: ["suppliercode", "supplierid", "supplier", "vendorcode", "vendorid", "vendor"], ordered: ORDERED, date: [...DUE, "date"], product: ITEM, location: [...PLACE, "deliverto", "shipto"], qty: [...OPEN_QTY, ...ORDER_QTY], unit: UOM, pack: PACK, cost: ["unitcost", "unitprice", "purchaseprice", "price", "rate"], discount: DISCOUNT, currency: CURRENCIES, received: COME_QTY, state: STATE },
   suppliers: { supplier: ["suppliercode", "supplierid", "vendorcode", "vendorid", "supplier", "vendor", "code", "id"], supplier_name: ["suppliername", "vendorname", ...NAMES], product: ITEM, location: PLACE, region: ["city", "region", "state", "country"], lead_time: LEAD, moq: ["moq", "moqqty", "minimumorder", "minorderqty", "minimumorderqty", "minorder", "minqty"], unit: UOM, pack: PACK, cost: ["purchaseprice", "unitcost", "unitprice", "price", "cost", "rate"], discount: DISCOUNT, currency: CURRENCIES },
   parts: { parent: ["parent", "parentitem", "finishedproduct", "finishedgood", "fg", "assembly", "product"], component: ["component", "componentitem", "child", "childitem", "part", "rawmaterial", "input", "ingredient", "material"], output: OUTPUT, qty: ["qtyper", "qtyperunit", "usage", "qty", "quantity"], unit: UOM, scrap: ["scrap", "scraprate", "wastage", "loss"], location: PLACE },
   routes: { id: ["laneid", "routeid", "id"], origin: ["origin", "from", "fromsite", "fromlocation", "shipfrom", "source"], destination: ["destination", "to", "tosite", "tolocation", "shipto"], transit: ["transitdays", "transittime", "transit", "days", ...LEAD] },
@@ -112,8 +112,10 @@ export function mapColumns(kind: Kind, headers: string[]): Columns {
       }
     }
   }
-  // a list with only what was shipped is about that
-  if (ordering && out.qty === undefined) { const i = h.findIndex((x) => says(x, "shippedqty")); if (i >= 0) { out.qty = i; if (out.received === i) delete out.received; } }
+  // a list with only what was shipped is about that. Without an order's number or the day it is due it is what was sold
+  if (ordering && out.qty === undefined && (kind === "purchases" || out.number !== undefined || (out.date !== undefined && DUE.some((w) => says(h[out.date!], w)) && !/^(ship|dispatch)date$/.test(h[out.date].key)))) {
+    const i = h.findIndex((x) => SHIPPED_QTY.some((w) => says(x, w))); if (i >= 0) { out.qty = i; if (out.received === i) delete out.received; }
+  }
   if ((kind === "products" || kind === "places") && out.id === undefined && out.name !== undefined) out.id = out.name;
   return out;
 }
@@ -239,8 +241,15 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   const supplierOf = new Map<string, string>(), supplyAt = new Map<string, string>();     // product → supplier; supplier|product → place
 
   // ---- files: what each is and which way round its dates are
+  // a product that is called "Overall" in a list of products, with a code of its own, or that the company has
+  let names: Set<string> | null = null;      // read when a row is called so
+  const productNames = () => new Set([...(base.products ?? []).flatMap((p) => [p.id, p.name ?? ""]), ...sheets.flatMap((sh) => {
+    const [head = [], ...rows] = tableIn(sh.grid, isHeading).grid, c = mapColumns("products", head);
+    return c.id === undefined || c.name === undefined || c.id === c.name ? [] : rows.filter((r) => (r[c.id!] ?? "").trim()).map((r) => r[c.name!] ?? "");
+  })].map((x) => x.trim().toLowerCase()).filter(Boolean));
+  const isProduct = (x: string) => (names ??= productNames()).has(x.trim().toLowerCase());
   const files = sheets.map((sh) => {
-    const table = tableIn(sh.grid, isHeading), headers = table.grid[0].map((h) => h.trim());
+    const table = tableIn(sh.grid, isHeading, isProduct), headers = table.grid[0].map((h) => h.trim());
     const kind = answers.kinds?.[sh.name] ?? detectKind(sh.name, headers);
     return { sh, table, kind, headers };
   });
@@ -411,14 +420,16 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     if (typeof q !== "number") return q ?? "no quantity";
     const left = stillOpen(file.headers[file.columns.qty!], q, done), over = isOver(r.get("state"), buys) ? `“${r.get("state")}”: nothing more is to ${buys ? "come" : "go"}` : done > 0 && left <= 0 ? `all ${q} have ${buys ? "come" : "gone"}` : "";
     if (left < q && !over) noteOnce(file, `What has ${buys ? "come" : "gone"} already is taken off what was ordered`);
-    return { qty: left, ordered: q, over };
+    // of a customer's order what has gone counts against the forecast too, also when the file gives it as ordered and open
+    const at = buys ? -1 : orderedBeside(file.heads, file.columns.qty!), all = at < 0 ? null : readNumber(file.grid[file.lines.indexOf(r.line)][at] ?? ""), open = readNumber(r.get("qty"));
+    return { qty: left, ordered: all && open && all > open && open > 0 ? tidyNumber(q * (all / open)) : q, over };
   };
   /** What is taken off this row's price, as a share: under “Discount %”, 5 and 5% are the same. */
   const discountOf = (r: Row, f: Field, file: Reading): number => {
     const c = file.columns.discount, t = r.get("discount");
     if (c === undefined || !t) return 0;
     // a net price has it taken off already
-    if (r.head(f)?.words.some((w) => /^(nett?|discounted|after)$/.test(w))) { noteOnce(file, `“${file.headers[c]}” is off “${file.headers[file.columns[f]!]}” already`); return 0; }
+    if (r.head(f) && afterDiscount(r.head(f)!)) { noteOnce(file, `“${file.headers[c]}” is off “${file.headers[file.columns[f]!]}” already`); return 0; }
     const off = readShare(t, true);
     if (typeof off !== "number" || off < 0 || off > 1) { file.changed.push({ line: r.line, what: `discount ${t}: not used` }); return 0; }
     if (off > 0) noteOnce(file, `“${file.headers[c]}” is taken off the price`);
@@ -716,6 +727,12 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     const amount = AMOUNT.exec(cell("qty")), c = find(prods, cell("component")), base = c?.base_uom || "EA", unit = cell("unit") || amount?.[2] || file.heads[file.columns.qty!]?.unit?.name || base, q = readNumber(amount?.[1] ?? cell("qty")) ?? 0;
     return [{ id: c?.id ?? "", unit, qty: q, own: tidyNumber(q * (roughly(unit, base) ?? 1)), counted: ["piece", "pack"].includes(readUnit(base)?.of ?? "piece") }];
   });
+  /** What to propose when it has to be asked: how many the company's recipe of it makes. */
+  const lastAnswer = (product: string, now: { product: string; qty: number }[]): number | undefined => {
+    // one part changed, or came or went: the rest of it is written for as many as before. Not when every quantity is another
+    const was = base.production_sources?.find((x) => x.product === product && x.components?.length);
+    return was && now.some((x) => was.components!.some((c) => c.product === x.product && c.qty > 0 && x.qty / c.qty > 0.5 && x.qty / c.qty < 2)) ? was.output_qty ?? 1 : undefined;
+  };
   /** How many the company's recipe of it makes, when this file has the same one: that was answered when it first came. */
   const settled = (product: string, now: { product: string; qty: number }[]): number | undefined => {
     if (said$("batch", product) !== undefined) return undefined;
@@ -735,7 +752,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     if (!per) {
       const at = titled(file, r, p);
       if (!at) return 1;
-      const { title, batch } = at;
+      const { title } = at, bare = at.batch.bare, batch = bare ? { ...at.batch, unit: readUnit(p.base_uom || "EA") ?? at.batch.unit } : at.batch;
       const kindOf = (unit: string) => readUnit(unit)?.of, weighs = (of: string | undefined) => !!of && of !== "piece" && of !== "pack", weighed = batch.unit.of !== "piece" && batch.unit.of !== "pack", own = kindOf(p.base_uom || "EA");
       // a product no file gives a unit is counted in what goes into it, when that is about as much as the title says
       if (weighed && addedProducts.has(p.id) && !unitSeen.has(p.id.toLowerCase()) && !unitSeen.has((p.name ?? "").toLowerCase()) && own === "piece" && titleFits(goesInto(file, r.get("parent"), batch.unit.name), batch.qty) !== "no") p.base_uom = c.base_uom && kindOf(c.base_uom) === batch.unit.of ? c.base_uom : batch.unit.name;
@@ -744,11 +761,15 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
         return 1;
       }
       if (batch.word && weighs(own)) return 1;      // "for 100 pumps" says nothing of the grease, which is weighed
-      if (!surely(batch, `${p.id} ${p.name ?? ""}`, partsOf(file, r.get("parent")).filter((x) => x.counted).map((x) => x.own))) {
-        const before = settled(p.id, partsOf(file, r.get("parent")).map((x) => ({ product: x.id, qty: x.own })));
+      // "Batch size: 50" of something no file gives a unit, with kilograms in it: 50 of what?
+      const unknown = bare && addedProducts.has(p.id) && !unitSeen.has(p.id.toLowerCase()) && !unitSeen.has((p.name ?? "").toLowerCase()) && partsOf(file, r.get("parent")).some((x) => !x.counted);
+      if (unknown || !surely(batch, `${p.id} ${p.name ?? ""}`, partsOf(file, r.get("parent")).filter((x) => x.counted).map((x) => x.own))) {
+        const now = partsOf(file, r.get("parent")).map((x) => ({ product: x.id, qty: x.own })), before = settled(p.id, now);
         if (before !== undefined) return before;
-        const n = Number(said$("batch", p.id) || 1);
-        ask({ id: "batch", subject: p.id, ask: `How many ${unitWord(p.base_uom || "EA")} of ${p.name} does this recipe make?`, why: `“${title}” may be about it. It is read as for ${tidyNumber(n)}.`, value: String(n), unit: unitWord(p.base_uom || "EA") });
+        // the title's words are not in a code: 50 motors and 150 blades under "Ceiling Fan - 50 Nos" are for 50, though
+        const evenly = batch.last && !countsIt(batch, `${p.id} ${p.name ?? ""}`) && partsOf(file, r.get("parent")).every((x) => x.counted && x.own > 0 && Number.isInteger(tidyNumber(x.own / batch.qty)));
+        const last = lastAnswer(p.id, now), n = Number(said$("batch", p.id) || (last ?? (evenly ? batch.qty : 1)));
+        ask({ id: "batch", subject: p.id, ask: `How many ${unitWord(p.base_uom || "EA")} of ${p.name} does this recipe make?`, why: `“${title}” may be about it. It is read as for ${tidyNumber(n)}${last === undefined ? "" : last === n ? ", as the company's recipe is now" : `. The company's recipe is for ${tidyNumber(last)} now`}.`, value: String(n), unit: unitWord(p.base_uom || "EA") });
         return n > 0 ? n : 1;
       }
       const size = batch.word ? 1 : each$(batch.unit.name, p);
@@ -758,8 +779,8 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
       return tidyNumber(batch.qty * size);
     }
     if (/^(batch|lot)$/.test(per.word)) {
-      const n = Number(said$("batch", p.id) || NaN);
-      ask({ id: "batch", subject: p.id, ask: `How many ${unitWord(p.base_uom || "EA")} of ${p.name} does one batch make?`, why: `“${file.headers[file.columns.qty!]}” is for a batch.`, value: n > 0 ? String(n) : "", unit: unitWord(p.base_uom || "EA") });
+      const last = lastAnswer(p.id, partsOf(file, r.get("parent")).map((x) => ({ product: x.id, qty: x.own }))), n = Number(said$("batch", p.id) || (last ?? NaN));
+      ask({ id: "batch", subject: p.id, ask: `How many ${unitWord(p.base_uom || "EA")} of ${p.name} does one batch make?`, why: `“${file.headers[file.columns.qty!]}” is for a batch.${last === undefined ? "" : ` The company's recipe is for ${tidyNumber(last)} now.`}`, value: n > 0 ? String(n) : "", unit: unitWord(p.base_uom || "EA") });
       return n > 0 ? n : "the quantities are for a batch, and nothing says how many one batch makes";
     }
     const size = per.unit && per.unit.name !== "EA" ? each$(per.unit.name, p) : 1;
@@ -821,8 +842,8 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     if (fits === "yes" || (fits === "ask" && rough) || (inside < said && rows.some((x) => x.qty === null))) continue;
     const before = settled(p.id, src.components ?? []);
     if (before !== undefined) { src.output_qty = before; continue; }
-    const n = Number(said$("batch", p.id) || (fits === "ask" ? said : NaN));
-    ask({ id: "batch", subject: p.id, ask: `How many ${unit} of ${p.name} does this recipe make?`, why: said === 1 ? `It puts ${inside} ${unit} into 1 ${unit}. Answer 1 if that is right.` : `The title says ${said} ${unit}, and ${inside} ${unit} go into it.`, value: n > 0 ? String(n) : "", unit });
+    const last = lastAnswer(p.id, src.components ?? []), n = Number(said$("batch", p.id) || (last ?? (fits === "ask" ? said : NaN)));
+    ask({ id: "batch", subject: p.id, ask: `How many ${unit} of ${p.name} does this recipe make?`, why: said === 1 ? `It puts ${inside} ${unit} into 1 ${unit}. Answer 1 if that is right.` : `The title says ${said} ${unit}, and ${inside} ${unit} go into it.${last === undefined ? "" : ` The company's recipe is for ${tidyNumber(last)} now.`}`, value: n > 0 ? String(n) : "", unit });
     if (n > 0) { src.output_qty = n; if (n !== 1) src.full_batches ??= false; continue; }
     // nothing is kept of a recipe that is probably a hundred times too large
     const list = ds.production_sources!, was = base.production_sources?.find((x) => x.id === src.id), at = list.indexOf(src);
@@ -836,8 +857,8 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     if (!src || !p || n >= said) continue;
     const before = settled(p.id, src.components ?? []);
     if (before !== undefined) { src.output_qty = before; continue; }
-    const value = Number(said$("batch", p.id) || said), unit = unitWord(p.base_uom || "EA");
-    ask({ id: "batch", subject: p.id, ask: `How many ${unit} of ${p.name} does this recipe make?`, why: `The title says ${said}, and there are at most ${tidyNumber(n)} of any part in it.`, value: String(value), unit });
+    const last = lastAnswer(p.id, src.components ?? []), value = Number(said$("batch", p.id) || (last ?? said)), unit = unitWord(p.base_uom || "EA");
+    ask({ id: "batch", subject: p.id, ask: `How many ${unit} of ${p.name} does this recipe make?`, why: `The title says ${said}, and there are at most ${tidyNumber(n)} of any part in it.${last === undefined ? "" : ` The company's recipe is for ${tidyNumber(last)} now.`}`, value: String(value), unit });
     if (value > 0) src.output_qty = value;
   }
   each(["machines"], (r, file) => {

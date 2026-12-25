@@ -7,7 +7,7 @@ import type { Dataset, DemandRecord } from "../api/types";
 import { settleForecasts } from "./forecasts";
 import { byKey, items, type CollectionKey } from "../model/collections";
 import { humanize, unwrap } from "../schema/SchemaForm";
-import { canCount, roughly, COME_QTY, DONE_QTY, DUE, FAR_MORE, isOver, periodHeading, periodUnder, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, titleFits, titleOf, surely, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
+import { canCount, roughly, COME_QTY, DONE_QTY, OPEN_QTY, orderedBeside, DUE, FAR_MORE, isOver, periodHeading, periodUnder, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, titleFits, titleOf, surely, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
   tableIn, unitsIn, unpivotPeriods, UOM, type Heading, type Table } from "./columns";
 import type { Grid } from "./tabular";
 
@@ -167,11 +167,13 @@ export function matchHeaders(header: string[], cols: Col[]): (Col | null)[] {
   // a goods movement's customer or supplier is its counterparty, never the place whose stock changes (R: a
   // dispatch register's "Customer" column was dropped, and its sales counted as the warehouse's own)
   heads.forEach((h, i) => { if (PARTY.includes(h.full)) give(i, free((c) => c.path === "counterparty")); });
+  const orders = cols.some((c) => c.path === "kind") && cols.some((c) => c.path === "due_date" || c.path === "priority");     // orders to come, and demand
+  // what is still open of an order is its quantity, whatever was ordered at first
+  if (orders) { const i = heads.findIndex((h, k) => !out[k] && OPEN_QTY.some((w) => says(h, w)) && canCount(h)); if (i >= 0) give(i, free((c) => c.path === "qty")); }
   for (const pick of [(c: Col) => [norm(c.header), norm(c.path)], (c: Col) => [norm(c.label)], (c: Col) => [norm(leaf(c))]])
     for (const by of ["full", "key"] as const) heads.forEach((h, i) => { if (!out[i] && h[by]) give(i, free((c) => pick(c).includes(h[by]) && (by === "full" || fits(h, c)))); });
   const past = cols.some((c) => c.path === "lost_qty");     // past sales are dated by their invoice; a demand by the day it is wanted
   const cost = cols.some((c) => c.path === "supplier");
-  const orders = cols.some((c) => c.path === "kind") && cols.some((c) => c.path === "due_date" || c.path === "priority");     // orders to come, and demand
   for (const c of cols) {
     if (used.has(c.path)) continue;
     const words = c.path === "qty" && orders ? ORDER_QTY : c.path === "date" ? [...(past ? ["salesdate", "invoicedate", "billingdate", "orderdate", "day", ...PERIOD] : PERIOD), ...DUE]
@@ -195,8 +197,8 @@ export function matchHeaders(header: string[], cols: Col[]): (Col | null)[] {
 
 /** The table in an uploaded sheet: title rows above the headings and total rows taken off, periods across the top made
  *  into rows. `note` says what was left out. */
-export function tableFor(sheet: Grid, cols: Col[], ckey: CollectionKey, dayFirst: boolean): { grid: Grid; lines: number[]; above: string[]; under: Map<number, string[]>; periods: number; note: string[] } {
-  const t: Table = tableIn(sheet, (h) => matchHeaders([h], cols)[0] !== null);
+export function tableFor(sheet: Grid, cols: Col[], ckey: CollectionKey, dayFirst: boolean, known: (product: string) => boolean = () => false): { grid: Grid; lines: number[]; above: string[]; under: Map<number, string[]>; periods: number; note: string[] } {
+  const t: Table = tableIn(sheet, (h) => matchHeaders([h], cols)[0] !== null, known);
   const wide = PERIODS.has(ckey) ? unpivotPeriods(t.grid, dayFirst, t.lines) : null;
   const note: string[] = [];
   if (t.above.length) note.push(`The headings are in row ${t.lines[0]}: ${t.above.some(readBatch) ? "of what stands above them, only how much a recipe makes is" : "what stands above them is not"} read.`);
@@ -391,6 +393,9 @@ export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionK
         setPath(rec, "qty", (asked.n = left));
       }
     }
+    // "Ordered Qty" beside "Open Qty": the rest of it has gone, and counts against the forecast
+    const first = ckey === "demand" && asked && problems.length === 0 && rec.ordered_qty === undefined ? orderedBeside(heads, mapped.indexOf(asked.c)) : -1, all = first < 0 ? null : readNumber(cells[first] ?? "");
+    if (all !== null && all > asked!.n) { counted.push({ c: ORDERED_COL, n: all, unit: asked!.unit }); setPath(rec, "ordered_qty", all); }
     const times = (unit: string, base: string): number | null => {
       if (!unit || (readUnit(unit)?.name === "EA" && !rowUnit)) return 1;
       return unitsIn(unit, base) ?? (pack && readUnit(unit)?.of === "pack" ? pack : null);
@@ -419,7 +424,7 @@ export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionK
         if (f === null) problems.push(`${header[mapped.findIndex((c) => c?.path === "qty")]}: say how many ${made} that makes, in a “makes” column`);
         else rec.output_qty = h!.per!.qty * f;
       } else if (batch && !h?.per && rec.output_qty == null) {
-        const made = String(productOf(rec.product)?.base_uom || "EA"), f = unitsIn(batch.unit.name, made), counted = ["piece", "pack", undefined].includes(readUnit(made)?.of);
+        const made = String(productOf(rec.product)?.base_uom || "EA"), f = batch.bare ? 1 : unitsIn(batch.unit.name, made), counted = ["piece", "pack", undefined].includes(readUnit(made)?.of);
         if (batch.word) {
           if (!counted) { /* "for 100 pumps" says nothing of the grease, which is weighed */ }
           else if (surely(batch, `${rec.product} ${productOf(rec.product)?.name ?? ""}`, piecesIn(cells))) { rec.output_qty = batch.qty; byTitle.add(rec); }
