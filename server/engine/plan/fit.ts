@@ -698,6 +698,17 @@ export class Fit {
       if (!of.length || of.some(({ l }) => l.hr > until(g) + 1e-6)) return null;
       put.push([g, of]);
     }
+    // what nobody has yet is for those whose turn comes after this one: no more of them are short of it on their day than were
+    const end = lots.at(-1)!.hr, shelf = this.shelf(j.node), over = shelf.lots.filter((l) => l.supply === j.id && l.left > EPS && l.hr < end);
+    if (over.length) {
+      const needs = [...[...this.jobs.values()].flatMap((x) => (this.done.has(x.id) ? [] : x.wants.filter((w) => w.node === j.node).map((w) => ({ hr: this.starts.get(x.id) ?? this.morning(x.start), qty: w.qty })))),
+        ...this.ranks.slice(this.at + 1).flatMap(({ t }) => (t?.want.node === j.node ? [{ hr: this.morning(t.on + 1), qty: t.qty }] : []))];
+      const comes = shelf.jobs.flatMap((x) => (this.done.has(x.id) ? [] : x.comes.map(([d, q]) => ({ hr: this.morning(d), left: q })))), sum = (list: { left: number }[]) => list.reduce((s, l) => s + l.left, 0);
+      for (const { hr } of needs) {
+        const asked = needs.reduce((s, n) => s + (n.hr <= hr ? n.qty : 0), 0), others = sum([...shelf.lots.filter((l) => !over.includes(l)), ...comes].filter((l) => l.hr <= hr + 1e-6)), had = sum(over.filter((l) => l.hr <= hr + 1e-6));
+        if (had > EPS && end > hr + 1e-6 && asked > others + EPS) return null;
+      }
+    }
     return () => {
       for (const [g, of] of put) {
         const sold = this.promised.get(g.want) && [...this.sold.values()].flat().find((x) => x.got.includes(g)), was = g.day;
