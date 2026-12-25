@@ -921,7 +921,7 @@ export const store = {
     lastPlanSnapshot = null;
     pendingEditParts = [];
     set({ dataset: ds, version: null, revision: rev, runs: emptyRuns(), validation: null, network: null, impact: null, ...copyBelongsTo(null),
-      company: { id: m.id, name: m.name, role: m.role, revision: m.revision, savedRevision: rev, live: true, ...fromMeta(m) },
+      company: { id: m.id, name: m.name, role: m.role, revision: m.revision, savedRevision: rev, live: true, ...(state.company?.id === m.id ? { leftOut: state.company.leftOut } : {}), ...fromMeta(m) },
       save: { ...localSave(), status: m.role === "viewer" ? "readonly" : "saved", at: null, localError: state.save.localError } });
     persistCompany();
     scheduleCheck();
@@ -1318,7 +1318,7 @@ export const store = {
             baseDoc = b?.dataset ?? null;
             baseRev = b?.revision ?? -1;
           } catch { baseDoc = null; baseRev = -1; }
-          set({ company: { id: c.id, name: c.name, role: c.role, revision: c.revision, live: c.live, savedRevision: c.dirty ? -1 : rev, sent: c.sent },
+          set({ company: { id: c.id, name: c.name, role: c.role, revision: c.revision, live: c.live, savedRevision: c.dirty ? -1 : rev, sent: c.sent, leftOut: c.leftOut },
             save: { ...localSave(), status: c.role === "viewer" ? "readonly" : c.dirty ? "pending" : "saved" } });
           void store.refreshCompany();
         }
