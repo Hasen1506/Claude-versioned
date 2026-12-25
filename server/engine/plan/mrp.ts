@@ -1299,10 +1299,10 @@ class Planner {
       const days = [...new Set([...reqOn.keys(), ...recOn.keys()])].filter((x) => x > d && x < s.date).sort((a, b) => a - b);
       return there < -EPS || days.some((x) => (there += (recOn.get(x) ?? 0) - (reqOn.get(x) ?? 0)) < -EPS);
     };
-    // until the next one comes, all of it but what is short now isn't enough for those it was bought for
+    // without it somebody it was bought for goes short, on its day or on a later one: then it isn't free for today
     const usedThen = (s: Supply) => {
-      const next = Math.min(...receipts.filter((x) => x !== s && x.date > s.date).map((x) => x.date)), till = (on: Map<Day, number>) => sum([...on].filter(([x]) => x > d && x < next), (x) => x[1]);
-      return till(reqOn) - till(recOn) + Math.min(short - got, worth(s)) > EPS;
+      const upTo = (on: Map<Day, number>, x: Day) => sum([...on].filter(([y]) => y > d && y <= x), (y) => y[1]);
+      return [...new Set([s.date, ...reqOn.keys()])].some((x) => x >= s.date && upTo(reqOn, x) - upTo(recOn, x) + worth(s) > EPS);
     };
     if (horizon > EPS && !promised) {
       const reach = locationCalendar(this.ds, nodeLoc(node)).addWorkdays(d, horizon);
