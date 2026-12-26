@@ -109,7 +109,7 @@ test("JOB-09 the journal can't undo half of it", () => {
 
 test("JOB-10 past the limit the parts count as supplied, with tax; the return for the half-year lists both ways", () => {
   // 80 RM left at 10 = 800, at 18% = 144. Sent 4 January, so the return is the one for October to March.
-  const ds = back(send(run()), 60, { reference: "THEIR-7", date: "2027-01-20" }), v = job(ds);
+  const ds = back(send(run()), 60, { reference: "THEIR-7", date: "2027-01-10" }), v = job(ds);
   assert.deepEqual([v.period_start, v.period_end], ["2026-10-01", "2027-03-31"]);
   assert.deepEqual(v.itc04.map((r) => [r.table, r.product, r.qty, r.value, r.uqc, r.hsn, r.job_worker_state, r.their_challan]), [["4", "RM", 200, 2000, "KGS", "7208", "27-Maharashtra", ""], ["5A", "FG", 60, null, "PCS", "", "27-Maharashtra", "THEIR-7"]]);
   assert.equal(job(ds, "2028-01-04").deemed.length, 0);   // the last day of the year
@@ -117,7 +117,7 @@ test("JOB-10 past the limit the parts count as supplied, with tax; the return fo
   assert.deepEqual([late.deemed[0].qty, late.deemed[0].value, late.deemed_tax, late.challans[0].status], [80, 800, 144, "overdue"]);
   // The data check says the same, and says nothing about parts that are used up.
   const at = (d: any) => validateDataset({ ...d, settings: { ...d.settings, planning_start: "2028-01-05" } }).issues.filter((i: any) => i.code === "JOBWORK_DUE").length;
-  assert.deepEqual([at(ds), at(back(ds, 40, { date: "2027-01-20" }))], [1, 0]);
+  assert.deepEqual([at(ds), at(back(ds, 40, { date: "2027-01-10" }))], [1, 0]);
 });
 
 test("JOB-11 the job charge is owed when the goods are back, and their invoice is matched with it", () => {

@@ -128,7 +128,7 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
           <div className="exec-kpi">
             <div className="exec-kpi-label">Delivered on time</div>
             <div className="exec-kpi-val num">
-              {digest.otif !== null ? pct(digest.otif, 1) : "Planning…"}
+              {digest.otif !== null ? pct(digest.otif, 1) : digest.noDemand ? "—" : "Planning…"}
             </div>
             <div className="exec-kpi-bar">
               <div
@@ -137,7 +137,7 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
               />
             </div>
             <div className="exec-kpi-sub">
-              {digest.otif === null ? " " : digest.lateOrders > 0
+              {digest.noDemand ? "No demand to deliver yet" : digest.otif === null ? " " : digest.lateOrders > 0
                 ? `${digest.lateOrders} of ${digest.totalOrders} orders planned late`
                 : digest.totalOrders > 0 ? `All ${digest.totalOrders} orders on time` : "No customer orders yet"}
             </div>
@@ -164,7 +164,7 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
             </div>
             <div className="exec-kpi-sub">
               {digest.marginPct !== null
-                ? `${pct(digest.marginPct, 1)} margin · ${money(digest.totalCost ?? 0, cur)} total cost`
+                ? `${pct(digest.marginPct, 1)} margin · ${money(digest.totalCost ?? 0, cur)} cost of serving it`
                 : "Over the planning period"}
             </div>
             <a className="exec-kpi-link" href={href("finance")}>See the finance plan →</a>

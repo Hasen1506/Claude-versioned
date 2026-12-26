@@ -10,7 +10,7 @@ import { poAddresses, poDocument, poEmail } from "../lib/podoc";
 import { NewWeek } from "../components/NewWeek";
 import { ServerSend } from "../components/ServerSend";
 import { openPrintPreview } from "../components/PrintPreviewModal";
-import { buyListRows, purchaseOrderRows } from "../lib/sheets";
+import { buyListRows, nextOrderDate, purchaseOrderRows } from "../lib/sheets";
 import { download, toCsv } from "../lib/tabular";
 import { go, href } from "../lib/router";
 import { SchemaForm, type Obj } from "../schema/SchemaForm";
@@ -179,7 +179,7 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
           {busy ? "Ordering…" : `Create purchase orders (${picked.length})`}</button></Edits>
       </>}>
         {rows.length === 0 ? <Empty title={res.requisitions.length ? "Nothing due this week" : "Nothing to buy"}>
-          {res.requisitions.length ? <>The next purchase is due to be ordered on {day(res.requisitions[0].order_date)}. Tick “Show later ones too” to order ahead.</>
+          {res.requisitions.length ? <>The next purchase is due to be ordered on {day(nextOrderDate(res.requisitions))}. Tick “Show later ones too” to order ahead.</>
             : <>The supply plan buys nothing in its horizon: stock and open orders cover demand.</>}</Empty> : (
           <div className="table-wrap" style={{ maxHeight: 520 }}>
             <CardTable>
@@ -397,7 +397,7 @@ function OrderDetail({ po, ds }: { po: PoView; ds: Dataset }) {
       });
       if (lines && lines.length === 0) throw new Error("Tick at least one line");
       const out = await applyPurchasing((dataset) => api.poAction(dataset, action, po.id, { lines, date: action === "send" || action === "receive" ? on : undefined,
-        reference: action === "confirm" ? text : undefined, note: action === "receive" ? text : undefined }));
+        reference: action === "confirm" || action === "receive" ? text : undefined }));
       setMsg(namesOf(out.dataset).text(out.report.message));
       setShort(out.report.short_orders ?? []);
       setMode(null);

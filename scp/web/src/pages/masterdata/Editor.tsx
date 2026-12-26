@@ -6,9 +6,10 @@ import { byKey, items, whereUsed, type CollectionKey } from "../../model/collect
 import { checkTitle } from "../../lib/checks";
 import { Msg, namesOf } from "../../lib/names";
 import { go, href } from "../../lib/router";
-import { Waiting } from "../../components/SaveStatus";
+import { NotTaken, Waiting } from "../../components/SaveStatus";
 import { SchemaForm, type FieldErrors } from "../../schema/SchemaForm";
 import { store, useStore } from "../../state/store";
+import { POSTED } from "../../../../../server/engine/posted";
 import type { Obj } from "./fields";
 
 export function Editor({
@@ -28,7 +29,7 @@ export function Editor({
   issues: Issue[];
   onClose: () => void;
 }) {
-  const def = byKey[ckey];
+  const def = byKey[ckey], posted = POSTED[ckey];
   const k = def.keyOf(obj, index);
   const refKind =
     ckey === "locations"
@@ -45,13 +46,13 @@ export function Editor({
   const [confirmDel, setConfirmDel] = useState(false);
 
   const onChange = (next: Obj) => {
-    store.update((d) => { items(d, ckey)[index] = next; });
+    if (!store.update((d) => { items(d, ckey)[index] = next; })) return;
     const nk = def.keyOf(next, index);
     if (nk !== k) go("data", ckey, nk);
   };
 
   const remove = () => {
-    store.update((d) => { items(d, ckey).splice(index, 1); });
+    if (!store.update((d) => { items(d, ckey).splice(index, 1); })) return;
     go("data", ckey);
   };
 
@@ -77,6 +78,7 @@ export function Editor({
   return (
     <div className="md-drawer-inner">
       <Waiting />
+      <NotTaken />
       <div className="md-drawer-head">
         <div className="stack" style={{ gap: 2, minWidth: 0 }}>
           <div className="small faint">{def.label}</div>
@@ -107,8 +109,9 @@ export function Editor({
           </a>
         )}
         <span className="spacer" />
+        {posted && <span className="small muted">Posted: {posted.how} <a href={href(...posted.to)}>Open the page</a></span>}
         <Edits>
-          <button type="button" className="btn sm" onClick={duplicate}>Duplicate</button>
+          {!posted && <button type="button" className="btn sm" onClick={duplicate}>Duplicate</button>}
           {confirmDel ? (
             <span className="row" style={{ gap: 6 }}>
               <button type="button" className="btn sm danger" onClick={remove}>

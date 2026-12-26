@@ -20,7 +20,7 @@ import { nameOf } from "./say.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
 import { nodeKey, nodeLoc, nodeProd } from "./plan/model.ts";
 import { buildGraph } from "./plan/network.ts";
-import { conversionUnitCost, freightPerUnit, landedUnitCost, setupCost, handling } from "./plan/costing.ts";
+import { conversionUnitCost, freightPerUnit, landedUnitCost, overtimeExtra, setupCost, handling } from "./plan/costing.ts";
 import { nominalLeadTimeDays, planningMode, resourceCalendar } from "./plan/leadtime.ts";
 import { entering, needs } from "./plan/structure.ts";
 import { hoursBetween, overtimeBetween, toDay } from "./plan/time.ts";
@@ -605,7 +605,7 @@ function runSopUncached(ds: Dataset, calendar: boolean): SopResult {
     const res = data.resourceById.get(r.id)!;
     const cal = resourceCalendar(data, r.id);
     const extraPerWeek = addHrsMap[r.id] ?? 0;
-    const otRate = r.overtime_cost_per_hour ?? 0;
+    const otRate = overtimeExtra(r);
 
     const regArr: number[] = [];
     const otLimArr: number[] = [];
@@ -891,7 +891,7 @@ function runSopUncached(ds: Dataset, calendar: boolean): SopResult {
       // Report binding overtime ceiling when overtime is maxed out and regular shadow price exceeds OT rate
       const otJ = otCols[t];
       if (otJ != null && ri != null && otLim[t] > 1e-6 && otUsed[t] >= otLim[t] - 1e-4) {
-        const netOtVal = -sol.dual[ri] - (r.overtime_cost_per_hour ?? 0);
+        const netOtVal = -sol.dual[ri] - overtimeExtra(r);
         if (netOtVal > 1e-4) {
           bindingOut.push({
             kind: "overtime",

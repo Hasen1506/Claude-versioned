@@ -47,8 +47,25 @@ export function SaveChip() {
     <span className="save-dot" aria-hidden />{label(text, short)}</a>;
 }
 
+/** Why the last edit was not taken, for a while after it: something posted would have been deleted or rewritten. */
+export function NotTaken() {
+  const at = useStore((s) => s.save.refused), why = useStore((s) => s.save.refusedWhy);
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    if (!at || !why || Date.now() - at > 1000) return;
+    setShown(at);
+    const t = setTimeout(() => setShown(0), 12000);
+    return () => clearTimeout(t);
+  }, [at, why]);
+  return shown && shown === at && why ? <div className="banner warning save-banner" role="alert"><span><b>Nothing was changed.</b> {why}</span></div> : null;
+}
+
 /** Speaks up when saving needs the planner. */
 export function SaveBanner() {
+  return <><NotTaken /><SavingBanner /></>;
+}
+
+function SavingBanner() {
   const company = useStore((s) => s.company);
   const save = useStore((s) => s.save);
   const ds = useStore((s) => s.dataset);

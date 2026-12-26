@@ -63,6 +63,11 @@ export function conversionUnitCost(ds: Data, srcId: string): number {
   return total + ps.conversion_cost_per_unit;
 }
 
+/** What an hour of overtime costs on top of a normal one. A run's cost has every hour at the machine's normal rate
+ *  already, so only the difference is added. */
+export const overtimeExtra = (r: { cost_per_hour?: number | null; overtime_cost_per_hour?: number | null } | null | undefined): number =>
+  Math.max(0, (r?.overtime_cost_per_hour ?? 0) - (r?.cost_per_hour ?? 0));
+
 export function setupCost(ds: Data, srcId: string): number {
   return ds.productionSourceById.get(srcId)!.operations
     .reduce((s, op) => s + op.setup_hours * (ds.resourceById.get(op.resource ?? "")?.cost_per_hour ?? 0), 0);
@@ -86,6 +91,32 @@ export function productionOrderCost(ds: Data, srcId: string, good: number,
     if (op.labor_resource) conversion += qty * op.labor_hours_per_unit * (ds.resourceById.get(op.labor_resource)?.cost_per_hour ?? 0);
   }
   return [conversion, setup];
+}
+
+/** What an order costs, planned or firm, by kind of cost: buying it, bringing it, making it, moving it. A firm purchase
+ *  is at its own price; a planned one at the contract's or the source's price for the quantity on the day it is ordered. */
+export function orderCost(ds: Data, o: { kind: "buy" | "make" | "transfer"; source: string; product: string; qty: number; on: Day; price?: number | null; steps?: Record<number, string> }): { costs: Record<string, number>; shipments: number | null } {
+  const { qty } = o;
+  if (o.kind === "make") {
+    const [production, setup] = productionOrderCost(ds, o.source, qty, o.steps);
+    return { costs: { production, setup }, shipments: null };
+  }
+  const moving = (mode: LaneMode, product: string) => {
+    const shipments = shipmentsNeeded(ds, mode, product, qty);
+    return { shipments, freight: qty * freightPerUnit(ds, mode, product) + shipments * mode.cost_per_shipment };
+  };
+  if (o.kind === "transfer") {
+    const ln = ds.laneById.get(o.source)!, { shipments, freight } = moving(planningMode(ln), o.product);
+    return { costs: { transport: freight, handling: ds.locationById.get(ln.destination)?.type === "customer" ? 0 : qty * handling(ds, ln.destination) }, shipments };
+  }
+  const pu = ds.purchasingSourceById.get(o.source)!, currency = ds.priceCurrency(pu);
+  let base = o.price ?? contractPrice(ds, pu.supplier, pu.location, pu.product, o.on, currency);
+  if (base === null) {
+    base = pu.price;
+    for (const s of pu.price_scales) if (qty + 1e-9 >= s.from_qty) base = s.price;
+  }
+  const lane = supplierLane(ds, pu.supplier, pu.location, pu.product), way = lane ? moving(planningMode(lane), pu.product) : null;
+  return { costs: { purchase: qty * base * fx(ds, currency) * (1 + pu.duty_rate), transport: way?.freight ?? 0, ordering: pu.ordering_cost, handling: qty * handling(ds, pu.location) }, shipments: way?.shipments ?? null };
 }
 
 export const componentFactor = (ds: Data, srcId: string, component: string): number =>

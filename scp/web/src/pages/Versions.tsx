@@ -240,7 +240,8 @@ export function Versions() {
                         {v.status !== "discarded" && <button className="btn sm" disabled={busy} onClick={() => branch(v)} aria-label={`Branch ${v.id}`}>Branch</button>}
                         {v.kind === "scenario" && v.status === "active" && <>
                           {company?.role === "owner" && current?.id === v.id && <button className="btn sm accent"
-                            disabled={busy || modified} onClick={() => previewPublication(v)}>Publish to the live plan</button>}
+                            disabled={busy || modified} onClick={() => previewPublication(v)}
+                            title="Only suppliers' confirmed dates and quantities can be published to the company's plan">Publish confirmed dates</button>}
                           <button className="btn sm" disabled={busy} onClick={() => promote(v)} aria-label={`Make base: ${v.id}`}>Make base</button>
                           <button className="btn sm danger" disabled={busy} onClick={() => discard(v)} aria-label={`Discard ${v.id}`}>Discard</button></>}
                       </div></td>

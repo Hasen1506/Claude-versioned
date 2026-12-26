@@ -1,5 +1,6 @@
 // The working hours of each machine, and moving through them.
 import { addDays, isWorkday, weekdayMon0 } from "../core.ts";
+import { overtimeExtra } from "../plan/costing.ts";
 import type { Dataset } from "../../types.ts";
 
 interface ShiftWindow {
@@ -28,7 +29,7 @@ export function buildResourceClock(
   const units = Math.max(1, Math.round(res.units ?? 1));
   const eff = Math.max(0.1, res.efficiency ?? 1);
   const finite = res.finite !== false;
-  const otRate = res.overtime_cost_per_hour ?? 0;
+  const otRate = overtimeExtra(res);
   const otPerDay = Math.max(0, res.overtime_hours_per_day ?? 0);
   const totalDays = horizonDays + 60; // extra buffer so late jobs always complete cleanly
   const windows: ShiftWindow[] = [];

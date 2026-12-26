@@ -126,7 +126,7 @@ export const CALLS: Record<string, Call> = {
   "/actuals/post": ({ b }) => postActual(datasetIn(b), b as unknown as Parameters<typeof postActual>[1]),
   "/actuals/production-usage": ({ b }) => getProductionUsage(datasetIn(b), String(b.order ?? ""), (b.qty ?? null) as number | null),
   "/valuation": ({ b, q }) => runValuation(datasetIn(b), q.books === "group" ? "group" : "entity"),
-  "/accounting": ({ b }) => runAccounting(datasetIn(b)),
+  "/accounting": ({ b, q }) => runAccounting(datasetIn(b), query(q.period_start) || undefined, query(q.period_end) || undefined),
   "/accounting/export": ({ b, q }) => exportAccounting(datasetIn(b), query(q.format) || "csv", query(q.period_start) || undefined, query(q.period_end) || undefined),
   "/finance": ({ b }) => runFinance(datasetIn(b)),
 

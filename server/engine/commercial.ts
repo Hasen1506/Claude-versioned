@@ -1,6 +1,6 @@
 import { bookedRate } from "./core.ts";
 import { Refused } from "../refused.ts";
-import { hsnOf, splitBetween } from "./gst.ts";
+import { hsnOf, splitBetween, supplyPlace } from "./gst.ts";
 import { moneyRounder } from "./money.ts";
 import { toInvoice } from "./buying.ts";
 import { invoiceLines, isCredit, supplierInvoiceTotals } from "./purchases.ts";
@@ -31,7 +31,10 @@ const CHART_OF_ACCOUNTS: S["AccountRow"][] = [
   { code: "5250", name: "Exchange Gain or Loss", group: "Expenses", nature: "expense", ledger: "general" },
 ];
 
-export function buildAccountingView(ds: Dataset): AccountingView {
+/** The books. With a period, the vouchers and the debit and credit columns are those of the period; balances, and what the
+ *  parties owe, are as they stood at its end. The checks compare the documents as they are now, so they always read every voucher. */
+export function buildAccountingView(ds: Dataset, from?: string, to?: string): AccountingView {
+  if (from && to && from > to) throw new Refused(`The period starts on ${from}, after it ends on ${to}.`, 422);
   const start = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
   const currency = ds.settings?.currency ?? "INR";
   const round2 = moneyRounder(currency);
@@ -91,7 +94,8 @@ export function buildAccountingView(ds: Dataset): AccountingView {
     scrap: ["scrap", (p) => `${-p.qty} ${p.product} scrapped at ${p.location}`], opening: ["opening", (p) => `Opening stock of ${p.qty} ${p.product} at ${p.location}`],
     "count difference": ["count_adjustment", (p) => `Count of ${p.product} at ${p.location}: ${p.qty > 0 ? "+" : ""}${p.qty}`], returned: ["supplier_return", (p) => `${-p.qty} ${p.product} sent back from ${p.location}`],
     "job charge": ["goods_receipt", (p) => `Job work on ${p.qty} ${p.product} for ${p.reference}`], "third-party dispatch": ["cogs", (p) => `${p.qty} ${p.product} sent by the supplier straight to the customer`],
-  }, BOOKED = new Set(["job charge", "third-party dispatch"]);   // no stock moved
+    revaluation: ["revaluation", (p) => `${p.product} at ${p.location} revalued: ${p.why}`],
+  }, BOOKED = new Set(["job charge", "third-party dispatch", "revaluation"]);   // no stock moved
   const said = new Map<string, [string, string]>();
   for (const p of ledger.postings) {
     if (!p.movement && !BOOKED.has(p.what)) continue;
@@ -103,7 +107,7 @@ export function buildAccountingView(ds: Dataset): AccountingView {
       if (onWip.amount > 0) w.issued += onWip.amount; else w.received -= onWip.amount;
       wipByOrder.set(p.reference, w);
     }
-    addVoucher(p.date, type, p.doc, text, [...(p.movement ? [both("1400", p.amount, at)] : []), ...p.rest.map((r) => both(r.account, r.amount, r.account === ACCOUNT.wip ? { ...at, production_order: p.reference ?? "" } : at))]);
+    addVoucher(p.date, type, p.doc, text, [...(p.amount ? [both("1400", p.amount, at)] : []), ...p.rest.map((r) => both(r.account, r.amount, r.account === ACCOUNT.wip ? { ...at, production_order: p.reference ?? "" } : at))]);
   }
 
   // 2. Customer Invoices & Payments -> AR / Revenue / Tax / Bank
@@ -157,30 +161,33 @@ export function buildAccountingView(ds: Dataset): AccountingView {
   }
 
   // Aggregate Trial Balance & Party Sub-Ledgers
-  const balMap = new Map<string, { debit: number; credit: number }>();
-  const partyMap = new Map<string, { account: string; party: string; debit: number; credit: number }>();
+  const inPeriod = (date: string) => (!from || date >= from) && (!to || date <= to), shown = vouchers.filter((v) => inPeriod(v.date));
+  const balMap = new Map<string, { debit: number; credit: number; before: number; all: number }>();
+  const partyMap = new Map<string, { account: string; party: string; debit: number; credit: number; before: number }>();
   let totalDebit = 0;
   let totalCredit = 0;
 
   for (const v of vouchers) {
+    const now = inPeriod(v.date), later = !!to && v.date > to;
     for (const ln of v.lines) {
       totalDebit += ln.debit;
       totalCredit += ln.credit;
-      const b = balMap.get(ln.account) ?? { debit: 0, credit: 0 };
-      b.debit += ln.debit;
-      b.credit += ln.credit;
+      const b = balMap.get(ln.account) ?? { debit: 0, credit: 0, before: 0, all: 0 };
+      b.all += ln.debit - ln.credit;
+      if (now) { b.debit += ln.debit; b.credit += ln.credit; } else if (!later) b.before += ln.debit - ln.credit;
       balMap.set(ln.account, b);
+      if (later) continue;
       if (ln.party && (ln.account === "1200" || ln.account === "2100")) {
         const pk = `${ln.account}|${ln.party}`;
-        const p = partyMap.get(pk) ?? { account: ln.account, party: ln.party, debit: 0, credit: 0 };
-        p.debit += ln.debit;
-        p.credit += ln.credit;
+        const p = partyMap.get(pk) ?? { account: ln.account, party: ln.party, debit: 0, credit: 0, before: 0 };
+        if (now) { p.debit += ln.debit; p.credit += ln.credit; } else p.before += ln.debit - ln.credit;
         partyMap.set(pk, p);
       }
     }
   }
 
   const balances: S["AccountBalance"][] = [...balMap.entries()]
+    .filter(([, b]) => Math.abs(b.debit) + Math.abs(b.credit) + Math.abs(b.before) > 0.005)
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([code, b]) => {
       const meta = acctByCode.get(code) ?? { code, name: code, group: "Other", nature: "asset", ledger: "general" };
@@ -194,7 +201,7 @@ export function buildAccountingView(ds: Dataset): AccountingView {
         party_name: "",
         debit: round2(b.debit),
         credit: round2(b.credit),
-        balance: round2(b.debit - b.credit),
+        balance: round2(b.before + b.debit - b.credit),
       };
     });
 
@@ -210,7 +217,7 @@ export function buildAccountingView(ds: Dataset): AccountingView {
       party_name: locName.get(p.party) ?? p.party,
       debit: round2(p.debit),
       credit: round2(p.credit),
-      balance: round2(p.debit - p.credit),
+      balance: round2(p.before + p.debit - p.credit),
     };
   });
 
@@ -234,7 +241,7 @@ export function buildAccountingView(ds: Dataset): AccountingView {
     };
   });
 
-  const balanceOf = (account: string) => balances.find((b) => b.account === account)?.balance ?? 0;
+  const balanceOf = (account: string) => round2(balMap.get(account)?.all ?? 0);
   const check = (what: string, journal: number, other: number, words: string) => {
     const expected = round2(other), ok = Math.abs(journal - expected) <= 0.05 + 0.005 * vouchers.length;
     return { company, what, journal: round2(journal), expected, ok, why: ok ? `The account agrees with ${words}.` : `The account stands at ${round2(journal)}, but ${words} ${words.startsWith("the open") ? "are" : "is"} ${expected}.` };
@@ -247,15 +254,15 @@ export function buildAccountingView(ds: Dataset): AccountingView {
 
   return {
     as_of: start,
-    period_start: minDate,
-    period_end: maxDate,
+    period_start: from || minDate,
+    period_end: to || maxDate,
     currency,
-    companies: [{ id: company, name: company, tally_name: company, vouchers: vouchers.length, profit }],
+    companies: [{ id: company, name: company, tally_name: ds.finance?.tally_company?.trim() || company, vouchers: shown.length, profit }],
     accounts: CHART_OF_ACCOUNTS,
     balances,
     parties,
-    vouchers,
-    voucher_count: vouchers.length,
+    vouchers: shown,
+    voucher_count: shown.length,
     checks: [
       {
         company,
@@ -291,38 +298,45 @@ function tallyDate(iso: string): string {
   return String(iso || "").replace(/-/g, "").slice(0, 8) || "20260101";
 }
 
-function tallyVoucherType(vtype: string): string {
-  const t = vtype.toLowerCase();
-  if (t.includes("sales") || t.includes("invoice")) return "Sales";
-  if (t.includes("credit")) return "Credit Note";
-  if (t.includes("purchase") || t.includes("bill")) return "Purchase";
-  if (t.includes("receipt") || t.includes("customer_payment")) return "Receipt";
-  if (t.includes("payment")) return "Payment";
-  return "Journal";
+/** The voucher type Tally files it under. Money in or out is told by the bank's side: a refund to a customer is a payment. */
+function tallyVoucherType(v: S["Voucher"]): string {
+  const type: Record<string, string> = { sales_invoice: "Sales", credit_note: "Credit Note", supplier_invoice: "Purchase", supplier_credit: "Debit Note" };
+  if (type[v.type]) return type[v.type];
+  const bank = v.lines.filter((l) => l.account === "1100").reduce((s, l) => s + l.debit - l.credit, 0);
+  return v.type.endsWith("_payment") && bank ? (bank > 0 ? "Receipt" : "Payment") : "Journal";
 }
 
 /** Genuine Tally Prime ENVELOPE XML voucher import file with balanced debit/credit entries. */
 export function exportAccountingTallyXml(ds: Dataset, start?: string, end?: string): S["AccountingExport"] {
-  const view = buildAccountingView(ds);
-  const company = ds.settings?.company_name || view.companies[0]?.tally_name || "Company";
+  const view = buildAccountingView(ds, start, end);
+  const company = view.companies[0]?.tally_name || "Company", currency = ds.settings?.currency ?? "INR";
   const ledgers = (ds.finance?.ledgers ?? {}) as Record<string, string>;
-  const accName = (code: string, party?: string) => {
-    if (party && party.trim()) return party.trim();
-    if (ledgers[code]) return ledgers[code];
-    const found = view.accounts.find((a) => a.code === code);
-    return found ? `${found.name} (${code})` : code;
+  const places = new Map((ds.locations ?? []).map((l) => [l.id, l])), us = { tax_id: ds.settings?.company_tax_id, region: ds.settings?.company_region }, invoices = new Map((ds.invoices ?? []).map((i) => [i.id, i]));
+  const accName = (code: string) => ledgers[code]?.trim() || view.accounts.find((a) => a.code === code)?.name || code;
+  // only what a customer owes or a supplier is owed stands on a ledger of its own; two parties of one name keep their ids apart
+  const nameOf = (party: string) => {
+    const name = places.get(party)?.name?.trim() || party;
+    return (ds.locations ?? []).filter((l) => l.name?.trim() === name).length > 1 || view.accounts.some((a) => accName(a.code) === name) ? `${name} (${party})` : name;
   };
-  const filtered = view.vouchers.filter((v) => (!start || v.date >= start) && (!end || v.date <= end));
-  const messages = filtered.map((v) => {
-    const vtype = tallyVoucherType(v.type);
+  const isParty = (l: S["JournalLine"]) => (l.account === "1200" || l.account === "2100") && !!l.party.trim();
+  /** The tax on a sale by the ledgers a GST return is made from. */
+  const linesOf = (v: S["Voucher"]): { ledger: string; debit: number; credit: number }[] => v.lines.flatMap((l) => {
+    if (isParty(l)) return [{ ledger: nameOf(l.party.trim()), debit: l.debit, credit: l.credit }];
+    const inv = l.account === "2200" ? invoices.get(v.document) : undefined, split = inv && (inv.tax_split || (/^\d\d$/.test(supplyPlace(us.tax_id, us.region)) ? splitBetween(us, places.get(inv.customer)) : null));
+    if (!inv || !split) return [{ ledger: accName(l.account), debit: l.debit, credit: l.credit }];
+    const by = new Map<string, number>();
+    for (const p of invoiceTotals({ ...inv, tax_split: split }, currency).parts) by.set(p.name, round2((by.get(p.name) ?? 0) + p.amount));
+    return [...by].map(([name, amount]) => ({ ledger: ledgers[name]?.trim() || `Output ${name}`, debit: l.debit > 0 ? amount : 0, credit: l.debit > 0 ? 0 : amount }));
+  });
+  const messages = view.vouchers.map((v) => {
+    const vtype = tallyVoucherType(v), party = v.lines.find(isParty);
     const dt = tallyDate(v.date);
-    const ledgerBlocks = v.lines.map((ln) => {
+    const ledgerBlocks = linesOf(v).map((ln) => {
       const isDebit = ln.debit > 0.004;
       // Tally Prime convention: Debit = ISDEEMEDPOSITIVE Yes & negative AMOUNT; Credit = No & positive AMOUNT
       const amt = isDebit ? -Math.abs(ln.debit) : Math.abs(ln.credit);
-      const ledger = accName(ln.account, ln.party);
       return `          <ALLLEDGERENTRIES.LIST>
-            <LEDGERNAME>${escXml(ledger)}</LEDGERNAME>
+            <LEDGERNAME>${escXml(ln.ledger)}</LEDGERNAME>
             <ISDEEMEDPOSITIVE>${isDebit ? "Yes" : "No"}</ISDEEMEDPOSITIVE>
             <AMOUNT>${amt.toFixed(2)}</AMOUNT>
           </ALLLEDGERENTRIES.LIST>`;
@@ -331,7 +345,8 @@ export function exportAccountingTallyXml(ds: Dataset, start?: string, end?: stri
           <VOUCHER VCHTYPE="${escXml(vtype)}" ACTION="Create">
             <DATE>${dt}</DATE>
             <VOUCHERTYPENAME>${escXml(vtype)}</VOUCHERTYPENAME>
-            <VOUCHERNUMBER>${escXml(v.number)}</VOUCHERNUMBER>
+            <VOUCHERNUMBER>${escXml(v.document)}</VOUCHERNUMBER>${party ? `
+            <PARTYLEDGERNAME>${escXml(nameOf(party.party.trim()))}</PARTYLEDGERNAME>` : ""}
             <REFERENCE>${escXml(v.document)}</REFERENCE>
             <NARRATION>${escXml(v.narration)}</NARRATION>
 ${ledgerBlocks.join("\n")}

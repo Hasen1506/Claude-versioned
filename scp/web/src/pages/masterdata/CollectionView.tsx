@@ -7,10 +7,11 @@ import { byKey, items, type CollectionKey } from "../../model/collections";
 import { ImportPanel } from "../../components/Import";
 import { closestFromTarget } from "../../lib/domGuards";
 import { namesOf } from "../../lib/names";
-import { go } from "../../lib/router";
+import { go, href } from "../../lib/router";
 import { download, toCsv } from "../../lib/tabular";
 import { defaults, enumOptionLabel, humanize, unwrap, useSchema, type FieldErrors } from "../../schema/SchemaForm";
 import { store, useStore } from "../../state/store";
+import { POSTED } from "../../../../../server/engine/posted";
 import { QUICK_FIELDS, type Obj, type EditableFieldDef, findInlineField } from "./fields";
 import { NO_ASIDE } from "./fields";
 import { QuickAddRowBar, InlineCellInput } from "./Inline";
@@ -191,7 +192,7 @@ export function CollectionView({
     const isPct = fieldDef.kind === "number" && /^[+-]?\d+(\.\d+)?%$/.test(trimmed);
     const pctFactor = isPct ? 1 + Number(trimmed.slice(0, -1)) / 100 : 1;
 
-    store.update((d) => {
+    const taken = store.update((d) => {
       const arr = items(d, ckey);
       for (const idx of indices) {
         const rec = arr[idx];
@@ -209,6 +210,7 @@ export function CollectionView({
         }
       }
     });
+    if (!taken) return;
     setStatusMsg(`Updated ${fieldDef.label} on ${indices.length} ${indices.length === 1 ? "record" : "records"} (Ctrl+Z to undo).`);
     setBulkValue("");
     setCheckedIndices(new Set());
@@ -216,13 +218,13 @@ export function CollectionView({
 
   const executeBulkDelete = () => {
     const drop = [...checkedIndices].sort((a, b) => b - a);
-    store.update((d) => {
+    setConfirmBulkDel(false);
+    if (!store.update((d) => {
       const l = items(d, ckey);
       for (const i of drop) l.splice(i, 1);
-    });
+    })) return;
     setStatusMsg(`Removed ${drop.length} ${drop.length === 1 ? def.singular : def.label.toLowerCase()} (Ctrl+Z to undo).`);
     setCheckedIndices(new Set());
-    setConfirmBulkDel(false);
     go("data", ckey);
   };
 
@@ -383,9 +385,10 @@ export function CollectionView({
               <button type="button" className="btn sm nowrap" onClick={() => setUpload(!upload)} aria-expanded={upload}>
                 Upload CSV / Excel
               </button>
-              <button type="button" className="btn sm primary nowrap" onClick={add} disabled={!schema}>
-                + New {def.singular}
-              </button>
+              {POSTED[ckey] ? <a className="btn sm primary nowrap" href={href(...POSTED[ckey].to)}>Make one on its own page</a>
+                : <button type="button" className="btn sm primary nowrap" onClick={add} disabled={!schema}>
+                  + New {def.singular}
+                </button>}
             </Edits>
           </div>
         }

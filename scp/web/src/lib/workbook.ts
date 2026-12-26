@@ -712,10 +712,10 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     if (old >= 0) Object.assign(list[old], rec); else list.push(rec);
   });
   const lanes = (ds.lanes ??= []);
-  const link = (from: string, to: string, days: number, id = `${from}-${to}`) => {
+  const link = (from: string, to: string, days: number, id = `${from}-${to}`, priority?: number) => {
     const old = lanes.find((l) => l.origin === from && l.destination === to);
     if (old) { if (old.modes[0]) old.modes[0].transit_days = days; return; }
-    lanes.push({ id, origin: from, destination: to, modes: [{ mode: "truck_ltl", transit_days: days, default: true }] } as unknown as (typeof lanes)[number]);
+    lanes.push({ id, origin: from, destination: to, ...(priority ? { priority } : {}), modes: [{ mode: "truck_ltl", transit_days: days, default: true }] } as unknown as (typeof lanes)[number]);
   };
   each(["routes"], (r, file) => {
     if (!r.get("origin") || !r.get("destination")) return "no from or to";
@@ -780,19 +780,46 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   const comesIn = new Map<string, string>();
   for (const s of sources) comesIn.set(s.product, s.location);
   for (const m of ds.production_sources ?? []) comesIn.set(m.product, m.location);
-  const reached = (from: string, to: string) => {
+  const carries = (l: (typeof lanes)[number], pid: string) => !l.products?.length || l.products.includes(pid);
+  const reached = (from: string, to: string, pid: string) => {
     const seen = new Set([from]), queue = [from];
-    for (let x = queue.pop(); x; x = queue.pop()) for (const l of lanes) if (l.origin === x && !seen.has(l.destination)) { seen.add(l.destination); queue.push(l.destination); }
+    for (let x = queue.pop(); x; x = queue.pop()) for (const l of lanes) if (l.origin === x && carries(l, pid) && !seen.has(l.destination)) { seen.add(l.destination); queue.push(l.destination); }
     return seen.has(to);
+  };
+  const guessed = new Map<string, { lane: (typeof lanes)[number]; products: Set<string> }>();
+  const guess$ = (from: string, to: string, pid: string) => {
+    const route = `${from}>${to}`, into = lanes.filter((x) => x.destination === to), there = into.find((x) => x.origin === from);
+    if (there) {   // a route kept to some products takes this one too
+      if (!carries(there, pid)) there.products = [...there.products!, pid].sort();
+      guessed.get(route)?.products.add(pid);
+      return;
+    }
+    link(from, to, answers.transit?.[route] ?? 2, undefined, into.length ? Math.max(...into.map((x) => x.priority ?? 1)) + 1 : undefined);
+    guessed.set(route, { lane: lanes.find((x) => x.origin === from && x.destination === to)!, products: new Set([pid]) });
   };
   for (const key of wanted) {
     const [to, pid] = [key.slice(0, key.indexOf("|")), key.slice(key.indexOf("|") + 1)];
     const l = locs.find((x) => x.id === to)!;
     if (l.type !== "customer") stockAt(to, pid);
     const from = comesIn.get(pid);
-    if (!from || from === to || reached(from, to)) continue;
-    const route = `${from}>${to}`, days = answers.transit?.[route] ?? 2;
-    link(from, to, days);
+    if (l.type !== "customer") {
+      if (from && from !== to && !reached(from, to, pid)) guess$(from, to, pid);
+      continue;
+    }
+    // a customer is served from the warehouses that hold the product, the fullest first, and those from where it comes in
+    const held = ds.location_products!.filter((x) => x.product === pid && (x.on_hand ?? 0) > 0).sort((a, b) => (b.on_hand ?? 0) - (a.on_hand ?? 0)).map((x) => locs.find((y) => y.id === x.location)!);
+    const depots = held.filter((x) => x.type === "dc").sort((a, b) => Number(b.id === from) - Number(a.id === from)).map((x) => x.id);
+    const first = depots.length ? depots : from ? [from] : held.filter((x) => x.type === "plant").map((x) => x.id);
+    for (const d of first) {
+      if (!reached(d, to, pid)) guess$(d, to, pid);
+      else for (const g of guessed.values()) if (g.lane.destination === to && reached(d, g.lane.origin, pid)) g.products.add(pid);
+      if (from && from !== d && !reached(from, d, pid) && !depots.includes(from)) guess$(from, d, pid);
+    }
+  }
+  // two guessed ways to one customer: each carries what its place can supply, not everything
+  for (const to of new Set([...guessed.values()].map((g) => g.lane.destination))) {
+    const ways = [...guessed.values()].filter((g) => g.lane.destination === to);
+    if (locs.find((x) => x.id === to)?.type === "customer" && lanes.filter((x) => x.destination === to).length > 1) for (const g of ways) if (ways.some((o) => o !== g && [...o.products].some((p) => !g.products.has(p)))) g.lane.products = [...g.products].sort();
   }
   const filed = new Set((base.lanes ?? []).map((l) => `${l.origin}>${l.destination}`));
   for (const l of lanes) {

@@ -58,7 +58,7 @@ export function Accounts({ route }: { route: string[] }) {
           value={start || v?.period_start || ""} onChange={(e) => setStart(e.target.value)} /></label>
         <label className="field-inline">to <input className="input sm" type="date" aria-label="Period to"
           value={end || v?.period_end || ""} onChange={(e) => setEnd(e.target.value)} /></label>
-        {(start || end) && <button className="btn sm ghost" onClick={() => { setStart(""); setEnd(""); }}>Financial year to date</button>}
+        {(start || end) && <button className="btn sm ghost" onClick={() => { setStart(""); setEnd(""); }}>Every date</button>}
         {v && v.companies.length > 1 && <label className="field-inline">Company <select className="input sm" aria-label="Company"
           value={company?.id ?? ""} onChange={(e) => setCo(e.target.value)}>
           {v.companies.map((c) => <option key={c.id || "-"} value={c.id}>{c.name}</option>)}</select></label>}
@@ -75,7 +75,7 @@ export function Accounts({ route }: { route: string[] }) {
       {err && <div className="banner error" role="alert"><Badge sev="error">Could not make the journal</Badge>{err}</div>}
       {!v && !err && <p className="faint">Posting every movement and invoice…</p>}
       {v && v.notes.map((t) => <div key={t} className="banner info" role="note"><Msg text={t} /></div>)}
-      {v && company && view === "balances" && <Balances v={v} co={company.id} cur={cur} />}
+      {v && company && view === "balances" && <Balances v={v} co={company.id} cur={cur} period={!!(start || end)} />}
       {v && company && view === "parties" && <Parties v={v} co={company.id} cur={cur} />}
       {v && company && view === "journal" && <Journal v={v} co={company.id} cur={cur} />}
       {v && view === "checks" && <Checks v={v} cur={cur} />}
@@ -188,11 +188,12 @@ function ProductionWip({ ds, v, co }: { ds: Dataset; v: AccountingView; co: stri
   </>;
 }
 
-function Balances({ v, co, cur }: { v: AccountingView; co: string; cur: string }) {
+function Balances({ v, co, cur, period }: { v: AccountingView; co: string; cur: string; period: boolean }) {
   const rows = v.balances.filter((b) => b.company === co);
   const sum = (codes: string[]) => -rows.filter((b) => codes.includes(b.account)).reduce((a, b) => a + b.balance, 0);
-  const sales = sum(["4100", "SALES", "IC_SALES"]);
-  const cogs = -sum(["5100", "COGS", "IC_COGS"]);
+  const inPeriod = (codes: string[]) => rows.filter((b) => codes.includes(b.account)).reduce((a, b) => a + b.credit - b.debit, 0);
+  const sales = inPeriod(["4100", "SALES", "IC_SALES"]);
+  const cogs = -inPeriod(["5100", "COGS", "IC_COGS"]), when = period ? "in the period" : "to date";
   const stockInBooks = -sum(["1400", "1420", "STOCK", "TRANSIT"]);
   const transitStock = -sum(["1420", "TRANSIT"]);
   const c = v.companies.find((x) => x.id === co)!;
@@ -200,9 +201,9 @@ function Balances({ v, co, cur }: { v: AccountingView; co: string; cur: string }
   if (!rows.length) return <Empty title="Nothing posted">Stock movements, invoices and payments of {c.name} fill the journal.</Empty>;
   return <>
     <div className="grid-auto">
-      <StatTile label="Sales to date" value={money(sales, cur)} sub={`${money(sum(["IC_SALES"]), cur)} of it to group companies`} />
+      <StatTile label={`Sales ${when}`} value={money(sales, cur)} sub={`${money(inPeriod(["IC_SALES"]), cur)} of it to group companies`} />
       <StatTile label="Cost of goods sold" value={money(cogs, cur)} sub={sales ? `gross margin ${money(sales - cogs, cur)}` : "no sales invoiced yet"} />
-      <StatTile label="Profit to date" value={money(c.profit, cur)} tone={c.profit < 0 ? "hl" : undefined} sub="income less expenses in the books" />
+      <StatTile label={`Profit ${when}`} value={money(c.profit, cur)} tone={c.profit < 0 ? "hl" : undefined} sub="income less expenses in the books" />
       <StatTile label="Stock in the books" value={money(stockInBooks, cur)} sub={`${money(transitStock, cur)} on the way`} />
     </div>
     <Panel flush title={`Trial balance of ${c.name} on ${day(v.period_end)}`}>
@@ -254,7 +255,7 @@ function Journal({ v, co, cur }: { v: AccountingView; co: string; cur: string })
   const [find, setFind] = useState("");
   const names = useMemo(() => Object.fromEntries(v.accounts.map((a) => [a.code, a.name])), [v]);
   const q = find.trim().toLowerCase();
-  const shown = v.vouchers.filter((x) => x.company === co && (!acc || x.lines.some((l) => l.account === acc))
+  const shown = [...v.vouchers].sort((a, b) => b.date.localeCompare(a.date)).filter((x) => x.company === co && (!acc || x.lines.some((l) => l.account === acc))
     && (!q || `${x.number} ${x.document} ${x.narration}`.toLowerCase().includes(q)
       || x.lines.some((l) => l.bank_account?.toLowerCase().includes(q)))).slice(0, 200);
   const used = [...new Set(v.vouchers.filter((x) => x.company === co).flatMap((x) => x.lines.map((l) => l.account)))];
@@ -280,7 +281,7 @@ function Journal({ v, co, cur }: { v: AccountingView; co: string; cur: string })
 
 function Checks({ v, cur }: { v: AccountingView; cur: string }) {
   const name = (id: string) => v.companies.find((c) => c.id === id)?.name ?? id;
-  return <Panel flush title={`The journal against the documents, on ${day(v.period_end)}`}>
+  return <Panel flush title="The journal against the documents, every voucher to date">
     <div className="table-wrap"><table className="t" aria-label="Checks">
       <thead><tr>{v.companies.length > 1 && <th>Company</th>}<th>Check</th><th className="num">The journal</th><th className="num">The documents</th><th></th></tr></thead>
       <tbody>{v.checks.map((c) => <tr key={`${c.company}-${c.what}`}>
@@ -290,6 +291,9 @@ function Checks({ v, cur }: { v: AccountingView; cur: string }) {
     </table></div>
   </Panel>;
 }
+
+/** The tax on a sale goes to one ledger per tax, as a GST return needs it. */
+const SALES_TAX = ["CGST", "SGST", "IGST"].map((code) => ({ code, name: `Output ${code}`, group: "Duties & Taxes" }));
 
 function Tally({ ds, v, co, start, end }: { ds: Dataset; v: AccountingView; co: string; start: string; end: string }) {
   const [busy, setBusy] = useState(false);
@@ -353,7 +357,7 @@ function Tally({ ds, v, co, start, end }: { ds: Dataset; v: AccountingView; co: 
     <Panel flush title="Ledger names in Tally">
       <div className="table-wrap"><table className="t" aria-label="Ledger names">
         <thead><tr><th>Account</th><th>Tally group</th><th>Ledger in Tally</th></tr></thead>
-        <tbody>{v.accounts.map((a) => <tr key={a.code}>
+        <tbody>{[...v.accounts, ...SALES_TAX].map((a) => <tr key={a.code}>
           <td>{a.name}<div className="faint mono">{a.code}</div></td><td>{a.group}</td>
           <td><Edits><input className="input sm" aria-label={`Tally ledger for ${a.name}`} placeholder={a.name}
             value={ledgers[a.code] ?? ""} maxLength={120} onChange={(e) => setLedger(a.code, e.target.value)} /></Edits></td>

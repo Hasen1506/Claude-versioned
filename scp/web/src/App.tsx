@@ -303,7 +303,7 @@ export function App() {
         {page === "proof" ? <Proof route={route} />
           : page === "privacy" ? <Privacy />
           : page === "account" ? <Account route={route} />
-          : page === "start" ? <Start ds={ds} />
+          : page === "start" ? <Start key={route[1] ?? ""} ds={ds} asNew={route[1] === "new"} />
           : page === "new" ? <NewCompany />
           : !ds ? <LandingPage />
           : page === "msme" && route[1] === "billing" ? <BillingStudio ds={ds} />
@@ -576,7 +576,7 @@ function TwinSwitcher({ activeCompany }: { activeCompany: string }) {
               Company settings
             </a>
             <a
-              href={href("start")}
+              href={href("start", "new")}
               className="twin-menu-create-link"
               onClick={() => setOpen(false)}
               data-testid="twin-menu-new-company"

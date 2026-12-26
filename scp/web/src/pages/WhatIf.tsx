@@ -311,7 +311,7 @@ function SideBySide({ r, currency, kept, onKeep, stored }: { r: WhatIfResult; cu
                 <td className="num">{today.ok ? x.show(x.get(today)) : "—"}</td><td className="num">{x.show(x.get(s))}</td>
                 <td className={`num ${same ? "faint" : (d > 0) === !!x.more ? "pos" : "neg"}`}>{same ? "—" : sign(d, x.change ?? x.show)}</td></tr>; })}</tbody>
             </CardTable>}
-            {each != null && <p className="small">{(s.cost_delta ?? 0) < 0 ? <>Saves {m(Math.abs(each))} for each point of service given up.</> : <>Each point of service gained costs {m(each)}.</>}</p>}
+            {each != null && <p className="small">{(s.service_delta ?? 0) < 0 ? <>Saves {m(Math.abs(each))} for each point of service given up.</> : <>Each point of service gained costs {m(each)}.</>}</p>}
             {s.note && <p className="small muted">{s.note}</p>}
             {onKeep && s.ok && (stored.has(s.label) ? <p className="small faint" style={{ margin: 0 }}>Already kept: <a href={href("versions")}>open Versions</a></p>
               : kept[s.label] ? <p className="small" style={{ margin: 0 }}>Kept. <a href={href("versions")}>Open Versions</a></p>

@@ -23,13 +23,13 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString
 
 /** The one way in for a planner's own data, and the way to refresh it each week: drop files, check what was understood,
  *  save. Nothing is written until the last button. */
-export function Start({ ds }: { ds: Dataset | null }) {
+export function Start({ ds, asNew: wantsNew = false }: { ds: Dataset | null; asNew?: boolean }) {
   const session = useStore((s) => s.session);
   const config = useAuthConfig();
   const fileRef = useRef<HTMLInputElement>(null);
   const [sheets, setSheets] = useState<WorkbookSheet[]>([]);
   const [answers, setAnswers] = useState<Answers>({});
-  const [fresh, setFresh] = useState(!ds);
+  const [fresh, setFresh] = useState(!ds || wantsNew);
   const [name, setName] = useState("");
   const [currency, setCurrency] = useState<string | null>(null);
   const [week, setWeek] = useState("six");

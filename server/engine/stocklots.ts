@@ -5,8 +5,9 @@
  *  Every posting that takes stock out or puts it in goes through `takeOut`, `putIn` or `changeKind`, so the three agree. */
 import { Refused } from "../refused.ts";
 import type { Dataset } from "../types.ts";
-import { signedQty } from "./stockbooks.ts";
-import { unitValueOf } from "./unitvalue.ts";
+import { addDays } from "./core.ts";
+import { openingStandards, signedQty } from "./stockbooks.ts";
+import { unitValueOf, unitValues } from "./unitvalue.ts";
 
 export class PostingRefused extends Refused {}
 
@@ -190,14 +191,35 @@ export function changeKind(ds: Dataset, location: string, product: string, qty: 
 /** The fields a movement carries for one piece. Stock free to use without a batch needs none. */
 export const pieceFields = (p: Piece): { batch?: string; stock_type?: Kind } => ({ ...(p.batch ? { batch: p.batch } : {}), ...(p.batch || p.stock_type !== "unrestricted" ? { stock_type: p.stock_type } : {}) });
 
+/** A posting says what happened, so its day can't be still to come: not after today, nor after the week the plan starts
+ *  with, for a company whose plan runs ahead of the calendar. */
+export function notAhead(ds: Dataset, date: string): void {
+  const now = new Date().toISOString().slice(0, 10), start = ds.settings?.planning_start, week = start ? addDays(start, 6) : now, last = week > now ? week : now;
+  if (date > last) throw new PostingRefused(`${date} is still to come: stock can be posted up to ${last}. Nothing was posted.`);
+}
+
 /** Writes one goods movement into the journal and gives its number. */
 export function record(ds: Dataset, m: { type: Movement["type"]; date: string; location: string; product: string; qty: number; reference?: string | null; note?: string } & Partial<Omit<Movement, "id" | "type" | "date" | "location" | "product" | "qty" | "reference" | "note">> & { unit_cost?: number }): string {
+  notAhead(ds, m.date);
   const all = (ds.movements ??= []), taken = new Set(all.map((x) => x.id));
   let seq = all.length + 1;
   while (taken.has(`MOV-${String(seq).padStart(5, "0")}`)) seq += 1;
   const id = `MOV-${String(seq).padStart(5, "0")}`;
-  all.push({ id, ...m, qty: r3(m.qty), standard_price: unitValueOf(ds, m.location, m.product).value, reference: m.reference ?? null, note: m.note ?? "" } as unknown as Movement);
+  const opening = openingNow(ds, m);
+  all.push({ id, ...m, qty: r3(m.qty), standard_price: unitValueOf(ds, m.location, m.product).value, ...(opening ? { opening_standards: opening } : {}), reference: m.reference ?? null, note: m.note ?? "" } as unknown as Movement);
   return id;
+}
+
+/** Values for the stock whose opening value no posting has kept yet, as they are before this one: kept with it, so that a
+ *  price changed later leaves the opening stock alone. */
+function openingNow(ds: Dataset, m: { location: string; product: string }): Record<string, Record<string, number>> | null {
+  const known = openingStandards(ds), value = unitValues(ds), out: Record<string, Record<string, number>> = {};
+  for (const x of ds.location_products ?? []) {
+    if (known.has(`${x.location}\u0001${x.product}`) || !((x.on_hand ?? 0) > 0 || (x.location === m.location && x.product === m.product))) continue;
+    const v = value(x.location, x.product).value;
+    if (v > 0) (out[x.location] ??= {})[x.product] = v;
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 /** A change of what stock may be used for: out of one kind, into the other, batch by batch. */
