@@ -5,7 +5,9 @@ import test from "node:test";
 import { computePlanBundle } from "../server/engine/core.ts";
 import { commit, runEntry } from "../server/engine/promise/run.ts";
 import { applySchedule, runSchedule } from "../server/engine/schedule.ts";
-import { company, dice, mixed, shuffled } from "./golden/random.ts";
+import { leastLate } from "./golden/bound.ts";
+import { before, lateInPlan } from "./golden/cases.ts";
+import { company, dice, inUse, mixed, shuffled, twoStages } from "./golden/random.ts";
 
 const seeds = (n: number) => [...Array(n).keys()].map((i) => i + 1);
 const both = (n: number) => seeds(n).flatMap((seed): [string, any][] => [[`seed ${seed}`, company(seed)], [`mixed seed ${seed}`, mixed(seed)]]);
@@ -177,4 +179,77 @@ test("RANDOM-FRESH-BUY and where new goods can be bought, no order has to wait f
     const bought = total(computePlanBundle(ds).plan.orders.filter((o) => o.kind === "buy"), (o) => o.qty);
     assert.ok(bought <= total(ds.demand, (d) => d.qty) + 0.01, `seed ${seed}: ${bought} bought for less wanted`);
   }
+});
+
+/** Machines and stock as people have them: `company`, `mixed` and `inUse`, a few hundred of each. */
+const kinds = { r: company, m: mixed, x: inUse } as const;
+const every = (n: number): [string, any][] => seeds(n).flatMap((seed) => (Object.keys(kinds) as (keyof typeof kinds)[]).map((k): [string, any] => [k + seed, kinds[k](seed)]));
+// `before.json` has the units late in each of these before the planner was changed. Not a right answer: some of those plans gave the same
+// parts out twice, so a few may be later now. All the same, a change that makes ordinary companies later shows here.
+test("RANDOM-BEFORE every company in use gets a plan, and hardly any is later than it was before the planner was changed", () => {
+  const change = every(120).map(([name, ds]) => [name, before.random[name][0], lateInPlan(ds)] as const), worse = change.filter(([, was, now]) => now > was + 1);
+  assert.ok(worse.length <= 0.02 * change.length, `${worse.length} of ${change.length} are later: ${worse.map((w) => w.join(" ")).join(", ")}`);
+  assert.ok(total(change as any, (c) => c[2]) <= 0.8 * total(change as any, (c) => c[1]), "and all together a fifth less is late");
+});
+test("RANDOM-BOUND no plan has less late than can be done", () => {
+  for (const [name, ds] of every(60)) {
+    const { requirements } = computePlanBundle(ds), wants = requirements.filter((r) => r.kind === "sales_order" || r.kind === "forecast");
+    const late = lateInPlan(ds), least = leastLate(ds, wants);
+    assert.ok(late >= least - 1, `${name}: ${late} late, at least ${least} must be`);
+  }
+});
+/** Units late, and units times days that customers wait for them. */
+const waits = (ds: any): [late: number, wait: number] => {
+  const { requirements, reqCoverage, pegs, plan } = computePlanBundle(ds), order = new Map(plan.orders.map((o) => [o.id, o])), of = requirements.filter((r) => r.parent_order === null);
+  const days = (p: any, r: any) => Math.max(0, (Date.parse(order.get(p.supply_id)?.projected_available_date ?? r.date) - Date.parse(r.date)) / 864e5);
+  return [total(of, (r) => reqCoverage.get(r.id)!.lateQty), total(of, (r) => total(pegs.filter((p) => p.requirement_id === r.id), (p) => p.qty * days(p, r)))];
+};
+// A few units more can be a day late when all together wait far less for it. What must not happen is more late and longer waits.
+test("RANDOM-MORE a second shift, or 100 more of each part, makes no plan later all round", () => {
+  const PARTS = ["PQ", "RS"], fuller = (ds: any) => ({ ...ds, location_products: ds.location_products.map((l: any) => (PARTS.includes(l.product) ? { ...l, on_hand: l.on_hand + 100 } : l)) });
+  const all = [...every(100), ...seeds(200).map((s): [string, any] => ["t" + s, twoStages(s)])].map(([name, ds]) => ({ name, was: waits(ds), hours: waits(twoShifts(ds)), parts: waits(fuller(ds)) }));
+  const later = (key: "hours" | "parts") => all.filter((x) => x[key][0] > x.was[0] + 10 && x[key][1] > x.was[1] + 10).map((x) => x.name);
+  assert.deepEqual(later("hours"), []);
+  assert.ok(later("parts").length <= 0.01 * all.length, `${later("parts").length} of ${all.length}: ${later("parts")}`);
+});
+// Counted without the planner's shares: all that is used of a part by the end of a run, against all that is there by then.
+test("RANDOM-SCHEDULE-PARTS on Schedule no run uses parts that are not there yet", () => {
+  for (const seed of seeds(200)) for (const make of [company, twoStages]) {
+    const ds = make(seed), { orders, ops } = runSchedule(ds), { plan } = computePlanBundle(ds), op = new Map(ops.map((o) => [o.order, o]));
+    const day = (h: number) => Math.floor(h / 24), on = (iso: string) => Math.round((Date.parse(iso) - Date.parse(ds.settings.planning_start)) / 864e5);
+    /** What part of a run can be done by an hour at the most: it runs 8 h a day. */
+    const doneBy = (o: any, hr: number) => (o.end <= hr ? 1 : hr <= o.run_start ? 0 : Math.min(1, (8 * (day(hr) - day(o.run_start) + 1)) / o.run_hours));
+    for (const l of ds.location_products) {
+      const users = orders.filter((o) => ds.production_sources.find((s: any) => s.product === o.product)!.components.some((c: any) => c.product === l.product) && !o.missing_parts.length);
+      const bought = plan.orders.filter((o) => o.kind !== "make" && o.location === l.location && o.product === l.product && !o.sales_order), firm = ds.receipts.filter((r: any) => r.location === l.location && r.product === l.product);
+      const made = orders.filter((o) => o.product === l.product && o.location === l.location);
+      for (const u of users) {
+        const by = day(op.get(u.id)!.end), need = (x: any) => { const s = ds.production_sources.find((p: any) => p.product === x.product)!; return (x.qty * s.components.find((c: any) => c.product === l.product)!.qty) / s.yield_rate; };
+        const used = total(users.filter((x) => op.get(x.id)!.end <= op.get(u.id)!.end), need);
+        const there = l.on_hand + total(bought.filter((o) => on(o.available_date) <= by), (o) => o.qty) + total(firm.filter((r: any) => on(r.confirmed_date ?? r.due_date) <= by), (r) => r.qty) + total(made, (m) => m.qty * doneBy(op.get(m.id)!, op.get(u.id)!.end));
+        assert.ok(used <= there + 0.5, `${make.name} ${seed}: ${used} of ${l.product} used by the end of ${u.id}, ${there} there`);
+      }
+    }
+  }
+});
+// A late run could have gone into an earlier day its machine stood still when all its parts lay there, over and above what the other runs
+// use of them up to then. The plan's own parts for it are what Schedule used to insist on.
+test("RANDOM-SCHEDULE-GAP on Schedule no machine stands still for days in front of a late run whose parts are in stock", () => {
+  const idle: string[] = [];
+  for (const [name, ds] of seeds(200).flatMap((s): [string, any][] => [["r" + s, company(s)], ["t" + s, twoStages(s)]])) {
+    const { orders, ops } = runSchedule(ds), op = new Map(ops.map((o) => [o.order, o])), source = (o: any) => ds.production_sources.find((s: any) => s.product === o.product)!;
+    for (const u of orders.filter((o) => o.late_qty > 0)) {
+      const own = op.get(u.id)!, days = Math.ceil((own.run_hours + own.setup_hours) / 8) + 1, busy = ops.filter((o) => o.resource === own.resource && o !== own);
+      for (let d = 0; (d + days) * 24 <= own.setup_start; d++) {
+        const from = d * 24, to = (d + days) * 24, date = new Date(Date.parse(ds.settings.planning_start) + from * 36e5);
+        if ((date.getUTCDay() + 6) % 7 + days > 5 || busy.some((o) => o.setup_start < to && o.end > from)) continue; // a free stretch within a week
+        const lies = source(u).components.every((c: any) => {
+          const uses = (o: any) => (o.qty * (source(o).components.find((x: any) => x.product === c.product)?.qty ?? 0)) / source(o).yield_rate, stock = ds.location_products.find((l: any) => l.product === c.product)?.on_hand ?? 0;
+          return stock >= uses(u) + total(orders.filter((o) => o !== u), uses); // enough for every run, so nobody else misses them
+        });
+        if (lies) { idle.push(`${name} ${u.id} on day ${d + 1}`); break; }
+      }
+    }
+  }
+  assert.deepEqual(idle, []);
 });

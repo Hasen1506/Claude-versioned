@@ -1,8 +1,8 @@
 // One sequence worked out: when each operation runs, and what that costs.
 import { addDays, diffDays, isWorkday, resourceHoursPerDay } from "../core.ts";
-import type { Dataset, ScheduleResult } from "../../types.ts";
-import type { SchedOrderSpec, Want } from "./orders.ts";
-import { type MachineClock, advanceOnClock, shareDone } from "./clock.ts";
+import type { Dataset, S, ScheduleResult } from "../../types.ts";
+import type { PartNeed, SchedOrderSpec, Want } from "./orders.ts";
+import { type MachineClock, advanceOnClock, partsStart, shareDone } from "./clock.ts";
 
 export interface EvalOutput {
   ops: ScheduleResult["ops"];
@@ -128,15 +128,83 @@ export function evaluateSequence(
   const runs = new Map<Want[], Run[]>();
   const specById = new Map(orderedSpecs.map((s) => [s.id, s]));
   const doneAt = new Map<string, number>(), under = new Set<string>();
+  /** How many units of a run are there to be used by which hour: what a day finishes the next morning, the last when it is done. */
+  const handsOver = new Map<string, [hr: number, upTo: number][]>();
+  const slice = (id: string, from: number, qty: number): [number, number][] => {
+    const out: [number, number][] = [];
+    let had = from;
+    for (const [hr, upTo] of handsOver.get(id) ?? [[doneAt.get(id) ?? 0, Infinity]]) {
+      const got = Math.min(upTo, from + qty) - had;
+      if (got > 1e-9) (out.push([hr, got]), (had += got));
+    }
+    if (from + qty - had > 1e-9) out.push([doneAt.get(id) ?? 0, from + qty - had]);
+    return out;
+  };
+
+  // The parts set aside for each run, by the pool runs may exchange them in: whichever goes first can have what is there first
+  // and leaves its own for the other, unless that one is for a customer of higher priority.
+  type There = { hr: number; qty: number; supply: string | null; made: boolean; run: string; priority: number };
+  const shelves = new Map<string, { there: There[]; toCome: { made: PartNeed["made"]; run: string; priority: number }[] }>();
+  for (const { id: run, priority, steps } of orderedSpecs) for (const st of steps) for (const p of st.parts) {
+    if (p.pool === null) continue;
+    const shelf = shelves.get(p.pool) ?? shelves.set(p.pool, { there: [], toCome: [] }).get(p.pool)!;
+    for (const [hr, qty, supply] of p.comes) shelf.there.push({ hr, qty, supply, made: false, run, priority });
+    if (p.made.length) shelf.toCome.push({ made: p.made, run, priority });
+  }
+  /** What a run gets of a part, and from when. The runs that make it are placed first. */
+  const take = (part: PartNeed, { id: run, priority, releaseHr: from }: SchedOrderSpec): There[] => {
+    const made = (list: PartNeed["made"], of: { run: string; priority: number }): There[] => list.flatMap((m) => {
+      if (specById.has(m.id)) place(specById.get(m.id)!);
+      return slice(m.id, m.from, m.qty).map(([hr, qty]) => ({ hr, qty, supply: m.id, made: true, ...of }));
+    });
+    const shelf = part.pool === null ? null : shelves.get(part.pool)!;
+    if (!shelf) return [...part.comes.map(([hr, qty, supply]) => ({ hr, qty, supply, made: false, run, priority })), ...made(part.made, { run, priority })];
+    for (;;) {
+      const own = shelf.toCome.findIndex((x) => x.run === run);
+      if (own < 0) break;
+      const [x] = shelf.toCome.splice(own, 1);
+      shelf.there.push(...made(x.made, x));
+    }
+    shelf.there.sort((a, b) => a.hr - b.hr);
+    for (let more = part.qty; ; ) {
+      const mine = shelf.there.filter((x) => x.run === run).at(-1);
+      if (!mine || mine.hr <= from) break;
+      const other = shelf.there.find((x) => x.run !== run && x.priority >= priority && x.hr < mine.hr);
+      if (!other) {
+        // what is made for others may be done sooner than what it waits for
+        const next = more > 1e-9 ? shelf.toCome.findIndex((x) => x.priority >= priority) : -1;
+        if (next < 0) break;
+        const [x] = shelf.toCome.splice(next, 1);
+        more -= x.made.reduce((s, m) => s + m.qty, 0);
+        shelf.there.push(...made(x.made, x));
+        shelf.there.sort((a, b) => a.hr - b.hr);
+        continue;
+      }
+      const q = Math.min(mine.qty, other.qty), ours = { run, priority }, theirs = { run: other.run, priority: other.priority };
+      const rest = [[mine, ours], [other, theirs]].flatMap(([x, of]) => ((x as There).qty > q + 1e-9 ? [{ ...(x as There), ...(of as typeof ours), qty: (x as There).qty - q }] : []));
+      Object.assign(mine, theirs, { qty: q });
+      Object.assign(other, ours, { qty: q });
+      if (rest.length) (shelf.there.push(...rest), shelf.there.sort((a, b) => a.hr - b.hr));
+    }
+    const got = shelf.there.filter((x) => x.run === run);
+    shelf.there = shelf.there.filter((x) => x.run !== run);
+    return got;
+  };
 
   const place = (spec: SchedOrderSpec): void => {
     if (doneAt.has(spec.id) || under.has(spec.id)) return;
     under.add(spec.id);
-    // the parts made here come first
-    for (const st of spec.steps) for (const id of st.after) if (specById.has(id)) place(specById.get(id)!);
-    const partsAt = (st: SchedOrderSpec["steps"][number]) => Math.max(st.partsHr, ...st.after.map((id) => doneAt.get(id) ?? 0));
-    const partsFrom = spec.partsFrom.map(({ needHr, ...p }) => ({ ...p, needHr, available: p.scheduled ? Math.round((doneAt.get(p.supply) ?? p.available) * 100) / 100 : p.available }));
-    const heldForParts = Math.max(spec.heldForParts, ...partsFrom.filter((p) => p.scheduled).map((p) => Math.round((p.available - p.needHr) * 100) / 100));
+    const partsFrom: (S["PartSupply"] & { needHr: number })[] = [];
+    const comes = new Map(spec.steps.map((st) => [st, st.parts.map((p): [number, number][] => {
+      const got = take(p, spec);
+      for (const g of got) {
+        if (!g.supply || (!g.made && g.hr <= spec.releaseHr) || partsFrom.some((x) => x.supply === g.supply && x.product === p.product)) continue;
+        const last = Math.max(...got.filter((x) => x.supply === g.supply).map((x) => x.hr));
+        partsFrom.push({ supply: g.supply, product: p.product, available: Math.round((g.made ? doneAt.get(g.supply) ?? last : last) * 100) / 100, scheduled: g.made, needHr: p.needHr });
+      }
+      return got.map((g) => [g.hr, g.qty]);
+    })]));
+    let partsReady = spec.releaseHr;
     const holdHr = holds[spec.id] ?? 0;
     let earliestStart = Math.max(spec.releaseHr, holdHr);
     if (backwardMode) {
@@ -146,10 +214,9 @@ export function evaluateSequence(
 
     let orderCursor = earliestStart;
     let lastRun: { rId: string; from: number; end: number; inOneGo: boolean } | null = null;
-    if (heldForParts > 0.1 || spec.missingParts.length > 0) waitingForParts += 1;
 
     for (const st of spec.steps) {
-      const opKey = `${spec.id}:${st.seq}`, partsHr = partsAt(st);
+      const opKey = `${spec.id}:${st.seq}`;
       const allCandidates = [st.resource, ...st.alternatives];
       const pinned = manualOpMachine?.get(opKey);
       const candidates = pinned && allCandidates.includes(pinned) ? [pinned] : allCandidates;
@@ -163,6 +230,7 @@ export function evaluateSequence(
         runH: number;
         prevProd: string | null;
         otUsed: number;
+        partsHr: number;
       } | null = null;
 
       for (const candRes of candidates) {
@@ -185,6 +253,7 @@ export function evaluateSequence(
             st.setupHours,
             minorFactor,
           );
+          const partsHr = partsStart(st, comes.get(st)!, clk, setupH, allowOvertime);
           let readyAt = Math.max(orderCursor, cursors[u], partsHr);
           let setupAdv = advanceOnClock(clk, readyAt, setupH, allowOvertime);
           let runAdv = advanceOnClock(clk, setupAdv.endHr, st.runHours, allowOvertime);
@@ -230,12 +299,14 @@ export function evaluateSequence(
               runH: st.runHours,
               prevProd: prevP,
               otUsed: setupAdv.overtimeUsed + runAdv.overtimeUsed,
+              partsHr,
             };
           }
         }
       }
 
       const chosen = bestChoice!;
+      partsReady = Math.max(partsReady, chosen.partsHr);
       const key = `${spec.id}:${st.seq}`;
       ops.push({
         id: key,
@@ -313,6 +384,8 @@ export function evaluateSequence(
       : at >= orderCursor - 1e-6 ? Infinity
       : own.inOneGo || spec.readyFrom ? 0
       : units(spec.qty * shareDone(clocks.get(own.rId), own.from, own.end, at, allowOvertime)));
+    const needHr = Math.min(Infinity, ...partsFrom.map((p) => p.needHr)), heldForParts = Math.max(0, Math.round((partsReady - (partsFrom.length ? needHr : partsReady)) * 100) / 100);
+    if (heldForParts > 0.1 || spec.missingParts.length > 0) waitingForParts += 1;
     const finishDate = addDays(origin, Math.floor((orderCursor - 1e-6) / 24));
     const baseComp = baselineCompletionMap?.get(spec.id) ?? orderCursor;
 
@@ -332,7 +405,7 @@ export function evaluateSequence(
       mrp_start_date: spec.mrpStartDate,
       mrp_due_date: spec.mrpDueDate,
       firm: spec.firm,
-      parts_ready: Math.round(Math.max(spec.partsReadyHr, ...spec.steps.map(partsAt)) * 100) / 100,
+      parts_ready: Math.round(partsReady * 100) / 100,
       held_for_parts: heldForParts,
       parts_from: partsFrom.map(({ needHr: _, ...p }) => p),
       missing_parts: spec.missingParts,
@@ -347,6 +420,11 @@ export function evaluateSequence(
     runs.get(spec.pool)!.push({ spec, row, done: orderCursor, ready });
     // what draws on it here can start on it once it is done, or the morning it is through goods receipt
     doneAt.set(spec.id, orderCursor + spec.afterHr);
+    if (own && ready(own.end - 1e-3) > 0) {
+      const by: [number, number][] = [];
+      for (let d = Math.floor(own.from / 24); (d + 1) * 24 < orderCursor; d++) by.push([(d + 1) * 24 + spec.dayStart + spec.afterHr, ready((d + 1) * 24)]);
+      handsOver.set(spec.id, by.filter(([hr]) => hr < doneAt.get(spec.id)!));
+    }
   };
   for (const spec of orderedSpecs) place(spec);
 

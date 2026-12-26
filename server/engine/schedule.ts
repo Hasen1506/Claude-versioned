@@ -88,6 +88,7 @@ function runScheduleUncached(
     horizonDays,
     frozenDays,
     waitForParts,
+    clocks,
   );
 
   // Baseline evaluation using requested start rule (or manual sequence)
@@ -178,7 +179,7 @@ function runScheduleUncached(
     // it and, in a second try, what runs before it may start as soon as its parts are there.
     const known = new Map(specs.map((x) => [x.id, x])), late = new Set(finalEval.orders.filter((o) => o.tardy).map((o) => o.id));
     const sooner = () => {
-      for (const id of late) for (const st of known.get(id)?.steps ?? []) for (const part of st.after) late.add(part);
+      for (const id of late) for (const st of known.get(id)?.steps ?? []) for (const p of st.parts) for (const m of p.made) late.add(m.id);
       const pulled = specs.map((x) => (late.has(x.id) ? { ...x, releaseHr: x.couldHr } : x));
       candidates.push(evaluate(orderByRule(pulled, "edd", backwardBufferDays, null)), evaluate(orderByReadiness(pulled)));
     };

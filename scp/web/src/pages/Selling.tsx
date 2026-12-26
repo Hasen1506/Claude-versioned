@@ -12,6 +12,7 @@ import { Kept } from "../components/SaveStatus";
 import { addDays, day, exactMoney, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { Loc, Msg, Prod, namesOf, useNames } from "../lib/names";
 import { highEnd, safeWords } from "../lib/safe";
+import { Breaks } from "../components/Breaks";
 import { confirmationDocument, customerAddresses, customerEmail, invoiceDocument, openItems, statementDocument } from "../lib/sodoc";
 import { ServerSend } from "../components/ServerSend";
 import { openPrintPreview } from "../components/PrintPreviewModal";
@@ -353,6 +354,7 @@ function LinesForm({ ds, customer, busy, submit, onSubmit, second }: {
     {lines.flatMap((l, i) => l.qty > 0 ? orderWarnings(ds, l, start).map((w) => <p key={`w${i}${w}`} className="small" role="status"
       style={{ color: "var(--warning-text)", margin: 0 }}>Line {(i + 1) * 10}: {w}</p>) : [])}
     {checkErr && <div className="banner error" role="alert"><Badge sev="error">Not checked</Badge><span>{checkErr}</span></div>}
+    {fresh && <Breaks ds={ds} of={checked!.res.breaks} />}
     {checked && !fresh && <p className="small faint" role="status">The lines changed since they were checked: check again.</p>}
     <Edits><div className="row wrap">
       <button className="btn" disabled={busy || checking || !ok} onClick={check}>{checking ? "Checking…" : "Check what can be promised"}</button>

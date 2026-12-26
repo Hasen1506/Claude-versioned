@@ -227,7 +227,7 @@ export function buildMd04Timeline(
       elementCode: code,
       elementLabel: label,
       dataText,
-      detail: r.past_due ? "Was due before the plan starts" : undefined,
+      detail: r.asked ? (r.past_due ? `Was due ${r.asked}, before the plan starts` : `Asked for ${r.asked}, ${r.kind === "forecast" ? "planned for when it can come without breaking a promise" : "promised for later"}`) : r.past_due ? "Was due before the plan starts" : undefined,
       qty: -r.qty,
       pastDue: Boolean(r.past_due),
       link: parent ? ["plan", "orders", parent.id] : undefined,

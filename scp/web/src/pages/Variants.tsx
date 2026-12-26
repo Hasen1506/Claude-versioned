@@ -16,7 +16,7 @@ export function Variants({ ds }: { ds: Dataset }) {
   const [view, setView] = useState<S["VariantsView"] | null>(null);
   const [product, setProduct] = useState(""), [selections, setSelections] = useState<Record<string, string>>({});
   const [amount, setAmount] = useState("10"), [customer, setCustomer] = useState(""), [due, setDue] = useState(""), [note, setNote] = useState("");
-  const [cfg, setCfg] = useState<S["VariantConfig"] | null>(null);
+  const [answer, setAnswer] = useState<{ ds: Dataset; to: string; cfg: S["VariantConfig"] | null } | null>(null);
   const [adding, setAdding] = useState(false), [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null), [msg, setMsg] = useState<string | null>(null);
   const cur = ds.settings.currency ?? "INR";
@@ -35,11 +35,13 @@ export function Variants({ ds }: { ds: Dataset }) {
   const model = view?.products.find((p) => p.product === product) ?? null;
   const pick: VariantPick = { product, selections, qty: Number(amount), customer, due_date: due || null, note };
   const picked = JSON.stringify({ ...pick, note: "" });
+  // an answer counts only for the choice it was worked out for
+  const asked = !!model && Number(amount) > 0, waiting = asked && !(answer?.to === picked && answer.ds === ds), cfg = asked && !waiting ? answer!.cfg : null;
   useEffect(() => {
-    if (!model || !(Number(amount) > 0)) { setCfg(null); return; }
+    if (!asked) return;
     let alive = true;
     const wait = window.setTimeout(() => {
-      api.configureVariant(ds, pick).then((r) => { if (alive) { setCfg(r); setErr(null); } }, (e) => { if (alive) { setCfg(null); setErr(said(e)); } });
+      api.configureVariant(ds, pick).then((r) => { if (alive) { setAnswer({ ds, to: picked, cfg: r }); setErr(null); } }, (e) => { if (alive) { setAnswer({ ds, to: picked, cfg: null }); setErr(said(e)); } });
     }, 200);
     return () => { alive = false; window.clearTimeout(wait); };
   }, [ds, model?.product, picked]);
@@ -66,13 +68,13 @@ export function Variants({ ds }: { ds: Dataset }) {
         <a className="btn primary" href={href("data", "production_sources")}>Add a recipe</a>
       </Empty></Panel>}
       {model && <>
-        <div className="grid-auto">
-          <StatTile label="Unit price" value={cfg?.unit_price != null ? exactMoney(cfg.unit_price, cur) : "Not entered"}
-            delta={cfg?.unit_price != null ? `Order ${money(cfg.unit_price * cfg.qty, cur)}` : "The product has no selling price"} />
-          <StatTile label="Unit cost" value={cfg?.unit_cost != null ? exactMoney(cfg.unit_cost, cur) : "Not known"}
+        <div className="grid-auto" aria-busy={waiting}>
+          <StatTile label="Unit price" value={waiting ? "…" : cfg?.unit_price != null ? exactMoney(cfg.unit_price, cur) : "Not entered"}
+            delta={cfg?.unit_price != null ? `Order ${money(cfg.unit_price * cfg.qty, cur)}` : waiting ? "Calculating…" : asked && !err ? "The product has no selling price" : ""} />
+          <StatTile label="Unit cost" value={waiting ? "…" : cfg?.unit_cost != null ? exactMoney(cfg.unit_cost, cur) : "Not known"}
             delta={cfg?.missing_costs.length ? `No cost for ${cfg.missing_costs.join(", ")}` : "Parts, machine time and other costs"} />
-          <StatTile label="Margin" value={cfg?.margin != null ? pct(cfg.margin) : "–"} delta={cfg?.margin != null && cfg.margin < 0 ? "Sells below its cost" : ""} deltaTone="bad" />
-          <StatTile label={due ? "All delivered by" : "Earliest date"} value={cfg?.date ? day(cfg.date) : "–"}
+          <StatTile label="Margin" value={waiting ? "…" : cfg?.margin != null ? pct(cfg.margin) : "–"} delta={cfg?.margin != null && cfg.margin < 0 ? "Sells below its cost" : ""} deltaTone="bad" />
+          <StatTile label={due ? "All delivered by" : "Earliest date"} value={waiting ? "…" : cfg?.date ? day(cfg.date) : "–"}
             delta={cfg?.date ? (due && cfg.date > due ? "Later than asked" : "From stock, parts and machine time") : cfg?.date_note} deltaTone={due && cfg?.date && cfg.date > due ? "warn" : "neutral"} />
         </div>
         <div className="var-split">
@@ -119,7 +121,7 @@ export function Variants({ ds }: { ds: Dataset }) {
               </div>
             </Panel>
             <Panel title="Parts it needs" flush>
-              {!cfg ? <p className="muted" style={{ padding: 16 }}>Enter a quantity to see the parts.</p> : <div className="table-wrap"><CardTable label="Parts it needs">
+              {!cfg ? <p className="muted" style={{ padding: 16 }}>{waiting ? "Working out the parts…" : "Enter a quantity to see the parts."}</p> : <div className="table-wrap"><CardTable label="Parts it needs">
                 <thead><tr><th>Part</th><th className="num">Per unit</th><th className="num">Needed</th><th className="num">In stock</th><th>Stock covers it</th></tr></thead>
                 <tbody>{cfg.parts.map((p) => <tr key={p.product}><td>{p.name}{p.added && <Badge sev="info">option</Badge>}</td>
                   <td className="num">{q(p.per_unit)}</td><td className="num">{q(p.required)}</td><td className="num">{q(p.on_hand)}</td>

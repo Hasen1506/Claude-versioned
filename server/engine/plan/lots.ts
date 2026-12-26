@@ -48,13 +48,18 @@ interface Held { last: Day; qty: number; what: string }
  *  be there and still not serve. */
 export class Shelf {
   lots: Held[] = [];
+  /** Was there a lot that would not keep long enough for who asked? Then it matters which lot goes to whom. */
+  passed = false;
   private owed: { qty: number; until: Day; took: (last: Day, qty: number, what: string) => void }[] = [];
 
   /** What is not covered yet is owed by the next lot. */
   add(last: Day, qty: number, what: string): void {
     for (const o of this.owed) {
       if (qty <= 1e-9) break;
-      if (last < o.until) continue;
+      if (last < o.until) {
+        this.passed = true;
+        continue;
+      }
       const pay = Math.min(qty, o.qty);
       o.took(last, pay, what);
       o.qty -= pay;
@@ -70,7 +75,10 @@ export class Shelf {
   use(qty: number, until: Day, took: (last: Day, qty: number, what: string) => void = () => {}): void {
     for (const lot of this.lots) {
       if (qty <= 1e-9) break;
-      if (lot.last < until) continue;
+      if (lot.last < until) {
+        this.passed = true;
+        continue;
+      }
       const take = Math.min(qty, lot.qty);
       lot.qty -= take;
       qty -= take;
@@ -86,6 +94,16 @@ export class Shelf {
     const before = this.owed.length;
     for (const u of [...uses].sort((a, b) => b.until - a.until)) this.use(u.qty, u.until, (...x) => took(u, ...x)); // the longest first: it has the least to choose from
     const until = Math.max(-Infinity, ...this.owed.slice(before).map((o) => o.until));
+    return this.lots.reduce((s, x) => s + (x.last < until ? x.qty : 0), 0);
+  }
+
+  /** How long something that comes on `day` has to be good to be of use to one of those still waiting. */
+  owedUntil(day: Day): Day {
+    return Math.max(day, Math.min(Infinity, ...this.owed.map((o) => o.until)) === Infinity ? day : Math.min(...this.owed.map((o) => o.until)));
+  }
+  /** What is there and would not keep long enough for somebody still waiting. */
+  useless(): number {
+    const until = Math.max(-Infinity, ...this.owed.map((o) => o.until));
     return this.lots.reduce((s, x) => s + (x.last < until ? x.qty : 0), 0);
   }
 
@@ -112,8 +130,9 @@ export function onShelf(lots: Lot[], onHand: number): Shelf {
 }
 
 /** The stock there now against what will be taken: what of each batch is left unused on its last day (`gone`: day after, quantity,
- *  batch), how much of it is no help on a day when something is short (`barred`, as changes), and how much of each use it covers. */
-export function spoilage(lots: Lot[], onHand: number, uses: Use[]): { gone: [Day, number, string][]; barred: [Day, number][]; served: Map<Use, number> } {
+ *  batch), how much of it is no help on a day when something is short (`barred`, as changes), how much of each use it covers, and
+ *  whether some of it would not keep long enough for who asked (`passed`). */
+export function spoilage(lots: Lot[], onHand: number, uses: Use[]): { gone: [Day, number, string][]; barred: [Day, number][]; served: Map<Use, number>; passed: boolean } {
   const shelf = onShelf(lots, onHand), gone: [Day, number, string][] = [], barred: [Day, number][] = [], served = new Map<Use, number>();
   const expire = (on: Day) => {
     for (const x of shelf.expire(on)) if (x.qty > 1e-6) gone.push([x.last + 1, x.qty, x.what]);
@@ -124,7 +143,7 @@ export function spoilage(lots: Lot[], onHand: number, uses: Use[]): { gone: [Day
     if (no > 1e-9) barred.push([day, no], [day + 1, -no]);
   }
   expire(Infinity);
-  return { gone, barred, served };
+  return { gone, barred, served, passed: shelf.passed };
 }
 
 /** What an open order brings that has a last day of use already: the batches sent on a transfer, and goods that come back

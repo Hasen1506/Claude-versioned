@@ -51,13 +51,14 @@ T("LATE-02-LONG a long run that starts early does not take them either", { A: 0,
 });
 
 // ---- 4: 365 large fans at 0.1 h (36.5 h and an hour to set up, five days) for Mon 4 Jan and 250 small ones at 0.1 h every Friday from 8 Jan. Both take a rotor;
-// 300 are in stock and more, ordered today, come on Thu 21 Jan (24 days). The large order was wanted first, so it runs as soon as its
-// rotors are there: from Thu 21 Jan, and the five days end on Wed 27 Jan.
+// 300 are in stock and more, ordered today, come on Thu 21 Jan (24 days). The large order was wanted first, so the stock is for it and it runs as soon as
+// its rotors last: 300 of the 365 take the hour to set up and 30 h, 31 h of work before Thu 21 Jan at 06:00. That is Mon 18 to Wed 20 Jan (24 h) and the
+// last 7 h of Fri 15 Jan. The other 65 follow without a stop, 6.5 h: done on Thu 21 Jan.
 const fans = () => base({ settings: limited, scheduling: { horizon_days: 84 }, products: [...goods("BIG", "SMALL"), { id: "ROTOR", type: "RM" }], resources: [res()],
   location_products: [lp({ product: "BIG" }), lp({ product: "SMALL" }), lp({ product: "ROTOR", on_hand: 300 })], purchasing_sources: [buy({ product: "ROTOR", lead_time_days: 24 })],
   production_sources: ["BIG", "SMALL"].map((p) => route({ id: "MK-" + p, product: p, components: [{ product: "ROTOR", qty: 1 }], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.1, setup_hours: 1 }] })),
   demand: [dem(365, "2027-01-04", { id: "L", product: "BIG", priority: 1 }), ...[...Array(8).keys()].map((i) => dem(250, addDays("2027-01-08", 7 * i), { id: "S" + i, product: "SMALL" }))] });
-T("LATE-04 Schedule runs the most urgent large order as soon as its parts are there", ["2027-01-21", "2027-01-27"], () => {
+T("LATE-04 Schedule runs the most urgent large order as soon as its parts last to the end", ["2027-01-15", "2027-01-21"], () => {
   const [op] = runSchedule(fans()).ops.filter((o) => o.product === "BIG");
   return [dayOf(op.setup_start), dayOf(op.end)];
 });
@@ -102,12 +103,13 @@ const depot = (o: any = {}) => base({ settings: { planning_start: "2027-01-04", 
   demand: [dem(60, "2027-01-04", { id: "F", location: "C1", kind: "forecast", period_days: 7, priority: 5 }), dem(80, "2027-01-04", { id: "S", location: "C2", priority: 6 })], ...o });
 const lateIn = (ds: any) => { const b = computePlanBundle(ds); if (!b.plan.orders.length) throw new Error("no plan"); return b.requirements.filter((r) => !r.parent_order).map((r) => [r.date, r.qty, b.reqCoverage.get(r.id)!.lateQty]).filter(([, , n]) => (n as number) > 1e-6); };
 T("LATE-05 a week's forecast goes to the depot's customers day by day", [], () => lateIn(depot()));
-// With 70 in the depot: Monday's 10 (priority 5) go first, then 60 of the 80. 20 wait for Tuesday. The rest of the forecast is in time from Tuesday's 100.
-T("LATE-05-SHORT and when there is too little, on each day by priority", [["2027-01-04", 80, 20]], () => lateIn(depot({ location_products: [lp({ location: "D", on_hand: 70 })] })));
+// With 70 in the depot: an order goes before what is only forecast, so all 70 go to the 80 ordered. 10 of the order and Monday's 10 of the forecast wait
+// for Tuesday: 20 late, as when the forecast went first. The rest of the forecast is in time from Tuesday's 100.
+T("LATE-05-SHORT and when there is too little, the order goes first", [["2027-01-04", 10, 10], ["2027-01-04", 80, 10]], () => lateIn(depot({ location_products: [lp({ location: "D", on_hand: 70 })] })));
 // The same 70 on Mon 28 Dec, and the rest is made where it is kept: 70 at 0.05 h, planned for Fri 1 Jan. Its parts come only on Mon 4 Jan, so it is
-// ready for Tue 5 Jan. That is known only once the parts are looked at, and changes nothing: 10 of Monday's forecast and 60 of the 80 go
-// on Monday, 20 on Tuesday, and Tuesday's forecast is in time with what is made on Monday.
-T("LATE-05-PARTS also when the shortage is in the parts", [["2027-01-04", 80, 20, 1]], () => {
+// ready for Tue 5 Jan. That is known only once the parts are looked at, and changes nothing: 70 of the 80 go
+// on Monday, 10 on Tuesday with the 10 of Monday's forecast, and Tuesday's forecast is in time with what is made on Monday.
+T("LATE-05-PARTS also when the shortage is in the parts", [["2027-01-04", 10, 10, 1], ["2027-01-04", 80, 10, 1]], () => {
   const ds = depot({ settings: { planning_start: "2026-12-28", horizon_days: 28 }, locations: [{ id: "D", type: "plant" }, ...depot().locations.slice(1)], products: [...goods("FG"), { id: "PART", type: "RM" }], resources: [res({ location: "D" })],
     location_products: [lp({ location: "D", on_hand: 70 }), lp({ location: "D", product: "PART" })], receipts: [{ id: "PO-1", kind: "purchase", location: "D", product: "PART", qty: 70, due_date: "2027-01-04", source: "PP" }],
     purchasing_sources: [buy({ id: "PP", location: "D", product: "PART", lead_time_days: 28 })], production_sources: [made("FG", 0.05, { location: "D", components: [{ product: "PART", qty: 1 }] })] });
@@ -128,25 +130,28 @@ T("LATE-05-TRUCK a late load takes the working days one in time would, not the c
   return [c.lateQty, c.delayDays];
 });
 
-// ---- 6: 100 in stock, 100 more on Sat 23 Jan. The forecast wants 100 on Tue 5 Jan and is not used up by orders; order B wants 100 on
-// Wed 6 Jan. What is needed first goes first: the forecast gets the stock, B gets the delivery, 23 - 6 = 17 days late. 100 of the 200
-// units are late, and Promise dates may not call B on time: none of 1 order is, and it is promised for the 23rd.
+// ---- 6: 100 in stock, 100 more on Sat 23 Jan. Order A wants 100 on Tue 5 Jan, order B wants 100 on
+// Wed 6 Jan. What is needed first goes first: A gets the stock, B gets the delivery, 23 - 6 = 17 days late. 100 of the 200
+// units are late, and Promise dates may not call B on time: 1 of 2 orders is, and B is promised for the 23rd.
 const slow = (o: any = {}) => base({ settings: { horizon_days: 56 }, location_products: [lp({ on_hand: 100, consumption_backward_days: 0, consumption_forward_days: 0 })], purchasing_sources: [buy({ lead_time_days: 40 })],
   receipts: [{ id: "PO-1", kind: "purchase", location: "P", product: "FG", qty: 100, due_date: "2027-01-23", source: "PU" }],
-  demand: [dem(100, "2027-01-05", { id: "F", kind: "forecast" }), dem(100, "2027-01-06", { id: "B" })], ...o });
+  demand: [dem(100, "2027-01-05", { id: "A" }), dem(100, "2027-01-06", { id: "B" })], ...o });
+const guess = { demand: [dem(100, "2027-01-05", { id: "F", kind: "forecast" }), dem(100, "2027-01-06", { id: "B" })] };
 const saved = (qty: number, date: string) => ({ confirmations: [{ order: "B", ship_from: "P", ship_date: date, date, qty, method: "atp" }] });
 /** Units late in the plan, days late there; orders on time on Promise dates, whether B's promise is at risk, how it is promised. */
-const pages = (ds: any) => { const { plan, reqCoverage } = computePlanBundle(ds), r = runEntry(ds), b = r.orders[0];
+const pages = (ds: any) => { const { plan, reqCoverage } = computePlanBundle(ds), r = runEntry(ds), b = r.orders.find((o) => o.order === "B")!;
   return [plan.kpis.independent_demand - plan.kpis.on_time_qty, reqCoverage.get("D:B")!.delayDays, r.kpis.on_time_orders, b.status, b.at_risk, b.on_time, b.lines.map((l) => [l.date, l.qty])]; };
-T("LATE-06 an order the plan delivers late is late on Promise dates too", [100, 17, 0, "late", false, 0, [["2027-01-23", 100]]], () => pages(slow()));
-// Promised to B for the 6th and saved, the stock is B's: the forecast, which nobody was promised, waits. The same 100 units are late.
+T("LATE-06 an order the plan delivers late is late on Promise dates too", [100, 17, 1, "late", false, 0, [["2027-01-23", 100]]], () => pages(slow()));
+// Is A's 100 only a forecast, B gets the stock on the 6th, although the forecast wants it a day before: nobody has bought that yet. The same 100 units are late.
+T("LATE-06-ORDER an order goes before what is only forecast", [100, 0, 1, "on_time", false, 100, [["2027-01-06", 100]]], () => pages(slow(guess)));
+// Promised to B for the 6th and saved, the stock is B's: A, who was promised nothing, waits.
 T("LATE-06-KEEPS the plan keeps a promise that was saved", [100, 0, 1, "on_time", false, 100, [["2027-01-06", 100]]], () => pages(slow(saved(100, "2027-01-06"))));
 // Then a count finds only 40 in stock, and there is no forecast: 40 go out on the 6th, 60 on the 23rd. The promise of 100 for the 6th is at risk,
 // and the order is not one of those on time.
 T("LATE-06-SHORT a saved promise the plan can't keep is not on time", [60, 17, 0, "late", true, 40, [["2027-01-06", 100]]],
   () => pages(slow({ location_products: [lp({ on_hand: 40 })], demand: [dem(100, "2027-01-06", { id: "B" })], ...saved(100, "2027-01-06") })));
-// Promised for the 23rd and saved, B leaves the stock to the forecast, and nothing is at risk.
-T("LATE-06-LATER a promise for a later day stays as it was saved", [100, 17, 0, "late", false, 0, [["2027-01-23", 100]]], () => pages(commit(slow())[0]));
+// Promised for the 23rd and saved, B leaves the stock to A, and nothing is at risk.
+T("LATE-06-LATER a promise for a later day stays as it was saved", [100, 17, 1, "late", false, 0, [["2027-01-23", 100]]], () => pages(commit(slow())[0]));
 
 // ---- 7: the factory has 1,765 packs, the depot 235. The factory's own customer wants 1,765 on Tue 5 Jan, the depot's 2,000 on Fri 8 Jan. The first
 // gets what the factory has. The depot is 1,765 short; ordered today, Mon 4 Jan, they are at the factory on the 18th (14 days) and at the
