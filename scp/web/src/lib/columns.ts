@@ -1,7 +1,7 @@
 // The headings planners' files use, and how a sheet becomes a plain table: title rows above the headings and total rows
 // are taken off, months across the top become rows. Both ways in read their files here: "Bring in files" (workbook.ts)
 // and a table's upload (importer.ts).
-import { countsIt, isTotalHeading, isTotalRow, isWorth, plain, readBatch, readDate, readHeading, readNumber, readPeriod, readUnit, type Heading } from "../../../../server/cells";
+import { canCount, countsIt, isTotalHeading, isTotalRow, isWorth, plain, readBatch, readDate, readHeading, readNumber, readPeriod, readUnit, type Batch, type Heading } from "../../../../server/cells";
 import { lineOf, type Grid } from "./tabular";
 
 export { canCount, roughly, FAR_MORE, countsIt, titleFits, isWorth, plain, readBatch, surely, titleOf, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, unitsIn, type Heading, type Unit } from "../../../../server/cells";
@@ -24,9 +24,23 @@ export const PERIOD = [...["month", "week", "period"].flatMap((p) => ["", "of", 
 export const ORDER_QTY = ["orderedqty", "orderedquantity", "qtyordered", "quantityordered", ...QTY.filter((w) => w !== "shippedqty")];
 /** What is still to come or to go. Beside what was ordered, this is an order's quantity. */
 export const OPEN_QTY = ["open", "pending", "balance", "bal", "outstanding", "remaining"].flatMap((w) => [`${w}qty`, `${w}quantity`, `qty${w}`, `quantity${w}`, `${w}orderqty`]);
+const STILL = "(?:open|pending|balance|bal|outstanding|remaining)", COUNT = "(?:qty|quantity)", TO_COME = "(?:still|yet)?to(?:be)?(?:receive|come|arrive|deliver|dispatch|despatch|ship|supply|supplie)(?:e?d)?", NOT_COME = "(?:un|non|not(?:yet)?)(?:received|delivered|dispatched|despatched|shipped|supplied)";
+// "Pending PO Qty", "Balance Qty to Receive", "Undelivered Qty" say by themselves that they count; "Pending" and "Yet to Receive" only by their cells
+const OPEN_COUNT = new RegExp(`^(?:total|net)?(?:${STILL}(?:po|so|purchase|sales|orders?|line|item)*${COUNT}(?:${TO_COME})?|(?:${STILL}|${COUNT})?(?:${TO_COME}|${NOT_COME})${COUNT}|(?:po|so|order)?${COUNT}(?:${STILL}|${TO_COME}|${NOT_COME}|due)|due${COUNT})$`);
+const OPEN_ALONE = new RegExp(`^(?:${STILL}|${STILL}?${TO_COME}|${NOT_COME})$`), OWED = /^(?:balance|bal|outstanding)$/;
+/** Is this the heading of what is still to come or to go? */
+export const isOpen = (h: Heading): boolean => canCount(h) && (OPEN_QTY.some((w) => says(h, w)) || OPEN_COUNT.test(h.key));
+/** "Order Qty | Pending": the column with what is still open beside `qty`, when its heading names no quantity and its cells are
+ *  part of what was ordered. -1 when they are words, or more than that, and for a "Balance" in a list that has money owed. */
+export const openBeside = (heads: Heading[], rows: Grid, qty: number): number =>
+  isOpen(heads[qty]) ? -1 : heads.findIndex((h, i) => {
+    if (i === qty || !OPEN_ALONE.test(h.key) || !canCount(h) || (OWED.test(h.key) && heads.some((x) => isWorth(x) || x.words.some((w) => /^(paid|advance|payment)$/.test(w))) && !heads.some((x) => DONE_QTY.some((w) => says(x, w))))) return false;
+    const said = rows.filter((r) => (r[i] ?? "").trim()).map((r) => [readNumber(r[i]), readNumber(r[qty] ?? "")] as const);
+    return said.some(([n]) => n !== null && n > 0) && said.every(([n, all]) => n !== null && n >= 0 && (all === null || n <= all));
+  });
 /** The column with what was ordered at first, in a list whose quantity is what is still open. */
 export const orderedBeside = (heads: Heading[], qty: number): number =>
-  OPEN_QTY.some((w) => says(heads[qty], w)) ? heads.findIndex((h, i) => i !== qty && h.unit?.name === heads[qty].unit?.name && ["orderedqty", "orderedquantity", "qtyordered", "quantityordered", "orderqty", "orderquantity", "qty", "quantity"].some((w) => says(h, w))) : -1;
+  isOpen(heads[qty]) || OPEN_ALONE.test(heads[qty].key) ? heads.findIndex((h, i) => i !== qty && h.unit?.name === heads[qty].unit?.name && ["orderedqty", "orderedquantity", "qtyordered", "quantityordered", "orderqty", "orderquantity", "qty", "quantity"].some((w) => says(h, w))) : -1;
 /** What has already come of an order: the quantity beside it is what was ordered. */
 export const COME_QTY = ["receivedqty", "qtyreceived", "received", "receivedquantity", "grnqty", "grqty", "grn", "goodsreceived", "inwardqty", "deliveredqty", "qtydelivered", "delivered", "deliveredquantity", "suppliedqty"];
 /** And of a customer's order what has gone. What a supplier has shipped is still to come. */
@@ -34,7 +48,7 @@ export const SHIPPED_QTY = ["dispatched", "despatched", "shipped"].flatMap((w) =
 export const DONE_QTY = [...COME_QTY, ...SHIPPED_QTY];
 export const STATE = ["status", "orderstatus", "postatus", "sostatus", "linestatus", "deliverystatus"];
 /** What is left of an order's quantity: that itself, or what was ordered less what has come. */
-export const stillOpen = (qtyHeading: string, qty: number, done: number) => (/open|pending|bal|outstanding|remaining/.test(plain(qtyHeading)) ? qty : Math.max(0, +(qty - done).toFixed(6)));
+export const stillOpen = (qtyHeading: string, qty: number, done: number) => (/open|pending|bal|outstanding|remaining/.test(plain(qtyHeading)) || isOpen(readHeading(qtyHeading)) || OPEN_ALONE.test(readHeading(qtyHeading).key) ? qty : Math.max(0, +(qty - done).toFixed(6)));
 /** Does a status say nothing more is to come? What a supplier has shipped still is, and a customer's order that is received or made has yet to go. */
 export const isOver = (status: string, purchase: boolean) => {
   // an order, an advance or an invoice that is received, or goods that are made, have not come yet
@@ -85,7 +99,28 @@ export const afterDiscount = (h: Heading): boolean => {
 const NAMED = [ITEM, PLACE, PARTY, ["id", "code"], ["parent", "parentitem", "finishedproduct", "finishedgood", "fg", "assembly"],
   ["component", "componentitem", "componentname", "child", "childitem", "part", "partname", "rawmaterial", "input", "ingredient"]];
 
+const QTY_PER = ["qtyper", "qtyperunit", "usage", "qty", "quantity"];
+
 export const says = (h: Heading, word: string) => !!word && (h.full === word || h.key === word);
+
+/** Merged cells: a parts list that names its product on the first row of each recipe only. The rows below are that
+ *  product's, made at the same place. Where any product stands on two rows running the cells are not merged, and an empty one is a mistake. */
+export const merged = (rows: Grid, product: number): boolean => rows.some((r) => !(r[product] ?? "").trim()) && !rows.some((r, i) => i > 0 && !!(r[product] ?? "").trim() && r[product].trim() === (rows[i - 1][product] ?? "").trim());
+export function fillDown(grid: Grid, product: number, needs: number[], place = -1): Grid | null {
+  const [head = [], ...rows] = grid, part = (r: string[]) => needs.every((k) => (r[k] ?? "").trim());
+  if (!merged(rows, product)) return null;
+  let last = "", at = "", filled = false;
+  const out = rows.map((r) => {
+    const own = (r[product] ?? "").trim();
+    if (own) { last = r[product]; at = r[place] ?? ""; return r; }
+    if (!last || !part(r)) return r;
+    filled = true;
+    const row = [...r]; row[product] = last;
+    if (place >= 0 && !(r[place] ?? "").trim()) row[place] = at;
+    return row;
+  });
+  return filled ? [head, ...out] : null;
+}
 
 // ---- the table inside a sheet --------------------------------------------------------------------------------------
 export interface Table {
@@ -119,13 +154,24 @@ export function tableIn(grid: Grid, known: (heading: string) => boolean, product
   // the column of the product a recipe is of
   const made = names[4][0] ?? names[0].find((i) => !names[5].includes(i)) ?? -1;
   let last = "";
+  const same = (r: string[]) => top.every((h, k) => h === plain(r[k] ?? "")), body = made < 0 ? [] : grid.slice(head + 1).filter((r) => r.some((c) => c.trim()) && !same(r)), loose = body.length > 0 && merged(body, made);
+  /** "Water Pump | 100 | Nos" in the part's column, right above the pump's own rows: its title and no part of the recipe
+   *  above. With merged cells it can be such a part, so there the pump's quantities have to be for a hundred. */
+  const isAbove = (batch: Batch, at: number, next: string): boolean => {
+    if (!next || next === last || !countsIt(batch, next)) return false;
+    if (!loose) return true;
+    const from = grid.slice(at + 1).filter((r) => r.some((c) => c.trim()) && !same(r)), q = heads.findIndex((h) => QTY_PER.some((w) => says(h, w))), end = from.findIndex((r, k) => k > 0 && !!(r[made] ?? "").trim());
+    const parts = (end < 0 ? from : from.slice(0, end)).map((r) => readNumber(r[q] ?? ""));
+    return batch.qty >= 10 && parts.length > 0 && parts.every((n) => n !== null && n > 0 && Number.isInteger(+(n / batch.qty).toFixed(6)));
+  };
   grid.slice(head + 1).forEach((row, i) => {
     const cells = row.filter((c) => c.trim());
-    if (!cells.length || top.every((h, k) => h === plain(row[k] ?? ""))) return;
+    if (!cells.length || same(row)) return;
     // the next recipe's own title, and its headings once more; only a parts list has recipes
     if (wide > 2 && names[names.length - 1].length) {
       // BOLT | 400 | Nos in the columns of a parts list is a part with how much there is of it, not a title in cells of its own
-      const isPart = cells.length > 1 && names[5].includes(row.findIndex((c) => c.trim())), read = titled(cells), title = isPart && read?.last ? null : read, below = title?.last ? grid.slice(head + 2 + i).find((r) => r.filter((c) => c.trim()).length > 2 && !top.every((h, k) => h === plain(r[k] ?? ""))) : null;
+      const isPart = cells.length > 1 && names[5].includes(row.findIndex((c) => c.trim())), read = titled(cells), below = read?.last ? grid.slice(head + 2 + i).find((r) => r.filter((c) => c.trim()).length > 2 && !same(r)) : null;
+      const title = isPart && read?.last && ((row[made] ?? "").trim() || !isAbove(read, head + 1 + i, (below?.[made] ?? "").trim())) ? null : read;
       // "PUMP - 100 Nos" is a title when the pump's parts follow, or those of another product than above: its rows may only
       // have codes. Between two rows of one recipe "Fasteners - 12 nos" is no title, and "BOLT | 12 nos" is a part
       const next = (below?.[made] ?? "").trim(), other = next && next !== last && names[5].every((k) => !(row[k] ?? "").trim() || cells.length === 1);

@@ -5,7 +5,7 @@
 import type { Dataset } from "../api/types";
 import { settleForecasts } from "./forecasts";
 import { localToday } from "./today";
-import { canCount, roughly, COME_QTY, DONE_QTY, SHIPPED_QTY, OPEN_QTY, orderedBeside, afterDiscount, DUE, FAR_MORE, isOver, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY, PERIOD, periodHeading, periodUnder, rhythm, plain, PLACE, QTY, readBatch, countsIt, titleFits, titleOf, surely, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
+import { canCount, fillDown, isOpen, openBeside, roughly, COME_QTY, DONE_QTY, SHIPPED_QTY, OPEN_QTY, orderedBeside, afterDiscount, DUE, FAR_MORE, isOver, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY, PERIOD, periodHeading, periodUnder, rhythm, plain, PLACE, QTY, readBatch, countsIt, titleFits, titleOf, surely, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
   unitsIn, unpivotPeriods, UOM, type Heading } from "./columns";
 import type { Grid, WorkbookSheet } from "./tabular";
 
@@ -96,11 +96,12 @@ const fits = (f: Field, h: Heading): boolean =>
 
 /** The column of each field: a heading that is one of its words first, then one that begins or ends with one. A column is
  *  used once. */
-export function mapColumns(kind: Kind, headers: string[]): Columns {
+export function mapColumns(kind: Kind, headers: string[], rows: Grid = []): Columns {
   if (kind === "skip") return {};
   const h = headers.map(readHeading), out: Columns = {}, taken = new Set<number>();
   const fields = Object.entries(FIELDS[kind]) as [Field, string[]][];
   const ordering = kind === "orders" || kind === "purchases", gone = (x: Heading) => DONE_QTY.some((w) => says(x, w));
+  if (ordering) { const i = h.findIndex(isOpen); if (i >= 0) { out.qty = i; taken.add(i); } }
   for (const exact of [true, false]) {
     for (const [f, words] of fields) {
       if (out[f] !== undefined) continue;
@@ -112,6 +113,7 @@ export function mapColumns(kind: Kind, headers: string[]): Columns {
       }
     }
   }
+  if (ordering && out.qty !== undefined) { const i = openBeside(h, rows, out.qty); if (i >= 0 && !taken.has(i)) out.qty = i; }
   // a list with only what was shipped is about that. Without an order's number or the day it is due it is what was sold
   if (ordering && out.qty === undefined && (kind === "purchases" || out.number !== undefined || (out.date !== undefined && DUE.some((w) => says(h[out.date!], w)) && !/^(ship|dispatch)date$/.test(h[out.date].key)))) {
     const i = h.findIndex((x) => SHIPPED_QTY.some((w) => says(x, w))); if (i >= 0) { out.qty = i; if (out.received === i) delete out.received; }
@@ -297,10 +299,13 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   const said$ = (id: string, subject: string) => answers.other?.[`${id}|${subject}`];
   const readings: Reading[] = files.map(({ sh, table, kind, headers }) => {
     const wide = kind === "sales" || kind === "forecast" ? unpivotPeriods(table.grid, dayFirst, table.lines) : null;
-    const grid = wide?.grid ?? table.grid, heads = wide ? grid[0] : headers, notes: string[] = [];
+    let grid = wide?.grid ?? table.grid;
+    const heads = wide ? grid[0] : headers, notes: string[] = [];
     if (table.above.length) notes.push(`The headings are in row ${table.lines[0]}: ${table.above.some(readBatch) ? "of what stands above them, only how much a recipe makes is" : "what stands above them was not"} read`);
-    const columns = { ...mapColumns(kind, heads), ...(wide ? { date: heads.length - 2, qty: heads.length - 1 } : {}), ...answers.columns?.[sh.name] };
+    const columns = { ...mapColumns(kind, heads, grid.slice(1)), ...(wide ? { date: heads.length - 2, qty: heads.length - 1 } : {}), ...answers.columns?.[sh.name] };
     for (const f of Object.keys(columns) as Field[]) if ((columns[f] ?? -1) < 0) delete columns[f];
+    const full = kind === "parts" && NEEDS.parts.every((f) => columns[f] !== undefined) ? fillDown(grid, columns.parent!, [columns.component!, columns.qty!], columns.location) : null;
+    if (full) { grid = full; notes.push(`“${heads[columns.parent!]}” stands only on the first row of each recipe: the rows below it are read as the same one's`); }
     // “Discount” over plain numbers can be money: it is used when the heading or the cells say percent
     if (columns.discount !== undefined && readHeading(heads[columns.discount]).unit?.of !== "percent" && !/percent|pct/i.test(heads[columns.discount]) && !grid.slice(1).some((x) => /%\s*$/.test(x[columns.discount!] ?? ""))) delete columns.discount;
     // two headings that can be read two ways: which day a plain “Date” is, and whether “Sales” are pieces or money

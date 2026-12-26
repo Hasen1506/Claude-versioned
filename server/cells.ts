@@ -251,6 +251,8 @@ export const isTotalHeading = (text: string) => TOTAL.test(text.trim()) || /\bto
 const PART = "(?:page|sheet|report|table|section|factory|plant|works|unit|warehouse|depot|dc|godown|branch|store|shop|site|location|place|region|zone|area|city|state|country|department|dept|line|machine|shift|group|sub[ -]?group|category|family|type|brand|customer|party|dealer|supplier|vendor|company|channel|day|week|month|quarter|year|running|cumulative)s?";
 const PART_TOTAL = new RegExp(`^(?:${PART}|this|the|all)(?:[ -]+(?:${PART}|wise))*[ -]+(?:sub[ -]?|grand )?totals?[ :.=-]*$|^(?:sub[ -]?|grand )?totals?[ :-]+(?:for|of|by|in|at|per)[ :-]+(?:the |this |all |each )*(?:${PART})$|^sums?[ :.=-]*$|^sum (?:of|for) (?:the |all |above|rows)`, "i");
 const ONE_WORD = /^(?:(?:(?:g|gr|grand|sub)[ .-]+)?tot|[cb]\/f|overall|all together|altogether|summary|combined)[ :.=-]*$/i;
+// "Tot." and "C/F" with the unit beside them are no items either; an "Overall" counted in pieces can be one
+const TOT = /^(?:(?:(?:g|gr|grand|sub)[ .-]+)?tot|[cb]\/f)[ :.=-]*$/i;
 const MAYBE_TOTAL = /\S\s+totals?[ :.=-]*$|^(?:sub[ -]?|grand )?totals?[ :-]+(?:for|of|by|in|at|per)\s/i;
 /** A row that adds up the ones above: "Total" with nothing but numbers beside it, or "MG-750 Total" under MG-750's rows.
  *  "Total" alone is no item, place or customer either, whatever else stands in the row: `names` says which columns hold
@@ -261,7 +263,9 @@ export function isTotalRow(cells: string[], above: (value: string, column: numbe
   // "Overall" with a place beside it is a product of that name, even when its number is what the others add up to
   const alone = cells.filter((c) => /[a-z0-9]/i.test(c) && readNumber(c) === null).length <= 1;
   const only = alone && cells.some((c) => readNumber(c) !== null);
-  const total = (cell: string) => { const c = cell.replace(/^[\s*_=~#]+|[\s*_=~#]+$/g, ""); return TOTAL.test(c) || PART_TOTAL.test(c) || (only && ONE_WORD.test(c) && !product(cell.trim())) || ((MAYBE_TOTAL.test(c) || (alone && ONE_WORD.test(c))) && sum()); };
+  const counted = cells.some((c) => readNumber(c) !== null) && cells.filter((c) => /[a-z0-9]/i.test(c) && readNumber(c) === null && !readUnit(c)).length <= 1;
+  // what a list of products names is an item, whatever its number adds up to
+  const total = (cell: string) => { const c = cell.replace(/^[\s*_=~#]+|[\s*_=~#]+$/g, ""); return TOTAL.test(c) || PART_TOTAL.test(c) || (only && ONE_WORD.test(c) && !product(cell.trim())) || (counted && TOT.test(c) && !product(cell.trim())) || (((MAYBE_TOTAL.test(c) && !product(cell.trim())) || (alone && ONE_WORD.test(c))) && sum()); };
   if (names.some((cols) => { const said = cols.map((i) => (cells[i] ?? "").trim()).filter(Boolean); return said.length > 0 && said.every(total); })) return true;
   const filled = cells.map((c, i) => [c.trim(), i] as const).filter(([c]) => c);
   const at = filled.find(([c, i]) => total(c) || (/\S\s+total$/i.test(c) && above(c.replace(/\s+total$/i, "").trim(), i)));
