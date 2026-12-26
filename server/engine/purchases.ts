@@ -158,9 +158,9 @@ export function orderValue(ds: Dataset, po: PurchaseOrder, lines = purchaseLines
   const target = s ? (agreedPrice(ds, s, po.target_qty!, po.order_date).price ?? 0) * po.target_qty! : 0;
   return moneyRounder(currencyOf(ds))(toCompanyCurrency(ds, Math.max(v, target), po.currency));
 }
-/** The levels an order needs and has not been released at yet. */
+/** The levels an order needs and has not been released at yet. A release counts for what the order was worth then. */
 export function levelsMissing(ds: Dataset, po: PurchaseOrder, value = orderValue(ds, po)): Level[] {
-  const given = new Set((po.approvals ?? []).map((a) => a.level));
+  const given = new Set((po.approvals ?? []).filter((a) => a.value == null || value <= a.value + 0.005).map((a) => a.level));
   return levelsFor(ds, value).filter((l) => !given.has(l.name));
 }
 export const same = (a: string | null | undefined, b: string | null | undefined) => (a ?? "").trim().toLowerCase() === (b ?? "").trim().toLowerCase();
@@ -187,15 +187,20 @@ export function releaseProblem(before: Dataset, after: Dataset, may: boolean): s
       if (why) return why;
     }
     if (!po.approved || (!old && may)) continue;
-    const missing = levelsMissing(after, po, orderValue(after, po, now));
+    const value = orderValue(after, po, now), needs = levelsFor(after, value);
+    // what it was worth when it was last saved, at today's exchange rates: a rate that moves is not an order that grew
+    const worth = () => orderValue({ ...after, purchase_orders: before.purchase_orders, receipts: before.receipts, closed_orders: before.closed_orders } as Dataset, old!, then ??= purchaseLines(before));
+    let missing = levelsMissing(after, po, value);
+    // a release from before its value was kept counts until the order grows
+    if (!missing.length && old?.approved && (po.approvals ?? []).some((a) => a.value == null && needs.some((l) => l.name === a.level)) && value > worth() + 0.005) missing = needs;
     const gone = old?.approved ? had.find((h) => !(po.approvals ?? []).some((a) => h.level === a.level && same(h.by, a.by) && h.on === a.on)) : undefined;
-    if (!missing.length || (gone && orderValue(after, po, now) <= orderValue(before, old!, then ??= purchaseLines(before)) + 0.005)) {
+    if (!missing.length || (gone && value <= worth() + 0.005)) {
       if (gone) return `${po.id} was released by ${gone.by} (${gone.level}) on ${gone.on}. That stays on record while the order is released.`;
       continue;
     }
     // an order that was let through before the limit was set, and has not grown since, stays as it is
-    if (old?.approved && orderValue(before, old, then ??= purchaseLines(before)) >= orderValue(after, po, now) - 0.005) continue;
-    return `${po.id} is worth ${says(after, orderValue(after, po, now))} and still has to be released: ${missing.map((l) => l.name).join(", ")}.`;
+    if (old?.approved && worth() >= value - 0.005) continue;
+    return `${po.id} is worth ${says(after, value)} and still has to be released: ${missing.map((l) => l.name).join(", ")}.${old?.approved ? ` It was released at ${says(after, worth())}: change its quantity or price under Buying, and it goes back to be released.` : ""}`;
   }
   return null;
 }

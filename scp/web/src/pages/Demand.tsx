@@ -316,7 +316,7 @@ export function Demand({ route }: { route: string[] }) {
   if (view === "intelligence") return body(<DemandIntelligence ds={ds} />);
   if (view === "value") return body(<ValueAddView ds={ds} />);
 
-  if (run.error) return body(<div className="banner error"><Badge sev="error">Forecast failed</Badge>{run.error}</div>);
+  if (run.error) return body(<div className="banner error" role="alert"><Badge sev="error">Forecast failed</Badge>{run.error}</div>);
   if (!fc && run.running) return body(<div className="banner info" role="status">Calculating the forecast…</div>);
   if (!fc || (fc.ok && fc.series.length === 0)) {
     return body(<div className="stack">

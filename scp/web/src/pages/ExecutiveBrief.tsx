@@ -221,7 +221,7 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
           </div>
 
           {simRunning && <div className="faint small" style={{ marginTop: 14 }}>Planning…</div>}
-          {simErr && <div className="banner error" style={{ marginTop: 12 }}>{simErr}</div>}
+          {simErr && <div className="banner error" role="alert" style={{ marginTop: 12 }}>{simErr}</div>}
 
           {!simRunning && baseCase && testCase && (
             <div className="exec-sim-results" data-testid="exec-sim-results">

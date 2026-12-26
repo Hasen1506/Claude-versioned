@@ -747,7 +747,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
     type: "object",
     required: ["kind", "id", "product", "due_date", "ordered_qty", "delivered_qty"],
     properties: {
-      kind: { type: "string", enum: ["sales", "purchase", "production"], default: "sales", title: "Order kind", description: "Sold, bought or made." },
+      kind: { type: "string", enum: ["sales", "purchase", "production", "transfer"], default: "sales", title: "Order kind", description: "Sold, bought, made or moved between places." },
       id: { type: "string", title: "Order ID", description: "Completed order number." },
       product: { type: "string", "x-ref": "product", title: "Product", description: "Delivered product." },
       due_date: { type: "string", format: "date", title: "Due date", description: "Originally promised date." },

@@ -133,7 +133,7 @@ export function Methods({ ds, res, running }: { ds: Dataset; res: ScheduleResult
   };
   return (
     <div className="stack">
-      {err && <div className="banner error"><Badge sev="error">That didn't work</Badge>{err}</div>}
+      {err && <div className="banner error" role="alert"><Badge sev="error">That didn't work</Badge>{err}</div>}
       <Panel title="How to schedule" actions={res && <span className="small muted">now: <b>{current === "custom" ? "your own settings" : cat?.profiles.find((p) => p.id === current)?.name ?? current}</b></span>}>
         <p className="small" style={{ marginTop: 0 }}>A profile sets the start rule, the search and what the score weighs, together. Picking one schedules again; Undo puts
           the settings back. Change any field in Settings to make your own.</p>

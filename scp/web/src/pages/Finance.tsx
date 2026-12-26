@@ -59,7 +59,7 @@ export function Finance({ route }: { route: string[] }) {
   );
   // the books read the journal, not the plan: no costing needed
   if (view === "books") return body(<>{nav}<Books ds={ds} /></>);
-  if (run.error) return body(<div className="banner error"><Badge sev="error">Could not cost the plan</Badge>{run.error}</div>);
+  if (run.error) return body(<div className="banner error" role="alert"><Badge sev="error">Could not cost the plan</Badge>{run.error}</div>);
   if (!res) {
     return body(<>
       <SolverIO answers="What the plan costs by category and whether that reconciles, what it costs to serve each customer and product and the margin left, what the stock is worth over time, and whether extra capacity pays back."

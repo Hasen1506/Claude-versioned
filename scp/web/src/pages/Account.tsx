@@ -17,6 +17,8 @@ import {
   type CloudCompanyMeta,
 } from "../lib/firebase";
 import { useLatest } from "../lib/latest";
+import { lost, mayLeave } from "../lib/leaving";
+import { shelved } from "../state/shelf";
 import { go, href } from "../lib/router";
 import { store, unsaved, useStore } from "../state/store";
 
@@ -140,7 +142,7 @@ export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
   };
 
   const openCloud = async (meta: CloudCompanyMeta) => {
-    if (!user) return;
+    if (!user || !(await mayLeave(meta.name))) return;
     setBusy(true);
     setErr(null);
     try {
@@ -305,11 +307,11 @@ export const policyHint = (config: AuthConfig | null) =>
   `at least ${config?.password_min ?? 12} characters, not a common or breached one, not your address`;
 
 /** Sign in, or make an account. */
-export function SignIn({ config, onDone, hideGoogle = false }: { config: AuthConfig | null; onDone?: () => void; hideGoogle?: boolean }) {
+export function SignIn({ config, onDone, hideGoogle = false, as = "" }: { config: AuthConfig | null; onDone?: () => void; hideGoogle?: boolean; as?: string }) {
   const canSignUp = !config || config.signup === "open" || config.first_account || config.signup === "invite";
   const [mode, setMode] = useState<"in" | "up" | "forgot">(config?.first_account ? "up" : "in");
   const [sent, setSent] = useState<string | null>(null);
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(as);
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [err, setErr] = useState<string | null>(null);
@@ -408,7 +410,6 @@ export function CompanyList({ onOpened }: { onOpened?: () => void }) {
   const session = useStore((s) => s.session);
   const open = useStore((s) => s.company);
   const openId = open?.id;
-  const dirty = useStore(unsaved);
   const [list, setList] = useState<CompanyMeta[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const openRequest = useRef(0);
@@ -423,12 +424,8 @@ export function CompanyList({ onOpened }: { onOpened?: () => void }) {
   }, [session, openId]);
   if (!session) return null;
   const openIt = async (c: CompanyMeta) => {
-    if (dirty && !(await confirmAction({
-      title: "Open another company?",
-      message: `${open?.name} has changes that are not saved yet. Open ${c.name} anyway?`,
-      confirmLabel: "Open anyway",
-      tone: "danger",
-    }))) return;
+    if (!(await mayLeave(c.name))) return;
+    if (c.id === openId && lost()) await store.keepOwnCopy();   // the copy the question spoke of: opening it again keeps none itself
     const before = store.captureContext();
     const request = ++openRequest.current;
     setErr(null);
@@ -443,10 +440,10 @@ export function CompanyList({ onOpened }: { onOpened?: () => void }) {
       if (request === openRequest.current) setErr(e instanceof Error ? e.message : String(e));
     }
   };
-  if (!list) return err ? <div className="banner error">{err}</div> : <div className="faint">Loading…</div>;
+  if (!list) return err ? <div className="banner error" role="alert">{err}</div> : <div className="faint">Loading…</div>;
   if (!list.length) return <p className="muted small" style={{ margin: 0 }}>No company is kept on the server for you yet.</p>;
   return (
-    <>{err && <div className="banner error">{err}</div>}<ul className="company-list">
+    <>{err && <div className="banner error" role="alert">{err}</div>}<ul className="company-list">
       {list.map((c) => (
         <li key={c.id}>
           <button className="example" onClick={() => openIt(c)} aria-label={`Open ${c.name}`}>
@@ -495,7 +492,7 @@ function Limits({ m, id, owner, onSaved }: { m: Member; id: string; owner: boole
       <input className="input" value={families} onChange={(e) => setFamilies(e.target.value)} placeholder={groups.slice(0, 2).join(", ")} aria-label={`Product groups ${m.email} may change`} /></label>
     <span className="faint small">Places here: {sites.join(", ") || "—"}. Groups: {groups.join(", ") || "none set (a product's group is set in Master data → Products)"}.
       A limited planner also takes orders of the customers those places supply, and changes their suppliers' orders.</span>
-    {err && <div className="banner error" style={{ margin: 0 }}>{err}</div>}
+    {err && <div className="banner error" role="alert" style={{ margin: 0 }}>{err}</div>}
     <div className="row" style={{ gap: 6 }}><button className="btn sm">Save limits</button>
       <button type="button" className="btn sm ghost" onClick={() => setOpen(false)}>Cancel</button></div>
   </form>;
@@ -516,7 +513,7 @@ function ResetLinkButton({ id, m }: { id: string; m: Member }) {
       : link === "" ? <span>A link to set a new password went to {m.email} (it works once, for a day).</span>
       : <span>Give {m.name || m.email} this link (works once, for a day): <input className="input" readOnly value={link} aria-label="Link to set a new password"
           onFocus={(e) => e.target.select()} style={{ width: "100%", maxWidth: 420 }} /></span>}
-    {err && <span className="banner error">{err}</span>}
+    {err && <span className="banner error" role="alert">{err}</span>}
   </div>;
 }
 
@@ -539,7 +536,7 @@ function Approval({ id, owner }: { id: string; owner: boolean }) {
         (in <a href={href("history")}>History</a>). Orders, stock movements and forecasts are saved at once.</span>
     </label>
     {!owner && <span className="faint small">Only an owner changes this.</span>}
-    {err && <div className="banner error" style={{ margin: 0 }}>{err}</div>}
+    {err && <div className="banner error" role="alert" style={{ margin: 0 }}>{err}</div>}
   </div>;
 }
 
@@ -560,7 +557,7 @@ function TwoStepRequired({ id, owner }: { id: string; owner: boolean }) {
         has not turned it on cannot open the company until they do (integration keys and single sign-on are not affected).</span>
     </label>
     {!owner && <span className="faint small">Only an owner changes this.</span>}
-    {err && <div className="banner error" style={{ margin: 0 }}>{err}</div>}
+    {err && <div className="banner error" role="alert" style={{ margin: 0 }}>{err}</div>}
   </div>;
 }
 
@@ -636,7 +633,7 @@ function Members({ id, role }: { id: string; role: string }) {
       {invite && <div className="small">Send {invite.email} this invitation (it works for 14 days, only for that address; a server that
         sends mail has mailed it too): <input className="input" readOnly value={invite.link} aria-label="Invitation link"
           onFocus={(e) => e.target.select()} style={{ width: "100%", maxWidth: 480 }} /></div>}
-      {(err ?? readErr) && <div className="banner error" style={{ margin: 0 }}>{err ?? readErr}</div>}
+      {(err ?? readErr) && <div className="banner error" role="alert" style={{ margin: 0 }}>{err ?? readErr}</div>}
     </div>
   );
 }
@@ -657,7 +654,7 @@ function AcceptInvite({ token }: { token: string }) {
       try { const m = await api.acceptInvite({ token }); setName(m.name); setState("done"); }
       catch (x) { setErr(x instanceof Error ? x.message : String(x)); setState("ready"); }
     }}>Accept the invitation</button>
-    {err && <span className="banner error">{err}</span>}
+    {err && <span className="banner error" role="alert">{err}</span>}
   </div>;
 }
 
@@ -804,7 +801,7 @@ function Password({ twoStep }: { twoStep: boolean }) {
       <PasswordInput autoComplete="new-password" placeholder={`New password (${min}+ characters)`} aria-label="New password" required minLength={min} value={next} onChange={(e) => setNext(e.target.value)} />
       {twoStep && <CodeField value={code} set={setCode} />}
       <button className="btn">Change password</button>
-      {msg && <span className={`small ${msg[1] ? "" : "banner error"}`}>{msg[0]}</span>}
+      {msg && <span role={msg[1] ? "status" : "alert"} className={`small ${msg[1] ? "" : "banner error"}`}>{msg[0]}</span>}
     </form>
   );
 }
@@ -816,7 +813,7 @@ function EmailChange({ twoStep, onChanged }: { twoStep: boolean; onChanged: (ema
   const [pw, setPw] = useState("");
   const [code, setCode] = useState("");
   const [msg, setMsg] = useState<[string, boolean] | null>(null);
-  if (!open) return <div className="small">{msg && <span className={msg[1] ? "" : "banner error"}>{msg[0]} </span>}
+  if (!open) return <div className="small">{msg && <span role={msg[1] ? "status" : "alert"} className={msg[1] ? "" : "banner error"}>{msg[0]} </span>}
     <button className="linkish" onClick={() => { setOpen(true); setMsg(null); }}>Change the sign-in address</button></div>;
   return <form className="row wrap inline-form" style={{ gap: 8 }} aria-label="Change the sign-in address" onSubmit={async (e) => {
     e.preventDefault();
@@ -832,7 +829,7 @@ function EmailChange({ twoStep, onChanged }: { twoStep: boolean; onChanged: (ema
     {twoStep && <CodeField value={code} set={setCode} />}
     <button className="btn sm">Change it</button>
     <button type="button" className="btn sm ghost" onClick={() => setOpen(false)}>Cancel</button>
-    {msg && !msg[1] && <span className="small banner error">{msg[0]}</span>}
+    {msg && !msg[1] && <span className="small banner error" role="alert">{msg[0]}</span>}
   </form>;
 }
 
@@ -978,7 +975,7 @@ function SsoDone() {
     api.me().then((me) => { store.signedIn({ user: me.user }); go("account"); })
       .catch((x) => setErr(x instanceof Error ? x.message : String(x)));
   }, []);
-  return err ? <div className="banner error">{err}</div> : <div className="faint">Signing in…</div>;
+  return err ? <div className="banner error" role="alert">{err}</div> : <div className="faint">Signing in…</div>;
 }
 
 export function Account({ route = [] }: { route?: string[] }) {
@@ -1017,6 +1014,13 @@ export function Account({ route = [] }: { route?: string[] }) {
         tone: "danger",
       }))) return;
     }
+    const copies = session ? (await shelved(session.user.id).catch(() => [])).filter((x) => x.of) : [];
+    if (copies.length && !(await confirmAction({
+      title: "Sign out and remove your copies?",
+      message: `This browser keeps ${copies.length === 1 ? "a copy" : "copies"} of ${[...new Set(copies.map((x) => x.name))].join(", ")} with changes of yours that were not saved. Signing out removes ${copies.length === 1 ? "it" : "them"}: to keep ${copies.length === 1 ? "it, open it" : "them, open each one"} from the company menu and download it first.`,
+      confirmLabel: "Sign out",
+      tone: "danger",
+    }))) return;
     await store.signOut();
   };
 
@@ -1030,12 +1034,15 @@ export function Account({ route = [] }: { route?: string[] }) {
           : route[1] === "invite" && route[2] ? <AcceptInvite token={route[2]} />
           : route[1] === "verify" && route[2] ? <VerifyEmail token={route[2]} />
           : null}
-        {route[1] === "reset" || route[1] === "sso" ? null : !session ? (
+        {route[1] === "reset" || route[1] === "sso" ? null : !session || session.ended ? (
           <div className="welcome-grid">
             <section className="hcard">
-              <h2 className="q">Sign in</h2>
-              {config?.require_signin && <p className="muted small">This server keeps companies only for signed-in people.</p>}
-              <SignIn config={config} hideGoogle />
+              <h2 className="q">{session ? "Sign in again" : "Sign in"}</h2>
+              {session ? <p className="muted small">Your sign-in as {session.user.email} has ended. {company && dirty
+                ? <>What you changed in <b>{company.name}</b> is still here, and is saved as soon as you are signed in.</> : "Nothing you did is lost."}
+                {" "}<button className="btn sm ghost" onClick={signOut}>Sign out instead</button></p>
+                : config?.require_signin && <p className="muted small">This server keeps companies only for signed-in people.</p>}
+              <SignIn config={config} hideGoogle as={session?.user.email} />
             </section>
             <section className="hcard">
               <h2 className="q">What an account gives you</h2>
@@ -1061,7 +1068,7 @@ export function Account({ route = [] }: { route?: string[] }) {
                   <button className="btn accent" disabled={busy} onClick={keepOnServer}>{busy ? "Keeping it…" : "Keep it on the server"}</button>
                 </div>
                 <p className="small muted" style={{ marginBottom: 0 }}>You become its owner and can then invite colleagues. From then on every change is saved to the server.</p>
-                {err && <div className="banner error">{err}</div>}
+                {err && <div className="banner error" role="alert">{err}</div>}
               </Panel>
             )}
             {company && (

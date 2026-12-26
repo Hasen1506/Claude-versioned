@@ -5,7 +5,7 @@ import { Badge, Edits, Empty, Panel, Reading, SectionBand, StageHeader, StatTile
 import { day, money, pct, qty } from "../lib/format";
 import { go, href } from "../lib/router";
 import { confirmAction } from "../components/ConfirmDialog";
-import { isModified, store, useStore, type WorkingSnapshot } from "../state/store";
+import { isModified, store, unsaved, useStore, type WorkingSnapshot } from "../state/store";
 
 const STATUS_SEV: Record<string, "ok" | "info" | "warning" | undefined> = {
   active: "ok", promoted: "info", superseded: undefined, discarded: "warning",
@@ -76,14 +76,18 @@ export function Versions() {
     const m = await api.saveVersion(before.version.id, before.dataset, before.version.sha256);
     store.saved(m, before);
   });
-  const saveAsScenario = () => act(async (before) => {
-    if (!before.version) return;
-    const b = await api.branch(before.version.id, label);
-    store.assertWorking(before);
-    const m = await api.saveVersion(b.id, before.dataset, b.sha256);
-    store.saved(m, before);
-    setName("");
-  });
+  const saveAsScenario = async () => {
+    setBusy(true);
+    if (unsaved(store.get())) await store.saveNow();   // what was changed up to here is the company's too
+    await act(async (before) => {
+      if (!before.version) return;
+      const b = await api.branch(before.version.id, label);
+      store.assertWorking(before);
+      const m = await api.saveVersion(b.id, before.dataset, b.sha256);
+      store.becameScenario(m, before);
+      setName("");
+    });
+  };
   const open = (v: VersionMeta) => act(async (before) => {
     if (modified && !(await confirmAction({
       title: `Open ${v.id}?`,

@@ -63,7 +63,7 @@ export function Execution({ route }: { route: string[] }) {
   if (view === "count") return body(<>{nav}<Count ds={ds} res={res ?? null} /></>);
   if (view === "quality") return body(<>{nav}<Quality ds={ds} embedded /></>);
   if (view === "roll") return body(<>{nav}<Roll ds={ds} /></>);
-  if (run.error) return body(<div className="banner error"><Badge sev="error">Could not read the journal</Badge>{run.error}</div>);
+  if (run.error) return body(<div className="banner error" role="alert"><Badge sev="error">Could not read the journal</Badge>{run.error}</div>);
   if (!res) {
     return body(<>
       <SolverIO answers="On-hand per node as the sum of goods movements, open and in-transit quantities of every firm order, forecast accuracy and bias per series."
@@ -279,7 +279,7 @@ function Count({ ds, res }: { ds: Dataset; res: ActualsView | null }) {
           <span className="faint small">What differs from the books is posted on this day, and the stock is what you counted from then on.</span>
         </div>
         {msg && <div className="banner info" style={{ marginTop: 10 }}><Badge sev="ok">Saved</Badge><span>{msg}</span></div>}
-        {err && <div className="banner error" style={{ marginTop: 10 }}><Badge sev="error">Not saved</Badge>{err}</div>}
+        {err && <div className="banner error" role="alert" style={{ marginTop: 10 }}><Badge sev="error">Not saved</Badge>{err}</div>}
         {below.length > 0 && <div className="banner warning" style={{ marginTop: 10 }} role="status">A count is what is on the shelf: 0 or more.
           Fix {below.map(([k]) => { const [l, p] = k.split("|"); return `${nm.prod(p)} at ${nm.loc(l)}`; }).join(", ")}.</div>}
       </Panel>
@@ -400,7 +400,7 @@ function Orders({ res, ds }: { res: ActualsView; ds: Dataset }) {
       </div>
       {msg && <div className="banner info"><Badge sev="ok">Posted</Badge><span>{msg}</span><span className="spacer" />
         <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setMsg(null)}>✕</button></div>}
-      {err && <div className="banner error"><Badge sev="error">Not posted</Badge>{err}</div>}
+      {err && <div className="banner error" role="alert"><Badge sev="error">Not posted</Badge>{err}</div>}
       <ShortOrders list={short} ds={ds} onDone={setMsg} />
       <Panel flush title="Firm receipts: purchase, production and transfer orders">
         {receipts.length === 0 ? <Empty title={dueOnly || place ? "Nothing to receive here" : "No firm receipts"}>Firm planned orders on <a href={href("plan", "firm")}>Supply → Firm orders</a>, or order on Buying.</Empty> : (
@@ -539,7 +539,7 @@ function PostForm({ o, ds, busy, onPost, onShip }: { o: OpenOrderRow; ds: Datase
       )}
       {o.kind === "production" && n > 0 && !ready && !previewError && <div className="small faint" role="status">Calculating parts…</div>}
       {o.kind === "production" && ready && !parts.length && <div className="small faint">No parts need to be issued with this receipt.</div>}
-      {previewError && <div className="banner error">{previewError} <button className="btn sm" onClick={() => setRetry((x) => x + 1)}>Read parts again</button></div>}
+      {previewError && <div className="banner error" role="alert">{previewError} <button className="btn sm" onClick={() => setRetry((x) => x + 1)}>Read parts again</button></div>}
     </div></Edits>
   );
 }
@@ -709,7 +709,7 @@ function Roll({ ds }: { ds: Dataset }) {
           <Edits><button className="btn accent" onClick={roll} disabled={busy || to <= start}>{busy ? "Moving…" : "Move the plan to this date"}</button></Edits>
           <span className="faint small">{pending.length ? `${plural(pending.length, "movement")} posted in these days.` : "Nothing is posted in these days yet: post what came in, went out and was sold first."} You can undo it.</span>
         </div>
-        {err && <div className="banner error" style={{ marginTop: 10 }}><Badge sev="error">Not moved</Badge>{err}</div>}
+        {err && <div className="banner error" role="alert" style={{ marginTop: 10 }}><Badge sev="error">Not moved</Badge>{err}</div>}
         <p className="small muted" style={{ marginTop: 10 }}>This app sends no e-mail. <button type="button" className="linkish" onClick={remind}>Add a weekly reminder to your calendar</button></p>
       </Panel>
       {rep && <RollResult rep={rep} />}

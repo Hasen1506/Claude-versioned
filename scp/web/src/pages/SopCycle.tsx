@@ -100,7 +100,7 @@ export function CycleView({ ds }: { ds: Dataset }) {
         {cycles.map((c) => <button key={c.id} role="tab" aria-selected={c.id === cid} className={`btn sm ${c.id === cid ? "" : "ghost"}`}
           onClick={() => setPick(c.id)}>{monthName(c.month)} · {c.status === "closed" ? "closed" : `${c.signed} of 5`}</button>)}
       </div>}
-      {(err || list.error) && <div className="banner error" style={{ marginTop: 10 }}><Badge sev="error">Not done</Badge>{err ?? list.error}</div>}
+      {(err || list.error) && <div className="banner error" role="alert" style={{ marginTop: 10 }}><Badge sev="error">Not done</Badge>{err ?? list.error}</div>}
     </Panel>
   );
   if (!cid) return <div className="stack">
@@ -113,7 +113,7 @@ export function CycleView({ ds }: { ds: Dataset }) {
   return <div className="stack">
     <SopDiscrepancyAlerts ds={ds} revision={revision} />
     {head}
-    {cyc.error && <div className="banner error"><Badge sev="error">Not read</Badge>{cyc.error}</div>}
+    {cyc.error && <div className="banner error" role="alert"><Badge sev="error">Not read</Badge>{cyc.error}</div>}
     {cyc.value && <CycleBody key={cyc.value.id} c={cyc.value} ds={ds} revision={revision}
       onChange={(c) => { cyc.show(c); list.reload(); }} onDrop={() => { setPick(null); list.reload(); }} />}
   </div>;
@@ -149,7 +149,7 @@ function CycleBody({ c, ds, revision, onChange, onDrop }: {
           <span className="small faint">{s.status === "signed" ? `${s.signed_by} · ${when(s.signed_at)}` : s.owner || "No owner"}</span>
         </button></li>)}
     </ol>
-    {err && <div className="banner error"><Badge sev="error">Not done</Badge>{err}</div>}
+    {err && <div className="banner error" role="alert"><Badge sev="error">Not done</Badge>{err}</div>}
     <StepPanel key={`${c.id}/${step.step}/${step.status}`} c={c} s={step} ds={ds} revision={revision} act={act} unit={unit} setUnit={setUnit}
       owners={members.value?.filter((m) => m.role !== "viewer").map((m) => m.email) ?? null} mayOwn={mayOwn} />
     {c.steps.some((s) => s.figures) && <Journey c={c} />}
@@ -227,7 +227,7 @@ function StepPanel({ c, s, ds, revision, act, owners, mayOwn, unit, setUnit }: {
           {" "}<a href={href("versions")}>plan version {s.version_id}</a>.</span></div>}
       {!isNext && s.status !== "signed" && <div className="banner info"><Badge sev="info">Waiting</Badge>
         <span>Sign off <b>{c.steps.find((x) => x.step === c.next)?.label}</b> first.</span></div>}
-      {isNext && live.error && <div className="banner error"><Badge sev="error">Figures not worked out</Badge>{live.error}</div>}
+      {isNext && live.error && <div className="banner error" role="alert"><Badge sev="error">Figures not worked out</Badge>{live.error}</div>}
       {isNext && !f && !live.error && <p className="faint small" style={{ margin: 0 }}>Working out the figures{s.step === "supply" || s.step === "pre" || s.step === "exec" ? " (working out the capacity plan)" : ""}…</p>}
 
       {isNext && <Edits><div

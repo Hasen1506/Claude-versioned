@@ -10,7 +10,7 @@ import { canonicalPlanInput } from "./plan/input.ts";
 import { scheduleBuy } from "./plan/leadtime.ts";
 import { toDay, toIso } from "./plan/time.ts";
 import { agreedPrice, billable, blockedReason, cannotRelease, invoicedOn, isCredit, levelsFor, levelsMissing, lotOf, minimumOf, orderOf, orderValue, packOf, invoiceLines, purchaseLines, rateKnown,
-  releaseLevels, replacementsDue, same, supplierInvoiceTotals, supplierTerms, validOn, vendorOf, type Closed, type PurchaseLine, type PurchaseOrder, type Receipt, type Source, type SupplierInvoice } from "./purchases.ts";
+  replacementsDue, same, supplierInvoiceTotals, supplierTerms, validOn, vendorOf, type Closed, type PurchaseLine, type PurchaseOrder, type Receipt, type Source, type SupplierInvoice } from "./purchases.ts";
 import { pieceFields, readyStock, record, takeOut, type TakeOptions } from "./stocklots.ts";
 import { count, currencyOf, EPS, isDay, money, nameOf, no, numbered, r6, says, sum, today } from "./say.ts";
 
@@ -144,7 +144,7 @@ function approve(ds: Dataset, req: BuyingRequest, day: string): Done {
   if (!level) { po.approved = true; return { message: `${po.id} is below every limit now and can be sent.`, id: po.id }; }
   const why = cannotRelease(po, level, by);
   if (why) no(why);
-  po.approvals = [...(po.approvals ?? []), { level: level.name, by, on: day }];
+  po.approvals = [...(po.approvals ?? []), { level: level.name, by, on: day, value: orderValue(ds, po) }];
   po.approved = missing.length === 1;
   const then = missing[1];
   return { id: po.id, message: then ? `${po.id} is released at level ${level.name}. Next: ${then.name}${then.approvers.length ? ` (${then.approvers.join(" or ")})` : ""}.` : `${po.id} is ${single ? "approved" : "released"}. Send it to the supplier.` };
@@ -174,7 +174,7 @@ function sendAll(ds: Dataset, req: BuyingRequest, day: string): Done {
 /** The supplier's confirmation: per line a date (default: as asked) and quantity (default: all of it), or several
  *  deliveries. All the lines, or none. */
 export function confirmLines(ds: Dataset, poId: string, lines: LineInput[] | null | undefined, reference = ""): { dataset: Dataset; message: string } {
-  const next = structuredClone(ds), picked = pickLines(next, poId, lines), po = orderOf(next, poId);
+  const next = structuredClone(ds), picked = pickLines(next, poId, lines), po = orderOf(next, poId), was = po ? orderValue(ds, po) : 0;
   let late = 0, short = 0;
   if (po && !po.approved) no(`${poId} is not released yet, so the supplier can't have it. Approve it first.`);
   for (const [r, l] of picked) {
@@ -194,7 +194,7 @@ export function confirmLines(ds: Dataset, poId: string, lines: LineInput[] | nul
     late += Number(date > r.due_date);
     short += Number(qty < ordered - EPS);
   }
-  const again = po ? raised(next, po) : "";
+  const again = po ? raised(next, po, was) : "";
   if (po && reference) po.vendor_reference = reference;
   return { dataset: next, message: `${count(picked.length, "line")} of ${poId} confirmed${late ? `, ${late} later than asked` : ""}${short ? `, ${short} for less than ordered: the plan counts only what is confirmed` : ""}.${again}` };
 }
@@ -216,11 +216,14 @@ export function receiveLines(ds: Dataset, poId: string, lines: LineInput[] | nul
   return { dataset: next, message: said.join(" "), movements };
 }
 
-/** An order that grew over a level it was not released at goes back to be released; said in words, or "". */
-function raised(ds: Dataset, po: PurchaseOrder): string {
-  if (!po.approved || !releaseLevels(ds).length || !levelsMissing(ds, po).length) return "";
+/** An order over a limit that is worth more than it was released at goes back to be released; said in words, or "".
+ *  `was`: what it was worth before this change. */
+function raised(ds: Dataset, po: PurchaseOrder, was: number): string {
+  const value = orderValue(ds, po), given = po.approvals ?? [];
+  if (!(po.approved || given.length) || value <= was + 0.005) return "";
+  if (levelsFor(ds, value).every((l) => given.some((a) => a.level === l.name && a.value != null && value <= a.value + 0.005))) return "";
   Object.assign(po, { approved: false, sent_on: null, approvals: [] });
-  return ` ${po.id} is now worth ${says(ds, orderValue(ds, po))} and has to be released again before it is sent.`;
+  return ` ${po.id} is now worth ${says(ds, value)} and has to be released again before it is sent.`;
 }
 
 /** A line with nothing left to come is closed. */
@@ -234,6 +237,7 @@ function closeLine(ds: Dataset, r: Receipt, day: string): void {
 function change(ds: Dataset, req: BuyingRequest, day: string): Done {
   const id = req.po ?? "", po = orderOf(ds, id), said: string[] = [], dropped: string[] = [];
   if (!req.lines?.length) no("Say which line to change, and to what.");
+  const was = po ? orderValue(ds, po) : 0;
   for (const [r, l] of pickLines(ds, id, req.lines)) {
     const ordered = r.ordered_qty ?? r.qty, got = r6(ordered - r.qty), what: string[] = [];
     if (l.qty != null && Math.abs(numberOf(l.qty, `${r.id}: the quantity`) - ordered) > EPS) {
@@ -256,7 +260,7 @@ function change(ds: Dataset, req: BuyingRequest, day: string): Done {
     if (r.qty <= EPS) closeLine(ds, r, day);
   }
   if (!said.length) no("Nothing would change.");
-  const again = po ? raised(ds, po) : "";
+  const again = po ? raised(ds, po, was) : "";
   return { id, message: `${said.join("; ")}.${dropped.length ? ` The supplier's confirmation of ${dropped.join(", ")} was for the old line and no longer counts.` : ""}${again || (po?.sent_on ? " Tell the supplier: the order went out before this change." : "")}` };
 }
 

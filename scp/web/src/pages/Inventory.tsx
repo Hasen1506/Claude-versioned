@@ -37,7 +37,7 @@ export function Inventory({ route }: { route: string[] }) {
   const body = (children: React.ReactNode) => <div>{head}<div className="content">{children}</div></div>;
   if (view === "settings") return body(<><Nav view={view} res={res} /><SettingsView ds={ds} /></>);
   if (view === "strategy") return body(<><Nav view={view} res={res} /><StrategyView ds={ds} /></>);
-  if (run.error) return body(<div className="banner error"><Badge sev="error">Optimisation failed</Badge>{run.error}</div>);
+  if (run.error) return body(<div className="banner error" role="alert"><Badge sev="error">Optimisation failed</Badge>{run.error}</div>);
   if (!res) {
     return body(<>
       <SolverIO answers="Which places hold safety stock, how much, and what it costs, compared with every place holding its own."

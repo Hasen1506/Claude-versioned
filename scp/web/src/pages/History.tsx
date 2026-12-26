@@ -46,7 +46,7 @@ function Waiting({ id, canDecide, onDone }: { id: string; canDecide: boolean; on
   const revision = useStore((s) => s.company?.revision);
   const { value: list, show: setList, error: readErr } = useLatest<HeldChange[]>(() => api.heldChanges(id), [id, revision, pending]);
   const err = failed ?? readErr;
-  if (!list?.length) return err ? <div className="banner error">{err}</div> : null;
+  if (!list?.length) return err ? <div className="banner error" role="alert">{err}</div> : null;
   const decide = async (h: HeldChange, d: "approve" | "reject" | "withdraw") => {
     const note = d === "reject" ? window.prompt(`Why is ${h.by}'s change rejected? (optional, they see it)`) ?? "" : "";
     setBusy(true);
@@ -77,7 +77,7 @@ function Waiting({ id, canDecide, onDone }: { id: string; canDecide: boolean; on
         <FieldTable rows={h.changes} />
       </div>)}
     </div>
-    {err && <div className="banner error">{err}</div>}
+    {err && <div className="banner error" role="alert">{err}</div>}
   </Panel>;
 }
 
@@ -100,7 +100,7 @@ function RecordChanges({ id }: { id: string }) {
     </form>
     {rows && (rows.length ? <FieldTable rows={rows} who /> : <p className="muted small">No change recorded for “{q}”. Changes are
       recorded field by field from Phase L on; earlier saves show what they changed in the list below.</p>)}
-    {err && <div className="banner error">{err}</div>}
+    {err && <div className="banner error" role="alert">{err}</div>}
   </Panel>;
 }
 
@@ -194,7 +194,7 @@ export function History() {
           they changed.</>} />
       <div className="content">
         {msg && <div className="banner ok">{msg}</div>}
-        {err && <div className="banner error">{err}</div>}
+        {err && <div className="banner error" role="alert">{err}</div>}
         <Waiting id={company.id} canDecide={company.role !== "viewer"} onDone={setMsg} />
         <Panel flush title={`Revision ${company.revision} is the latest`}>
           {!rows ? <Empty title="Loading…" /> : !rows.length ? <Empty title="Nothing recorded yet" /> : (

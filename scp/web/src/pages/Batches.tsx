@@ -29,7 +29,7 @@ export function Batches({ ds }: { ds: Dataset }) {
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const v = out.value;
-  if (out.error) return <div className="banner error"><Badge sev="error">Could not read the batches</Badge>{out.error}</div>;
+  if (out.error) return <div className="banner error" role="alert"><Badge sev="error">Could not read the batches</Badge>{out.error}</div>;
   if (!v) return <Panel title="Batches"><p className="faint row" style={{ gap: 8 }}><span className="spin" aria-hidden />Reading the batches…</p></Panel>;
   if (!v.rows.length) return <Panel><Empty title="No batches yet">A product with a shelf life, or marked “kept by batch”, gets a batch number and an expiry date with every receipt.</Empty></Panel>;
   const act = async (action: "scrap_expired" | "move", extra: Parameters<typeof postAct>[2]) => {

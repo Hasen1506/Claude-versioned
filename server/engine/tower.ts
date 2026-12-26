@@ -982,7 +982,7 @@ function measures(ds: Dataset, items: WorkItem[], previous?: PreviousPlan): Kpi[
   function stability(now: PlanResult, before?: PreviousPlan): Pick<Kpi, "value" | "numerator" | "denominator" | "n" | "breakdown" | "note"> {
     const old = before ? computePlanBundle(before.dataset).plan : null;
     if (!before || !old?.ok) return { value: null, numerator: 0, denominator: 0, n: 0, breakdown: [], note: before ? "The previous base plan is blocked, so there is nothing to compare with." : "Not measured: it needs an earlier base plan to compare this one with." };
-    const end = addDays(before.dataset.settings.planning_start, before.dataset.settings.horizon_days);
+    const end = addDays(before.dataset.settings.planning_start, before.dataset.settings.horizon_days ?? 182);
     const id = (o: PlanResult["orders"][number]) => [o.kind, o.location, o.product, o.source_id, o.due_date].join("\u0001");
     const pool = groupBy(old.orders, id);
     const both = now.orders.filter((o) => o.due_date >= asOf && o.due_date < end);

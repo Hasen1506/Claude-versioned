@@ -76,3 +76,12 @@ test("a blocked supplier invoice can't be paid by saving the payment", async () 
   assert.equal((await lead.save(cid, (d) => { Object.assign(d.supplier_invoices![0], { released_by: "x", released_on: "2026-01-07" }); })).status, 200);
   assert.equal((await lead.save(cid, pay)).status, 200, "released, it can be paid");
 });
+
+test("an order changed after its release has to be released again, whichever way it is saved", async () => {
+  // released at 300; 300 motors at 10 are 3,000
+  const cid = await owner.company(company({ purchasing: { approval_limit: 100 } } as never), [[lead, "planner"]]);
+  assert.equal((await lead.save(cid, (ds) => { Object.assign(ds.purchase_orders![0], { approved: true, approvals: [{ ...release("Approval", "x"), value: 999999 }] }); })).status, 200);
+  assert.deepEqual((await orderNow(cid)).approvals!.map((a) => [a.by, a.value]), [[lead.email, 300]], "the value is the order's, not the browser's");
+  no(await lead.save(cid, (ds) => { Object.assign(ds.receipts![0], { qty: 300, ordered_qty: 300 }); }), /worth .*3,000.00 and still has to be released.*released at .*300/);
+  assert.equal((await lead.save(cid, (ds) => { ds.receipts![0].due_date = "2026-01-30"; })).status, 200, "a later date is not a bigger order");
+});

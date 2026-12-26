@@ -9,7 +9,9 @@ import { runPlan, validateDataset } from "../../server/engine/core.ts";
 import { salesAction } from "../../server/engine/selling.ts";
 import { postActual, rollForward } from "../../server/engine/execution.ts";
 import { batchBook, runActuals } from "../../server/engine/journal.ts";
+import { freeNumber } from "../../server/engine/firm.ts";
 import { runPromise } from "../../server/engine/planning.ts";
+import { readDataset } from "../../server/engine/validate.ts";
 import type { Dataset } from "../../server/types.ts";
 
 const START = "2026-01-05";
@@ -328,4 +330,26 @@ test("STOCK-26 a delivery on its way keeps as long as the product does, from the
   // 100 milk (keeps 10 days) arrive on Tuesday the 6th: good until the 16th. Asked for at the plant on the 16th: 100. On the 19th: nothing.
   const milk = (date: string) => shelf([{ id: "M1", kind: "sales_order", location: "P", product: "MILK", qty: 100, date }], { purchasing_sources: [], receipts: [{ id: "R1", kind: "purchase", location: "P", product: "MILK", qty: 100, due_date: "2026-01-06", source: "S" }] });
   assert.deepEqual([promised(milk("2026-01-16")), promised(milk("2026-01-19"))], [[["M1", 100]], [["M1", 0]]]);
+});
+
+test("STOCK-27 a transfer that has arrived is a finished record, can be taken back, and keeps its number", () => {
+  // 60 cheese at the plant, 100 at the depot. 35 leave the plant: 25 there, 35 on the way. They arrive: 135 at the depot.
+  const start = cellar({ receipts: [{ id: "STO-0001", kind: "transfer", location: "D", product: "CHEESE", qty: 35, due_date: "2026-01-06", source: "PD" }], lanes: [{ id: "PD", origin: "P", destination: "D", modes: [{ mode: "truck_ftl", transit_days: 1 }] }] });
+  start.location_products = start.location_products.map((r) => (r.location === "D" ? { ...r, on_hand: 100 } : r));
+  const sent = must(start, "ship", { order: "STO-0001" }), here = must(sent, "receive", { order: "STO-0001" });
+  assert.equal(stock(here, "D").master_on_hand, 135);
+  // nothing about it is unfinished, so versions can be saved and the plan sees the whole company
+  assert.deepEqual(validateDataset(here).set_aside, []);
+  assert.deepEqual(readDataset({ dataset: here }, "refuse").closed_orders!.map((c) => [c.id, c.kind]), [["STO-0001", "transfer"]]);
+  // the next transfer is number 2, also when only the goods movements still name number 1
+  assert.equal(freeNumber(here, "STO"), "STO-0002");
+  assert.equal(freeNumber({ ...here, closed_orders: [] }, "STO"), "STO-0002");
+  // every piece taken back: 100 at the depot, 35 on the way on an open order for 35
+  const pieces = here.movements!.filter((m) => m.type === "receipt" && m.reference === "STO-0001").map((m) => m.id);
+  const back = pieces.reduce((ds, movement) => must(ds, "reverse", { movement }), readDataset({ dataset: here }, "drop") as Dataset);
+  assert.deepEqual([stock(back, "D").master_on_hand, stock(back, "D").in_transit], [100, 35]);
+  assert.deepEqual(back.receipts!.map((r) => [r.id, r.qty]), [["STO-0001", 35]]);
+  assert.deepEqual(back.closed_orders, []);
+  // where the transfer itself is gone from the records, the goods would be nowhere: refused
+  refused({ ...here, closed_orders: [] }, "reverse", { movement: pieces[0] }, /neither here nor on the way/);
 });

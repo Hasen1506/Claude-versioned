@@ -44,7 +44,7 @@ export function CycleCounts({ ds }: { ds: Dataset }) {
     catch (e) { setErr(String(e).replace(/^Error:\s*/, "")); }
     finally { setBusy(false); }
   };
-  if (all.error) return <div className="banner error"><Badge sev="error">No cycle count plan</Badge>{all.error}</div>;
+  if (all.error) return <div className="banner error" role="alert"><Badge sev="error">No cycle count plan</Badge>{all.error}</div>;
   if (!loc) return null;
   if (!plan) return <Panel title="Cycle counts by ABC class"><p className="faint row" style={{ gap: 8 }}><span className="spin" aria-hidden />Classing the products by what they use up…</p></Panel>;
   const byCls = (c: Cls) => due.filter((r) => r.cls === c).length;
@@ -78,7 +78,7 @@ export function CycleCounts({ ds }: { ds: Dataset }) {
             <button key={c} className="btn sm" disabled={busy} onClick={() => make([c])}>Only the {byCls(c)} {c}</button>)}
         </div></Edits>
         {msg && <div className="banner info" role="status"><Badge sev="ok">Done</Badge><span>{msg}</span></div>}
-        {err && <div className="banner error"><Badge sev="error">Not done</Badge>{err}</div>}
+        {err && <div className="banner error" role="alert"><Badge sev="error">Not done</Badge>{err}</div>}
         {mine.length > 0 && <div className="table-wrap"><table className="t" aria-label="Cycle count plan">
           <thead><tr><th>Product</th><th>Class</th><th className="num">Value used up</th><th className="num">Share</th><th>Last counted</th><th>Next due</th></tr></thead>
           <tbody>{mine.map((r) => <tr key={r.product}>

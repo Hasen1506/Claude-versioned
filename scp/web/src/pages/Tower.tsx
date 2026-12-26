@@ -102,7 +102,7 @@ export function Tower({ route }: { route: string[] }) {
   );
   if (view === "settings") return body(<>{nav}<Settings ds={ds} /></>);
   if (view === "ask") return body(<>{nav}<Ask ds={ds} /></>);
-  if (run.error) return body(<div className="banner error"><Badge sev="error">Could not refresh the performance dashboard</Badge>{run.error}</div>);
+  if (run.error) return body(<div className="banner error" role="alert"><Badge sev="error">Could not refresh the performance dashboard</Badge>{run.error}</div>);
   if (!res) {
     return body(<>
       <SolverIO answers="Are we forecasting, serving, buying, making and stocking well — against target — and which exceptions are open, whose they are and for how long."
@@ -481,7 +481,7 @@ function Worklist({ res, ds, rev }: { res: TowerResult; ds: Dataset; rev: number
         <StatTile label="Cleared this run" value={res.cleared.length} sub="no longer detected" />
         <StatTile label="Reopened" value={live.filter((w) => w.reopened > 0).length} sub="came back after clearing" />
       </div>
-      {err && <div className="banner error"><Badge sev="error">Update failed</Badge>{err}</div>}
+      {err && <div className="banner error" role="alert"><Badge sev="error">Update failed</Badge>{err}</div>}
       <div className="grid-2" style={{ alignItems: "start" }}>
         <Panel title="Age of open problems (planning days)">
           <div className="bar-list">

@@ -1,6 +1,6 @@
 import { expect, type Browser } from "@playwright/test";
 
-const PASSWORD = "correct-horse-battery-1";
+export const PASSWORD = "correct-horse-battery-1";
 
 /** Someone with their own account, sitting at their own browser. */
 export async function person(browser: Browser, name: string) {

@@ -153,3 +153,15 @@ T("H-DEFAULT-HOLDING", [0.2, 14], () => {
   delete ds.settings.wacc; delete ds.settings.holding_spread;
   return [carryingRate(ds), Math.round(runPlan(ds).nodes[0].buckets[0].holding_cost * 100) / 100];
 });
+
+// A company that gives no horizon plans 182 days ahead. This plan orders 60 and 40 to fill two gaps; the base plan before
+// it ordered 60 and 50. The 60 kept its date and quantity, the 40 did not: 1 of 2.
+T("KPI-STABILITY-NO-HORIZON", [0.5, 1, 2], () => {
+  const company = (second: number): any => {
+    const ds: any = base({ location_products: [lp()], purchasing_sources: [buy()], demand: [dem(60, "2027-01-25", { id: "D1" }), dem(second, "2027-02-08", { id: "D2" })] });
+    delete ds.settings.horizon_days;
+    return ds;
+  };
+  const k = runTower(company(40), { previous: { label: "V1", dataset: company(50) } }).kpis.find((x) => x.id === "plan_stability")!;
+  return [k.value, k.numerator, k.denominator];
+});

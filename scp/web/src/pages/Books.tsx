@@ -25,7 +25,7 @@ export function Books({ ds }: { ds: Dataset }) {
   const q = find.trim().toLowerCase();
   const rows = useMemo(() => (v?.rows ?? []).filter((r) => !q || nm.prod(r.product).toLowerCase().includes(q) || nm.loc(r.location).toLowerCase().includes(q)),
     [v, q, nm]);
-  if (books.error) return <div className="banner error"><Badge sev="error">Could not value the stock</Badge>{books.error}</div>;
+  if (books.error) return <div className="banner error" role="alert"><Badge sev="error">Could not value the stock</Badge>{books.error}</div>;
   if (!v) return <p className="faint">Valuing the stock from the journal…</p>;
   const moved = v.rows.filter((r) => r.control === "moving_average" && Math.abs((r.price ?? r.standard) - r.standard) > 0.005);
   return <div className="stack">

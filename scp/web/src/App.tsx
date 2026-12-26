@@ -1,6 +1,7 @@
 import { BackToList, forgetList } from "./components/detail";
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ErrorInfo, type ReactNode } from "react";
 import { api } from "./api/client";
+import { mayLeave } from "./lib/leaving";
 import { shelved, unshelve, type Shelved } from "./state/shelf";
 import { SapinaxisLogo } from "./components/SapinaxisLogo";
 import { Badge, FontSwitch, ThemeSwitch, readTheme, useKeepInView } from "./components/ui";
@@ -507,7 +508,7 @@ function TwinSwitcher({ activeCompany }: { activeCompany: string }) {
   useEffect(() => {
     if (!open) return;
     setFailed(null);
-    void shelved().then(setMine, () => setMine([]));
+    void shelved(store.get().session?.user.id).then(setMine, () => setMine([]));
     const off = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
     document.addEventListener("mousedown", off);
@@ -518,6 +519,7 @@ function TwinSwitcher({ activeCompany }: { activeCompany: string }) {
   const display = cleanCompanyDisplayName(activeCompany);
 
   const pickTwin = async (id: string) => {
+    if (!(await mayLeave("the example"))) return;
     setLoadingId(id);
     try {
       const ds = await api.example(id);
@@ -532,6 +534,7 @@ function TwinSwitcher({ activeCompany }: { activeCompany: string }) {
   };
 
   const pickMine = async (it: Shelved) => {
+    if (!(await mayLeave(it.name))) return;
     setLoadingId(it.id);
     try {
       const ds = await unshelve(it.id);
@@ -588,7 +591,7 @@ function TwinSwitcher({ activeCompany }: { activeCompany: string }) {
           {mine.length > 0 && <div className="twin-menu-group">
             <div className="twin-menu-cat">Kept in this browser</div>
             {mine.map((it) => <button key={it.id} type="button" role="menuitem" className="twin-menu-item" disabled={!!loadingId} onClick={() => void pickMine(it)}>
-              <span className="twin-menu-item-name"><b>{it.name}</b><span className="faint small">{it.products.toLocaleString()} {it.products === 1 ? "product" : "products"}, closed {new Date(it.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</span></span>
+              <span className="twin-menu-item-name"><b>{it.name}</b><span className="faint small">{it.products.toLocaleString()} {it.products === 1 ? "product" : "products"}, {it.of ? "with your unsaved changes, kept" : "closed"} {new Date(it.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</span></span>
             </button>)}
           </div>}
           {TWIN_CATEGORIES.map((cat) => (
@@ -798,7 +801,8 @@ function TopBar({
             role="menuitem"
             data-close
             data-testid="close-dataset-btn"
-            onClick={() => {
+            onClick={async () => {
+              if (!(await mayLeave())) return;
               store.clear();
               go();
             }}

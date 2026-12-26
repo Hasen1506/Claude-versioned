@@ -56,7 +56,7 @@ function Messages({ id }: { id: string }) {
     <select className="select" aria-label="Show messages" value={status} onChange={(ev) => setStatus(ev.target.value)} style={{ width: "auto" }}>
       <option value="">all</option><option value="refused">refused</option><option value="partly">partly taken</option><option value="applied">taken</option>
     </select>}>
-    {e && <div className="banner error">{e}</div>}
+    {e && <div className="banner error" role="alert">{e}</div>}
     {!rows ? <div className="faint">Loading…</div> : !rows.length ? (
       <p className="muted small" style={{ margin: 0 }}>Nothing yet. Messages an ERP sends with a key, and the files a scheduled import reads, are
         listed here with what became of each line.</p>
@@ -132,7 +132,7 @@ function Keys({ id, owner }: { id: string; owner: boolean }) {
       </select>
       <button className="btn">Make a key</button>
     </form>
-    {e && <div className="banner error">{e}</div>}
+    {e && <div className="banner error" role="alert">{e}</div>}
     {list && list.some((k) => k.revoked_at) && <details className="small"><summary>Withdrawn keys</summary>
       <ul>{list.filter((k) => k.revoked_at).map((k) => <li key={k.id}>{k.name} ({k.prefix}…), withdrawn {when(k.revoked_at)}</li>)}</ul></details>}
   </Panel>;
@@ -315,7 +315,7 @@ function Imports({ id, owner }: { id: string; owner: boolean }) {
     setMsg(null);
     try { setDry({ name: j.name, t: await api.dryRunImport(id, j.id) }); } catch (x) { setE(err(x)); } finally { setBusy(null); }
   };
-  if (!data) return e ? <div className="banner error">{e}</div> : <div className="faint">Loading…</div>;
+  if (!data) return e ? <div className="banner error" role="alert">{e}</div> : <div className="faint">Loading…</div>;
   return <Panel title="Files, addresses and connected systems read on a schedule" actions={owner && !editing && <span className="row" style={{ flexWrap: "wrap" }}>
     <button className="btn sm" onClick={() => start(null)}>New import</button>
     {(Object.keys(APP_NAMES) as App[]).filter((a) => data.apps?.[a]).map((a) => <button key={a} className="btn sm ghost" onClick={() => start(a)}>Connect {APP_NAMES[a]}</button>)}</span>}>
@@ -360,7 +360,7 @@ function Imports({ id, owner }: { id: string; owner: boolean }) {
         <button className="btn sm ghost" onClick={() => setDry(null)}>Close</button></div>
       <TryResult t={dry.t} /></div>}
     {msg && <div className="banner ok" role="status">{msg}</div>}
-    {e && <div className="banner error">{e}</div>}
+    {e && <div className="banner error" role="alert">{e}</div>}
   </Panel>;
 }
 
@@ -372,7 +372,7 @@ function Mail({ id, owner }: { id: string; owner: boolean }) {
   const { value: sent, reload: reloadSent, error: sentErr } = useLatest<MailRow[]>(() => api.mailSent(id), [id]);
   const load = () => { reloadSetup(); reloadSent(); };
   const e = failed ?? setupErr ?? sentErr;
-  if (!setup) return e ? <div className="banner error">{e}</div> : <div className="faint">Loading…</div>;
+  if (!setup) return e ? <div className="banner error" role="alert">{e}</div> : <div className="faint">Loading…</div>;
   const r = { on: !!setup.reminders.on, at: setup.reminders.at ?? "08:00", weekdays: setup.reminders.weekdays ?? [] };
   const save = async (p: Partial<typeof r>) => {
     setE(null);
@@ -406,7 +406,7 @@ function Mail({ id, owner }: { id: string; owner: boolean }) {
         }}>Send them now</button></div>}
       </div>
       {msg && <div className="banner ok" role="status">{msg}</div>}
-      {e && <div className="banner error">{e}</div>}
+      {e && <div className="banner error" role="alert">{e}</div>}
     </Panel>
     <Panel title="Sent">
       {!sent?.length ? <p className="faint small" style={{ margin: 0 }}>Nothing sent yet.</p> : <div className="table-wrap"><table className="t">

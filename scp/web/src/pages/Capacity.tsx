@@ -417,7 +417,7 @@ function Levelling({ ds, plan, on, stale }: { ds: Dataset; plan: PlanResult; on:
           <input type="checkbox" aria-label="Levelling may plan overtime" checked={!!ds.settings.capacity_overtime}
             onChange={(e) => setting({ capacity_overtime: e.target.checked })} /> use overtime before moving a run</label>
       </div></Edits>
-      {err && <div className="banner error"><Badge sev="error">That didn't work</Badge>{err}</div>}
+      {err && <div className="banner error" role="alert"><Badge sev="error">That didn't work</Badge>{err}</div>}
       {msg && <div className="banner ok"><span>{msg}</span><span className="spacer" /><button className="btn sm ghost" aria-label="Dismiss" onClick={() => setMsg(null)}>✕</button></div>}
       {asking && <div className="banner warning" role="alertdialog" aria-label="Keep the levelled dates">
         <Badge sev="warning">Check</Badge>
