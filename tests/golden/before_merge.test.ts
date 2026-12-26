@@ -10,6 +10,9 @@ import { buildAccountingView } from "../../server/engine/commercial.ts";
 import { computePlanBundle } from "../../server/engine/core.ts";
 import { postActual } from "../../server/engine/execution.ts";
 import { firmOrders } from "../../server/engine/orders.ts";
+import { applySchedule, runSchedule } from "../../server/engine/schedule.ts";
+import { buildSalesView } from "../../server/engine/selling.ts";
+import { outcome } from "../../scp/web/src/pages/schedule/shared.ts";
 
 const press = (ds: any, days = 9999): any => firmOrders(ds, { within_days: days, plan_sha256: computePlanBundle(ds).plan.firming_sha256 }).dataset!; // "Make orders firm", nothing changed
 const partsLate = (ds: any) => computePlanBundle(ds).plan.exceptions.filter((e) => e.code === "FIRM_PARTS_LATE").map((e) => `${e.product}: ${e.message.split(": ")[1].split(". ")[0]}`);
@@ -97,3 +100,50 @@ test("LAST-DEEP a recipe of many levels with late parts is planned in seconds, w
   assert.equal(Math.round(late), 945);
   assert.ok(took < 10_000, `planned in ${Math.round(took)} ms`);
 });
+
+// ==== After the merge: the rest of the list, 134 to 145, and what was found beside it ================================================================================
+// 11 castings at 100 come on Mon 4 Jan: 1,100 in stock, not billed. One of them is billed at 120 with 40 of delivery on the 5th (160, so 60 more in stock: 1,160 and 1,000 not billed) and
+// that bill is cancelled on the 6th: 1,100 and 1,100 again. That is how the books of the 6th stand, kept before the update. The right bill, 11 at 95 in all 1,045, is entered on the 12th:
+// from then the stock is 1,045 and nothing is left to bill. The books of the 6th stay.
+T("NEXT-BOOKS-UPDATE the first bill after the update leaves the days before it alone", [[1100, -1100], [1100, -1100], [1045, 0]], () => {
+  const ds0 = base({ location_products: [lp({ unit_cost: 100 })], purchasing_sources: [buy({ price: 100 })], receipts: [{ id: "PO1", kind: "purchase", source: "PU", location: "P", product: "FG", qty: 11, due_date: "2027-01-04", price: 100 }] });
+  const until = (ds: any, to?: string) => ["1400", "2110"].map((a) => Math.round((buildAccountingView(ds, undefined, to).balances.find((b) => b.account === a)?.balance ?? 0) * 100) / 100);
+  const bill = (ds: any, date: string, r: object) => supplier({ ...ds, settings: { ...ds.settings, planning_start: date } }, { action: "enter_invoice", date, tax: 0, ...r });
+  const wrong = supplier(bill(post(ds0, { action: "receive", order: "PO1", qty: 11, date: "2027-01-04" }), "2027-01-05", { delivery_costs: 40, lines: [{ id: "PO1", qty: 1, price: 120 }] }), { action: "cancel_invoice", po: "SI-00001", date: "2027-01-06" });
+  const kept = { ...wrong, supplier_invoices: wrong.supplier_invoices.map(({ booked_after: _, booked_on: __, cancelled_entry: ___, ...i }: any) => i) }, now = bill(kept, "2027-01-12", { lines: [{ id: "PO1", qty: 11, price: 95 }] });
+  return [until(kept, "2027-01-06"), until(now, "2027-01-06"), until(now)];
+});
+
+// ---- 138: SO-1 is due at the depot itself on Fri 8 Jan, two days on the road from the factory. It is picked up at the depot, from the 30 there, on the 8th; on the list for three
+// days ahead it stands from Tue 5 Jan on, not on the 4th. SO-2 goes to a customer a day from the depot: it leaves there on the 7th for the 8th, so it stands on the list on the 4th already.
+T("NEXT-138 an order due at a depot leaves from the depot on its day, not from the factory before it", [[["SO-2", "DC", "2027-01-07", 10]], [["SO-2", "DC", "2027-01-07", 10], ["SO-1", "DC", "2027-01-08", 20]]], () => {
+  const ds = base({ locations: [{ id: "P", type: "plant" }, { id: "DC", type: "dc" }, { id: "C", type: "customer" }], location_products: [lp({ on_hand: 500 }), lp({ location: "DC", on_hand: 30 })],
+    lanes: [{ id: "PD", origin: "P", destination: "DC", modes: [{ mode: "road", transit_days: 2 }] }, { id: "DC-C", origin: "DC", destination: "C", modes: [{ mode: "road", transit_days: 1 }] }],
+    demand: [{ id: "SO-1", kind: "sales_order", location: "DC", product: "FG", qty: 20, date: "2027-01-08" }, { id: "SO-2", kind: "sales_order", location: "C", product: "FG", qty: 10, date: "2027-01-08" }] });
+  return ["2027-01-04", "2027-01-05"].map((day) => buildSalesView(ds, day).to_deliver.map((t) => [t.order, t.ship_from, t.ship_date, t.available]));
+});
+
+// ---- 142: a step moved on the Schedule goes where it is put. The lists of the other machines, sent along as they were, don't keep it back: a run goes over all its machines in one turn.
+T("NEXT-142 a step dragged to another place in its machine's list is in that place", [], () => {
+  const wrong: string[] = [];
+  for (const name of ["chennai_port_pumps", "kitchenware_network", "auto_tier1_ev", "semicon_electronics"]) {
+    const ds = examples().find(([n]) => n === name)![1], was = runSchedule(ds), sequence = Object.fromEntries(was.resources.map((r) => [r.id, r.sequence]));
+    for (const [machine, list] of Object.entries(sequence).filter(([, l]) => l.length > 2)) for (const [from, to] of [[0, 2], [list.length - 1, 0], [1, list.length - 1]]) {
+      const wanted = list.filter((_, i) => i !== from);
+      wanted.splice(to, 0, list[from]);
+      const now = runSchedule(ds, { sequence: { ...sequence, [machine]: wanted }, hold: was.holds, asRun: was.as_run });
+      if (now.resources.find((r) => r.id === machine)!.sequence.join() !== wanted.join()) wrong.push(`${name} ${list[from]} to place ${to + 1} on ${machine}`);
+    }
+  }
+  return wrong;
+});
+// The page says what became of it. A and B are on the line, B is put first: it starts on Mon 4 Jan at 06:00 instead of 08:00, still at 08:00, or not before A.
+T("NEXT-142 the page says where a moved step is and when it starts", ["It starts on Mon 04 Jan 06:00.", "It still starts on Mon 04 Jan 08:00: it was not the order on this machine that held it.", "It could not go there: A still runs before it. It still starts on Mon 04 Jan 08:00."], () => {
+  const lane = (list: string[], b: number): any => ({ origin: "2027-01-04", resources: [{ id: "LINE", sequence: list }], ops: [{ key: "A:10", setup_start: 6 }, { key: "B:10", setup_start: b }] }), was = lane(["A:10", "B:10"], 8), wanted = ["B:10", "A:10"];
+  return [lane(wanted, 6), lane(wanted, 8), was].map((now) => outcome(was, now, "B:10", "LINE", wanted));
+});
+// The dates sent to the plan are the Schedule's own. Scheduled again, no more is late than when they were sent.
+T("NEXT-SENT what was sent is as late as it was when it is scheduled again", [], () => examples().filter(([n]) => ["chennai_port_pumps", "kitchenware_network", "cpg_fresh_dairy", "pharma_cold_chain"].includes(n)).flatMap(([n, ds]) => {
+  const was = runSchedule(ds), again = runSchedule(applySchedule(ds, { asRun: was.as_run }).dataset!);
+  return again.kpis.late_qty > was.kpis.late_qty + 1e-6 ? [`${n}: ${was.kpis.late_qty} late, then ${again.kpis.late_qty}`] : [];
+}));

@@ -56,7 +56,8 @@ export interface CommandRow {
   id: string; kind: string; action: string; posting_date: string; at: string; by: string; revision: number;
   engine_commit: string; request_hash: string; parameters: Record<string, unknown>; result: Record<string, unknown>;
 }
-interface Saved { at: string; by: string; by_id: string; client: string; note: string }
+/** `sent_as`: the number the browser gave this save, by which it is known again when its answer got lost. */
+interface Saved { at: string; by: string; by_id: string; client: string; note: string; sent_as?: string }
 
 export interface Company {
   id: string;
@@ -245,7 +246,7 @@ const SUPPLIER_LISTS = new Set(["receipts", "purchase_orders", "shipping_notices
  * master-data part waits for a second person and the rest is saved: `held` says so, and `dataset` is what was saved.
  */
 export function commitCompanyDataset(c: Company, actor: Actor, dataset: Dataset, base: number,
-  o: { action: string; note?: string; approved?: boolean; summary?: string }): CommitResult {
+  o: { action: string; note?: string; approved?: boolean; summary?: string; sentAs?: string }): CommitResult {
   if (ROLE_RANK[actor.role] < ROLE_RANK.planner) throw new Refused("You can look at this company but not change it. Ask an owner to make you a planner.", 403);
   const own = base !== c.revision && sameWindow(c, actor, base);
   if (base !== c.revision && !own) {
@@ -311,7 +312,7 @@ export function commitCompanyDataset(c: Company, actor: Actor, dataset: Dataset,
   if (changed.length) {
     const revision = c.revision + 1;
     Object.assign(next, { dataset: after, revision, updated_at: at, updated_by: actor.name });
-    next.saves[revision] = { at, by: actor.name, by_id: actor.id, client: actor.client, note: o.note ?? "" };
+    next.saves[revision] = { at, by: actor.name, by_id: actor.id, client: actor.client, note: o.note ?? "", ...(o.sentAs ? { sent_as: o.sentAs } : {}) };
     files.write(`${dir(c.id)}/rev/${revision}.json.gz`, zlib.gzipSync(JSON.stringify(after), { level: 3 }));
     files.append(`${dir(c.id)}/changes.ndjson`, fieldChanges(changed).map((f) => `${JSON.stringify({ seq: ++next.seq.change, revision, at, user: actor.name, user_id: actor.id, ...f })}\n`).join(""));
     logHistory(next, { revision, user: actor.name, user_id: actor.id, action: o.action, summary: [o.note, summary].filter(Boolean).join(": "), changes: lists });
@@ -358,13 +359,17 @@ export const onCommit = (l: Listener) => { listeners.push(l); };
 // ---- merging, restoring, approving ------------------------------------------------------------------------------------
 const sentFile = (c: Company, revision: number) => `${dir(c.id)}/rev/${revision}.sent.json.gz`;
 /** The save `mine` was really made from. When the answer to a save is lost, the browser sends the same work again on the
- *  save before it. Its postings carry the marks the browser gave them, so the save that has them already is known: only
- *  what was done since then is new. What was sent for a merge is kept beside it, as the save holds a colleague's work too. */
-function savedAlready(c: Company, mine: Dataset, base: Dataset, baseRevision: number): { mine: Dataset; base: Dataset; baseRevision: number; before: NewNumbers } {
+ *  save before it, with the numbers it gave the saves it heard nothing of (`sent`): the last of them that is here has all
+ *  that was done until then, and only what was done since is new. A page from before that sends no numbers: what its own
+ *  window saved after the save it knows is its own work too. Else postings are known by their marks. What was sent for
+ *  a merge is kept beside it, as the save holds a colleague's work too. */
+function savedAlready(c: Company, actor: Actor, mine: Dataset, base: Dataset, baseRevision: number, sent?: string[]): { mine: Dataset; base: Dataset; baseRevision: number; before: NewNumbers } {
   const marks = (ds: Dataset) => new Set((ds.movements ?? []).map((m) => m.mark).filter(Boolean)), had = marks(base), own = [...marks(mine)].filter((k) => !had.has(k));
   const there = (ds: Dataset) => { const all = marks(ds); return own.filter((k) => all.has(k)).length; }, now = own.length ? there(c.dataset) : 0;
-  if (!now) return { mine, base, baseRevision, before: new Map() };
-  const r = Object.keys(c.saves).map(Number).sort((a, b) => a - b).find((n) => n > baseRevision && there(datasetAt(c, n)) >= now)!;
+  const later = Object.keys(c.saves).map(Number).filter((n) => n > baseRevision).sort((a, b) => a - b);
+  const known = later.filter((n) => { const s = c.saves[n]; return s.by_id === actor.id && (sent ? !!s.sent_as && sent.includes(s.sent_as) : !!actor.client && s.client === actor.client); }).at(-1);
+  if (!now && !known) return { mine, base, baseRevision, before: new Map() };
+  const r = known ?? later.find((n) => there(datasetAt(c, n)) >= now)!;
   const kept = files.read(sentFile(c, r));
   if (kept) {
     const { sent, moved } = JSON.parse(zlib.gunzipSync(kept).toString("utf-8")) as { sent: Doc; moved: [string, string][] };
@@ -373,14 +378,14 @@ function savedAlready(c: Company, mine: Dataset, base: Dataset, baseRevision: nu
   }
   for (let n = baseRevision + 1; n <= r; n++) if (c.saves[n]?.by_id !== c.saves[r].by_id) {
     throw new Refused("A part of this was saved before.", 409, { revision: c.revision, updated_by: c.updated_by, updated_at: c.updated_at,
-      cannot: "Some of these postings were saved before, together with other changes, so they can't be joined a second time. Open the saved company, see what it holds, and enter what is missing." });
+      cannot: "Some of this was saved before, together with other changes, so they can't be joined a second time. Open the saved company, see what it holds, and enter what is missing." });
   }
   return { mine, base: datasetAt(c, r), baseRevision: r, before: new Map() };
 }
 
 export function mergeInto(c: Company, actor: Actor, asMine: Dataset, asBase: Dataset, asBaseRevision: number,
-  o: { cleanOnly?: boolean; choose?: Record<string, "mine" | "theirs">; preview?: boolean }) {
-  const { mine, base, baseRevision, before } = savedAlready(c, asMine, asBase, asBaseRevision);
+  o: { cleanOnly?: boolean; choose?: Record<string, "mine" | "theirs">; preview?: boolean; sent?: string[] }) {
+  const { mine, base, baseRevision, before } = savedAlready(c, actor, asMine, asBase, asBaseRevision, o.sent);
   const since = Object.entries(c.saves).filter(([r]) => Number(r) > baseRevision).map(([, s]) => s);
   const onlyMine = since.length === c.revision - baseRevision && since.every((s) => s.by_id === actor.id);
   const who = onlyMine ? "you" : c.updated_by;
@@ -392,9 +397,8 @@ export function mergeInto(c: Company, actor: Actor, asMine: Dataset, asBase: Dat
   }
   const dataset = merged as unknown as Dataset;
   if (o.preview) return { dataset, report, merged_with: who, saved: false, held: null as HeldRow | null };
-  const r = commitCompanyDataset(c, actor, dataset, c.revision, { action: "merged", note: `merged with ${onlyMine ? "your own earlier save" : `${who}'s save`}` });
-  const had = new Set((base.movements ?? []).map((m) => m.mark));
-  if (r.saved && mine.movements?.some((m) => m.mark && !had.has(m.mark))) files.write(sentFile(c, c.revision), zlib.gzipSync(JSON.stringify({ sent: asMine, moved: [...inTurn(before, moved)] }), { level: 3 }));
+  const r = commitCompanyDataset(c, actor, dataset, c.revision, { action: "merged", note: `merged with ${onlyMine ? "your own earlier save" : `${who}'s save`}`, sentAs: o.sent?.at(-1) });
+  if (r.saved) files.write(sentFile(c, c.revision), zlib.gzipSync(JSON.stringify({ sent: asMine, moved: [...inTurn(before, moved)] }), { level: 3 }));
   return { dataset: r.dataset ?? dataset, report, merged_with: who, saved: r.saved, held: r.held };
 }
 export type { MergeReport };

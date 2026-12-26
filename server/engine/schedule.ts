@@ -111,11 +111,15 @@ function runScheduleUncached(
   let baseOrder = orderByRule(specs, startRule, backwardBufferDays, manualSeqOrder), baseEvalNoOt = first();
   const wanted = opts?.sequence ?? {};
   if (manualSeqOrder && asRun && baseEvalNoOt.resources.some((r) => wanted[r.id] && r.sequence.join() !== wanted[r.id].join())) {
-    // somebody moved a step: next is always a run that is first on every machine it needs, else in the turn it had
+    // somebody moved a step: next is always a run that is first on every machine it needs. A run goes over all its machines in
+    // one turn, so where the others still list it as it was, the machine it was moved on decides, and what is made from a run moved back waits for it; else in the turn it had
+    const makers = new Map(specs.map((x) => [x.id, x.steps.flatMap((st) => st.parts.flatMap((q) => q.made.map((m) => m.id)))]));
+    const moved = baseEvalNoOt.resources.flatMap((r) => (wanted[r.id] && r.sequence.join() !== wanted[r.id].join() ? [lists.findIndex(([id]) => id === r.id)] : []));
     const left = new Set([...baseEvalNoOt.orders.map((o) => o.id), ...manualSeqOrder.keys()]), turn: string[] = [];
     while (left.size) {
       const waiting = lists.map(([, keys]) => keys.map(orderOf).filter((id) => left.has(id))), heads = new Set(waiting.map((ids) => ids[0]));
-      const next = [...left].find((id) => waiting.every((ids) => ids[0] === id || !ids.includes(id))) ?? [...left].find((id) => heads.has(id))!;
+      const next = [...left].find((id) => waiting.every((ids) => ids[0] === id || !ids.includes(id)) && !makers.get(id)?.some((m) => left.has(m))) 
+        ?? [...left].find((id) => moved.every((i) => waiting[i][0] === id || !waiting[i].includes(id)) && !makers.get(id)?.some((m) => left.has(m))) ?? [...left].find((id) => heads.has(id))!;
       turn.push(next);
       left.delete(next);
     }

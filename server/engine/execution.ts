@@ -37,13 +37,12 @@ export function transferOrigin(ds: Dataset, rec: OpenReceipt): string | null {
   return (ds.locations ?? []).some((l) => l.id === from) ? from : null;
 }
 
-/** Where a sales order ships from: where it was promised from, else the customer's first route, else its own place when
- *  that holds stock. */
+/** Where a sales order ships from: where it was promised from, else its own place when that holds stock (a depot sends out what is ordered there), else the
+ *  customer's first route. */
 export function shipsFrom(ds: Dataset, d: { id?: string | null; location: string; product: string }): string | null {
   const promised = (ds.confirmations ?? []).filter((c) => c.order === d.id).sort((a, b) => a.ship_date.localeCompare(b.ship_date))[0]?.ship_from;
   const stocks = (id: string) => (ds.locations ?? []).some((l) => l.id === id && l.type !== "customer" && l.type !== "supplier");
-  return promised ?? (ds.lanes ?? []).filter((l) => l.destination === d.location && (!l.products?.length || l.products.includes(d.product)) && stocks(l.origin)).sort((a, b) => (a.priority ?? 1) - (b.priority ?? 1))[0]?.origin
-    ?? (stocks(d.location) ? d.location : null);
+  return promised ?? (stocks(d.location) ? d.location : (ds.lanes ?? []).filter((l) => l.destination === d.location && (!l.products?.length || l.products.includes(d.product)) && stocks(l.origin)).sort((a, b) => (a.priority ?? 1) - (b.priority ?? 1))[0]?.origin ?? null);
 }
 
 /** Days on the road between two places for a product, the way the plan and the promise go: the route's usual one. */
