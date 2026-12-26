@@ -55,7 +55,7 @@ function dispatch(ds: Dataset, q: Request, on: string): Done {
   if (on < last) no(`${on} is before ${last === sent ? "the order was sent" : "the last dispatch"} (${last}).`);
   if (total > o.qty * (1 + over) + EPS) no(`${o.id} has ${left} left to dispatch, not ${qty}${over ? `, even with the ${Math.round(over * 1000) / 10}% the supplier may deliver over` : ""}.`);
   const foreign = !!o.currency && o.currency.toUpperCase() !== currencyOf(ds).toUpperCase() && rateKnown(ds, o.currency);   // owed at the rate of the day it left
-  const final = !!q.final || total >= o.qty - EPS, now = { ...o, shipments: [...o.shipments!, { date: on, qty, reference: (q.reference ?? "").trim(), final, ...(foreign ? { fx_rate: fxRateOf(ds, o.currency) } : {}) }] }, short = final ? r6(o.qty - total) : 0;
+  const final = !!q.final || total >= o.qty - EPS, short = final ? Math.max(0, r6(left - qty)) : 0, now = { ...o, shipments: [...o.shipments!, { date: on, qty, reference: (q.reference ?? "").trim(), final, short, ...(foreign ? { fx_rate: fxRateOf(ds, o.currency) } : {}) }] };
   return { dataset: keep(ds, now), id: o.id, message: `${qty} of ${nameOf(ds, o.product)} on ${o.id} went to ${nameOf(ds, o.customer)} on ${on}. ${short > EPS ? `The order is closed ${short} short. ` : final ? "" : `${toDispatch(now)} still to come. `}`
     + `It is waiting for the customer's invoice on Selling and the supplier's on Buying.` };
 }

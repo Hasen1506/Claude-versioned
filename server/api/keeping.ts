@@ -6,7 +6,8 @@ import { guestKey } from "../company/guests.ts";
 import { browserSpace } from "../company/workspace.ts";
 import { Refused } from "../refused.ts";
 import { failureOf } from "./failure.ts";
-import { cookie, ipOf, text, who } from "./request.ts";
+import { requireSignIn } from "../accounts.ts";
+import { ipOf, text, who } from "./request.ts";
 
 /** An answer waits until everything written so far is kept for good; when that fails, the answer is that it failed. */
 export function holdAnswers(req: Request, res: Response, next: NextFunction) {
@@ -25,16 +26,19 @@ export function holdAnswers(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
-/** Not available without storage. The calculations are, for somebody signed out. */
+/** Not available without storage. Everything else is a calculation or a fixed list, and needs none: it works for everybody,
+ *  unless this server calculates only for people it knows. */
 const STORED = /^\/(auth|companies|portal|versions|sop\/cycles|whatif\/keep|tower\/items)(\/|$)/;
 const WORKSPACE = /^\/(versions|whatif|sop\/cycles|tower|cycles)(\/|$)/;
+
+export const notNow = () => new Refused("This app can't reach the place where it keeps accounts and shared companies, so that is not available right now.", 503);
 
 /** Fetch the company or browser space a request is about, for people who may see it: others must cost nothing. */
 export async function openFirst(req: Request, _res: Response, next: NextFunction) {
   if (!storesElsewhere || /^\/(health|auth\/(config|csrf))$/.test(req.path)) return next();
-  const signedIn = !!req.get("authorization") || !!cookie(req.headers.cookie, "scp_session");
-  if (storageTrouble() && (signedIn || STORED.test(req.path))) {
-    throw new Refused("This app can't reach the place where it keeps accounts and shared companies, so that is not available right now.", 503);
+  if (storageTrouble()) {
+    if (requireSignIn() || STORED.test(req.path)) throw notNow();
+    return next();
   }
   const { user } = who(req), folders = new Set<string>();
   for (const id of [text(req.get("x-company")), /^\/companies\/([^/]+)/.exec(req.path)?.[1] ?? ""]) {

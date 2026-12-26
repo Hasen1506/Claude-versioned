@@ -129,3 +129,13 @@ test("what the server can't read is refused without saying how it is built", asy
     assert.ok(!/\.ts|at \w+ \(/.test(JSON.stringify(r.body)));
   }
 });
+
+test("a link for somebody else to open carries the app's address when the server knows it", async () => {
+  const owner = await Person.new("Linka"), guest = await Person.new("Linkb"), id = await owner.company(plant(), [[guest, "planner"]]);
+  const links = async () => [
+    ((await owner.do("POST", `/api/companies/${id}/members`, { email: "new@example.com", role: "viewer" })).body as Json[]).find((m) => m.email === "new@example.com")!.invite_link as string,
+    (await owner.do("POST", `/api/companies/${id}/members/${guest.email}/reset`, {})).body.link as string];
+  for (const l of await links()) assert.match(l, /^#\/account\/(invite|reset)\/[\w-]+$/);   // the page that asked puts its own address before it
+  process.env.SCP_PUBLIC_URL = "https://plan.example.com/";
+  try { for (const l of await links()) assert.match(l, /^https:\/\/plan\.example\.com\/#\/account\/(invite|reset)\/[\w-]+$/); } finally { delete process.env.SCP_PUBLIC_URL; }
+});

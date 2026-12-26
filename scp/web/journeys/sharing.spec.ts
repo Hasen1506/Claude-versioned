@@ -263,3 +263,20 @@ test("a save that fails after two people's changes were joined is said, not hidd
   await closeRecord(page);
   await expect(banner(page)).toContainText("Not saved", { timeout: 15_000 });
 });
+
+test("an invitation and a new-password link open as they are, on this site", async ({ browser, baseURL }) => {
+  const owner = await person(browser, "Ila"), planner = await person(browser, "Jai"), id = await shared(owner, plant(), planner);
+  await open(owner.page);
+  await owner.page.goto("/#/account");
+  await owner.page.getByLabel("Colleague's e-mail").fill("kim@example.test");
+  await owner.page.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(owner.page.getByLabel("Invitation link")).toHaveValue(/#\/account\/invite\//);
+  await owner.page.getByRole("button", { name: "Link to set a new password" }).click();
+  for (const label of ["Invitation link", "Link to set a new password"]) {
+    const link = await owner.page.getByRole("textbox", { name: label }).inputValue();
+    expect(link).toMatch(new RegExp(`^${baseURL}/#/account/(invite|reset)/`));
+    await planner.page.goto(link);   // as pasted into another browser
+    await expect(planner.page).toHaveURL(link);
+  }
+  expect(id).toBeTruthy();
+});

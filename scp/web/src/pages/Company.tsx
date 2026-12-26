@@ -2,6 +2,8 @@
 // exchange rates. The first step of a blank company (Q12), and #/setup/company afterwards.
 import { useMemo, useState } from "react";
 import type { Dataset } from "../api/types";
+import { farFrom, rateDoubt } from "../../../../server/engine/rates";
+import { confirmAction } from "../components/ConfirmDialog";
 import { Panel } from "../components/ui";
 import { detectIndustryType, INDUSTRY_LIST, INDUSTRY_PROFILES, type IndustryType } from "../lib/industryProfile";
 
@@ -164,7 +166,7 @@ export function CompanyForm({ ds, initial, submit, submitLabel, cancel }: {
   const set = (patch: Partial<CompanyValues>) => setV({ ...v, ...patch });
   const foreign = [...new Set([...foreignCurrencies(ds, v.currency), ...Object.keys(v.fx)])].filter((c) => c !== v.currency).sort();
   const exact = exactNodes(ds);
-  const save = () => {
+  const save = async () => {
     if (!v.name.trim()) return setErr("Give the company a name.");
     if (!/^[A-Za-z]{3}$/.test(v.currency)) return setErr("The currency is a three-letter code, e.g. INR, USD or EUR.");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(v.start)) return setErr("Choose the day planning starts.");
@@ -179,6 +181,11 @@ export function CompanyForm({ ds, initial, submit, submitLabel, cancel }: {
     const missing = foreign.filter((c) => !(v.fx[c] > 0));
     if (missing.length) return setErr(`Enter what one ${missing.join(", one ")} costs in ${v.currency.toUpperCase()}.`);
     setErr(null);
+    const before = ds?.settings.currency === v.currency.toUpperCase() ? ds.settings.fx_rates ?? {} : {};
+    for (const c of foreign) {
+      const known = farFrom(v.fx[c], [before[c]]);
+      if (known && !(await confirmAction({ title: "Is this exchange rate right?", message: `${rateDoubt(v.fx[c], known, c, v.currency.toUpperCase())} Check the decimal point.`, confirmLabel: `Yes, use ${v.fx[c]}`, cancelLabel: "Change it" }))) return;
+    }
     submit({ ...v, name: v.name.trim(), currency: v.currency.toUpperCase() }, alsoExact);
   };
   return (

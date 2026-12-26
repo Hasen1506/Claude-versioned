@@ -1495,6 +1495,7 @@ export interface components {
       "qty": number;
       "reference": string;
       "final": boolean;
+      "short"?: (number | null);
       "fx_rate"?: (number | null);
       "reversed_on"?: (string | null);
       "reversal_reason"?: string;
@@ -3507,6 +3508,7 @@ export interface components {
       "return_id"?: (string | null);
       "delivery_costs"?: number;
       "fx_rate"?: (number | null);
+      "rate_checked"?: boolean;
       "amount"?: (number | null);
       "payment_number"?: (number | null);
       "bank_account"?: (string | null);

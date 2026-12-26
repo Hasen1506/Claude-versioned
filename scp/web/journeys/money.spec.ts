@@ -79,3 +79,33 @@ test("a new dollar rate, in a company kept in this browser, leaves an older doll
   await page.getByRole("button", { name: "Save", exact: true }).first().click();
   await expect.poll(async () => { const d = await kept(page); return [d.settings.fx_rates.USD, d.supplier_invoices[0].fx_rate]; }).toEqual([99.6, 87]);
 });
+
+test("a payment rate with a slipped decimal point is asked about before it is booked", async ({ page }) => {
+  await openExample(page, "single_product_plant", "home");
+  await page.evaluate(() => {
+    const ds = JSON.parse(localStorage.getItem("scp.dataset.v1")!);
+    ds.settings.fx_rates = { USD: 95.1 };
+    ds.supplier_invoices = [{ id: "SI-USD", kind: "invoice", supplier: ds.locations.find((l: { type: string }) => l.type === "supplier").id, date: ds.settings.planning_start, due_date: "2027-02-01", currency: "USD", fx_rate: 95.1, released_by: "Asha", released_on: ds.settings.planning_start, tax: 0, lines: [{ order: "PO-OLD", product: ds.products[0].id, qty: 20, price: 3 }], payments: [] }];
+    localStorage.setItem("scp.dataset.v1", JSON.stringify(ds));
+  });
+  await page.goto("/#/buying/invoices/SI-USD");
+  await page.reload();
+  await settled(page);
+  const paid = async () => (await kept(page)).supplier_invoices[0].payments.map((p: { fx_rate: number }) => p.fx_rate);
+  const rate = page.getByLabel("Exchange rate the bank used"), pay = page.getByRole("button", { name: /^Pay / });
+  await rate.fill("9510");
+  await pay.click();
+  await expect(page.getByRole("alertdialog")).toContainText("9510 INR for 1 USD is far from the 95.1 known here");
+  await page.getByRole("button", { name: "Change it" }).click();
+  expect(await paid()).toEqual([]);
+  await rate.fill("96");
+  await pay.click();
+  await expect.poll(paid).toEqual([96]);
+  // The rate in the settings is asked about the same way.
+  await page.goto("/#/setup/company");
+  await page.getByLabel(/ per USD$/).fill("9510");
+  await page.getByRole("button", { name: "Save", exact: true }).first().click();
+  await expect(page.getByRole("alertdialog")).toContainText("far from the 95.1");
+  await page.getByRole("button", { name: "Change it" }).click();
+  expect((await kept(page)).settings.fx_rates.USD).toBe(95.1);
+});

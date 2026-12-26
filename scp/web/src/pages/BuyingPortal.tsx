@@ -8,6 +8,7 @@ import { Kept } from "../components/SaveStatus";
 import { Badge, Empty, Panel } from "../components/ui";
 import { day, exactMoney, qty } from "../lib/format";
 import { useLatest } from "../lib/latest";
+import { siteLink } from "../lib/router";
 import { Msg } from "../lib/names";
 import { store, useStore } from "../state/store";
 
@@ -91,7 +92,7 @@ function Links({ supplier, name }: { supplier: string; name: string }) {
       the supplier sends reaches it: sign in and keep this company there (Sign in and companies) to make one.</p></Panel>;
   }
   const mine = (list ?? []).filter((l) => l.supplier === supplier);
-  const url = (token: string) => `${location.origin}${location.pathname}#/portal/${token}`;
+  const url = (token: string) => siteLink(`#/portal/${token}`);
   const e = failed ?? error;
   return <Panel title={`Link for ${name}`}>
     {made?.token && made.supplier === supplier && <div className="banner ok" role="status">
