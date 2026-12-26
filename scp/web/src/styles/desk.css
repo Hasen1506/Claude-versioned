@@ -74,7 +74,7 @@ table.t tr.clickable:hover > td:last-child::after, table.t tr.clickable.selected
 @media (max-width: 768px) {
   .stage-head { padding: 12px 16px 8px; }
   .stage-head-top { grid-template-columns: minmax(0, 1fr); }
-  .stage-head-top > .stage-head-actions { grid-row: 3; grid-column: 1; justify-content: flex-start; gap: 0 12px; }
+  .stage-head-top > .stage-head-actions { grid-row: 3; grid-column: 1; justify-content: flex-start; gap: 6px 12px; }
   .run-mark { display: inline; font-size: 17px; }
   .run-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .stage-head-actions .run-again { min-width: 40px; padding-inline: 8px; }
