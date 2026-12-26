@@ -194,8 +194,8 @@ function Balances({ v, co, cur, period }: { v: AccountingView; co: string; cur: 
   const inPeriod = (codes: string[]) => rows.filter((b) => codes.includes(b.account)).reduce((a, b) => a + b.credit - b.debit, 0);
   const sales = inPeriod(["4100", "SALES", "IC_SALES"]);
   const cogs = -inPeriod(["5100", "COGS", "IC_COGS"]), when = period ? "in the period" : "to date";
-  const stockInBooks = -sum(["1400", "1420", "STOCK", "TRANSIT"]);
-  const transitStock = -sum(["1420", "TRANSIT"]);
+  const stockInBooks = -sum(["1400", "1410", "STOCK", "TRANSIT"]);
+  const transitStock = -sum(["1410", "TRANSIT"]);
   const c = v.companies.find((x) => x.id === co)!;
   const natures = ["asset", "liability", "equity", "income", "expense"];
   if (!rows.length) return <Empty title="Nothing posted">Stock movements, invoices and payments of {c.name} fill the journal.</Empty>;

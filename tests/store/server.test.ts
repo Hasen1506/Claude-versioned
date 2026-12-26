@@ -104,6 +104,8 @@ test("without its database the server still plans, says what is missing, and tak
       const short = await send(`${s.url}/api${path}`, "POST", { $ref: { revision: 3 } }, mine);
       assert.deepEqual([path, short.status, short.body.patch], [path, 409, "unfit"]);
     }
+    // 100: the list of problems says that who follows them up can't be read, so nobody is shown as "Unassigned"
+    assert.equal((await send(`${s.url}/api/tower`, "POST", plant(), mine)).body.records_away, true);
     assert.equal((await send(`${s.url}/api/examples`, "GET", undefined, mine)).status, 200);
     for (const [method, path] of [["GET", "/companies"], ["PUT", "/companies/co-1"], ["GET", "/versions"], ["POST", "/tower/items/x"]]) assert.equal((await send(`${s.url}/api${path}`, method, method === "GET" ? undefined : {}, mine)).status, 503, path);
     // somebody who is signed in is not told that they are not

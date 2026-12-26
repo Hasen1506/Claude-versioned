@@ -145,11 +145,11 @@ const bought = (ds: any) => Math.round(runPlan(ds, true).orders.filter((o) => o.
 T("BOTH-65 what expires first goes first, whether it is in stock or comes back from rework", [10, 0], () => [[[10, "2027-01-06"], [70, "2027-01-12"]], [[70, "2027-01-06"], [10, "2027-01-12"]]]
   .map((d) => bought(shelfOf(d as [number, string][], [{ qty: 20, on: "2027-01-05", until: "2027-01-08" }], [{ qty: 60, until: "2027-01-20" }]))));
 /** The most of the demand that goods with a day they come and a last day can serve, whoever gets what: a flow, pushed one path at a time. */
-const mostServed = (goods: { qty: number; on: string; until: string }[], wants: [number, string][]): number => {
+const mostServed = (goods: { qty: number; on: string; until: string }[], wants: [number, string][], days = (_w: number) => 0): number => {
   const left = goods.map((g) => g.qty), got = goods.map(() => wants.map(() => 0));
   let served = 0;
   const push = (w: number, seen: Set<number>): boolean => goods.some((g, k) => {
-    if (seen.has(k) || g.on > wants[w][1] || g.until < wants[w][1]) return false;
+    if (seen.has(k) || day(g.on, days(w)) > wants[w][1] || g.until < wants[w][1]) return false;
     seen.add(k);
     if (left[k] > 0) return (left[k]--, got[k][w]++, true);
     return wants.some((_, v) => got[k][v] > 0 && v !== w && push(v, seen) && (got[k][v]--, got[k][w]++, true));
@@ -165,6 +165,28 @@ test("BOTH-65-RANDOM no more is bought than the goods there and coming leave sho
     ds.settings.rescheduling_horizon_days = 0; // an order that comes too late for something is not pulled in: it is bought
     const all = [...stock.map((s) => ({ ...s, on: "2027-01-04" })), ...rework];
     assert.equal(bought(ds), wants.reduce((t, [q]) => t + q, 0) - mostServed(all, wants), `seed ${seed}`);
+  }
+});
+
+// The same with a depot, 2 days from the plant. It wants 4 on Mon 11 Jan and 10 on Fri 15 Jan. The plant has 4 (good until 25 Jan); 10 come back from rework on Wed 13 Jan
+// and are good until Sat 16 Jan. The 4 go first; the 10 leave on the 13th and are there on the 15th: nothing to buy. (One load of 14 for the week buys 10 and wastes the 10.)
+const byDepot = (ds: any, days: number, to: (o: any, i: number) => boolean) => {
+  ds.calendars = [{ id: "ALL", workdays: [0, 1, 2, 3, 4, 5, 6] }]; ds.settings.default_calendar = "ALL"; ds.settings.rescheduling_horizon_days = 0;
+  ds.location_products.push({ location: "DC", product: "FG", on_hand: 0 }); ds.lanes = [{ id: "L", origin: "P", destination: "DC", modes: [{ mode: "truck", transit_days: days }] }];
+  ds.demand.forEach((o: any, i: number) => { if (to(o, i)) o.location = "DC"; });
+  return ds;
+};
+T("BOTH-65 a load does not leave without the goods that come a little later and don't keep", [0, [[4, "2027-01-11"], [10, "2027-01-15"]]], () => {
+  const ds = byDepot(shelfOf([[4, "2027-01-11"], [10, "2027-01-15"]], [{ qty: 10, on: "2027-01-13", until: "2027-01-16" }], [{ qty: 4, until: "2027-01-25" }]), 2, () => true);
+  return [bought(ds), runPlan(ds, true).orders.filter((o) => o.kind === "transfer").map((o) => [o.qty, o.due_date])];
+});
+test("BOTH-65-RANDOM with a depot and more batches no more is bought than the goods leave short, however they could be shared out", () => {
+  for (let seed = 1; seed <= 400; seed++) {
+    const d = dice(seed), at = (from: number, to: number) => day("2027-01-04", d.int(from, to)), days = d.pick([0, 1, 2]);
+    const stock = Array.from({ length: d.int(2, 6) }, () => ({ qty: d.int(1, 15), until: at(0, 24) })), rework = Array.from({ length: d.int(1, 5) }, () => { const n = d.int(1, 12); return { qty: d.int(1, 10), on: day("2027-01-04", n), until: day("2027-01-04", n + d.int(0, 10)) }; });
+    const wants = Array.from({ length: d.int(3, 9) }, (): [number, string] => [d.int(1, 15), at(0, 20)]), far = wants.map(([, on]) => on >= day("2027-01-04", days) && d.chance(0.5));
+    const ds = byDepot(shelfOf(wants, rework, stock), days, (_, i) => far[i]);
+    assert.equal(bought(ds), wants.reduce((t, [q]) => t + q, 0) - mostServed([...stock.map((x) => ({ ...x, on: "2027-01-04" })), ...rework], wants, (w) => (far[w] ? days : 0)), `seed ${seed}`);
   }
 });
 

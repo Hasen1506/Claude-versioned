@@ -13,12 +13,13 @@ import { bodyOf, companyOf, datasetIn, ipOf, isObject, text } from "./request.ts
 /** The company named in `X-Company` (for its members), or what this browser keeps for itself. */
 export function spaceOf(req: Request): space.Space {
   const s = maybeSpace(req);
-  if (!s && storesElsewhere && storageTrouble()) throw notNow();
+  if (!s && isAway()) throw notNow();
   if (!s) throw new Refused("Open the app in a browser, or sign in, to use saved work.", 401);
   return s;
 }
+const isAway = () => storesElsewhere && !!storageTrouble();
 function maybeSpace(req: Request): space.Space | null {
-  if (storesElsewhere && storageTrouble()) return null;
+  if (isAway()) return null;
   const company = text(req.get("x-company"));
   if (!company) return space.browserSpace(text(req.get("x-browser-key")), ipOf(req));
   const { c, actor } = companyOf(req, "viewer", company);
@@ -82,7 +83,7 @@ export function workspaceRoutes(): Router {
   // ---- the control tower: a plan is still read by someone who keeps nothing here
   r.post("/tower", (req, res) => {
     const s = maybeSpace(req);
-    if (!s) return answer(req, res, "/tower", bodyOf(req));
+    if (!s) return answer(req, res, "/tower", bodyOf(req), isAway() ? { away: true } : undefined);
     const records = space.towerRecords(s);
     return answer(req, res, "/tower", bodyOf(req), { records, record: space.keepsMore(s), previous: previous(s) }, (seen) => { if (space.keepsMore(s)) space.mergeTowerRecords(s, records, seen); });
   });

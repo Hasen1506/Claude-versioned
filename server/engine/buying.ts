@@ -550,7 +550,7 @@ export function undoReturn(ds: Dataset, movement: string, day: string): void {
   if (!r) return;
   if (r.credit_memo) no(`${r.id} is credited with ${r.credit_memo}. Cancel the credit memo first.`);
   const l = purchaseLines(ds).get(r.order);
-  if (r.replace && ((replacementsDue(ds).get(r.id) ?? 0) < r.qty - EPS || (l && l.open < r.qty - EPS))) no(`${r.id} is replaced already, so it can't be undone.`);
+  if (r.replace && ((replacementsDue(ds).get(r.id) ?? 0) < r.qty - EPS || (l && l.open < r.qty - EPS))) no(`${r.id} is replaced already, or its order is closed, so it can't be undone.`);
   if (l?.rec && r.replace) { l.rec.ordered_qty = l.ordered; l.rec.qty = r6(l.rec.qty - r.qty); if (l.rec.qty <= EPS) closeLine(ds, l.rec, day); }
   else if (l?.rec) { l.rec.ordered_qty = r6(l.ordered + r.qty); promiseLess(l.rec, -r.qty); }
   else if (l?.done && !r.replace) {

@@ -4,6 +4,7 @@ import { Edits, Panel, StageHeader } from "../components/ui";
 import { openNewCompany } from "../lib/newCompany";
 import { go, href } from "../lib/router";
 import { parseDelimited, readXlsxWorkbook, type WorkbookSheet } from "../lib/tabular";
+import { countsIn } from "../lib/stockFile";
 import { withDaysOver } from "../lib/startDay";
 import { changesOf, FIELD_LABEL, fieldsOf, KIND_LABEL, readWorkbook, type Answers, type Columns, type FileReading, type Kind, type PlaceType, type Question } from "../lib/workbook";
 import { day } from "../lib/format";
@@ -108,7 +109,11 @@ export function Start({ ds, asNew: wantsNew = false }: { ds: Dataset | null; asN
     setBusy(true); setErr(null);
     try {
       let next = asNew ? { ...read.dataset, settings: { ...read.dataset.settings, company_name: name.trim() } } : read.dataset;
-      if (!asNew) next = (await withDaysOver(ds!, next)).dataset;
+      if (!asNew) {
+        next = (await withDaysOver(ds!, next)).dataset;
+        const c = countsIn(ds!, next);
+        if (c.counts.length) next = (await api.postActual(c.dataset, "count", { counts: c.counts, date: c.date, note: "From a stock file" })).dataset;
+      }
       if (renew) next = (await api.release(next)).dataset;
       if (asNew) {
         if (!(await openNewCompany(next, !!session))) return;

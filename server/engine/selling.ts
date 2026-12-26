@@ -95,8 +95,7 @@ export function creditsDue(ds: Dataset): { id: string; customer: string; amount:
   return (ds.returns ?? []).filter((r) => r.received_on).flatMap((r) => {
     const had = new Set((now.invoices ?? []).map((i) => i.id));
     try { [now] = ACTIONS.credit_return(now, { action: "credit_return", id: r.id } as SalesRequest, day > r.received_on! ? day : r.received_on!); } catch (e) { if (e instanceof Refused) return []; throw e; }   // credited already
-    // goods that were not billed are counted without tax, as what is to be billed is
-    return [{ id: r.id, customer: r.customer, amount: sum(now.invoices!.filter((i) => !had.has(i.id)), (i) => { const t = invoiceTotals(i, cur); return i.reference ? t.total : t.net; }) }];
+    return [{ id: r.id, customer: r.customer, amount: sum(now.invoices!.filter((i) => !had.has(i.id)), (i) => invoiceTotals(i, cur).total) }];
   });
 }
 
@@ -471,6 +470,8 @@ const ACTIONS: Record<string, (ds: Dataset, q: SalesRequest, day: string) => Don
   credit_return(ds, q, day) {
     const r = returned(ds, q.id);
     if (!r.received_on) no(`${r.id} has not come back yet. Receive it first.`);
+    if (!q.date && day < r.received_on!) day = r.received_on!;
+    if (day < r.received_on!) no(`${r.id} came back on ${r.received_on}: its credit note can't be dated before that.`);
     const credits = live(ds, "credit_note").filter((i) => i.customer === r.customer), same = (l: InvoiceLine) => !!r.order && l.order === r.order && l.product === r.product;
     let left = r6((r.received_qty ?? r.qty) - sum(credits, (i) => sum(i.lines.filter((l) => l.ret === r.id), (l) => l.qty)));
     if (left <= EPS) no(`${r.id} has already been credited (${r.credit_note}).`);

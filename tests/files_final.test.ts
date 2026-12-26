@@ -10,7 +10,10 @@ import { parseDelimited } from "../scp/web/src/lib/tabular";
 import type { Dataset } from "../scp/web/src/api/types";
 import type { JsonSchema } from "../scp/web/src/api/client";
 import { getJsonSchema } from "../server/examples.ts";
+import { countsIn } from "../scp/web/src/lib/stockFile";
+import { buildAccountingView } from "../server/engine/commercial.ts";
 import { computePlanBundle } from "../server/engine/core.ts";
+import { postActual } from "../server/engine/execution.ts";
 import { dice } from "./golden/random.ts";
 
 const SETS = JSON.parse(readFileSync(new URL("./fixtures/final-files.json", import.meta.url), "utf8")) as Record<string, Record<string, string>>;
@@ -136,4 +139,70 @@ test("74: a count in a title is read whatever stands after it, or asked", () => 
   // a name the product doesn't have is asked about, never read as 1 in silence; a size is no count
   const ask = (title: string) => read(files(title)).questions.filter((q) => q.id === "batch").length;
   assert.deepEqual(["BOM for 100 centrifugal pieces", "BOM for 5 HP pump", "BOM for 3 phase pump"].map(ask), [1, 0, 0]);
+});
+
+// 72: the rest. A total by the name of what it adds up is no item, "Overall" and "Colgate Total" are one when the numbers say so.
+const TOTALS = ["Page Total", "Factory Total", "Total for Factory", "Overall", "Sum", "Plant-wise Total", "Total of Pune Plant", "MG Total", "Warehouse Sub Total", "Overall:", "Sum Total"];
+test("72: page, factory and overall totals are no items", () => {
+  for (const name of TOTALS) {
+    const r = read({ "stock.csv": `Item,Plant,Qty\nMG,Pune Plant,10\nTS,Pune Plant,25\n${name},,35` });
+    assert.deepEqual(r.dataset.products!.map((p) => p.id), ["MG", "TS"], name);
+    assert.match(r.files[0].skipped[0].why, /total/i, name);
+  }
+  // items with such names: their number is no sum of the rows above
+  for (const name of ["Overall", "Colgate Total", "Overall XL", "Factory Lamp", "Page Marker", "Total for Men"])
+    assert.equal(read({ "stock.csv": `Item,Plant,Qty\nMG,Pune Plant,10\nTS,Pune Plant,25\n${name},Pune Plant,60` }).dataset.products!.length, 3, name);
+});
+test("72: 150 random sheets with totals under each plant and at the end: the items and their stock are what was written", () => {
+  for (let seed = 1; seed <= 150; seed++) {
+    const d = dice(seed), rows = ["Item,Plant,Qty"], want = new Map<string, number>();
+    let all = 0;
+    for (const plant of ["Pune", "Delhi", "Goa"].slice(0, d.int(1, 3))) {
+      let part = 0;
+      for (let k = 0; k < d.int(2, 5); k++) { const id = `${plant[0]}-${k}`, q = d.int(1, 400); rows.push(`${id},${plant},${q}`); want.set(id, q); part += q; }
+      if (d.chance(0.7)) rows.push(`${d.pick([`${plant} Total`, `Total for ${plant}`, "Page Total", "Sub-Total", "Overall"])},,${part}`);
+      all += part;
+    }
+    rows.push(`${d.pick(TOTALS.filter((x) => !/MG|Pune/.test(x)))},,${all}`);
+    const { dataset } = read({ "stock.csv": rows.join("\n") });
+    assert.deepEqual(Object.fromEntries(dataset.location_products!.map((l) => [l.product, l.on_hand])), Object.fromEntries(want), `sheet ${seed}\n${rows.join("\n")}`);
+  }
+});
+
+test("107: a discount in percent comes off the price beside it", () => {
+  // 10 at 100 less 10 % is 90 each; the second line has none; under "Discount" alone 5% says so in the cell; an amount of money is not a percentage
+  const orders = (head: string, a: string, b: string) => read({ "sales orders.csv": `SO No,Customer,Item,Qty,Unit Price,${head},Due Date\nSO1,Shop,Kettle,10,100,${a},2027-01-15\nSO2,Shop,Kettle,4,100,${b},2027-01-15\n` });
+  const got = (r: ReturnType<typeof read>) => (r.dataset.demand ?? []).map((d) => [d.price, d.discount ?? 0]);
+  assert.deepEqual(got(orders("Discount %", "10", "")), [[90, 0.1], [100, 0]]);
+  assert.deepEqual(got(orders("Disc%", "12.5", "0")), [[87.5, 0.125], [100, 0]]);
+  assert.deepEqual(got(orders("Discount", "5%", "")), [[95, 0.05], [100, 0]]);
+  assert.deepEqual(got(orders("Discount %", "0.5", "0")), [[99.5, 0.005], [100, 0]], "half a percent");
+  const money = orders("Discount", "50", "");
+  assert.deepEqual(got(money), [[100, 0], [100, 0]]); assert.ok(money.files[0].ignored.includes("Discount"));
+  const bought = read({ "purchase orders.csv": "PO No,Supplier,Item,Qty,Rate,Discount %,Due Date\nPO1,Steelco,Coil,20,50,4,2027-01-15\n" }).dataset;
+  assert.equal(bought.receipts![0].price, 48);
+});
+test("107: random order files with a discount give the company of the same file with the net price written out", () => {
+  for (let seed = 1; seed <= 150; seed++) {
+    const d = dice(seed), rows = Array.from({ length: d.int(1, 8) }, (_, i) => ({ no: `SO${i + 1}`, item: `I${d.int(1, 3)}`, qty: d.int(1, 40), price: d.int(1, 50) * 10, off: d.pick([0, 5, 10, 25]) }));
+    if (!rows.some((r) => r.off)) rows[0].off = 5;
+    const sheet = (net: boolean) => read({ "sales orders.csv": `SO No,Customer,Item,Qty,Unit Price${net ? "" : ",Discount %"},Due Date\n${rows.map((r) => `${r.no},Shop,${r.item},${r.qty},${net ? (r.price * (100 - r.off)) / 100 : `${r.price},${r.off}`},2027-01-15`).join("\n")}\n` })
+      .dataset.demand!.map((x) => [x.id, x.product, x.qty, x.price]);
+    assert.deepEqual(sheet(false), sheet(true), `file ${seed}`);
+  }
+});
+
+test("107: a stock file is a count of its day, and what the books opened with stays", () => {
+  // 50 at 100 when the books began; 10 left on the 5th; the file of the 6th says 45: 5 more than booked. A new product's stock is its opening stock.
+  const ds = { ...company(MONDAY), locations: [{ id: "P", name: "P", type: "plant" }], products: [{ id: "A", name: "A", type: "FG", standard_cost: 100 }, { id: "B", name: "B", type: "FG", standard_cost: 10 }],
+    location_products: [{ location: "P", product: "A", on_hand: 40 }], movements: [{ id: "MOV-00001", type: "issue", date: "2027-01-05", location: "P", product: "A", qty: 10, stock_type: "unrestricted", note: "", final: false }] } as unknown as Dataset;
+  const next = readWorkbook([{ name: "stock", grid: parseDelimited("Item,Plant,Stock\nA,P,45\nB,P,7\n") }], ds, { moveStart: false }, "2027-01-06").dataset;
+  const c = countsIn(ds, next);
+  assert.deepEqual([c.counts, c.date], [[{ location: "P", product: "A", qty: 45 }], "2027-01-05"]);
+  const r = postActual(c.dataset as never, { action: "count", counts: c.counts, date: c.date } as never);
+  assert.ok(r.report.ok, r.report.message);
+  const books = buildAccountingView(r.dataset as never), on = (a: string) => books.balances.find((b) => b.account === a)?.balance ?? 0;
+  assert.deepEqual([on("3100"), on("1400"), on("5210")], [-(50 * 100 + 7 * 10), 45 * 100 + 7 * 10, -500]);
+  assert.deepEqual(books.checks.filter((x) => !x.ok), []);
+  assert.equal(countsIn({ ...ds, movements: [] }, next).counts.length, 0);   // before the books begin, the file is the opening stock
 });

@@ -558,6 +558,8 @@ function CarrierBillRow({ bill, currency, ds }: {
   </tr>;
 }
 
+const later = (a: string, b: string) => (a > b ? a : b);
+
 // ---- returns to suppliers -----------------------------------------------------------------------------------
 export function Returns({ res, ds }: { res: PurchasingView; ds: Dataset }) {
   const pay = res.payables!;
@@ -568,15 +570,16 @@ export function Returns({ res, ds }: { res: PurchasingView; ds: Dataset }) {
   const [reason, setReason] = useState("");
   const [where, setWhere] = useState<StockType>("blocked");
   const [replace, setReplace] = useState(false);
+  const [on, setOn] = useState(ds.settings.planning_start), [dates, setDates] = useState<Record<string, string>>({});
   const [refs, setRefs] = useState<Record<string, string>>({});
   const { busy, run, banners } = usePoAction();
   const sel = lines.find((l) => l.id === order);
   const send = () => run("return_goods", "", { lines: [{ id: order, qty: Number(n || 0), final: false }], note: reason, stock_type: where, replace,
-    date: ds.settings.planning_start }, () => { setN(""); setReason(""); });
+    date: on }, () => { setN(""); setReason(""); });
   return (
     <div className="stack">
       {banners}
-      <Panel title="Send goods back to the supplier" actions={<Edits><button className="btn accent" disabled={busy || !order || !(Number(n) > 0)} onClick={send}>Send them back</button></Edits>}>
+      <Panel title="Send goods back to the supplier" actions={<Edits><button className="btn accent" disabled={busy || !order || !on || !(Number(n) > 0)} onClick={send}>Send them back</button></Edits>}>
         {lines.length === 0 ? <Empty title="Nothing received yet">Goods received on a purchase order can be sent back from here.</Empty> : (
           <div className="row wrap" style={{ gap: 12, alignItems: "flex-end" }}>
             <label className="field"><span className="label">Order line</span><select className="input" style={{ maxWidth: 340 }} aria-label="Order line sent back" value={order} onChange={(e) => setOrder(e.target.value)}>
@@ -588,6 +591,7 @@ export function Returns({ res, ds }: { res: PurchasingView; ds: Dataset }) {
             <label className="field"><span className="label">From</span><select className="input" aria-label="Stock it leaves" value={where} onChange={(e) => setWhere(e.target.value as StockType)}>
               <option value="blocked">blocked stock</option><option value="quality">quality inspection</option><option value="unrestricted">unrestricted stock</option>
             </select></label>
+            <label className="field"><span className="label">Sent on</span><input className="input" type="date" style={{ width: 150 }} aria-label="Sent back on" value={on} onChange={(e) => setOn(e.target.value)} /></label>
             <label className="field"><span className="label">Why</span><input className="input" style={{ width: 180 }} aria-label="Why it goes back" value={reason} onChange={(e) => setReason(e.target.value)} /></label>
             <label className="row small"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> The supplier replaces them</label>
           </div>
@@ -608,8 +612,10 @@ export function Returns({ res, ds }: { res: PurchasingView; ds: Dataset }) {
                     <td>{r.status === "to credit" && <Edits><span className="row" style={{ gap: 6 }}>
                       <input className="input" style={{ width: 150 }} placeholder="Their credit no." aria-label={`Credit memo number for ${r.id}`}
                         value={refs[r.id] ?? ""} onChange={(e) => setRefs({ ...refs, [r.id]: e.target.value })} />
-                      <button className="btn sm" disabled={busy} onClick={() => run("enter_invoice", "", { return_id: r.id, reference: refs[r.id] ?? "",
-                        date: ds.settings.planning_start })}>Credit memo in</button></span></Edits>}</td>
+                      <input className="input" type="date" style={{ width: 150 }} aria-label={`Credit memo date for ${r.id}`} min={r.date}
+                        value={dates[r.id] ?? later(r.date, ds.settings.planning_start)} onChange={(e) => setDates({ ...dates, [r.id]: e.target.value })} />
+                      <button className="btn sm" disabled={busy || dates[r.id] === ""} onClick={() => run("enter_invoice", "", { return_id: r.id, reference: refs[r.id] ?? "",
+                        date: dates[r.id] ?? later(r.date, ds.settings.planning_start) })}>Credit memo in</button></span></Edits>}</td>
                   </tr>
                 ))}
               </tbody>

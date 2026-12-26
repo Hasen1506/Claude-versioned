@@ -53,13 +53,17 @@ test("a purchase goes from the plan to a paid invoice, and goods sent back to a 
   await page.getByLabel("Quantity sent back").fill("5");
   await page.getByLabel("Stock it leaves").selectOption("unrestricted");
   await page.getByLabel("Why it goes back").fill("dented");
+  const first = (await company(page)).settings.planning_start as string, later = (n: number) => new Date(Date.parse(first) + n * 864e5).toISOString().slice(0, 10);
+  await page.getByLabel("Sent back on").fill(later(1));   // 107: each on its own day
   await page.getByRole("button", { name: "Send them back" }).click();
   await done(page, /RS-\d+|back/i);
   expect(await stock()).toBe(full - 5);
+  await page.getByLabel(/^Credit memo date for/).fill(later(2));
   await page.getByRole("button", { name: "Credit memo in" }).click();
   await done(page, /CM-\d+/);
   const kept = await company(page);
   expect(kept.supplier_returns.at(-1).credit_memo).toBe(kept.supplier_invoices.at(-1).id);
+  expect([kept.supplier_returns.at(-1).date, kept.supplier_invoices.at(-1).date]).toEqual([later(1), later(2)]);
   expect(kept.supplier_invoices.at(-1).kind).toBe("credit_memo");
 });
 

@@ -66,7 +66,7 @@ export function useWorkWaiting(ds: Dataset): JobWork[] {
   const plan = runs.plan.data?.ok ? runs.plan.data : null;
   const tower = runs.tower.data?.ok ? runs.tower.data : null;
   const firm = plan ? firmCandidates(ds, plan.orders).length : 0;
-  const problems = tower ? tower.worklist.filter((w) => w.status === "open").length : 0;
+  const problems = tower && !tower.records_away ? tower.worklist.filter((w) => w.status === "open").length : 0;
   add("planning", [
     firm > 0 && { text: `${plural(firm, "planned order")} in the firm zone to make firm`, to: href("plan", "firm") },
     problems > 0 && { text: `${plural(problems, "problem")} on the follow-up list`, to: href("tower", "inbox") },

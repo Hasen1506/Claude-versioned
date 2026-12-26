@@ -59,7 +59,7 @@ function towerAnswer(res: TowerResult) {
   const late = live.filter((w) => w.breached).length;
   return <>{graded.length ? <>{graded.length - off.length} of {plural(graded.length, "graded measure")} {graded.length - off.length === 1 ? "is" : "are"} on or near target
     {off.length ? <>; off target: {off.slice(0, 3).map((k) => k.name).join(", ")}{off.length > 3 ? ` and ${off.length - 3} more` : ""}.</> : "."}</> : "No measure has data yet."}
-    {" "}{live.length ? <>{plural(live.length, "problem")} {live.length === 1 ? "is" : "are"} open{late ? <>, {late} past {late === 1 ? "its" : "their"} time limit</> : null}.</> : <>No problems are open.</>}</>;
+    {" "}{res.records_away ? "Which problems are still open can't be read just now." : live.length ? <>{plural(live.length, "problem")} {live.length === 1 ? "is" : "are"} open{late ? <>, {late} past {late === 1 ? "its" : "their"} time limit</> : null}.</> : <>No problems are open.</>}</>;
 }
 
 export function Tower({ route }: { route: string[] }) {
@@ -86,7 +86,7 @@ export function Tower({ route }: { route: string[] }) {
   const nav = (
     <Tabs<View> value={view === "worklist" ? "inbox" : view} onChange={(v) => go("tower", v)} tabs={[
       { id: "kpis", label: "Measures", count: res?.kpis.length },
-      { id: "inbox", label: "Problems", count: res ? live.length : undefined },
+      { id: "inbox", label: "Problems", count: res && !res.records_away ? live.length : undefined },
       { id: "fixes", label: "Compare fixes" },
       { id: "ask", label: "Ask the plan" },
       { id: "quality", label: "Data quality", count: res?.data_quality.reduce((a, r) => a + r.count, 0) },
@@ -119,9 +119,12 @@ export function Tower({ route }: { route: string[] }) {
     {nav}
     {view === "kpis" && <Kpis res={res} cur={cur} sel={route[2]} />}
     {(view === "inbox" || view === "worklist") && lens}
+    {res.records_away && (view === "inbox" || view === "worklist") && <div className="banner warning" role="status" style={{ marginBottom: 14 }}>
+      <span><b>The follow-up list can't be read just now.</b> {view === "inbox" ? "Below is every problem the plan shows, also those already closed." : "Owners, notes, ages and what is closed are safe, and shown again when the place they are kept in is back."}</span>
+      <button className="btn sm" disabled={run.running} onClick={() => store.run("tower")}>Try again</button></div>}
     {view === "inbox" && <Inbox res={res} ds={ds} cur={cur} />}
     {view === "fixes" && <TowerFixes ds={ds} cur={cur} />}
-    {view === "worklist" && <Worklist res={res} ds={ds} rev={run.revision ?? 0} />}
+    {view === "worklist" && !res.records_away && <Worklist res={res} ds={ds} rev={run.revision ?? 0} />}
     {view === "quality" && <Quality res={res} />}
   </>);
 }
@@ -334,7 +337,7 @@ function Inbox({ res, ds, cur }: { res: TowerResult; ds: Dataset; cur: string })
   return (
     <div className="stack">
       <div className="grid-auto">
-        <StatTile label="Money at risk" value={money(res.money_at_risk, cur)} sub={`across ${plural(ranked.length, "open problem")}`} tone="hl" />
+        <StatTile label="Money at risk" value={money(res.money_at_risk, cur)} sub={`across ${plural(ranked.length, res.records_away ? "problem" : "open problem")}`} tone="hl" />
         <StatTile label="Top 3" value={money(top3, cur)} sub={`${pct(res.money_at_risk ? top3 / res.money_at_risk : 0, 0)} of it`} />
       </div>
       <div className="row wrap" style={{ gap: 8 }}>

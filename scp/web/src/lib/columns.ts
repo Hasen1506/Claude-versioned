@@ -90,6 +90,9 @@ export function tableIn(grid: Grid, known: (heading: string) => boolean): Table 
   const out: Table = { grid: [grid[head] ?? []], lines: [line(head)], above: grid.slice(0, head).map((r) => r.filter((c) => c.trim()).join(" ")), under: new Map(), totals: [] };
   const seen = new Set<string>(), heads = (grid[head] ?? []).map(readHeading);
   const names = NAMED.map((words) => heads.flatMap((h, i) => (words.some((w) => says(h, w)) ? [i] : [])));
+  // what each column adds up to: all rows so far, and those since the last total
+  const all: number[] = [], part: number[] = [], numbers = (row: string[]) => row.flatMap((c, k) => { const n = readNumber(c); return n === null ? [] : [[k, n] as const]; });
+  const sum = (row: string[]) => numbers(row).some(([k, n]) => n !== 0 && [all[k], part[k]].some((s) => s !== undefined && Math.abs(s - n) < 0.005 * Math.abs(n)));
   let under = out.above;
   const top = (grid[head] ?? []).map(plain), wide = (grid[head] ?? []).filter((c) => c.trim()).length;
   grid.slice(head + 1).forEach((row, i) => {
@@ -98,7 +101,8 @@ export function tableIn(grid: Grid, known: (heading: string) => boolean): Table 
     // the next recipe's own title, and its headings once more
     if (wide > 2 && (cells.length <= 2 || (cells.length === 3 && readNumber(cells[1]) !== null && readUnit(cells[2]))) && readBatch(cells.join(" "))) { under = [cells.join(" ")]; return; }
     out.under.set(line(head + 1 + i), under);
-    if (isTotalRow(row, (v, c) => seen.has(`${c}|${v.toLowerCase()}`), names)) { out.totals.push({ line: line(head + 1 + i), why: "a total of the rows above" }); return; }
+    if (isTotalRow(row, (v, c) => seen.has(`${c}|${v.toLowerCase()}`), names, () => sum(row))) { part.length = 0; out.totals.push({ line: line(head + 1 + i), why: "a total of the rows above" }); return; }
+    for (const [k, n] of numbers(row)) { all[k] = (all[k] ?? 0) + n; part[k] = (part[k] ?? 0) + n; }
     row.forEach((c, k) => seen.add(`${k}|${c.trim().toLowerCase()}`));
     out.grid.push(row); out.lines.push(line(head + 1 + i));
   });

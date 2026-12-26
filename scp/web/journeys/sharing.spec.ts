@@ -378,3 +378,70 @@ test("an invitation and a new-password link open as they are, on this site", asy
   }
   expect(id).toBeTruthy();
 });
+
+test("99: a change that waits for approval, or is only in an open version, is not called saved", async ({ browser }) => {
+  const [asha, ravi] = await Promise.all([person(browser, "Asha"), person(browser, "Ravi")]);
+  const id = await shared(asha, plant(), ravi), page = ravi.page;
+  await asha.send("PUT", `/api/companies/${id}/approval`, { approval: true });
+  await open(page);
+  await page.goto("/#/setup/company");
+  await page.getByLabel("Company name").fill("Another name");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator(".banner.info")).toContainText("Waits for approval", { timeout: 15_000 });
+  await expect(page.locator(".banner.info")).not.toContainText("Saved");
+});
+
+test("100: while the follow-up list can't be read, no problem is called open or unassigned", async ({ page }) => {
+  await openExample(page, "kitchenware_network");
+  await page.route("**/api/tower", async (r) => { const a = await r.fetch(); await r.fulfill({ json: { ...await a.json(), records_away: true } }); });
+  await page.goto("/#/tower/worklist");
+  await page.getByRole("button", { name: /^(Rec|C)alculate$/ }).click();
+  await expect(page.getByText("The follow-up list can't be read just now.")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText("By owner", { exact: true })).toHaveCount(0);
+  await expect(page.locator("main")).not.toContainText(/problems? (is|are) open/);
+  await page.unroute("**/api/tower");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("By owner", { exact: true })).toBeVisible({ timeout: 20_000 });
+});
+
+test("101: a change is saved once the server is back, also when a colleague saved just before", async ({ browser }) => {
+  const [asha, ravi] = await Promise.all([person(browser, "Asha"), person(browser, "Ravi")]);
+  const id = await shared(asha, plant(), ravi), page = ravi.page;
+  await open(page);
+  await saves(asha, id, (ds) => { ds.location_products.find((r) => r.product === "BLENDER" && r.location === "PLANT")!.on_hand = 5; return ds; });
+  // the save is refused for Asha's, and the database goes away before the two are merged
+  let away = 0;
+  await page.route("**/api/companies/*/merge", (r) => (away++ < 1 ? r.fulfill({ status: 503, json: { detail: "This app can't reach the place where it keeps shared companies" } }) : r.fallback()));
+  await setStock(page, 77);
+  await expect.poll(async () => { const { dataset } = await now(asha, id); return [stock(dataset, "MOTOR"), stock(dataset, "BLENDER")]; }, { timeout: 40_000 }).toEqual([77, 5]);
+  expect(away).toBeGreaterThan(1);
+});
+
+test("102: two windows of one browser, both unsaved: reloading one keeps its change, and both are saved", async ({ browser }) => {
+  const asha = await person(browser, "Asha"), page = asha.page;
+  const { id } = await asha.send("POST", "/api/companies", { dataset: plant() });
+  await open(page);
+  const other = await page.context().newPage();
+  await other.goto("/#/home");
+  await settled(other);
+  for (const p of [page, other]) await failSaves(p);
+  await setStock(page, 77);
+  await expect(banner(page)).toContainText("Not saved", { timeout: 15_000 });
+  await setStock(other, 5, BLENDERS);
+  await expect(banner(other)).toContainText("Not saved", { timeout: 15_000 });
+  page.on("dialog", (d) => void d.accept());
+  await page.reload();
+  await expect(onHand(page)).toHaveValue("77");
+  for (const p of [page, other]) await p.unroute("**/api/companies/*");
+  await expect.poll(async () => { const { dataset } = await now(asha, id); return [stock(dataset, "MOTOR"), stock(dataset, "BLENDER")]; }, { timeout: 60_000 }).toEqual([77, 5]);
+});
+
+test("105: an invoice printed from the opened copy of unsaved work has the company's bank details", async ({ browser }) => {
+  const asha = await person(browser, "Asha"), page = asha.page;
+  const number = async () => { await page.goto("/#/msme/billing"); await page.getByRole("button", { name: /bank/i }).first().click(); return page.locator("label", { hasText: /account n/i }).locator("input"); };
+  await asha.send("POST", "/api/companies", { dataset: plant() });
+  await open(page);
+  await (await number()).fill("5010001234");
+  await openedCopy(page);
+  await expect(await number()).toHaveValue("5010001234");
+});

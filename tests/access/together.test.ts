@@ -8,6 +8,8 @@ import { firmOrders } from "../../server/engine/orders.ts";
 import { postActual } from "../../server/engine/execution.ts";
 import { applySchedule } from "../../server/engine/schedule.ts";
 import { batchBook, runActuals } from "../../server/engine/journal.ts";
+import { merge } from "../../server/company/merge.ts";
+import { dice } from "../golden/random.ts";
 import { Person, start, stop, type Json } from "./app.ts";
 import { plant } from "./plant.ts";
 
@@ -235,4 +237,57 @@ test("27: a schedule makes a new suggestion firm, not the order that once had it
   assert.equal(runPlan(ds).orders.find((o) => o.kind === "make")!.id, make.id);
   const r = applySchedule(ds).dataset!.receipts!;
   assert.deepEqual(r.map((x) => [x.product, x.qty]), [["BLENDER", 1], ["MIXER", 30]]);
+});
+
+const ordersOf = (ds: Dataset) => (ds.purchase_orders ?? []).map((p) => [p.id, ...ds.receipts!.filter((r) => r.po === p.id).map((r) => `${r.qty} ${r.product}`)]);
+test("103: the same goods ordered for two days of one week are ordered once, and goods wanted on both days twice", async () => {
+  // 60 blenders wanted on Thursday the 22nd, 20 there: the plan asks for 40. Asha's customer wants 70, and on Tuesday the 20th:
+  // she orders 50 for then, and Ravi 40 for Thursday. 50 are wanted in all.
+  const sooner: Do = (d) => orderOf("BLENDER")({ ...d, demand: d.demand!.map((x) => (x.id === "SO-00002" ? { ...x, qty: 70, date: "2026-01-20" } : x)) });
+  const one = await kept(twoSuggestions(), sooner, orderOf("BLENDER"));
+  assert.deepEqual(onOrder(one.now), [["BLENDER", 50]]);
+  assert.match(one.report.left_out[0], /BLENDER, on PO-00001 \(50 ordered there, 40 in yours\)/);
+  // The other way round Asha's 40 stand, and the plan asks for the 10 that are missing.
+  const two = await kept(twoSuggestions(), orderOf("BLENDER"), sooner);
+  assert.deepEqual(onOrder(two.now), [["BLENDER", 40]]);
+  assert.deepEqual(suggestions(two.now).filter((o) => o.product === "BLENDER").map((o) => o.qty), [10]);
+  // Asha's other customer wants 70 on the 20th. The plan makes one order of the week: 70 + 60 - 20 = 110, and that is all there is to buy.
+  const more: Do = (d) => orderOf("BLENDER")({ ...d, demand: [...d.demand!, { ...d.demand![0], id: "SO-00003", product: "BLENDER", qty: 70, date: "2026-01-20" }] });
+  assert.deepEqual(onOrder((await kept(twoSuggestions(), more, orderOf("BLENDER"))).now), [["BLENDER", 110]]);
+});
+
+test("103: over random orders of two people, no more is bought than is wanted, and nothing that is wanted is lost", () => {
+  let over = 0, both = 0;
+  for (let seed = 1; seed <= 200; seed++) {
+    const d = dice(seed), day = (n: number) => new Date(Date.parse("2026-01-12") + n * 864e5).toISOString().slice(0, 10), ds = twoSuggestions();
+    ds.demand = Array.from({ length: d.int(1, 4) }, (_, k) => ({ ...ds.demand![0], id: `SO-1000${k}`, product: "BLENDER", qty: d.int(5, 60), date: day(d.int(3, 24)) }));
+    // each first writes down what a customer told them, of an order of their own, and then orders some of what the plan asks for
+    const does = (own: number): Do => (x) => {
+      const demand = x.demand!.map((r, k) => (k % 2 === own && d.chance(0.5) ? { ...r, qty: Math.max(1, r.qty + d.int(-20, 20)), date: day(d.int(3, 24)) } : r)), now = { ...x, demand } as Dataset;
+      const pick = suggestions(now).filter(() => d.chance(0.8));
+      return pick.length ? createPurchaseOrders(now, pick.map((o) => ({ id: o.id })), DAY).dataset as Dataset : now;
+    };
+    const [a, b] = [does(0)(structuredClone(ds)), does(1)(structuredClone(ds))], r = merge(ds as never, b as never, a as never, {}, false, "Asha", true), m = r.merged as unknown as Dataset;
+    const sum = (list: { qty: number }[]) => list.reduce((t, x) => t + x.qty, 0), wanted = Math.max(0, sum(m.demand as never) - 20), bought = sum((m.receipts ?? []) as never), asks = sum(suggestions(m));
+    assert.ok(bought + asks >= wanted - 1e-6, `pair ${seed}: ${bought} bought and ${asks} asked for, of ${wanted}`);
+    // what either of them bought alone is theirs to have bought; together it is no more than that or what is wanted
+    const most = Math.max(sum((a.receipts ?? []) as never), sum((b.receipts ?? []) as never), wanted);
+    if (bought > most + 1e-6) over++;
+    if ((a.receipts ?? []).length && (b.receipts ?? []).length) both++;
+  }
+  // what is left over is a second order for more than half of what was still missing: it stands, and the page says so
+  assert.ok(both > 100 && over <= both / 12, `${over} of ${both} pairs bought too much`);
+});
+
+test("106: two orders to one supplier made at once stay two orders, each with its own release", async () => {
+  // 30 motors at 10 are 300 and 25 blenders at 10 are 250: each under the limit of 400, together over it
+  const base = (): Dataset => { const ds = twoSuggestions(); ds.purchasing_sources = ds.purchasing_sources!.map((s) => ({ ...s, supplier: "ACME" })); return { ...ds, purchasing: { ...ds.purchasing, approval_limit: 400 } } as Dataset; };
+  const oneOff = (source: string, qty: number): Do => (d) => { const r = createOneOffPo(d, source, qty, null, DAY); assert.ok(r.dataset, JSON.stringify(r.report)); return r.dataset as Dataset; };
+  const { now } = await kept(base(), oneOff("BUY-MOTOR", 30), oneOff("BUY-BLENDER", 25));
+  assert.deepEqual(ordersOf(now), [["PO-00001", "30 MOTOR"], ["PO-00002", "25 BLENDER"]]);
+  assert.equal(new Set(now.receipts!.map((r) => r.id)).size, 2);
+  // 5 motors each, the same day: 10 motors, and it is said
+  const same = await kept(base(), oneOff("BUY-MOTOR", 5), oneOff("BUY-MOTOR", 5));
+  assert.deepEqual(ordersOf(same.now), [["PO-00001", "5 MOTOR"], ["PO-00002", "5 MOTOR"]]);
+  assert.match(same.report.also[0], /MOTOR/);
 });

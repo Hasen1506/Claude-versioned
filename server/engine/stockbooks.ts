@@ -84,7 +84,7 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
   const opening = [...state.values()].map((b) => { b.qty = Math.max(0, b.qty); b.value = round(b.qty * b.price); return { ...b }; });
 
   const postings: Posting[] = [], done = new Map<string, Posting>(), transit = new Map<string, { qty: number; price: number }>();
-  const making = new Set([...(ds.receipts ?? []), ...(ds.closed_orders ?? [])].filter((r) => r.kind === "production").map((r) => r.id)), fromCustomer = new Set((ds.returns ?? []).flatMap((r) => r.movements ?? []));
+  const making = new Set([...(ds.receipts ?? []), ...(ds.closed_orders ?? [])].filter((r) => r.kind === "production").map((r) => r.id)), fromCustomer = new Set((ds.returns ?? []).flatMap((r) => r.movements ?? [])), customerReturns = new Set((ds.returns ?? []).map((r) => r.id));
   /** Shipments between places by movement: what they cost the sender, and what one unit was sold on for. */
   const shipped = new Map<string, { cost: number; price: number; basis: string }>(), totals = { intercompany_sales: 0, intercompany_cost: 0 };
   const billedAt = new Map((ds.intercompany_invoices ?? []).filter((i) => !i.cancelled && i.kind !== "credit_note").flatMap((i) => i.lines.map((l) => [l.movement, l.price] as const)));
@@ -205,13 +205,13 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
       const v = round(qty * (m.unit_cost || (b.control === "standard" ? b.standard : m.standard_price || b.standard)));
       return book({ ...at, what: "production receipt", amount: v, rest: [{ account: ACCOUNT.wip, amount: -v }] }, b);
     }
-    if (m.type === "receipt" && fromCustomer.has(m.id)) { const v = round(qty * b.price); return book({ ...at, what: "returned by a customer", amount: v, rest: [{ account: ACCOUNT.sold, amount: -v }] }, b, dear.get(b)); }
+    if (m.type === "receipt" && (fromCustomer.has(m.id) || (!!ref && customerReturns.has(ref) && !lines.has(ref)))) { const v = round(qty * b.price); return book({ ...at, what: "returned by a customer", amount: v, rest: [{ account: ACCOUNT.sold, amount: -v }] }, b, dear.get(b)); }
     if (!ref && m.type === "receipt") { const v = round(qty * (b.control === "standard" ? b.standard : m.unit_cost || b.price)); return book({ ...at, what: "goods without an order", amount: v, rest: [{ account: ACCOUNT.own, amount: -v }] }, b, m.unit_cost ? undefined : dear.get(b)); }
     if (m.type === "receipt" || (m.type === "return" && ref && lines.has(ref))) {
       // bought goods in, or back to the supplier: owed at the order's price, in stock at the price the books hold
       // (what goes back goes back at what it came in at: the currency has no part in it)
       const l = ref ? lines.get(ref) : undefined, known = !l || rateKnown(ds, l.currency), paid = known && l && l.price && m.unit_cost === l.price ? 0 : m.unit_cost;   // the same figure in another currency: it was received before there was a rate
-      const unit = (qty < 0 && ref ? averageOf(ref) : null) ?? (known ? paid || (l?.price ? toCompanyCurrency(ds, l.price, l.currency) : 0) || b.price : paid === l!.price ? b.price : paid || b.price), came = ref ? come(ref, m.id, qty, unit) : undefined, owed = came?.owed ?? round(qty * unit), value = b.control === "standard" ? round(qty * b.standard) : qty > 0 ? owed : out;
+      const unit = (qty < 0 && ref ? averageOf(ref) : null) ?? (known ? paid || (l?.price ? l.price * bookedRate(ds, { currency: l.currency, fx_rate: m.fx_rate }) : 0) || b.price : paid === l!.price ? b.price : paid || b.price), came = ref ? come(ref, m.id, qty, unit) : undefined, owed = came?.owed ?? round(qty * unit), value = b.control === "standard" ? round(qty * b.standard) : qty > 0 ? owed : out;
       return book({ ...at, what: qty > 0 ? "goods receipt" : "returned to supplier", amount: value, rest: [{ account: ACCOUNT.received, amount: -owed }, { account: ACCOUNT.price, amount: round(owed - value) }],
         why: qty > 0 ? `Order price (${round(unit)}) against the standard (${round(b.standard)})` : `Sent back at the order's price (${round(unit)}), in stock at ${round(b.price)}` }, b, qty > 0 ? came?.dear : undefined);
     }

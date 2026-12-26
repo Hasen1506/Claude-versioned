@@ -7,6 +7,8 @@ import type { Dataset } from "../api/types";
 import { columnsFor, exportRows, matchHeaders, tableFor, templateRows, type ImportKind } from "../lib/importer";
 import { commitImportWithBootstrap, previewImportWithBootstrap } from "../lib/importBootstrap";
 import { download, parseDelimited, readFile, toCsv, type Grid } from "../lib/tabular";
+import { countsIn } from "../lib/stockFile";
+import { api } from "../api/client";
 import { byKey, type CollectionKey } from "../model/collections";
 import { useSchema } from "../schema/SchemaForm";
 import { store } from "../state/store";
@@ -72,10 +74,10 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
   const same = good.filter((r) => r.same).length;
   const bad = (res?.rows.length ?? 0) - good.length;
 
-  const apply = () => {
+  const apply = async () => {
     if (!table || !res) return;
     let summary = "";
-    const taken = store.update((d) => {
+    const read = (d: Dataset) => {
       const outcome = commitImportWithBootstrap(d, table, cols, ckey, kind, { ...opt, replace });
       const extras: string[] = [];
       if (outcome.created.createdProducts) extras.push(`${outcome.created.createdProducts} new product${outcome.created.createdProducts === 1 ? "" : "s"}`);
@@ -83,7 +85,16 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
       if (outcome.created.createdResources) extras.push(`${outcome.created.createdResources} new resource${outcome.created.createdResources === 1 ? "" : "s"}`);
       if (outcome.created.createdLocationProducts) extras.push(`${outcome.created.createdLocationProducts} stocking pair${outcome.created.createdLocationProducts === 1 ? "" : "s"}`);
       summary = `${outcome.imported} row${outcome.imported === 1 ? "" : "s"} imported${outcome.skipped ? `; ${outcome.skipped} skipped` : ""}${extras.length ? `. Also added: ${extras.join(", ")}` : ""}. Undo brings the old data back.`;
-    });
+    };
+    // stock of goods that have moved already is a count, and is posted as one
+    const next = ckey === "location_products" && ds.movements?.length ? structuredClone(ds) : null;
+    if (next) read(next);
+    const c = next && countsIn(ds, next);
+    let taken = true;
+    try {
+      if (c?.counts.length) store.replace((await api.postActual(c.dataset, "count", { counts: c.counts, date: c.date, note: "From a stock file" })).dataset, ds);
+      else taken = store.update(read);
+    } catch (e) { setDone(null); setErr(e instanceof Error ? e.message : String(e)); return; }
     // the file stays, to be put right
     if (!taken) { setDone(null); setErr(`Nothing was imported. ${store.get().save.refusedWhy ?? "You can read this company, not change it."}`); return; }
     setErr(null);
@@ -303,7 +314,7 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
                 <button
                   className="btn primary"
                   disabled={!good.length || res.missing.length > 0}
-                  onClick={apply}
+                  onClick={() => void apply()}
                   data-testid="import-commit-btn"
                 >
                   Import {good.length} row{good.length === 1 ? "" : "s"}

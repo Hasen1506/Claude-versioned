@@ -20,6 +20,8 @@ export function keepPast(ds: Dataset): Stamp[] {
   for (const m of moves) {
     const l = m.reference && (m.type === "receipt" || m.type === "return") ? lines.get(m.reference) : undefined, value = worth(m.location, m.product).value;
     if (l?.price && !(m as { unit_cost?: number | null }).unit_cost && foreign(l.currency)) set(m.id!, { unit_cost: r6(toCompanyCurrency(ds, l.price, l.currency)) });
+    // an earlier version wrote the price down as it was, 5 for 5 dollars: those goods are given the rate itself
+    else if (l?.price && !m.fx_rate && (m as { unit_cost?: number | null }).unit_cost === l.price && foreign(l.currency) && fxRateOf(ds, l.currency) !== 1) set(m.id!, { fx_rate: fxRateOf(ds, l.currency) });
     if (!m.standard_price && value > 0 && m.type !== "status") { set(m.id!, { standard_price: value }); known.set(`${m.location}\u0001${m.product}`, value); }
   }
   const first = moves.find((m) => !m.opening_standards), opening: Record<string, Record<string, number>> = {};
