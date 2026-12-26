@@ -47,6 +47,13 @@ T("G-BOMSCRAP", 223, () => q(runPlan(bom({ scrap: 0.1 })), "RM"));
 T("G-SAFETYSTOCK", 41, () => runPlan(std({ location_products: [lp({ safety_stock: { method: "service_level", service_level: 0.95, demand_cv: 0.25, lead_time_std_days: 0 } })], demand: ["01-04", "01-11", "01-18", "01-25"].map((d) => dem(70, "2027-" + d, { kind: "forecast" })) })).nodes.find((n: any) => n.product === "FG" && n.location === "P").buckets[0].safety_stock);
 // forecast consumption: SO 30 inside fc 100 -> 100 total; SO 130 -> 130
 for (const [so, tot] of [[30, 100], [130, 130]]) T("G-CONSUME-" + so, tot, () => runPlan(std({ demand: [dem(100, "2027-01-11", { kind: "forecast" }), dem(so, "2027-01-13")] })).kpis.independent_demand);
+// The plant's forecast stands for all its customers. C has no forecast of its own, so C's order of 30 is one of the
+// 100 forecast: 100 to buy, not 130. An order of 130 beats the forecast: 130. The order is 2 days after the week's start.
+const served = (o: any[]) => std({ location_products: [lp(), lp({ location: "C" })], lanes: [{ id: "L", origin: "P", destination: "C", modes: [{ mode: "truck", transit_days: 0, cost_per_unit: 0 }] }], demand: [dem(100, "2027-01-18", { kind: "forecast" }), ...o] });
+const bought = (ds: any) => runPlan(ds).orders.filter((o: any) => o.kind === "buy").reduce((s: number, o: any) => s + o.qty, 0);
+for (const [so, tot] of [[30, 100], [130, 130]]) T("G-CONSUME-CUSTOMER-" + so, tot, () => bought(served([dem(so, "2027-01-20", { location: "C" })])));
+// C forecast 40 itself, so the plant's 100 is for the others: C needs max(40, 30) = 40, together 140.
+T("G-CONSUME-CUSTOMER-OWN", 140, () => bought(served([dem(40, "2027-01-20", { kind: "forecast", location: "C" }), dem(30, "2027-01-20", { location: "C" })])));
 // DRP: DC needs 100 on 01-25, lane 7d -> transfer starts 01-18 -> plant buy due 01-18, starts 01-11; freight 100*2
 T("G-DRP", [["transfer", "2027-01-18", "2027-01-25"], ["buy", "2027-01-11", "2027-01-18"], 200], () => { const p = runPlan(base({ location_products: [lp({ location: "DC" }), lp()], purchasing_sources: [buy()], lanes: [{ id: "L", origin: "P", destination: "DC", modes: [{ mode: "truck_ftl", transit_days: 7, cost_per_unit: 2 }] }], demand: [dem(100, "2027-01-25", { location: "DC" })] })); return [...p.orders.map((o: any) => [o.kind, o.start_date, o.due_date]), p.kpis.transport_cost]; });
 // constant and period-4 seasonal history forecast exactly

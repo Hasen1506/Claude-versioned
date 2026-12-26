@@ -6,21 +6,22 @@ export type Grid = string[][];
 /** RFC 4180 CSV, or tab-separated text when the first line has more tabs than commas (a paste from Excel). */
 export function parseDelimited(text: string): Grid {
   const t = text.replace(/^﻿/, "");
-  // Count separators only outside quoted fields, through the first logical record.
-  let tabs = 0, commas = 0, semis = 0, quoted = false;
-  for (let i = 0; i < t.length; i++) {
+  // Count separators only outside quoted fields. A title above the table has none, or a stray comma: a tab or a
+  // semicolon decides at once, a comma when there are two or no later record says otherwise.
+  let sep = "", quoted = false, n: Record<string, number> = {};
+  const best = () => (["\t", ";", ","] as const).reduce((x, y) => ((n[y] ?? 0) > (n[x] ?? 0) ? y : x));
+  for (let i = 0; i <= t.length; i++) {
     const c = t[i];
     if (c === '"') {
       if (quoted && t[i + 1] === '"') i++;
       else quoted = !quoted;
-    } else if (!quoted) {
-      if (c === "\n" || c === "\r") break;
-      if (c === "\t") tabs++;
-      if (c === ",") commas++;
-      if (c === ";") semis++;
-    }
+    } else if (i === t.length || (!quoted && (c === "\n" || c === "\r"))) {
+      if ((n[best()] ?? 0) >= 2 || (n[best()] && best() !== ",")) { sep = best(); break; }
+      if (!sep && n[best()]) sep = best();
+      n = {};
+    } else if (!quoted) n[c] = (n[c] ?? 0) + 1;
   }
-  const sep = tabs > commas && tabs >= semis ? "\t" : semis > commas ? ";" : ",";
+  sep ||= ",";
   const rows: Grid = [];
   let row: string[] = [], cell = "", q = false;
   for (let i = 0; i < t.length; i++) {
@@ -40,10 +41,18 @@ export function parseDelimited(text: string): Grid {
   return trim(rows);
 }
 
-function trim(rows: Grid): Grid {
-  const out = rows.map((r) => r.map((c) => c.trim())).filter((r) => r.some((c) => c !== ""));
+// the row of the file each row of a grid came from, for grids that had empty rows taken out
+const LINES = new WeakMap<Grid, number[]>();
+export const lineOf = (grid: Grid, i: number): number => LINES.get(grid)?.[i] ?? i + 1;
+
+function trim(rows: Grid, numbers?: number[]): Grid {
+  const at: number[] = [];
+  const out = rows.map((r) => r.map((c) => own(c.trim()))).filter((r, i) => r.some((c) => c !== "") && at.push(numbers?.[i] ?? i + 1));
+  LINES.set(out, at);
   return out;
 }
+/** Our own downloads put an apostrophe before a cell that a spreadsheet would run as a formula: it is not part of it. */
+const own = (c: string) => (/^'[=+@-]/.test(c) ? c.slice(1) : c);
 
 /** Neutralize spreadsheet formula injection (CSV/Excel DDE) while keeping genuine negative numbers untouched. */
 export function sanitizeCsvCell(v: string | number | null | undefined): string {
@@ -137,7 +146,7 @@ export async function readXlsxWorkbook(buf: ArrayBuffer): Promise<WorkbookSheet[
   if (ss) for (const si of Array.from(parse(await zipRead(buf, ss)).getElementsByTagName("si")))
     shared.push(Array.from(si.getElementsByTagName("t")).map((t) => t.textContent ?? "").join(""));
 
-  const dateStyles = new Set<number>();
+  const dateStyles = new Set<number>(), percentStyles = new Set<number>();
   const st = get("xl/styles.xml");
   if (st) {
     const doc = parse(await zipRead(buf, st));
@@ -148,6 +157,7 @@ export async function readXlsxWorkbook(buf: ArrayBuffer): Promise<WorkbookSheet[
       const id = Number(xf.getAttribute("numFmtId"));
       const code = custom.get(id) ?? "";
       if ((id >= 14 && id <= 22) || (id >= 45 && id <= 47) || /[dy]/i.test(code.replace(/\[[^\]]*\]|"[^"]*"/g, ""))) dateStyles.add(i);
+      else if (id === 9 || id === 10 || /%/.test(code)) percentStyles.add(i);
     });
   }
 
@@ -181,8 +191,9 @@ export async function readXlsxWorkbook(buf: ArrayBuffer): Promise<WorkbookSheet[
     const sheet = get(t.path);
     if (!sheet) continue;
     const doc = parse(await zipRead(buf, sheet));
-    const rows: Grid = [];
+    const rows: Grid = [], numbers: number[] = [];
     for (const r of Array.from(doc.getElementsByTagName("row"))) {
+      numbers.push(Number(r.getAttribute("r")) || (numbers.at(-1) ?? 0) + 1);
       const out: string[] = [];
       for (const c of Array.from(r.getElementsByTagName("c"))) {
         const ref = c.getAttribute("r") ?? "";
@@ -194,12 +205,13 @@ export async function readXlsxWorkbook(buf: ArrayBuffer): Promise<WorkbookSheet[
         else if (type === "inlineStr") val = Array.from(c.getElementsByTagName("t")).map((x) => x.textContent ?? "").join("");
         else if (type === "b") val = raw === "1" ? "TRUE" : "FALSE";
         else if (raw !== "" && dateStyles.has(s)) val = excelDate(Number(raw), date1904);
+        else if (raw !== "" && percentStyles.has(s) && !type) val = `${+(Number(raw) * 100).toFixed(8)}%`;   // shown as 4 %, stored as 0.04
         while (out.length < i) out.push("");
         out[i] = val;
       }
       rows.push(out);
     }
-    const grid = trim(rows);
+    const grid = trim(rows, numbers);
     if (grid.length > 0) outSheets.push({ name: t.name, grid });
   }
   if (!outSheets.length) throw new Error("The workbook has no worksheet.");

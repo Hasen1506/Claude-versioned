@@ -4,7 +4,7 @@
 import { useMemo, useState } from "react";
 import { Edits } from "../components/ui";
 import type { Dataset } from "../api/types";
-import { columnsFor, exportRows, templateRows, unpivotPeriods, type ImportKind } from "../lib/importer";
+import { columnsFor, exportRows, matchHeaders, tableFor, templateRows, type ImportKind } from "../lib/importer";
 import { commitImportWithBootstrap, previewImportWithBootstrap } from "../lib/importBootstrap";
 import { download, parseDelimited, readFile, toCsv, type Grid } from "../lib/tabular";
 import { byKey, type CollectionKey } from "../model/collections";
@@ -27,18 +27,25 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
   const [file, setFile] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [dayFirst, setDayFirst] = useState(true);
+  const [place, setPlace] = useState("");
   const [replace, setReplace] = useState(false);
   const [autoBootstrap, setAutoBootstrap] = useState(false);
   const [done, setDone] = useState<string | null>(null);
 
   const cols = useMemo(() => (schema ? columnsFor(schema, ckey, kind) : []), [schema, ckey, kind]);
-  // months (or weeks) across the top of a sales sheet become one row per period
-  const wide = useMemo(() => (grid && (ckey === "demand" || ckey === "history") ? unpivotPeriods(grid, dayFirst) : null), [grid, ckey, dayFirst]);
-  const table = wide?.grid ?? grid;
+  // title and total rows left out; months (or weeks) across the top of a sales sheet become one row per period
+  const read = useMemo(() => (grid && cols.length ? tableFor(grid, cols, ckey, dayFirst) : null), [grid, cols, ckey, dayFirst]);
+  const table = read?.grid ?? null;
+  // a file with no column for the place is about one place: the only one there is, or the one chosen here
+  const places = useMemo(() => (ds.locations ?? []).filter((l) => l.type !== "supplier" && (l.type !== "customer" || ckey === "demand" || ckey === "history")), [ds, ckey]);
+  const unplaced = useMemo(() => !!table && cols.some((c) => c.path === "location" && c.ref === "location" && c.required)
+    && !matchHeaders(table[0], cols).some((c) => c?.path === "location") && places.length > 0, [table, cols, places]);
+  const at = unplaced ? (places.length === 1 ? places[0].id : place) : "";
+  const opt = useMemo(() => ({ dayFirst, autoBootstrap, lines: read?.lines, ...(at ? { place: at } : {}) }), [dayFirst, autoBootstrap, read, at]);
 
   const preview = useMemo(
-    () => (table && cols.length ? previewImportWithBootstrap(ds, table, cols, ckey, kind, { dayFirst, autoBootstrap }) : null),
-    [table, cols, ds, ckey, kind, dayFirst, autoBootstrap],
+    () => (table && cols.length ? previewImportWithBootstrap(ds, table, cols, ckey, kind, opt) : null),
+    [table, cols, ds, ckey, kind, opt],
   );
   const res = preview?.res ?? null;
   const plan = preview?.plan ?? null;
@@ -61,14 +68,15 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
 
   const good = res?.rows.filter((r) => r.record) ?? [];
   const adds = good.filter((r) => r.action === "add").length;
-  const ups = good.filter((r) => r.action === "update").length;
+  const ups = good.filter((r) => r.action === "update" && !r.same).length;
+  const same = good.filter((r) => r.same).length;
   const bad = (res?.rows.length ?? 0) - good.length;
 
   const apply = () => {
     if (!table || !res) return;
     let summary = "";
     store.update((d) => {
-      const outcome = commitImportWithBootstrap(d, table, cols, ckey, kind, { dayFirst, autoBootstrap, replace });
+      const outcome = commitImportWithBootstrap(d, table, cols, ckey, kind, { ...opt, replace });
       const extras: string[] = [];
       if (outcome.created.createdProducts) extras.push(`${outcome.created.createdProducts} new product${outcome.created.createdProducts === 1 ? "" : "s"}`);
       if (outcome.created.createdLocations) extras.push(`${outcome.created.createdLocations} new location${outcome.created.createdLocations === 1 ? "" : "s"}`);
@@ -186,15 +194,25 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
         {done && <div className="banner ok" role="status" data-testid="import-done-banner">{done}</div>}
         {res && (
           <>
-            {res.missing.length > 0 && (
+            {unplaced && (places.length === 1
+              ? <div className="banner info">The file has no column for the place: every row is read as {places[0].name || places[0].id}.</div>
+              : <label className="row wrap small">
+                  The file has no column for the place. Which place is it about?
+                  <select className="select" style={{ width: "auto" }} value={place} onChange={(e) => setPlace(e.target.value)} data-testid="import-place">
+                    <option value="">Choose a place</option>
+                    {places.map((l) => <option key={l.id} value={l.id}>{l.name || l.id}</option>)}
+                  </select>
+                </label>)}
+            {res.missing.length > 0 && !(unplaced && res.missing.length === 1) && (
               <div className="banner error" role="alert">
                 The file has no {res.missing.map((c) => `“${c.header}”`).join(", ")} column{res.missing.length > 1 ? "s" : ""}, which {res.missing.length > 1 ? "are" : "is"} needed.
                 Rename a column to match, or start from the template.
               </div>
             )}
-            {wide && (
+            {read!.note.length > 0 && <p className="small muted">{read!.note.join(" ")}</p>}
+            {read!.periods > 0 && (
               <div className="banner info">
-                The file has {wide.periods} periods across the top: each becomes its own row, with a month or week spread over its days.
+                The file has {read!.periods} periods across the top: each becomes its own row, with a month or week spread over its days.
               </div>
             )}
             <div className="small">
@@ -232,6 +250,7 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
               <div className="row wrap">
                 <Badge sev="ok">{kind === "records" ? `${adds} new` : `${good.length} ${kind === "bom" ? "parts" : "steps"}`}</Badge>
                 {ups > 0 && <Badge sev="info">{ups} update existing</Badge>}
+                {same > 0 && <Badge>{same} already as in the file</Badge>}
                 {bad > 0 && <Badge sev="error">{bad} can't be read</Badge>}
               </div>
             )}
@@ -246,14 +265,14 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
                       <td className="num">{r.line}</td>
                       <td>
                         {res.missing.length ? (
-                          <span className="faint">not imported: a column is missing</span>
+                          <span className="faint">{unplaced && res.missing.length === 1 ? "waits for the place" : "not imported: a column is missing"}</span>
                         ) : r.problems.length ? (
                           <span className="err-text">{r.problems.join("; ")}</span>
                         ) : kind !== "records" ? (
                           `${kind === "bom" ? "a part" : "a step"} of ${name("product", r.record!.product as string)} at ${name("location", r.record!.location as string)}`
                         ) : (
-                          (r.action === "update" ? "updates " + r.key : "added") +
-                          (typeof r.record?.period_days === "number" && r.record.period_days > 1 && !grid![0].some((h) => /period|days|spread/i.test(h))
+                          (r.same ? "already so" : r.action === "update" ? `updates ${r.key ?? `the ${def.singular} there is`}` : "added") +
+                          (typeof r.record?.period_days === "number" && r.record.period_days > 1 && !table![0].some((h) => /period|days|spread/i.test(h))
                             ? `, spread over ${r.record.period_days} days`
                             : "")
                         )}

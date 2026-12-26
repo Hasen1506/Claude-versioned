@@ -1,6 +1,6 @@
 // One demand rate, one typical lot and one safety stock for every part of the planner (port of scp/plan/rates.py).
 import { nodeKey, nodeLoc, nodeProd, type Data, type LocationProduct, type Node } from "./model.ts";
-import type { NetworkGraph, SupplyOption } from "./network.ts";
+import { supplyOptions, type NetworkGraph, type SupplyOption } from "./network.ts";
 import { componentFactor, setupCost } from "./costing.ts";
 import { byNeed, effectiveDemand, type IndependentReq, type Records, type Variants } from "./consumption.ts";
 import { locationCalendar } from "./leadtime.ts";
@@ -25,6 +25,30 @@ export function demandFenceEnd(ds: Data, node: Node, lp: LocationProduct): Day |
   return start + Math.trunc(lp.demand_time_fence_days);
 }
 
+/** Customers with orders but no forecast of their own → the place upstream whose forecast stands for them: the nearest
+ *  one that has a forecast of the product, by the first choice of supply. Their orders use that forecast up, or the
+ *  same sale would be planned twice: once as the place's forecast and once as the customer's order. */
+function forecastServing(ds: Data, recs: Map<Node, Records>): Map<Node, Node> {
+  const forecast = (n: Node) => (recs.get(n) ?? []).some(([, r]) => r.kind === "forecast");
+  const orders = new Set<Node>();
+  for (const [node, rs] of recs) if (rs.some(([, r]) => r.kind === "sales_order")) orders.add(node);
+  for (const c of ds.closed_orders) if (c.kind === "sales") orders.add(nodeKey(c.location, c.product));
+  const out = new Map<Node, Node>();
+  for (const node of orders) {
+    if (ds.locationType(nodeLoc(node)) !== "customer" || forecast(node) || ds.demandLp(node).strategy === "MTO") continue;
+    const seen = new Set<Node>([node]);
+    let at: Node | undefined = node;
+    while (at) {
+      const up: Node | undefined = supplyOptions(ds, at).find((o) => o.kind === "transfer")?.upstream[0];
+      if (!up || seen.has(up)) break;
+      if (forecast(up)) { out.set(node, up); break; }
+      seen.add(up);
+      at = up;
+    }
+  }
+  return out;
+}
+
 /** Each node's independent requirements as planned, each with the days it spreads over (an order: one). */
 export function independentDemand(ds: Data, ordersConsume = false): Map<Node, [IndependentReq, number][]> {
   const recs = new Map<Node, Records>();
@@ -43,6 +67,9 @@ export function independentDemand(ds: Data, ordersConsume = false): Map<Node, [I
         return [f, at, recs.get(at) ?? []];
       }));
     }
+  }
+  for (const [node, at] of forecastServing(ds, recs)) {
+    variants.set(at, [...(variants.get(at) ?? []), [1, node, recs.get(node) ?? []]]);
   }
   const out = new Map<Node, [IndependentReq, number][]>();
   for (const [node, rs] of recs) {
