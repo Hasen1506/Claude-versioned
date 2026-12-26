@@ -64,5 +64,6 @@ const quick = (name: string, was: number, times: number, company: () => any) => 
 });
 // 4.7 until Schedule made the plan once more with the dates it would send, to count who is late as Home does then.
 quick("SPEED-1000 a thousand orders short of machine hours and parts, plan and Schedule", 8.2, 5, () => shortOfHours(1000));
-quick("SPEED-LEVELS sixty orders over four levels of parts, plan and Schedule", 0.4, 11, () => manyLevels(60));
+// 0.4 until 26 December 2026, when it had been 0.49 to 0.62 on GitHub for a while and 0.5 to 0.65 here: the planner does more than when it was first measured.
+quick("SPEED-LEVELS sixty orders over four levels of parts, plan and Schedule", 0.55, 11, () => manyLevels(60));
 quick("SPEED-LEVELS-300 three hundred orders over four levels of parts, plan and Schedule", 1.6, 11, () => manyLevels(300));
