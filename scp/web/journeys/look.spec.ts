@@ -9,7 +9,7 @@ test("Water is a switch: the page and its figures stay, and going back finds the
   await openExample(page, "chennai_port_pumps", "plan");
   await page.getByTestId("appearance-btn").click();
   await page.getByTestId("theme-opt-sepia").click();
-  await expect(page.locator("main").getByText("Calculated").first()).toBeVisible();   // or the words change by themselves
+  await expect(page.locator("main").getByText("Calculated", { exact: true }).first()).toBeVisible();   // or the words change by themselves
   const before = await words(page), look = page.getByRole("group", { name: "Look" });
   await look.getByRole("button", { name: "Water" }).click();
   expect(await theme(page)).toBe("water");
