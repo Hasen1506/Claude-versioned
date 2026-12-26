@@ -9,12 +9,33 @@ import { TWIN_CATALOG } from "../scp/web/src/lib/twins.ts";
 import { newerThanSeen } from "../scp/web/src/lib/googleCopy.ts";
 import { buyListRows, planRows } from "../scp/web/src/lib/sheets.ts";
 import { uncosted } from "../scp/web/src/lib/earnings.ts";
+import { boardLines, BOARD_WIDTH, planFor } from "../scp/web/src/lib/frontText.ts";
+import { pageAt } from "../server.ts";
 import type { Dataset } from "../server/types.ts";
 
 test("the landing page shows what the engine answers for the example it opens", () => {
   assert.deepEqual(landingFigures(), shown, "run `node scripts/landing-figures.ts` after a change to the planning or the example");
   const o = shown.order;
   assert.equal(o.need + o.safety + o.together, o.qty);
+  assert.equal(planFor(0, false).week.find((w) => w.product === o.product)!.qty, o.qty, "the order explained is the one on the board");
+});
+
+test("the board has a line for every order of the week, in every case the page can show, and none is cut", () => {
+  assert.equal(shown.plans.length, 12);
+  for (const p of shown.plans) {
+    const lines = boardLines(p);
+    assert.deepEqual(new Set(lines.map((l) => l.length)), new Set([BOARD_WIDTH]), `${p.delay} ${p.shift}`);
+    assert.equal(lines.slice(0, -1).filter((l) => l.trim()).length, p.week.length);
+    assert.ok(lines.at(-1)!.includes(`${p.late} PUMPS LATE OF ${shown.demand}`));
+  }
+  assert.equal(boardLines(planFor(0, false))[0], "MAKE   60 EXPORT PUMP 10 HP   MON");
+});
+
+test("a server told its address names it in the page; one that was not, or was told nonsense, leaves the page alone", () => {
+  const page = '<head><meta property="og:image" content="/share.png" /></head>';
+  assert.match(pageAt(page, "https://plan.example/ "), /content="https:\/\/plan\.example\/share\.png".*rel="canonical" href="https:\/\/plan\.example\/"/s);
+  assert.equal(pageAt(page, ""), page);
+  assert.equal(pageAt(page, 'https://x"><script>'), page);
 });
 
 test("an example opens the company its card names", () => {

@@ -14,7 +14,8 @@ import { cleanCompanyDisplayName } from "./lib/safeMath";
 import { Home, markVisited } from "./pages/Home";
 import { LandingPage } from "./pages/LandingPage";
 import { Privacy } from "./pages/Privacy";
-import { Account } from "./pages/Account";
+import { Account, signOut } from "./pages/Account";
+import { SignInPage, signInCovers } from "./pages/SignInPage";
 import { SaveBanner, SaveChip } from "./components/SaveStatus";
 import { ImpactStrip } from "./components/ImpactStrip";
 import { CommandPalette } from "./components/CommandPalette";
@@ -142,6 +143,7 @@ export function App() {
   const page = route[0] === "sop" && route[1] === "cycle" ? "cycle" : route[0] || "home";
   const companyId = useStore((s) => s.company?.id);
   const signedIn = useStore((s) => !!s.session);
+  const signedOut = useStore((s) => !s.session || !!s.session.ended);
   useEffect(() => { if (ds) markVisited(page); }, [page, ds]);
   useEffect(() => {
     if (supplier || !companyId || !signedIn) collab.disconnect();
@@ -203,30 +205,10 @@ export function App() {
     toHeading();
     return stop;
   }, [page, Boolean(ds)]);
-  // Sync browser tab title, canonical URL, and og:url for SEO and multi-tab clarity
+  // the browser tab names the page and the company
   useEffect(() => {
-    const syncCanonical = () => {
-      try {
-        const canonicalHref = `${window.location.origin}${window.location.pathname}`;
-        let link = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
-        if (!link) {
-          link = document.createElement("link");
-          link.rel = "canonical";
-          document.head.appendChild(link);
-        }
-        link.href = canonicalHref;
-        let ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
-        if (!ogUrl) {
-          ogUrl = document.createElement("meta");
-          ogUrl.setAttribute("property", "og:url");
-          document.head.appendChild(ogUrl);
-        }
-        ogUrl.content = canonicalHref;
-      } catch { /* ignore */ }
-    };
-    syncCanonical();
     if (!ds && (page === "home" || !page)) {
-      document.title = "SAPINAXIS 67: what to buy and make this week, and why";   // the same as index.html, for a search engine that runs the page
+      document.title = "SAPINAXIS 67: supply chain planning from Excel, with the reason for every number";   // the same as index.html, for a search engine that runs the page
       return;
     }
     document.title = pageDocumentTitle(page, PAGES, ds?.settings.company_name);
@@ -249,6 +231,14 @@ export function App() {
         <LandingPage />
         <ConfirmDialogHost />
         <PrintPreviewHost />
+      </>
+    );
+  }
+  if (signInCovers(route, signedOut)) {
+    return (
+      <>
+        <SignInPage route={route} onSignOut={() => void signOut()} />
+        <ConfirmDialogHost />
       </>
     );
   }

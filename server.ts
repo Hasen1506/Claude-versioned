@@ -21,6 +21,14 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = "0.0.0.0";
 const WEB = path.resolve(import.meta.dirname, "scp", "web");
 const INDEX = path.join(WEB, "dist", "index.html");
+/** The page as built. Told its own address (SCP_PUBLIC_URL), it also names it: a search engine then lists one address, and a
+ *  link shared elsewhere finds its picture, which has to be a whole address. */
+export function pageAt(html: string, address = process.env.SCP_PUBLIC_URL ?? ""): string {
+  const at = address.trim().replace(/\/+$/, "");
+  if (!/^https?:\/\/[\w.:/-]+$/.test(at)) return html;
+  return html.replace('content="/share.png"', `content="${at}/share.png"`)
+    .replace("</head>", `  <link rel="canonical" href="${at}/" />\n  <meta property="og:url" content="${at}/" />\n</head>`);
+}
 const STARTED_AT = Date.now();
 
 const SLOW_MS = 5_000;
@@ -60,7 +68,7 @@ export function createApp() {
   app.get("/{*splat}", (req, res) => {
     if (!fs.existsSync(INDEX)) return res.status(503).send("The web client is not built yet. Run `npm run build:web` first.");
     if (/\.\w+$/.test(req.path) && req.path !== "/index.html") return res.status(404).type("text").send("There is no such file.");
-    return res.status(req.path === "/" || req.path === "/index.html" ? 200 : 404).set("Cache-Control", "no-cache").sendFile(INDEX);
+    return res.status(req.path === "/" || req.path === "/index.html" ? 200 : 404).set("Cache-Control", "no-cache").type("html").send(pageAt(fs.readFileSync(INDEX, "utf8")));
   });
 
   app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {

@@ -1,165 +1,163 @@
 // The first page. Every figure on it comes from lib/landingFigures.json, which the app's own engine calculates for the
 // example the page opens (scripts/landing-figures.ts); tests/landing.test.ts fails when the two differ.
-import { useEffect, useRef, useState } from "react";
-import { api } from "../api/client";
-import type { ExampleInfo } from "../api/types";
-import { SapinaxisLogo } from "../components/SapinaxisLogo";
+import { useEffect, useState } from "react";
+import "@fontsource-variable/schibsted-grotesk";
+import { FlapBoard } from "../components/FlapBoard";
+import { FrontHeader } from "../components/FrontHeader";
+import { BOARD_WIDTH, boardLines, DAYS, HEADLINE, LEAD, PLANS, planFor, QUESTIONS } from "../lib/frontText";
 import figures from "../lib/landingFigures.json";
-import { money } from "../lib/format";
-import { mayLeave } from "../lib/leaving";
-import { go, href } from "../lib/router";
+import { FLAGSHIP, useOpenExample } from "../lib/openExample";
+import { href } from "../lib/router";
 import { TWIN_CATALOG } from "../lib/twins";
-import { store, useStore } from "../state/store";
+import { useStore } from "../state/store";
 import { useAuthConfig } from "./Account";
 
-const FLAGSHIP = "chennai_port_pumps";
 const n = (x: number) => x.toLocaleString("en-IN");
-const o = figures.order;
+const o = figures.order, base = planFor(0, false);
+const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const ordered = (product: string) => base.week.find((w) => w.product === product)!;
+const inkOf = (row: number, column: number) => (row === boardLines(base).length - 1 ? "" : column > 4 && column < 9 ? "q" : column > 27 ? "t" : "");
 
 export function LandingPage() {
   const session = useStore((s) => s.session);
-  const open = useStore((s) => s.dataset);
+  const company = useStore((s) => s.dataset?.settings.company_name);
   const config = useAuthConfig();
-  const [examples, setExamples] = useState<ExampleInfo[]>([]);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
-  const asked = useRef(0);
   const locked = !!config?.require_signin && !session;
-  const dark = document.documentElement.dataset.theme === "noir";
-
-  useEffect(() => () => { asked.current++; }, []);
-  // only the sizes on the cards come from here, so a failure costs nothing
-  useEffect(() => { if (!locked) api.examples().then(setExamples).catch(() => setExamples([])); }, [locked]);
-
-  const openExample = async (id: string) => {
-    if (locked) { go("account"); return; }
-    if (!(await mayLeave("the example"))) return;
-    const context = store.captureContext(), mine = ++asked.current;
-    setBusy(id);
-    setFailed(null);
-    try {
-      const ds = await api.example(id);
-      if (mine !== asked.current || !store.currentContext(context, true)) return;
-      store.load(ds, null, true);
-      go("home");
-      void store.planAll();
-    } catch (e) {
-      if (mine === asked.current) setFailed(`The example did not open: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      if (mine === asked.current) setBusy(null);
-    }
+  const { open, busy, failed } = useOpenExample(locked);
+  const [delay, setDelay] = useState(0), [shift, setShift] = useState(false);
+  const plan = planFor(delay, shift);
+  useEffect(() => { document.documentElement.classList.add("front-page"); return () => document.documentElement.classList.remove("front-page"); }, []);
+  const show = (id: string) => (e: React.MouseEvent) => {   // addresses after # are the app's pages, so these move by hand
+    e.preventDefault();
+    const at = document.getElementById(id);
+    at?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    at?.focus({ preventScroll: true });
   };
+  const start = (where: "top" | "end") => (
+    <div className="front-go">
+      <button type="button" className="front-main" disabled={!!busy} onClick={() => void open(FLAGSHIP)} data-testid={where === "top" ? "landing-example" : undefined}>
+        {busy === FLAGSHIP ? "Opening…" : "Open an example plan"}</button>
+      <a href={href("start")} data-testid={where === "top" ? "landing-own" : undefined}>Use my own files</a>
+      <small>{locked ? "This server asks you to sign in first." : "No sign-up needed for either."}</small>
+      {failed && <p className="front-bad" role="alert">{failed}</p>}
+    </div>
+  );
 
   return (
-    <div className="lp" data-testid="landing-page">
+    <div className="front lb" data-testid="landing-page">
       <a className="skip-link" href="#main-content" onClick={(e) => { e.preventDefault(); document.getElementById("main-content")?.focus(); }}>Skip to main content</a>
-      <header className="lp-nav">
-        <div className="lp-in">
-          <a className="lp-brand" href="#/" aria-label="SAPINAXIS 67 home"><SapinaxisLogo variant="lockup" theme={dark ? "dark" : "light"} size={30} /></a>
-          <nav aria-label="Main">
-            <a className="btn ghost lp-wide" href={href("proof")}>Check the maths</a>
-            <a className="btn ghost" href={href("account")}>{session ? session.user.name.split(" ")[0] : "Sign in"}</a>
-            {open && <a className="btn accent" href={href("home")} data-testid="landing-continue">Back to {open.settings.company_name.length > 22 ? "my company" : open.settings.company_name}</a>}
-          </nav>
-        </div>
-      </header>
+      <FrontHeader>
+        <a className="wide" href="#/" onClick={show("how")}>How it works</a>
+        <a className="wide" href="#/" onClick={show("questions")}>Questions</a>
+        <a href={href("account")}>{session ? session.user.name.split(" ")[0] : "Sign in"}</a>
+        {company && <a href={href("home")} data-testid="landing-continue">Back to {company.length > 22 ? "my company" : company}</a>}
+      </FrontHeader>
 
       <main id="main-content" tabIndex={-1}>
-        <div className="lp-in lp-hero">
-          <div className="lp-lead">
-            <h1>Know what to buy and make this week, and why.</h1>
-            <p>Bring your products, stock, open orders and sales as Excel or CSV files. The app works out what to order, what to make and what will be late, and shows the working behind each number.</p>
-            <div className="lp-cta">
-              <button type="button" className="btn accent" disabled={!!busy} onClick={() => void openExample(FLAGSHIP)} data-testid="landing-example">{busy === FLAGSHIP ? "Opening…" : "Open the example"}</button>
-              <a className="btn" href={href("start")} data-testid="landing-own">Use my own files</a>
-            </div>
-            <p className="small muted">{locked ? "This server asks you to sign in first." : "No account needed. Without one, your company stays in this browser."}</p>
-            {failed && <div className="banner error" role="alert">{failed}</div>}
-          </div>
-          <section className="lp-card" aria-labelledby="lp-fig">
-            <h2 id="lp-fig" style={{ fontSize: 18 }}>A pump maker in Chennai, when the monsoon slows the port</h2>
-            <ul className="lp-bars">
-              {figures.scenarios.map((s) => (
-                <li key={s.label}>
-                  <span>{s.label}</span><b>{s.on_time}%</b>
-                  <div className="lp-bar" aria-hidden><span style={{ width: `${s.on_time}%` }} /></div>
-                  <small>{n(s.late_units)} pumps late, worth {money(s.late_value, figures.currency)}</small>
-                </li>
-              ))}
-            </ul>
-            <p className="small muted">Share of demand met on time over 26 weeks. An invented company, planned by this app: open the example and compare the same three cases on the What-if page.</p>
-          </section>
-        </div>
-
-        <div className="lp-band">
-          <section className="lp-in lp-sec" aria-labelledby="lp-how">
-            <h2 id="lp-how">From files to a plan</h2>
-            <ol className="lp-steps">
-              <li><h3>Bring what you have</h3><p>Put in the item list, stock, purchase orders and sales you already export. The app matches the columns, and lists every row it could not use and why.</p></li>
-              <li><h3>Read this week's list</h3><p>What to order, what to make, what will be late and what it costs. Problems in the data are listed first, because they change the plan.</p></li>
-              <li><h3>Act on it</h3><p>Turn suggestions into purchase and production orders, or export them to Excel for the system you use today. Next week, bring new files and plan again.</p></li>
-            </ol>
-          </section>
-        </div>
-
-        <section className="lp-in lp-sec lp-split" aria-labelledby="lp-why">
+        <div className="front-in lb-top">
           <div>
-            <h2 id="lp-why">Every number shows its working</h2>
-            <p>In the example, the plan suggests ordering {n(o.qty)} of “{o.product}”. {n(o.stock)} are in stock today, and they will be used up.</p>
-            <p>{n(o.demands)} later demands for “{o.serves}” count on this order, and the app names them. If a number looks wrong, you can see which part to question.</p>
-            <p><a href={href("proof")}>See worked problems with the answers calculated by hand</a></p>
+            <h1>{HEADLINE}</h1>
+            <p className="front-lead">{LEAD}</p>
+            {start("top")}
           </div>
-          <div className="lp-card">
-            <table className="lp-sum">
-              <caption className="sr">Why order {o.qty} of {o.product}</caption>
-              <tbody>
-                <tr><th scope="row">Needed when stock runs out</th><td>{n(o.need)}</td></tr>
-                {o.safety > 0 && <tr><th scope="row">To bring safety stock back up</th><td>{n(o.safety)}</td></tr>}
-                <tr><th scope="row">The rest of {o.weeks} weeks' need, bought in the same order</th><td>{n(o.together)}</td></tr>
-                <tr><th scope="row">Order {o.product}</th><td>{n(o.qty)}</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <div className="lp-band">
-          <section className="lp-in lp-sec" aria-labelledby="lp-ex">
-            <div><h2 id="lp-ex">Or start from a company like yours</h2><p className="muted">All twelve are invented. Change anything; you can always open a fresh copy.</p></div>
-            <div className="lp-examples">
-              {TWIN_CATALOG.map((t) => {
-                const x = examples.find((e) => e.name === t.id);
-                return (
-                  <button key={t.id} type="button" className="lp-ex" disabled={!!busy} onClick={() => void openExample(t.id)} data-testid={`landing-example-${t.id}`}>
-                    <small>{t.industry}</small><b>{busy === t.id ? "Opening…" : t.shortName}</b><span>{t.tagline}</span>
-                    {x && <small>{n(x.products)} products, {n(x.locations)} places</small>}
-                  </button>
-                );
-              })}
+          <section className="lb-board" aria-label="This week's orders at Coromandel Pumps">
+            <div className="lb-head"><span>Coromandel Pumps, this week</span><span>Quantity, first start</span></div>
+            <FlapBoard lines={boardLines(plan)} width={BOARD_WIDTH} tone={inkOf} />
+            <ul className="sr" data-testid="landing-week">{boardLines(plan).slice(0, -1).filter((l) => l.trim()).map((l) => <li key={l}>{l.replace(/\s+/g, " ").trim()}</li>)}</ul>
+            <p className="sr" aria-live="polite" data-testid="landing-late">{n(plan.late)} pumps late of {n(figures.demand)}</p>
+            <div className="lb-ctl">
+              <label><span>Ships through Chennai run late <output>{delay} days</output></span>
+                <input type="range" min={0} max={10} step={2} value={delay} onChange={(e) => setDelay(Number(e.target.value))} aria-label="Days the ships run late" aria-valuetext={`${delay} days`} /></label>
+              <button type="button" aria-pressed={shift} onClick={() => setShift((v) => !v)}>Add a night shift</button>
             </div>
           </section>
         </div>
 
-        <section className="lp-in lp-sec lp-two" aria-label="What it does and does not do">
-          <div><h2>What it does</h2><ul>
-            <li>Forecasts sales from your history and tells you how far off it would have been.</li>
-            <li>Plans purchases, production and transfers over every step of the product and every warehouse.</li>
-            <li>Holds the plan to the hours of your machines and crews, and shows what runs late.</li>
-            <li>Compares what-if cases side by side: a late supplier, more demand, another shift.</li>
-            <li>Lets a team share one company, with owners, planners and viewers, and keeps every saved version.</li>
-          </ul></div>
-          <div><h2>What it does not do</h2><ul>
-            <li>It does not replace your accounts or ERP, and it does not write into them: you export and import files.</li>
-            <li>It does not send orders to suppliers by itself. You do.</li>
-            <li>It plans in days, not minutes. The shop-floor schedule is a proposal, not a control system.</li>
-            <li>It cannot repair wrong stock or lead times. It can only show you which ones look wrong.</li>
-          </ul></div>
-        </section>
+        <section className="lb-s paper" id="how" tabIndex={-1}><div className="front-in">
+          <h2>From your spreadsheets to Monday's list</h2>
+          <div className="lb-three">
+            <div><Files /><h3>Bring the files you have</h3><p>Sales, stock, parts lists, suppliers. Excel or CSV, in your own layout. You see what it understood before anything is saved.</p></div>
+            <div><Paths /><h3>It follows every order back</h3><p>From each customer, through the machines and their hours, to the parts and the suppliers who take weeks to deliver.</p></div>
+            <div><List /><h3>You get the week's orders</h3><p>What to make, buy and send, how many and by which day. Late customers are named while there is still time to act.</p></div>
+          </div>
+        </div></section>
+
+        <section className="lb-s dark"><div className="front-in lb-why">
+          <div><h2>Ask any number why</h2>
+            <p className="front-lead">The plan says to buy {n(o.qty)} motors on {WEEKDAYS[ordered(o.product).day]}. Press the number and it shows the sum behind it, and which customers go short if you don't.</p>
+            <p><a href={href("proof")}>See worked problems with the answers calculated by hand</a></p></div>
+          <dl className="lb-sum">
+            <div><dt>more needed once the {n(o.stock)} in stock are used</dt><dd>{n(o.need)}</dd></div>
+            {o.safety > 0 && <div><dt>to bring safety stock back up</dt><dd>{n(o.safety)}</dd></div>}
+            <div><dt>for later in the same {o.periods} weeks, bought in one order</dt><dd>{n(o.together)}</dd></div>
+            <div className="tot"><dt>motors to buy</dt><dd>{n(o.qty)}</dd></div>
+          </dl>
+        </div></section>
+
+        <section className="lb-s paper"><div className="front-in">
+          <h2>What it plans</h2>
+          <div className="lb-gives">{PLANS.map(([what, how]) => <div key={what}><h3>{what}</h3><p>{how}</p></div>)}</div>
+        </div></section>
+
+        <section className="lb-s"><div className="front-in">
+          <h2>Start from a company like yours</h2>
+          <p className="front-lead">All twelve are invented. Change anything; you can always open a fresh copy.</p>
+          <div className="lb-ex">
+            {TWIN_CATALOG.map((t) => (
+              <button key={t.id} type="button" disabled={!!busy} onClick={() => void open(t.id)} data-testid={`landing-example-${t.id}`}>
+                <b>{busy === t.id ? "Opening…" : t.shortName}</b><span>{t.tagline}</span><i aria-hidden>→</i>
+              </button>
+            ))}
+          </div>
+        </div></section>
+
+        <section className="lb-s paper" id="questions" tabIndex={-1}><div className="front-in">
+          <h2>Questions</h2>
+          <div className="lb-faq">{QUESTIONS.map(([ask, answer], i) => <details key={ask} open={i === 0}><summary>{ask}</summary><p>{answer}</p></details>)}</div>
+        </div></section>
+
+        <section className="lb-s"><div className="front-in lb-end"><h2>See a whole plan before you bring your own</h2>{start("end")}</div></section>
       </main>
 
-      <footer className="lp-foot"><div className="lp-in">
-        <span>SAPINAXIS 67. Not connected with SAP SE.</span>
+      <footer className="front-foot"><div className="front-in">
+        <span>Coromandel Pumps is an invented company. Every figure here is from its plan, calculated by this app. SAPINAXIS 67 is not connected with SAP SE.</span>
         <nav aria-label="Footer"><a href={href("proof")}>Check the maths</a><a href={href("privacy")}>What is stored where</a><a href={href("account")}>Account</a></nav>
       </div></footer>
     </div>
   );
 }
+
+const frame = { viewBox: "0 0 400 230", preserveAspectRatio: "xMidYMid slice", "aria-hidden": true, className: "lb-pic" } as const;
+
+/** Three files sliding into the mark. */
+const Files = () => (
+  <svg {...frame}>
+    {["sales.xlsx", "stock.csv", "suppliers.xlsx"].map((name, i) => (
+      <g key={name} className="lb-sheet"><g transform={`translate(-20 ${22 + i * 64})`}>
+        <rect width="170" height="52" className="p" /><path d="M0 18H170M56 18V52M112 18V52M0 35H170" className="k" strokeWidth="1.5" /><text x="8" y="14" fontSize="13" fontWeight="700">{name}</text>
+      </g></g>
+    ))}
+    <path d="M268 0H400V230H268Z" className="i" /><path d="M296 143H318L342 87H372" className="y" strokeWidth="12" />
+  </svg>
+);
+
+/** An order followed from the customers back through the machine to the suppliers. */
+const Paths = () => (
+  <svg {...frame}>
+    <path d="M352 50H250L190 115M352 115H190M352 180H250L190 115M150 115L90 45H40M150 115H40M150 115L90 185H40" className="k lb-dash" strokeWidth="4" />
+    {[50, 115, 180].map((y) => <circle key={y} cx="352" cy={y} r="17" className="p" />)}
+    <rect x="136" y="82" width="66" height="66" className="i" />
+    {[45, 115, 185].map((y, i) => <rect key={y} x="22" y={y - 17} width="36" height="34" className={i === 1 ? "p r" : "p"} />)}
+  </svg>
+);
+
+/** The first lines of the week's list, with the plan's own figures. */
+const List = () => (
+  <svg {...frame}>
+    <rect x="56" y="22" width="290" height="230" className="p" />
+    {([["Make", "PUMP-10HP-EXP", "pumps"], ["Buy", "MOTOR-10HP", "motors"], ["Buy", "SEAL-MECH", "seals"], ["Buy", "CASING", "casings"]] as const).map(([verb, product, unit], i) => (
+      <g key={product}><text x="76" y={66 + i * 42} fontSize="18">{verb}</text><text x="126" y={66 + i * 42} fontSize="19" fontWeight="760">{n(ordered(product).qty)} {unit}</text>
+        <text x="326" y={66 + i * 42} fontSize="16" textAnchor="end">{DAYS[ordered(product).day]}</text><path d={`M76 ${79 + i * 42}H326`} className="k" strokeWidth="1" /></g>
+    ))}
+  </svg>
+);

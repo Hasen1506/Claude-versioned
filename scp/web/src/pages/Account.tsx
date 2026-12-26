@@ -1,11 +1,10 @@
 // Sign-in and the companies kept on the server (Phase I, Q14): sign in or make an account, open a company, keep the
 // company in this browser on the server, and (for an owner) say who may see and change it.
 import { useEffect, useRef, useState, type InputHTMLAttributes } from "react";
-import { cameFrom } from "../lib/cameFrom";
 import { useDraft, forgetDrafts } from "../lib/draft";
 import { api, ApiError, SSO_START } from "../api/client";
 import type { AuthConfig, CompanyMeta, DeletionPlan, Member, TwoStepKey, TwoStepState } from "../api/types";
-import { Badge, Empty, Panel, StageHeader } from "../components/ui";
+import { Badge, Panel, StageHeader } from "../components/ui";
 import { confirmAction } from "../components/ConfirmDialog";
 import { when } from "../components/SaveStatus";
 import {
@@ -296,40 +295,73 @@ const ROLE_TEXT: Record<string, string> = {
 
 const kb = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
 
-export function useAuthConfig(): AuthConfig | null {
+/** How sign-in works on this server, and whether the server answers. One that sleeps when nobody uses it can take a
+ *  minute to wake: it is "slow" until then, and "away" when a call failed, which is tried again by itself. */
+export function useServer(): { config: AuthConfig | null; answers: "asking" | "slow" | "away" | "yes" } {
   const [cfg, setCfg] = useState<AuthConfig | null>(null);
+  const [answers, setAnswers] = useState<"asking" | "slow" | "away" | "yes">("asking");
   // read again on signing in or out: "first account" stops being true once one is made (AUTH-01)
   const token = useStore((s) => s.session?.token);
-  useEffect(() => { api.authConfig().then(setCfg).catch(() => setCfg(null)); }, [token]);
-  return cfg;
+  useEffect(() => {
+    let over = false, again: ReturnType<typeof setTimeout> | undefined;
+    const slow = setTimeout(() => setAnswers((a) => (a === "asking" ? "slow" : a)), 3_000);
+    const ask = () => void api.authConfig().then((c) => { if (!over) { setCfg(c); setAnswers("yes"); } }, () => {
+      if (over) return;
+      setCfg(null);
+      setAnswers("away");
+      again = setTimeout(ask, 5_000);
+    });
+    ask();
+    return () => { over = true; clearTimeout(slow); clearTimeout(again); };
+  }, [token]);
+  return { config: cfg, answers };
 }
+export const useAuthConfig = () => useServer().config;
 
 /** What a new password must be (roadmap D): the server says the length; the rest is checked when it is set. */
 export const policyHint = (config: AuthConfig | null) =>
   `at least ${config?.password_min ?? 12} characters, not a common or breached one, not your address`;
 
-/** Sign in, or make an account. */
-export function SignIn({ config, onDone, hideGoogle = false, as = "" }: { config: AuthConfig | null; onDone?: () => void; hideGoogle?: boolean; as?: string }) {
+export type SignInStep = "in" | "up" | "forgot" | "code";
+const unanswered = (x: unknown) => x instanceof TypeError || (x instanceof ApiError && x.status >= 502);
+
+/** Sign in, or make an account. `onStep` hears which step it is on and whether the last try was refused. */
+export function SignIn({ config, onDone, as = "", first = "in", onStep }: {
+  config: AuthConfig | null; onDone?: () => void; as?: string; first?: "in" | "up"; onStep?: (step: SignInStep, refused: boolean) => void;
+}) {
   const canSignUp = !config || config.signup === "open" || config.first_account || config.signup === "invite";
-  const [mode, setMode] = useDraft<"in" | "up" | "forgot">("account.mode", config?.first_account ? "up" : "in", (m) => m !== "up" || canSignUp);
+  const [mode, setMode] = useDraft<"in" | "up" | "forgot">("account.mode", config?.first_account ? "up" : first, (m) => m !== "up" || canSignUp);
   const [sent, setSent] = useState<string | null>(null);
   const [email, setEmail] = useDraft("account.email", as);
   const [name, setName] = useDraft("account.name", "");
   const [password, setPassword] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const [wrong, setWrong] = useState(false);   // refused because of what was typed: the password is the thing to look at
   const [busy, setBusy] = useState(false);
+  const [long, setLong] = useState(false);
   const [ticket, setTicket] = useState<string | null>(null);   // the password was right: the app's code next (1.3)
   const [code, setCode] = useState("");
+  const form = useRef<HTMLFormElement>(null);
   const wasFirst = useRef(config?.first_account);
   useEffect(() => {
     if (config?.first_account) setMode("up");
     else if (wasFirst.current && config) setMode((m) => m === "up" ? "in" : m);   // the first account exists now
     wasFirst.current = config?.first_account;
   }, [config?.first_account]);
+  useEffect(() => { onStep?.(ticket ? "code" : mode, !!err); }, [mode, ticket, err]);
+  useEffect(() => {
+    if (!busy) { setLong(false); return; }
+    const t = setTimeout(() => setLong(true), 4_000);
+    return () => clearTimeout(t);
+  }, [busy]);
+  useEffect(() => { if (wrong) form.current?.querySelector<HTMLInputElement>("[aria-invalid=true]")?.select(); }, [wrong, err]);
+  const to = (m: "in" | "up" | "forgot") => { setMode(m); setErr(null); setWrong(false); setSent(null); };
+  const signedIn = (user: Parameters<typeof store.signedIn>[0]["user"]) => { store.signedIn({ user }); forgetDrafts("account."); onDone?.(); };
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setErr(null);
+    setWrong(false);
     try {
       if (mode === "forgot") {
         const r = await api.resetRequest(email);
@@ -341,70 +373,64 @@ export function SignIn({ config, onDone, hideGoogle = false, as = "" }: { config
         const s = await api.signInSecond(ticket, code);
         setTicket(null);
         setCode("");
-        store.signedIn({ user: s.user });
-        forgetDrafts("account.");
-        onDone?.();
+        signedIn(s.user);
         return;
       }
       const s = mode === "in" ? await api.signIn(email, password) : await api.signUp(email, name, password);
       setPassword("");
       if (s.second_step) { setTicket(s.second_step); return; }
-      store.signedIn({ user: s.user });
-      forgetDrafts("account.");
-      onDone?.();
+      signedIn(s.user);
     } catch (x) {
-      setErr(x instanceof Error ? x.message : String(x));
+      setErr(unanswered(x) ? "The server did not answer. What you typed is still here: try again in a moment." : x instanceof Error ? x.message : String(x));
+      setWrong(x instanceof ApiError && x.status === 401);
       if (ticket && x instanceof ApiError && x.status === 401 && !x.body.two_step) { setTicket(null); setCode(""); }   // the ticket ran out
     } finally {
       setBusy(false);
     }
   };
+  const waiting = busy && long && <p className="signin-note" role="status">Still waiting for the server. If nobody used it for a while, it takes up to a minute to start.</p>;
   if (ticket) return (
-    <form className="signin stack" onSubmit={submit} aria-label="Second step">
-      <p className="small" style={{ margin: 0 }}>The password is right. Enter the six-digit code your authenticator app shows for
-        <b> {email}</b> now.</p>
+    <form className="signin stack" ref={form} onSubmit={submit} aria-label="Second step">
+      <p style={{ margin: 0 }}>The password is right. Now the six-digit code your authenticator app shows for <b>{email}</b>.</p>
       <label className="stack-field"><span>Code from the app</span>
-        <input className="input" inputMode="numeric" autoComplete="one-time-code" required autoFocus value={code}
+        <input className="input signin-code" inputMode="numeric" autoComplete="one-time-code" required autoFocus value={code} aria-invalid={wrong || undefined}
           onChange={(e) => setCode(e.target.value)} placeholder="123 456" aria-label="Code from the app" /></label>
-      <span className="faint small">Lost the phone? Enter one of your recovery codes instead (each works once).</span>
-      {err && <div className="banner error" role="alert" style={{ margin: 0 }}>{err}</div>}
-      <div className="row wrap" style={{ gap: 10 }}>
-        <button className="btn accent" disabled={busy}>{busy ? "…" : "Sign in"}</button>
+      {err && <div className="banner error" role="alert">{err}</div>}
+      {waiting}
+      <div className="row wrap signin-act">
+        <button className="btn accent" disabled={busy}>{busy ? "Checking…" : "Sign in"}</button>
         <button type="button" className="btn ghost sm" onClick={() => { setTicket(null); setCode(""); setErr(null); }}>Start again</button>
       </div>
+      <p className="signin-note">Lost the phone? Enter one of your recovery codes instead. Each works once.</p>
     </form>
   );
   return (
-    <form className="signin stack" onSubmit={submit} aria-label={mode === "in" ? "Sign in" : mode === "up" ? "Make an account" : "Forgot your password"}>
-      {config?.notice && <div className="banner warn" role="status" style={{ margin: 0 }}>{config.notice}</div>}
-      {mode !== "forgot" && (!hideGoogle || config?.sso) && (
-        <div className="stack" style={{ gap: 8 }}>
-          {!hideGoogle && <GoogleSignInButton onSignedIn={onDone} />}
-          {config?.sso && <a className="btn accent" href={SSO_START}>Sign in with {config.sso}</a>}
-          <div className="auth-divider" aria-hidden><span>or with workspace e-mail &amp; password</span></div>
-        </div>
-      )}
-      <div className="row wrap" style={{ gap: 6 }} role="tablist">
-        <button type="button" role="tab" aria-selected={mode === "in"} className={`btn sm ${mode === "in" ? "primary" : "ghost"}`} onClick={() => setMode("in")}>Sign in</button>
-        {canSignUp && <button type="button" role="tab" aria-selected={mode === "up"} className={`btn sm ${mode === "up" ? "primary" : "ghost"}`} onClick={() => setMode("up")}>Make an account</button>}
-      </div>
-      {mode === "up" && config?.signup === "invite" && !config.first_account && <p className="small muted" style={{ margin: 0 }}>
+    <form className="signin stack" ref={form} onSubmit={submit} aria-label={mode === "in" ? "Sign in" : mode === "up" ? "Make an account" : "Forgot your password"}>
+      {config?.notice && <div className="banner warn" role="status">{config.notice}</div>}
+      {mode !== "forgot" && config?.sso && <>
+        <a className="btn accent signin-sso" href={SSO_START}>Sign in with {config.sso}</a>
+        <div className="auth-divider" aria-hidden><span>or with e-mail and password</span></div>
+      </>}
+      {mode === "up" && config?.signup === "invite" && !config.first_account && <p className="signin-note">
         This server takes new accounts by invitation: use the e-mail a company owner invited.</p>}
-      {mode === "up" && config?.first_account && <p className="small muted" style={{ margin: 0 }}>Nobody has an account on this server yet: yours is the first.</p>}
+      {mode === "up" && config?.first_account && <p className="signin-note">Nobody has an account on this server yet: yours is the first.</p>}
       <label className="stack-field"><span>E-mail</span>
         <input className="input" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label>
       {mode === "up" && <label className="stack-field"><span>Your name</span>
         <input className="input" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="as colleagues see it in the history" /></label>}
       {mode !== "forgot" && <label className="stack-field"><span>Password{mode === "up" && <span className="faint"> ({policyHint(config)})</span>}</span>
         <PasswordInput autoComplete={mode === "in" ? "current-password" : "new-password"} required minLength={mode === "up" ? (config?.password_min ?? 12) : undefined}
-          value={password} onChange={(e) => setPassword(e.target.value)} /></label>}
-      {err && <div className="banner error" role="alert" style={{ margin: 0 }}>{err}</div>}
-      {sent && mode === "forgot" && <div className="banner ok" role="status" style={{ margin: 0 }}>{sent}</div>}
-      <div className="row wrap" style={{ gap: 10 }}>
-        <button className={`btn ${config?.sso ? "" : "accent"}`} disabled={busy}>{busy ? "…" : mode === "in" ? "Sign in" : mode === "up" ? "Make the account" : "Send me a link"}</button>
-        {mode === "in" && <button type="button" className="btn ghost sm" onClick={() => { setMode("forgot"); setErr(null); setSent(null); }}>Forgot your password?</button>}
-        {mode === "forgot" && <button type="button" className="btn ghost sm" onClick={() => setMode("in")}>Back to signing in</button>}
+          aria-invalid={wrong || undefined} value={password} onChange={(e) => setPassword(e.target.value)} /></label>}
+      {err && <div className="banner error" role="alert">{err}{wrong && mode === "in" && <> Check both, or <button type="button" className="linkish" onClick={() => to("forgot")}>set a new password</button>.</>}</div>}
+      {sent && mode === "forgot" && <div className="banner ok" role="status">{sent}</div>}
+      {waiting}
+      <div className="row wrap signin-act">
+        <button className={`btn ${config?.sso ? "" : "accent"}`} disabled={busy}>{busy ? "Waiting for the server…" : mode === "in" ? "Sign in" : mode === "up" ? "Make the account" : "Send me a link"}</button>
+        {mode === "in" && !wrong && <button type="button" className="btn ghost sm" onClick={() => to("forgot")}>Forgot your password?</button>}
+        {mode === "forgot" && <button type="button" className="btn ghost sm" onClick={() => to("in")}>Back to signing in</button>}
       </div>
+      {mode === "in" && canSignUp && <p className="signin-other">No account yet? <button type="button" className="linkish" onClick={() => to("up")}>Make an account</button></p>}
+      {mode === "up" && !config?.first_account && <p className="signin-other">Already have one? <button type="button" className="linkish" onClick={() => to("in")}>Sign in instead</button></p>}
     </form>
   );
 }
@@ -643,19 +669,17 @@ function Members({ id, role }: { id: string; role: string }) {
 }
 
 /** An invitation's link: accept it, signed in with the invited address (CV-C01: nobody joins a company unasked). */
-function AcceptInvite({ token }: { token: string }) {
-  const session = useStore((s) => s.session);
+function AcceptInvite({ token, onJoined }: { token: string; onJoined: () => void }) {
+  const session = useStore((s) => s.session)!;
   const [state, setState] = useState<"ready" | "busy" | "done">("ready");
   const [err, setErr] = useState<string | null>(null);
   const [name, setName] = useState("");
-  if (!session) return <div className="banner info" role="status">You are invited to a company. Sign in, or make an account, with
-    the address the invitation was sent to; this page then lets you accept it.</div>;
   if (state === "done") return <div className="banner ok" role="status">You joined {name}. Open it from your companies below.</div>;
   return <div className="banner info row wrap" style={{ gap: 10 }} role="status">
     <span>You are invited to a company, as {session.user.email}.</span>
     <button className="btn accent" disabled={state === "busy"} onClick={async () => {
       setState("busy"); setErr(null);
-      try { const m = await api.acceptInvite({ token }); setName(m.name); setState("done"); }
+      try { const m = await api.acceptInvite({ token }); setName(m.name); setState("done"); onJoined(); }
       catch (x) { setErr(x instanceof Error ? x.message : String(x)); setState("ready"); }
     }}>Accept the invitation</button>
     {err && <span className="banner error" role="alert">{err}</span>}
@@ -663,7 +687,7 @@ function AcceptInvite({ token }: { token: string }) {
 }
 
 /** A link from the mail that confirms the account's address. */
-function VerifyEmail({ token }: { token: string }) {
+export function VerifyEmail({ token }: { token: string }) {
   const [msg, setMsg] = useState<[string, boolean] | null>(null);
   useEffect(() => {
     api.verifyEmail(token).then((u) => setMsg([`${u.email} is confirmed as yours.`, true]))
@@ -673,7 +697,7 @@ function VerifyEmail({ token }: { token: string }) {
 }
 
 /** The account's address (confirmed or not), the invitations waiting for it, and linking the company's sign-on. */
-function Identity({ sso }: { sso: string | null | undefined }) {
+function Identity({ sso, onJoined }: { sso: string | null | undefined; onJoined: () => void }) {
   const [me, setMe] = useState<Awaited<ReturnType<typeof api.me>> | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const load = () => { api.me().then(setMe).catch(() => setMe(null)); };
@@ -694,7 +718,7 @@ function Identity({ sso }: { sso: string | null | undefined }) {
     {me.invites.map((i) => <div key={i.company} className="row wrap" style={{ gap: 8 }}>
       <span>{i.invited_by} invited you to <b>{i.name}</b> as {i.role}.</span>
       <button className="btn sm accent" onClick={async () => {
-        try { await api.acceptInvite({ company: i.company }); setMsg(`You joined ${i.name}.`); load(); }
+        try { await api.acceptInvite({ company: i.company }); setMsg(`You joined ${i.name}.`); load(); onJoined(); }
         catch (x) { setMsg(x instanceof Error ? x.message : String(x)); }
       }}>Accept</button></div>)}
     {msg && <span className="faint">{msg}</span>}
@@ -942,13 +966,13 @@ function Security() {
 }
 
 /** A link from a reset mail (or an owner): choose a new password, and be signed in. */
-function ResetPassword({ token }: { token: string }) {
+export function ResetPassword({ token }: { token: string }) {
   const config = useAuthConfig();
   const [pw, setPw] = useState("");
   const [code, setCode] = useState("");
   const [askCode, setAskCode] = useState(false);     // the account signs in with two steps: the app's code too (1.3)
   const [err, setErr] = useState<string | null>(null);
-  return <Panel title="Choose a new password">
+  return (
     <form className="signin stack" onSubmit={async (e) => {
       e.preventDefault();
       setErr(null);
@@ -969,11 +993,11 @@ function ResetPassword({ token }: { token: string }) {
       <div><button className="btn accent">Set it and sign in</button></div>
       <p className="faint small" style={{ margin: 0 }}>Setting it signs this account out everywhere else.</p>
     </form>
-  </Panel>;
+  );
 }
 
 /** Back from the company's identity provider, which set the session cookie (roadmap D: no token in the address). */
-function SsoDone() {
+export function SsoDone() {
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
     api.me().then((me) => { store.signedIn({ user: me.user }); go("account"); })
@@ -982,20 +1006,38 @@ function SsoDone() {
   return err ? <div className="banner error" role="alert">{err}</div> : <div className="faint">Signing in…</div>;
 }
 
+/** Sign out, once whoever does it knows what this browser would lose with it. */
+export async function signOut() {
+  const { company, session } = store.get(), dirty = unsaved(store.get());
+  if (company && dirty) {
+    await store.saveNow();
+    if (unsaved(store.get()) && !(await confirmAction({
+      title: "Sign out with unsaved changes?",
+      message: `${company.name} has changes that could not be saved. Sign out and lose them?`,
+      confirmLabel: "Sign out",
+      tone: "danger",
+    }))) return;
+  }
+  const now = store.get(), opened = session && now.dataset && now.copyOf === session.user.id ? [{ name: now.dataset.settings.company_name }] : [];
+  const copies = session ? [...opened, ...(await shelved(session.user.id).catch(() => [])).filter((x) => x.of)] : [];
+  if (copies.length && !(await confirmAction({
+    title: "Sign out and remove your copies?",
+    message: `This browser keeps ${copies.length === 1 ? "a copy" : "copies"} of ${[...new Set(copies.map((x) => x.name))].join(", ")} with changes of yours that were not saved. Signing out removes ${copies.length === 1 ? "it" : "them"}: to keep ${copies.length === 1 ? "it, open it" : "them, open each one"} from the company menu and download it first.`,
+    confirmLabel: "Sign out",
+    tone: "danger",
+  }))) return;
+  await store.signOut();
+}
+
+/** The account, its companies and who may see them, for someone signed in; signing in has its own page (SignInPage). */
 export function Account({ route = [] }: { route?: string[] }) {
   const session = useStore((s) => s.session);
   const company = useStore((s) => s.company);
   const ds = useStore((s) => s.dataset);
-  const dirty = useStore(unsaved);
   const config = useAuthConfig();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-
-  // Someone who came here in the middle of their work goes back to it once signed in; with nothing open, the companies show.
-  const back = () => {
-    const from = cameFrom();
-    if (store.get().dataset && !route[1] && from && !["account", "history"].includes(from.page) && from.hash.length > 2) window.location.hash = from.hash;
-  };
+  const [joined, setJoined] = useState(0);   // a company joined on this page belongs in the list on it
 
   const keepOnServer = async () => {
     if (!ds) return;
@@ -1014,62 +1056,16 @@ export function Account({ route = [] }: { route?: string[] }) {
       setBusy(false);
     }
   };
-  const signOut = async () => {
-    if (company && dirty) {
-      await store.saveNow();
-      if (unsaved(store.get()) && !(await confirmAction({
-        title: "Sign out with unsaved changes?",
-        message: `${company.name} has changes that could not be saved. Sign out and lose them?`,
-        confirmLabel: "Sign out",
-        tone: "danger",
-      }))) return;
-    }
-    const now = store.get(), opened = session && now.dataset && now.copyOf === session.user.id ? [{ name: now.dataset.settings.company_name }] : [];
-    const copies = session ? [...opened, ...(await shelved(session.user.id).catch(() => [])).filter((x) => x.of)] : [];
-    if (copies.length && !(await confirmAction({
-      title: "Sign out and remove your copies?",
-      message: `This browser keeps ${copies.length === 1 ? "a copy" : "copies"} of ${[...new Set(copies.map((x) => x.name))].join(", ")} with changes of yours that were not saved. Signing out removes ${copies.length === 1 ? "it" : "them"}: to keep ${copies.length === 1 ? "it, open it" : "them, open each one"} from the company menu and download it first.`,
-      confirmLabel: "Sign out",
-      tone: "danger",
-    }))) return;
-    await store.signOut();
-  };
-
   return (
     <div>
       <StageHeader title="Account" kicker={<>Keep your companies on the server, open them on another computer and work on them with colleagues. <a href={href("privacy")}>What is stored where</a></>} />
       <div className="content">
-        {route[1] === "reset" && route[2] ? <ResetPassword token={route[2]} />
-          : route[1] === "sso" ? <SsoDone />
-          : route[1] === "sso-failed" ? <div className="banner error" role="alert">Signing in with the company account did not work: {decodeURIComponent(route[2] ?? "")}</div>
-          : route[1] === "invite" && route[2] ? <AcceptInvite token={route[2]} />
-          : route[1] === "verify" && route[2] ? <VerifyEmail token={route[2]} />
-          : null}
-        {route[1] === "reset" || route[1] === "sso" ? null : !session || session.ended ? (
-          <div className="welcome-grid">
-            <section className="hcard">
-              <h2 className="q">{session ? "Sign in again" : "Sign in"}</h2>
-              {session ? <p className="muted small">Your sign-in as {session.user.email} has ended. {company && dirty
-                ? <>What you changed in <b>{company.name}</b> is still here, and is saved as soon as you are signed in.</> : "Nothing you did is lost."}
-                {" "}<button className="btn sm ghost" onClick={signOut}>Sign out instead</button></p>
-                : config?.require_signin && <p className="muted small">This server keeps companies only for signed-in people.</p>}
-              <SignIn config={config} hideGoogle as={session?.user.email} onDone={back} />
-            </section>
-            <section className="hcard">
-              <h2 className="q">What an account gives you</h2>
-              <ul className="small" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.6 }}>
-                <li>Your companies stay on the server, so clearing this browser loses nothing.</li>
-                <li>Colleagues work on the same company as owners, planners or viewers.</li>
-                <li>Every change is recorded: who made it, the old value and the new. You can go back to an earlier save.</li>
-              </ul>
-              {ds && !company && <p className="small muted">After signing in you can keep <b>{ds.settings.company_name}</b>, open in this browser now, on the server.</p>}
-            </section>
-          </div>
-        ) : (
+        {route[1] === "invite" && route[2] && session ? <AcceptInvite token={route[2]} onJoined={() => setJoined((n) => n + 1)} /> : route[1] === "verify" && route[2] ? <VerifyEmail token={route[2]} /> : null}
+        {session && (
           <>
-            <Panel title={`Signed in as ${session.user.name}`} actions={<button className="btn sm" onClick={signOut}>Sign out</button>}>
+            <Panel title={`Signed in as ${session.user.name}`} actions={<button className="btn sm" onClick={() => void signOut()}>Sign out</button>}>
               <p className="small muted" style={{ marginTop: 0 }}>{session.user.email}{company && <> · signing out closes {company.name} on this browser; it stays on the server</>}</p>
-              <Identity sso={config?.sso} />
+              <Identity sso={config?.sso} onJoined={() => setJoined((n) => n + 1)} />
               <Security />
             </Panel>
             {ds && !company && (
@@ -1092,14 +1088,12 @@ export function Account({ route = [] }: { route?: string[] }) {
               </Panel>
             )}
             <Panel title="Your companies on the server">
-              <CompanyList />
+              <CompanyList key={joined} />
             </Panel>
           </>
         )}
-        {!session && !ds && <Empty title="No company open">Sign in to open a company kept on the server, or go back to <a href="#/">the start</a>.</Empty>}
-        {route[1] !== "reset" && route[1] !== "sso" && <GoogleCloudPanel />}
+        <GoogleCloudPanel />
       </div>
     </div>
   );
 }
-
