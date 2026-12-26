@@ -102,6 +102,9 @@ const TYPE_WORDS: Record<string, [string, string]> = {
   store: ["store", "stores"], customer: ["customer channel", "customer channels"], supplier: ["supplier", "suppliers"],
 };
 
+/** How many products each list of the week names before "and … more". */
+const WEEK_ROWS = 5;
+
 const KIND_WORDS: Record<string, [string, string]> = {
   make: ["production run", "production runs"], buy: ["purchase", "purchases"], transfer: ["shipment", "shipments"],
 };
@@ -141,6 +144,26 @@ function realAccuracy(ds: Dataset): { accuracy: number; bias: number; weeks: num
   const e = recs.reduce((t, r) => t + Math.abs(r.forecast - r.actual), 0);
   if (!recs.length || a <= 0) return null;
   return { accuracy: Math.max(0, 1 - e / a), bias: (f - a) / a, weeks: new Set(recs.map((r) => r.start)).size };
+}
+
+/** Whole numbers that add up to the rounded total: rounding each part by itself can say 183 under a heading of 182. */
+export function wholeParts(parts: number[], total: number): number[] {
+  const out = parts.map(Math.floor);
+  const order = parts.map((p, i) => [p - out[i], i] as const).sort((a, b) => b[0] - a[0]);
+  let left = Math.round(total) - out.reduce((a, b) => a + b, 0);
+  for (const [, i] of order) if (left > 0) { out[i] += 1; left -= 1; }
+  return out;
+}
+
+/** The week's orders of one kind by product: how much, and when the first starts. */
+function byProduct(orders: PlannedOrder[]) {
+  const out = new Map<string, { product: string; qty: number; start: string }>();
+  for (const o of orders) {
+    const r = out.get(o.product);
+    if (r) { r.qty += o.qty; if (o.start_date < r.start) r.start = o.start_date; }
+    else out.set(o.product, { product: o.product, qty: o.qty, start: o.start_date });
+  }
+  return [...out.values()].sort((a, b) => a.start.localeCompare(b.start) || b.qty - a.qty);
 }
 
 export function Home({ ds }: { ds: Dataset }) {
@@ -208,6 +231,8 @@ export function Home({ ds }: { ds: Dataset }) {
     const k = plan.kpis;
     const late = Math.max(0, k.independent_demand - k.on_time_qty);
     const risk = plan.exceptions.filter((e) => e.code === "DEMAND_AT_RISK").sort((a, b) => (b.qty ?? 0) - (a.qty ?? 0));
+    const sizes = risk.map((e) => e.qty ?? 0), sum = sizes.reduce((a, b) => a + b, 0);
+    const whole = Math.abs(sum - late) < 0.5 ? wholeParts(sizes, late) : sizes.map(Math.round);
     serveAttn = late >= 0.5 || noDemand;
     const first = risk.map((e) => e.date).filter((d): d is string => !!d).sort()[0];
     const early = risk.map(earliestArrival).filter((d): d is string => !!d).sort()[0];
@@ -220,7 +245,7 @@ export function Home({ ds }: { ds: Dataset }) {
           there or on its way. </>}
         {risk.length > 0 && <>The largest: </>}</p>
       {risk.length > 0 && <ul className="plain">
-        {risk.slice(0, 3).map((e, i) => <li key={i}><b>{qty(Math.round(e.qty ?? 0))}</b> {prodName[e.product ?? ""] ?? e.product} for {locName[e.location ?? ""] ?? e.location}</li>)}
+        {risk.slice(0, 3).map((e, i) => <li key={i}><b>{qty(whole[i])}</b> {prodName[e.product ?? ""] ?? e.product} for {locName[e.location ?? ""] ?? e.location}</li>)}
         {risk.length > 3 && <li className="faint">and {plural(risk.length - 3, "more product and place", "more products and places")}</li>}
       </ul>}
     </>);
@@ -253,21 +278,35 @@ export function Home({ ds }: { ds: Dataset }) {
     const wk = plan.orders.filter((o: PlannedOrder) => o.start_date < cut);
     const past = wk.filter((o) => o.start_in_past);
     weekAttn = past.length > 0;
+    const VERB = { make: "Make", buy: "Buy", transfer: "Send" } as const;
     const kinds = (["make", "buy", "transfer"] as const).map((kind) => [kind, wk.filter((o) => o.kind === kind)] as const).filter(([, l]) => l.length);
     week = wk.length === 0 ? <p className="answer">Nothing needs to start this week.</p> : (<>
-      <p className="answer">{plural(wk.length, "order")} start by {dayName(addDays(start, 6), year)}.</p>
-      <ul className="plain">
+      <div className="todo-week">
         {kinds.map(([kind, l]) => {
-          const at = [...new Set(l.map((o) => locName[o.location] ?? o.location))];
-          const words = kind === "make" ? profile.terms.orderNoun : KIND_WORDS[kind];
-          return <li key={kind}>{qty(l.length)} {words[l.length === 1 ? 0 : 1]}
-            {kind !== "transfer" && at.length <= 2 && <span className="faint"> at {at.join(" and ")}</span>}</li>;
+          const list = byProduct(l), words = kind === "make" ? profile.terms.orderNoun : KIND_WORDS[kind];
+          return <section key={kind} aria-label={`${VERB[kind]} this week`}>
+            <h3>{VERB[kind]} <span className="faint small">{qty(l.length)} {words[l.length === 1 ? 0 : 1]}</span></h3>
+            <ul className="plain">
+              {list.slice(0, WEEK_ROWS).map((r) => <li key={r.product}><b className="num">{qty(r.qty)}</b> <span>{prodName[r.product] ?? r.product}</span>
+                <span className="faint small">{r.start <= start && start === localToday() ? "today" : dayName(r.start, year)}</span></li>)}
+              {list.length > WEEK_ROWS && <li className="faint">and {plural(list.length - WEEK_ROWS, "more product")}</li>}
+            </ul>
+          </section>;
         })}
-      </ul>
+      </div>
       {past.length > 0 && <p className="muted"><em>{qty(past.length)} of them should already have started.</em> Starting them today loses the least time.
         {noStock && <> No stock on hand has been entered, so the plan starts every place from zero; <a href={href("execution", "count")}>count today's stock</a> for a realistic first plan.</>}</p>}
     </>);
   }
+
+  // the page's own answer to "what do I do today?", once there is a plan to read it from
+  const wkAll = plan ? plan.orders.filter((o) => o.start_date < addDays(start, 7)) : [];
+  const now = wkAll.filter((o) => o.start_date <= start).length, isToday = start === localToday();   // a plan read later in its week says the date
+  const range = <>{dayName(start, start.slice(0, 4) !== end.slice(0, 4) ? 0 : year)} to {dayName(end, year)}</>;
+  const title = !plan || noDemand || settingUp ? <>Plan for {range}</>
+    : wkAll.length === 0 ? <>Nothing to start this week</>
+    : isToday && now > 0 ? <>{plural(now, "order")} to start today, {qty(wkAll.length)} this week</>
+    : <>{plural(wkAll.length, "order")} to start by {dayName(addDays(start, 6), year)}{now > 0 && !isToday && <>, {qty(now)} of them on {dayName(start, year)}</>}</>;
 
   // --- money
   let moneyBody: ReactNode = null;
@@ -342,8 +381,8 @@ export function Home({ ds }: { ds: Dataset }) {
     <div className="home animate-in">
       <header className="home-head">
         <div>
-          <h1>Plan for {dayName(start, start.slice(0, 4) !== end.slice(0, 4) ? 0 : year)} to {dayName(end, year)}</h1>
-          <p className="muted">{weeks} weeks · {shape || "No locations yet"}</p>
+          <h1>{title}</h1>
+          <p className="muted">{range} · {weeks} weeks · {shape || "No locations yet"}</p>
         </div>
         {locations.length > 0 && !settingUp && guideHidden && (
           <button
@@ -385,13 +424,13 @@ export function Home({ ds }: { ds: Dataset }) {
         </div>
       ) : (
         <div className="hgrid">
+          <Card q="What to do this week" tall attn={weekAttn} loading={loading("plan")}
+            links={[{ to: href("plan", "week"), label: "Review this week's orders" }]}>
+            {staleNote(["plan"])}{week}
+          </Card>
           <Card q="Will customers get what they need?" tall attn={serveAttn} loading={loading("plan")}
             links={[{ to: href("plan"), label: serveAttn && !noDemand ? "See which, and why" : "Open the supply plan" }]}>
             {staleNote(["plan"])}{serve}
-          </Card>
-          <Card q="What to do this week" tall attn={weekAttn} loading={loading("plan")}
-            links={[{ to: href("plan", "orders"), label: "Review this week's orders" }]}>
-            {staleNote(["plan"])}{week}
           </Card>
           <Card q="Customer orders" loading={loading("promise")}
             links={[{ to: href("promise"), label: "Open orders" },

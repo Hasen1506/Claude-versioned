@@ -1,4 +1,5 @@
 import { Fragment, useMemo, useState } from "react";
+import { useDraft } from "../lib/draft";
 import { api } from "../api/client";
 import type { Dataset, PoLineInput, PoView, PurchasingView, Requisition, ShortOrder, VendorRow } from "../api/types";
 import {
@@ -102,8 +103,8 @@ function buyingAnswer(res: PurchasingView, window: number) {
 
 // ------------------------------------------------------------------------------------------------
 function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
-  const [all, setAll] = useState(false);
-  const [q, setQ] = useState("");
+  const [all, setAll] = useDraft("buying.all", false);
+  const [q, setQ] = useDraft("buying.find", "");
   const nmq = namesOf(ds);
   const rows = useMemo(() => res.requisitions.filter((r) => (all || r.due_now) && (!q
     || `${r.id} ${r.product} ${nmq.prod(r.product)} ${r.location} ${nmq.loc(r.location)} ${r.supplier} ${nmq.loc(r.supplier)}`.toLowerCase().includes(q.toLowerCase()))),

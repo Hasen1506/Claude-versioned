@@ -149,7 +149,10 @@ function Spark({ k }: { k: Kpi }) {
 
 function Kpis({ res, cur, sel }: { res: TowerResult; cur: string; sel?: string }) {
   const by = Object.fromEntries(res.kpis.map((k) => [k.id, k]));
-  const cur_ = by[sel ?? ""] ?? res.kpis.find((k) => k.status === "critical") ?? res.kpis[0];
+  const cur_ = by[sel ?? ""] ?? res.kpis.find((k) => k.status === "critical") ?? res.kpis.find((k) => k.value !== null && k.value !== undefined) ?? res.kpis[0];
+  // a measure with nothing to measure yet is not a card: they are listed once, below, with what each still needs
+  const blank = (k: Kpi) => k.value === null || k.value === undefined;
+  const waiting = res.kpis.filter(blank);
   const count = (s: string) => res.kpis.filter((k) => k.status === s).length;
   const detailRef = useRef<HTMLDivElement>(null);
 
@@ -163,14 +166,15 @@ function Kpis({ res, cur, sel }: { res: TowerResult; cur: string; sel?: string }
         <StatTile label="On target" value={count("good")} sub={`of ${res.kpis.length} measures`} />
         <StatTile label="Near target" value={count("warning")} />
         <StatTile label="Off target" value={count("critical")} tone={count("critical") ? "hl" : undefined} />
-        <StatTile label="Not graded" value={count("none")} sub="no data yet, no target, or read only" />
+        <StatTile label="Not graded" value={count("none") - waiting.length} sub="no target, or read only" />
+        {waiting.length > 0 && <StatTile label="Waiting for data" value={waiting.length} sub="listed below" />}
         <StatTile label="Measured up to" value={day(res.as_of)} sub="the planning start" />
       </div>
-      {GROUPS.map((g) => (
+      {GROUPS.filter((g) => g.ids.some((id) => by[id] && !blank(by[id]))).map((g) => (
         <div key={g.title}>
           <SectionBand title={g.title} />
           <div className="kpi-grid">
-            {g.ids.filter((id) => by[id]).map((id) => {
+            {g.ids.filter((id) => by[id] && !blank(by[id])).map((id) => {
               const k = by[id];
               return (
                 <button key={id} className={`kpi-card ${k.status} ${cur_?.id === id ? "on" : ""}`} onClick={() => pickKpi(id)}
@@ -182,14 +186,18 @@ function Kpis({ res, cur, sel }: { res: TowerResult; cur: string; sel?: string }
                     {STATUS_SEV[k.status] ? <Badge sev={STATUS_SEV[k.status]}>{gradeLabel(k)}</Badge> : <span className="faint">{gradeLabel(k)}</span>}
                     <span className="faint">{targetText(k, cur)}</span>
                   </span>
-                  <span className="kpi-n faint">{(k.value === null || k.value === undefined) && k.note.startsWith("Not enough data")
-                    ? "not enough data" : k.n ? `${qty(k.n)} ${k.n === 1 ? "observation" : "observations"}` : k.note ? "—" : ""}</span>
+                  <span className="kpi-n faint">{k.n ? `${qty(k.n)} ${k.n === 1 ? "observation" : "observations"}` : k.note ? "—" : ""}</span>
                 </button>
               );
             })}
           </div>
         </div>
       ))}
+      {waiting.length > 0 && <details className="kpi-waiting">
+        <summary>{plural(waiting.length, "measure")} waiting for data</summary>
+        <ul className="plain">{waiting.map((k) => <li key={k.id}><button type="button" className="linkish" onClick={() => pickKpi(k.id)}>{k.name}</button>{" "}
+          <span className="muted small">{k.note || k.source}</span></li>)}</ul>
+      </details>}
       {cur_ && <div ref={detailRef}><KpiDetail k={cur_} cur={cur} /></div>}
     </div>
   );

@@ -6,6 +6,7 @@
 //                                    (made here from these parts on this line / bought from / shipped from)
 // Every form writes ordinary master-data records, so Master data stays the place for bulk edits and depth.
 import { useEffect, useMemo, useState, type InputHTMLAttributes, type ReactNode } from "react";
+import { useDraft } from "../lib/draft";
 import { api } from "../api/client";
 import type { Dataset, LocationProduct, NetworkView, ProductionSource, ValidationResult } from "../api/types";
 import { Checklist } from "../components/Checklist";
@@ -185,14 +186,14 @@ function NetworkBuilder({ ds }: { ds: Dataset }) {
   const net = useStore((s) => s.network);
   const nm = names(ds);
   const locs = ds.locations ?? [];
-  const [name, setName] = useState("");
-  const [type, setType] = useState("plant");
-  const [region, setRegion] = useState("");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [mode, setMode] = useState("truck_ftl");
+  const [name, setName] = useDraft("setup.place.name", "");
+  const [type, setType] = useDraft("setup.place.type", "plant");
+  const [region, setRegion] = useDraft("setup.place.region", "");
+  const [from, setFrom] = useDraft("setup.place.from", "");
+  const [to, setTo] = useDraft("setup.place.to", "");
+  const [mode, setMode] = useDraft("setup.place.mode", "truck_ftl");
   // no silent 2-day default (UX audit): the planner says how long the route takes
-  const [days, setDays] = useState("");
+  const [days, setDays] = useDraft("setup.place.days", "");
   const [msg, setMsg] = useState<string | null>(null);
 
   const addPlace = () => {
@@ -372,12 +373,12 @@ function MiniMap({ net, from, to, onPick }: { net: NetworkView; from: string; to
 // ---- products ------------------------------------------------------------------------------------------------------
 function Products({ ds }: { ds: Dataset }) {
   const setup = useStore((s) => s.validation?.setup ?? NO_SETUP);
-  const [name, setName] = useState("");
-  const [type, setType] = useState("FG");
-  const [uom, setUom] = useState("EA");
-  const [price, setPrice] = useState("");
-  const [group, setGroup] = useState("");
-  const [life, setLife] = useState("");
+  const [name, setName] = useDraft("setup.product.name", "");
+  const [type, setType] = useDraft("setup.product.type", "FG");
+  const [uom, setUom] = useDraft("setup.product.uom", "EA");
+  const [price, setPrice] = useDraft("setup.product.price", "");
+  const [group, setGroup] = useDraft("setup.product.group", "");
+  const [life, setLife] = useDraft("setup.product.life", "");
   const [error, setError] = useState<string | null>(null);
   const prods = ds.products ?? [];
   const groups = [...new Set(prods.map((p) => p.family).filter(Boolean))];

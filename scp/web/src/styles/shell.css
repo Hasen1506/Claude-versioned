@@ -205,3 +205,26 @@ abbr.term { text-decoration: underline dotted; text-underline-offset: 3px; curso
 .section-band .step { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 7px; width: 26px; height: 26px; display: grid; place-items: center; flex: none; }
 .section-band .title { font: 700 16px var(--font); }
 .section-band .rule { flex: 1; height: 1px; background: var(--border); margin-left: 4px; min-width: 20px; }
+
+/* Home: the week's work by name, one list for each thing to do */
+.todo-week { display: grid; gap: 12px; }
+.todo-week h3 { margin: 0 0 4px; font: 700 15px var(--font); color: var(--text); }
+.todo-week h3 .small { font-weight: 500; margin-left: 4px; }
+.todo-week ul.plain { padding: 0; list-style: none; gap: 4px; }
+.todo-week li { display: grid; grid-template-columns: 5.5ch minmax(0, 1fr) auto; gap: 10px; align-items: baseline; }
+.todo-week li b.num { text-align: right; font-variant-numeric: tabular-nums; }
+.todo-week li.faint { display: block; padding-left: calc(5.5ch + 10px); }
+
+/* The way back after a link inside a page opened another one */
+.cameback { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 20px; font: 600 14px var(--font); color: var(--text); background: var(--surface-2); border-bottom: 1px solid var(--border); text-decoration: none; }
+.cameback:hover { text-decoration: underline; }
+@media (max-width: 720px) { .cameback { min-height: 44px; padding: 0 14px; } }
+
+.kpi-waiting summary { cursor: pointer; font-weight: 600; min-height: 32px; }
+.kpi-waiting ul { margin-top: 6px; }
+
+/* Phone: the board's tools are one row each that slides sideways, so the board itself is in reach */
+@media (max-width: 720px) {
+  .board-tools, .gantt-toolbar > .row:first-child { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+  .board-tools > *, .gantt-toolbar > .row:first-child > * { flex: none; }
+}
