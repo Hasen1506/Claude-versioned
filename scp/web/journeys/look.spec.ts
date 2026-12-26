@@ -9,7 +9,7 @@ test("Water is a switch: the page and its figures stay, and going back finds the
   await openExample(page, "chennai_port_pumps", "plan");
   await page.getByTestId("appearance-btn").click();
   await page.getByTestId("theme-opt-sepia").click();
-  await expect(page.locator("main").getByText("Calculated").first()).toBeVisible();   // or the words change by themselves
+  await expect(page.locator("main").getByText("Calculated", { exact: true }).first()).toBeVisible();   // or the words change by themselves
   const before = await words(page), look = page.getByRole("group", { name: "Look" });
   await look.getByRole("button", { name: "Water" }).click();
   expect(await theme(page)).toBe("water");
@@ -63,7 +63,8 @@ test.describe("on a phone", () => {
     await page.getByRole("button", { name: "More" }).click();
     await page.getByRole("menuitem", { name: "Use the Water look" }).click();
     expect(await theme(page)).toBe("water");
-    for (const hash of ["home", "plan", "plan/week", "buying", "schedule", "tower", "selling/new", "setup/products", "account"]) {
+    // the account page first: signed out it can be a page of its own, without the app's menu
+    for (const hash of ["account", "home", "plan", "plan/week", "buying", "schedule", "tower", "selling/new", "setup/products"]) {
       await page.evaluate((h) => { location.hash = `#/${h}`; }, hash);
       await expect(page.locator("main h1").first()).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), hash).toBeLessThanOrEqual(0);
