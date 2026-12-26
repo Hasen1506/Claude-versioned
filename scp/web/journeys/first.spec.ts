@@ -149,3 +149,25 @@ for (const [where, set] of [["the company form", "form"], ["Company settings", "
   await page.getByRole("button", { name: set === "form" ? "Save" : "Start on this day", exact: true }).click();
   await expect.poll(async () => { const ds = await kept(); return [ds.settings.planning_start, over(ds)]; }).toEqual([to, 0]);
 });
+
+test("forty customers are answered for in one go", async ({ page }) => {
+  const file = (name: string, text: string) => ({ name, mimeType: "text/csv", buffer: Buffer.from(text) }), who = Array.from({ length: 40 }, (_, i) => `C${i + 1}`);
+  // the factory's goods get there in two days straight, and in four by way of the depot: who sends them matters
+  const day = new Date(), weekend = [1, 0, 0, 0, 0, 0, 2][day.getDay()], due = new Date(day.getTime() + (weekend + 2) * 864e5 - day.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  await page.goto("/#/start");
+  await page.getByLabel("Files to bring in").setInputFiles([
+    file("stock.csv", "Item,Plant,Qty\nMG,Pune Plant,900\nMG,Delhi Depot,5"),
+    file("suppliers.csv", "Supplier,Item,Plant,Lead Time (Days),Price\nSteel Co,MG,Pune Plant,30,100"),
+    file("orders.csv", `SO No,Customer,Item,Delivery Date,Qty\n${who.map((c, i) => `SO-${i},${c},MG,${due},10`).join("\n")}`),
+  ]);
+  await page.getByLabel(/^All 40 below are served by/).selectOption({ label: "Delhi Depot" });
+  const days = page.getByLabel(/^All 40 routes from Delhi Depot/);
+  await days.fill("4");
+  await expect(days).toHaveValue("4");
+  await page.locator("#start-name").fill("Forty");
+  await page.getByTestId("start-save").click();
+  await expect(page).toHaveURL(/#\/home/);
+  await settled(page);
+  const lanes = await page.evaluate(() => JSON.parse(localStorage.getItem("scp.dataset.v1")!).lanes) as { origin: string; destination: string; priority?: number; modes: { transit_days: number }[] }[];
+  expect(who.map((c) => lanes.filter((l) => l.destination === c).sort((a, b) => (a.priority ?? 1) - (b.priority ?? 1)).slice(0, 1).map((l) => [l.origin, l.modes[0].transit_days]))).toEqual(who.map(() => [["DELHI-DEPOT", 4]]));
+});

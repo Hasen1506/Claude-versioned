@@ -265,6 +265,14 @@ function Questions({ list, answers, onAnswer }: { list: Question[]; answers: Ans
       {qs.length > 3 && g.ids[0] === "supplier" && <label className="start-q"><span>All {qs.length} below come from</span>
         <select className="select" value={qs.every((q) => q.value === qs[0].value) ? qs[0].value : "?"} onChange={(e) => set(qs, e.target.value)}>
           <option value="?" disabled>Different suppliers</option>{qs[0].choices!.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</select></label>}
+      {qs.length > 3 && g.ids[0] === "serves" && <label className="start-q"><span>All {qs.length} below are served by</span>
+        <select className="select" value={same(qs) ?? "?"} onChange={(e) => set(qs, e.target.value)}>
+          <option value="?" disabled>Different places</option><option value="">Whichever gets the most there in time</option>{qs[0].choices!.filter((c) => qs.every((q) => q.choices!.some((x) => x.value === c.value))).map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</select></label>}
+      {qs.length > 3 && g.ids[0] === "transit" && fromEach(qs).map(([from, list]) => <label key={from} className="start-q"><span>All {list.length} routes from {from}</span>
+        <span className="start-days"><input className="input num" type="number" min={0} max={730} placeholder="varies" value={same(list) ?? ""} onChange={(e) => set(list, e.target.value)} /> days</span></label>)}
+      {qs.length > 3 && g.ids[0] === "placeType" && <label className="start-q"><span>All {qs.length} below are</span>
+        <select className="select" value={same(qs) ?? "?"} onChange={(e) => set(qs, e.target.value)}>
+          <option value="?" disabled>Different kinds of place</option>{qs[0].choices!.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</select></label>}
       {shown.map((q) => <label key={q.id + (q.subject ?? "")} className="start-q"><span>{q.ask}{q.why && <span className="small muted"> {q.why}</span>}</span>
         {q.choices ? <select className="select" value={q.value} onChange={(e) => set([q], e.target.value)}>{q.choices.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</select>
           : <span className="start-days"><input className="input num" type="number" min={0} max={q.unit ? undefined : 730} step={q.unit ? "any" : undefined} value={typed(answers, q) ?? q.value} onChange={(e) => set([q], e.target.value)} /> {q.unit ?? "days"}</span>}
@@ -274,6 +282,14 @@ function Questions({ list, answers, onAnswer }: { list: Question[]; answers: Ans
   })}</div>;
 }
 
+/** The answer all of them have, if they have the same. */
+const same = (qs: Question[]) => (qs.every((q) => q.value === qs[0].value) ? qs[0].value : undefined);
+/** Questions about routes, by the place they start from; a place with a single one needs no answer for all. */
+const fromEach = (qs: Question[]): [string, Question[]][] => {
+  const by = new Map<string, Question[]>();
+  for (const q of qs) { const from = /^How many days from (.*) to /.exec(q.ask)?.[1] ?? ""; by.set(from, [...(by.get(from) ?? []), q]); }
+  return [...by].filter(([, list]) => list.length > 1);
+};
 const typed = (a: Answers, q: Question): string | undefined => {
   if (q.unit) return a.other?.[`${q.id}|${q.subject}`];
   const v = (q.id === "transit" ? a.transit : a.leadTimes)?.[q.subject!];

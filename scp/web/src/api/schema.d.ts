@@ -5754,6 +5754,7 @@ export interface components {
       "priority": number;
       "quota"?: (number | null);
       "transport_planning_workdays": number;
+      "decided_by"?: "guess" | "answer" | null;
     };
     "TransportReport": {
       "message": string;
