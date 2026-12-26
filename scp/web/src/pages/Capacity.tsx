@@ -1,7 +1,7 @@
 // Machine load: what the demand asks of each machine week by week before the plan, and what the plan runs on it day by
 // day. The daily load is the plan's own, as the Schedule placed it; the day's capacity is the same arithmetic as
 // Machines & shifts and the engine.
-import { useMemo, useState } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import { api } from "../api/client";
 import type { Dataset, PlannedOrder, PlanResult, Resource, ResourcePlan } from "../api/types";
 import { BucketChart } from "../components/charts";
@@ -265,7 +265,7 @@ function MachineView({ ds, m, plan, stale }: { ds: Dataset; m: MachineLoad; plan
                       if (id && !past) pickMove(id, d.from);
                     }}
                     disabled={false}
-                    style={{ opacity: past ? 0.45 : 1 }}
+                    style={{ opacity: past ? 0.45 : 1, "--full": `${Math.min(100, Math.round(u * 100))}%` } as CSSProperties}
                   >
                     <span className="cap-day-dow">{d.dow}</span>
                     <span className="cap-day-dom mono">{d.from.slice(5)}</span>

@@ -15,6 +15,7 @@
   color: #ffffff; border-color: #18181b;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
+.btn.primary .faint { color: inherit; }
 .btn.primary:hover:not(:disabled) {
   background: linear-gradient(180deg, #35353c 0%, #222227 100%);
   color: #ffffff;

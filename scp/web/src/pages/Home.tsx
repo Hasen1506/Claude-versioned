@@ -14,6 +14,7 @@ import { earnings, uncosted } from "../lib/earnings";
 import { guideDone } from "../lib/guide";
 import { Checklist, setupTodo } from "../components/Checklist";
 import { NewWeek } from "../components/NewWeek";
+import { River } from "../components/River";
 import { WorkList } from "../components/WorkWaiting";
 import { resolveIndustryProfile } from "../lib/industryProfile";
 import { freshness, PLAN_STEPS, planFreshness, store, useStore, type RunKey } from "../state/store";
@@ -387,6 +388,7 @@ export function Home({ ds }: { ds: Dataset }) {
         )}
       </header>
 
+      {locations.length > 0 && !settingUp && !noDemand && <River plan={plan} ds={ds} />}
       <Status />
       {!!s.company?.pending && <div className="banner info" role="status">
         <span><b>{plural(s.company.pending, "master data change")} {s.company.pending === 1 ? "waits" : "wait"} for approval.</b>{" "}

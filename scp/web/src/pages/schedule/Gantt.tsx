@@ -1,7 +1,7 @@
 // The Gantt chart, where operations are dragged.
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ScheduledOp, ScheduleResource, ScheduleResult } from "../../api/types";
-import { Badge, useTooltip } from "../../components/ui";
+import { Badge, useTheme, useTooltip } from "../../components/ui";
 import { plural, qty } from "../../lib/format";
 import type { RoutingLink } from "../../lib/impact";
 import { useNames } from "../../lib/names";
@@ -28,6 +28,12 @@ function segments(a: number, b: number, windows: number[][]): [number, number][]
 
 type Drag = { op: ScheduledOp; lane: number; px: number; py: number; dx: number; dy: number; moved: boolean };
 
+/** The water in a run's vessel (the Water look): two slow swells across the bar, down to its rounded corners. */
+function wave(x: number, y: number, w: number, h: number) {
+  const r = Math.min(9, w / 2 - 1), top = y + h * 0.56, s = Math.min(3, w / 20);
+  return `M${x + 1} ${top}q${w / 4} ${-s * 2} ${w / 2 - 1} 0t${w / 2 - 1} 0V${y + h - r}q0 ${r - 1} ${-r + 1} ${r - 1}H${x + r}q${-r + 1} 0 ${-r + 1} ${-r + 1}Z`;
+}
+
 export function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, matchingOrders, routingLinks, filterActive }: {
   res: ScheduleResult;
   pxh: number;
@@ -40,6 +46,7 @@ export function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, m
   routingLinks: RoutingLink[];
   filterActive: boolean;
 }) {
+  const water = useTheme() === "water";
   const tip = useTooltip();
   const nm = useNames();
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -294,6 +301,7 @@ export function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, m
                         strokeWidth={op.late || locked ? 2 : 1}
                         strokeDasharray={locked && !op.late ? "3 2" : undefined}
                       />
+                      {water && rw >= 18 && <path className="gantt-wave" d={wave(x(a), y + 4, rw, h - 8)} aria-hidden />}
                       {segIdx === 0 && rw >= 104 && (
                         <>
                           <text x={x(a) + 6} y={y + 18} style={{ fill: "var(--gantt-ink)", fontSize: 12, fontWeight: 700, pointerEvents: "none" }}>

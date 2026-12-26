@@ -318,18 +318,21 @@ export function SolverIO({ answers, from, feeds }: { answers: ReactNode; from: R
   );
 }
 
-export type Theme = "system" | "mono" | "classic" | "noir" | "sepia";
-const THEME_KEY = "scp.theme";
+/** Water is the second look. The others are the colour themes of the current look, which it leaves as they are. */
+export type Theme = "system" | "mono" | "classic" | "noir" | "sepia" | "water";
+const THEME_KEY = "scp.theme", BEFORE_WATER_KEY = "scp.theme.before-water";
+const THEMES: Theme[] = ["system", "mono", "classic", "noir", "sepia", "water"];
+const isTheme = (t: string | null): t is Theme => THEMES.includes(t as Theme);
 const themeListeners = new Set<(t: Theme) => void>();
 
 export function readTheme(): Theme {
   try {
     if (typeof document !== "undefined") {
       const attr = document.documentElement.getAttribute("data-theme");
-      if (attr === "mono" || attr === "classic" || attr === "noir" || attr === "sepia") return attr;
+      if (isTheme(attr)) return attr;
     }
     const t = localStorage.getItem(THEME_KEY);
-    if (t === "mono" || t === "classic" || t === "noir" || t === "sepia" || t === "system") return t;
+    if (isTheme(t)) return t;
   } catch {
     /* storage unavailable */
   }
@@ -337,6 +340,7 @@ export function readTheme(): Theme {
 }
 
 export function applyTheme(t: Theme) {
+  if (t === "water") void import("../lib/waterFont").catch(() => undefined);   // without it the page keeps the font it has
   if (t === "system") document.documentElement.removeAttribute("data-theme");
   else document.documentElement.setAttribute("data-theme", t);
   try {
@@ -347,15 +351,44 @@ export function applyTheme(t: Theme) {
   themeListeners.forEach((fn) => fn(t));
 }
 
-/** Light / Yellow & Black / Noir / Sepia / Auto theme switch. */
-export function ThemeSwitch() {
+/** The theme in use, wherever it was changed. */
+export function useTheme(): Theme {
   const [t, setT] = useState<Theme>(readTheme);
   useEffect(() => {
-    const onChange = (next: Theme) => setT(next);
-    themeListeners.add(onChange);
+    themeListeners.add(setT);
     setT(readTheme());
-    return () => { themeListeners.delete(onChange); };
+    return () => { themeListeners.delete(setT); };
   }, []);
+  return t;
+}
+
+/** The current look or Water, on the same pages. Going back finds the colour theme that was on before. */
+export function pickLook(water: boolean) {
+  const now = readTheme();
+  if (water === (now === "water")) return;
+  let before: string | null = null;
+  try {
+    if (water) localStorage.setItem(BEFORE_WATER_KEY, now);
+    else before = localStorage.getItem(BEFORE_WATER_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+  applyTheme(water ? "water" : isTheme(before) && before !== "water" ? before : "mono");
+}
+
+export function LookSwitch() {
+  const water = useTheme() === "water";
+  return (
+    <div className="seg" role="group" aria-label="Look" data-testid="look-switch">
+      <button type="button" className={water ? "" : "on"} aria-pressed={!water} onClick={() => pickLook(false)}>Current</button>
+      <button type="button" className={water ? "on" : ""} aria-pressed={water} onClick={() => pickLook(true)}>Water</button>
+    </div>
+  );
+}
+
+/** Light / Yellow & Black / Noir / Sepia / Auto theme switch. */
+export function ThemeSwitch() {
+  const t = useTheme();
   const opts: [Theme, string, string][] = [
     ["mono", "Light", "Airy modern light"],
     ["classic", "Yellow & Black", "Original bold black & yellow editorial theme"],
