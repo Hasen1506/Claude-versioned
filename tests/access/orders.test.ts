@@ -54,12 +54,12 @@ test("changing an order changes it, counting what was delivered", () => {
 test("cancelling an order closes it and frees its stock", () => {
   const ds = plant();
   ds.demand!.push({ id: "SO-00002", kind: "sales_order", location: "OTHER", product: "MIXER", date: "2026-01-20", qty: 50, priority: 6 } as never);
-  const waits = (d: Dataset) => runPromise(d, "bop").orders.find((o) => o.order === "SO-00002")!.lines.filter((l) => l.method === "atp").reduce((t, l) => t + l.qty, 0);
-  assert.equal(waits(ds), 0);                                  // the first order has the 50 in stock
+  const onTime = (d: Dataset) => runPromise(d, "bop").orders.find((o) => o.order === "SO-00002")!.lines.filter((l) => l.on_time).reduce((t, l) => t + l.qty, 0);
+  assert.equal(onTime(ds), 0);                                  // the first order has the 50 in stock, new ones come too late
   const out = salesOrder(ds, { action: "cancel", id: "SO-00001", reason: "shop closed" }).dataset as Dataset;
   assert.equal(one(out, "SO-00001"), undefined);
   assert.deepEqual(out.closed_orders!.map((c) => [c.id, c.cancelled, c.ordered_qty, c.delivered_qty]), [["SO-00001", true, 80, 0]]);
-  assert.equal(waits(out), 50);
+  assert.equal(onTime(out), 50);
   refused(() => salesOrder(out, { action: "cancel", id: "SO-00001" }), /not an open/);
 });
 

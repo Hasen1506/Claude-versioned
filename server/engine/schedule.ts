@@ -4,7 +4,7 @@ import { freeNumber, reservationsOf } from "./firm.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
 import { needs } from "./plan/structure.ts";
 import type { Dataset, S, ScheduleComparison, ScheduleResult } from "../types.ts";
-import { type StartRule, orderByRule, runMetaheuristicOptimize, runLocalSearch } from "./schedule/improve.ts";
+import { type StartRule, orderByReadiness, orderByRule, runMetaheuristicOptimize, runLocalSearch } from "./schedule/improve.ts";
 import { type MachineClock, buildResourceClock } from "./schedule/clock.ts";
 import { buildOrderSpecs, type SchedOrderSpec } from "./schedule/orders.ts";
 import { evaluateSequence } from "./schedule/evaluate.ts";
@@ -173,6 +173,21 @@ function runScheduleUncached(
     const between = (x: SchedOrderSpec, y: SchedOrderSpec) => x.releaseHr - y.releaseHr || added(x) - added(y) || sentAs(x, y) || x.dueHr - y.dueHr;
     const evaluate = (order: SchedOrderSpec[]) => evaluateSequence(ds, order, clocks, origin, dayStart, minorFactor, weights, false, holds, false, backwardBufferDays, baselineCompMap, manualOpMachine);
     const candidates = [finalEval, evaluate([...baseOrder].sort(between))];
+    // An order dated just in time can find its machine in the middle of a long run. What is late like that, what is made for
+    // it and, in a second try, what runs before it may start as soon as its parts are there.
+    const known = new Map(specs.map((x) => [x.id, x])), late = new Set(finalEval.orders.filter((o) => o.tardy).map((o) => o.id));
+    const sooner = () => {
+      for (const id of late) for (const st of known.get(id)?.steps ?? []) for (const part of st.after) late.add(part);
+      const pulled = specs.map((x) => (late.has(x.id) ? { ...x, releaseHr: x.couldHr } : x));
+      candidates.push(evaluate(orderByRule(pulled, "edd", backwardBufferDays, null)), evaluate(orderByReadiness(pulled)));
+    };
+    if (late.size) {
+      sooner();
+      const last = new Map<string, number>();
+      for (const op of finalEval.ops) if (late.has(op.order)) last.set(op.resource, Math.max(last.get(op.resource) ?? 0, op.setup_start));
+      for (const op of finalEval.ops) if (op.setup_start < (last.get(op.resource) ?? 0)) late.add(op.order);
+      sooner();
+    }
     const least = (list: (typeof finalEval)[]) => list.reduce((best, e) => (e.kpis.objective < best.kpis.objective - 1e-6 ? e : best));
     if (dated.size) {
       const sentLate = (e: typeof finalEval) => e.orders.filter((o) => o.tardy && dated.has(o.id)).length;

@@ -529,7 +529,7 @@ export const COLLECTIONS: CollectionDef[] = [
   {
     key: "rolled_weeks", label: "Closed weeks", singular: "closed week", defName: "RolledWeek", issueType: "rolled_week",
     group: "Execution", keyOf: (_o, i) => `#${i}`,
-    blurb: "The weeks already closed. Closing the next one reads their movements again, so a late posting still counts.",
+    blurb: "The weeks already closed, with the forecast they had: an order wanted then came out of that forecast, not out of the next week's.",
     columns: [{ label: "From", get: (o) => s(o.start) }, { label: "To (exclusive)", get: (o) => s(o.end) }],
   },
 ];

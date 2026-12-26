@@ -159,6 +159,14 @@ function span(ds: Data, op: Operation, d: number, hours: number, cal: WorkCalend
   throw new NoWorkingTime(`${op.resource} has insufficient working time for step ${op.seq} within 3660 calendar days of ${toIso(day)}`);
 }
 
+/** The first day from `day` that a step's machine works: a run does not start, or call for its parts, while it is shut. */
+function opens(ds: Data, op: Operation, cal: WorkCalendar, day: Day): Day {
+  const res = op.subcontract ? undefined : ds.resourceById.get(op.resource!);
+  if (!res) return day;
+  for (let d = day; d < day + 3660; d++) if (cal.isWorkday(d) && dayCapacity(res, resourceCalendar(ds, res.id), d).clockHours > 0) return d;
+  return day;
+}
+
 /** Use a declared alternative when the primary cannot complete the operation. */
 function datedOperation(ds: Data, op: Operation, d: number, hours: number, cal: WorkCalendar, day: Day,
   forward: boolean): [Operation, number, number] {
@@ -192,7 +200,8 @@ function margins(ds: Data, ps: ProductionSource): [number, number] {
  *  customer that same day, unless they still wait to be received, checked or let rest. */
 export function finishedOn(ds: Data, ps: ProductionSource, start: Day, ready: Day): Day {
   const gr = grDays(ds.locationProductByKey.get(nodeKey(ps.location, ps.product)));
-  if (gr > 0 || margins(ds, ps)[1] > 0 || ps.operations.at(-1)?.queue_workdays || ready <= start) return ready;
+  // a lead time in days says when the goods are there, not when the last hour was worked: like bought goods, the day after
+  if (ps.fixed_lead_time_workdays !== null || gr > 0 || margins(ds, ps)[1] > 0 || ps.operations.at(-1)?.queue_workdays || ready <= start) return ready;
   return Math.max(start, locationCalendar(ds, ps.location).prevWorkday(ready - 1));
 }
 
@@ -248,12 +257,15 @@ function forwardPass(ds: Data, ps: ProductionSource, good: number, cal: WorkCale
     }
     const [o, d, n] = datedOperation(ds, op, dur.days, dur.machine, cal, opStart, true);
     op = o;
+    const first = n > 1 ? opens(ds, op, cal, opStart) : opStart;
+    const shut = cal.workdaysBetween(opStart, first);
+    opStart = first;
     if (prev?.op.send_ahead_qty) {
       const [td, th] = partialDuration(ps, op, good, sh, d, dur.machine, false);
       const tail = span(ds, op, td, th, cal, cal.nextWorkday(cursor), true);
       minEnd = tail > 0 ? cal.addWorkdays(cal.nextWorkday(cursor), tail - 1) + 1 : cursor;
     }
-    let opEnd: Day = n > 0 ? cal.addWorkdays(opStart, n - 1) + 1 : opStart;
+    let opEnd: Day = n > 0 ? cal.addWorkdays(opStart, n - shut - 1) + 1 : opStart;
     if (minEnd !== null && minEnd > opEnd) opEnd = minEnd;
     windows.push(opWindow(op, dur.seq, opStart, opEnd, dur.machine, dur.labor));
     cursor = op.queue_workdays ? cal.addWorkdays(cal.nextWorkday(opEnd), op.queue_workdays) : opEnd;
@@ -353,6 +365,7 @@ export function scheduleMake(ds: Data, ps: ProductionSource, good: number, at: {
     st = cal.nextWorkday(at.start!);
     prod = before ? cal.addWorkdays(st, before) : st;
     [windows, end] = forwardPass(ds, ps, good, cal, prod, durs);
+    if (windows[0].start > prod) st = before ? cal.addWorkdays(windows[0].start, -before) : windows[0].start; // its machine was shut until then
     due = after ? cal.addWorkdays(cal.nextWorkday(end), after) : end;
   }
   return done();

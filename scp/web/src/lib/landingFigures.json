@@ -3,21 +3,21 @@
   "scenarios": [
     {
       "label": "Baseline",
-      "on_time": 93.3,
-      "late_units": 249,
-      "late_value": 10586367
+      "on_time": 93.8,
+      "late_units": 231,
+      "late_value": 10467067
     },
     {
       "label": "Monsoon at the port",
-      "on_time": 79.9,
-      "late_units": 746,
-      "late_value": 25058850
+      "on_time": 82,
+      "late_units": 669,
+      "late_value": 27769100
     },
     {
       "label": "Monsoon + third shift",
-      "on_time": 88.2,
-      "late_units": 437,
-      "late_value": 18115933
+      "on_time": 89.4,
+      "late_units": 394,
+      "late_value": 18543767
     }
   ],
   "order": {

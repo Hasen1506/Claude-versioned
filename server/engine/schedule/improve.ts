@@ -68,6 +68,10 @@ export function orderByRule(
   }
 }
 
+/** By the hour an order can start, its parts included; of two, the one wanted first. */
+export const orderByReadiness = (specs: SchedOrderSpec[]): SchedOrderSpec[] =>
+  orderByRule(specs, "edd", 0, null).sort((a, b) => Math.max(a.releaseHr, a.partsReadyHr) - Math.max(b.releaseHr, b.partsReadyHr));
+
 export function runLocalSearch(
   ds: Dataset,
   initialOrder: SchedOrderSpec[],
@@ -115,10 +119,11 @@ export function runLocalSearch(
     return { bestOrder, bestEval, movesTried, movesAccepted, passes: 1, trace };
   }
 
-  // Also test alternate rule starts (campaign, edd, slack, spt) as warm candidates!
-  if (extraOptimizerPass || n <= 80) {
-    for (const altRule of ["edd", "campaign", "slack", "spt", "cr"] as StartRule[]) {
-      const cand = orderByRule(initialOrder, altRule, backwardBufferDays, null);
+  // Other first sequences: in the order the parts are there, so that nothing waits in front of a machine for them, and the
+  // other rules
+  {
+    for (const altRule of ["ready", ...(extraOptimizerPass || n <= 80 ? ["edd", "campaign", "slack", "spt", "cr"] : [])] as (StartRule | "ready")[]) {
+      const cand = altRule === "ready" ? orderByReadiness(initialOrder) : orderByRule(initialOrder, altRule, backwardBufferDays, null);
       movesTried += 1;
       const ev = evaluateSequence(
         ds,

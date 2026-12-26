@@ -4450,6 +4450,7 @@ export interface components {
     "RolledWeek": {
       "start": string;
       "end": string;
+      "forecast"?: ({ "location": string; "product": string; "date": string; "period_days": number; "qty": number })[];
     };
     "RuleInfo": {
       "code": string;

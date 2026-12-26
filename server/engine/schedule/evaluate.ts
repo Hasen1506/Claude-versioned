@@ -303,13 +303,15 @@ export function evaluateSequence(
       lastRun = { rId: chosen.rId, from: chosen.runStart, end: chosen.endHr, inOneGo: st.inOneGo };
     }
 
+    // a recipe with a lead time of its own is not ready before that, however short its steps are
+    if (spec.readyFrom) orderCursor = Math.max(orderCursor, spec.readyFrom(ops[ops.length - spec.steps.length]?.setup_start ?? earliestStart));
     const own = lastRun as { rId: string; from: number; end: number; inOneGo: boolean } | null;
     const units = (x: number) => (spec.whole ? Math.floor(x + 1e-6) : x);
     // A run hands over what it finishes, so a long one can serve the first customers in time and be late for the rest;
     // without its parts nothing of it is on time.
     const ready = (at: number) => (spec.missingParts.length || !own ? 0
       : at >= orderCursor - 1e-6 ? Infinity
-      : own.inOneGo ? 0
+      : own.inOneGo || spec.readyFrom ? 0
       : units(spec.qty * shareDone(clocks.get(own.rId), own.from, own.end, at, allowOvertime)));
     const finishDate = addDays(origin, Math.floor((orderCursor - 1e-6) / 24));
     const baseComp = baselineCompletionMap?.get(spec.id) ?? orderCursor;
@@ -362,8 +364,11 @@ export function evaluateSequence(
         if (short > 1e-6) {
           lateQty += short;
           lateFrom ??= w.byHr;
-          // what the search weighs: units late to customers, each three days and the time it is late; a usual run's worth counts as one
-          weighedTardiness += ((72 + Math.max(0, done - w.byHr)) * short) / usual;
+          // What the search weighs: units late to customers, each three days and the time it is late; a usual run's worth
+          // counts as one. A week late counts three times its time, two weeks five times, so a large run that is late already is
+          // not put off again and again for small ones; and an order of priority 1 weighs nine times one of priority 9.
+          const by = Math.max(0, done - w.byHr);
+          weighedTardiness += ((((72 + by * (1 + by / 84)) * (10 - Math.min(9, Math.max(1, w.priority)))) / 5) * short) / usual;
           late.set(w.leaf, (late.get(w.leaf) ?? 0) + (w.units * short) / w.qty);
         }
         taken += qty;

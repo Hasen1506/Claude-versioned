@@ -37,3 +37,19 @@ export function company(seed: number): any {
     demand: [...Array(d.int(2, 8)).keys()].map((i) => dem(d.int(1, 12) * 10, d.pick(days), { id: "SO-" + (i + 1), product: d.pick(made), location: d.pick(["P", "P", "DC"]), priority: d.pick([5, 5, 1, 8]) })),
   });
 }
+
+/** The same companies with recipes that have no machine step, only a lead time in days; a half-finished product made on the
+ *  same machines as what it goes into; and a machine that is shut for a few days. */
+export function mixed(seed: number): any {
+  const ds = company(seed), d = dice(seed + 5000), [first] = ds.production_sources;
+  ds.settings.horizon_days = 84;
+  for (const s of ds.production_sources) if (d.chance(0.35)) Object.assign(s, { operations: [], fixed_lead_time_workdays: d.int(1, 5) });
+  if (d.chance(0.6)) {
+    ds.products.push({ id: "HF", type: "SFG", price: 20 });
+    ds.location_products.push(lp({ product: "HF", on_hand: d.pick([0, 0, 40]), lot_sizing: { policy: "L4L" } }));
+    ds.production_sources.push({ id: "MK-HF", location: "P", product: "HF", yield_rate: 1, components: [], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: d.pick([0.1, 0.2]) }] });
+    first.components.push({ product: "HF", qty: 1 });
+  }
+  if (d.chance(0.4)) Object.assign(ds, { calendars: [{ id: "SHUT", holidays: ["2027-01-04", "2027-01-05"] }], resources: ds.resources.map((r: any, i: number) => (i ? r : { ...r, calendar: "SHUT" })) });
+  return ds;
+}
