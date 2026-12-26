@@ -1,3 +1,5 @@
+import { localToday } from "./today";
+
 const nf0 = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 1 });
 const nf2 = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 });
@@ -99,7 +101,7 @@ export const dayShort = (iso: string): string => dayName(iso).split(" ").slice(1
 
 /** ISO date plus whole days. */
 export function addDays(iso: string, n: number): string {
-  const safeIso = iso && /^\d{4}-\d{2}-\d{2}/.test(iso) ? iso.slice(0, 10) : new Date().toISOString().slice(0, 10);
+  const safeIso = iso && /^\d{4}-\d{2}-\d{2}/.test(iso) ? iso.slice(0, 10) : localToday();
   const delta = Number.isFinite(n) ? Math.trunc(n) : 0;
   const d = new Date(safeIso + "T00:00:00Z");
   if (Number.isNaN(d.getTime())) return safeIso;

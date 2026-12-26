@@ -191,10 +191,18 @@ export function changeKind(ds: Dataset, location: string, product: string, qty: 
 /** The fields a movement carries for one piece. Stock free to use without a batch needs none. */
 export const pieceFields = (p: Piece): { batch?: string; stock_type?: Kind } => ({ ...(p.batch ? { batch: p.batch } : {}), ...(p.batch || p.stock_type !== "unrestricted" ? { stock_type: p.stock_type } : {}) });
 
+/** The day it is where the company works. Without a time zone in its settings, the latest day it is anywhere: whoever
+ *  posts at 1 AM in Pune writes today's date, though it is still yesterday in London. */
+export function dayNow(ds: Dataset): string {
+  const now = Date.now();
+  try { if (ds.settings?.timezone) return new Intl.DateTimeFormat("en-CA", { timeZone: ds.settings.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now); } catch { /* no such zone */ }
+  return new Date(now + 14 * 3_600_000).toISOString().slice(0, 10);
+}
+
 /** A posting says what happened, so its day can't be still to come: not after today, nor after the week the plan starts
  *  with, for a company whose plan runs ahead of the calendar. */
 export function notAhead(ds: Dataset, date: string): void {
-  const now = new Date().toISOString().slice(0, 10), start = ds.settings?.planning_start, week = start ? addDays(start, 6) : now, last = week > now ? week : now;
+  const now = dayNow(ds), start = ds.settings?.planning_start, week = start ? addDays(start, 6) : now, last = week > now ? week : now;
   if (date > last) throw new PostingRefused(`${date} is still to come: stock can be posted up to ${last}. Nothing was posted.`);
 }
 

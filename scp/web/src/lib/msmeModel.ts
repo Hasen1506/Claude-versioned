@@ -3,6 +3,7 @@
  * Decoupled from React UI so every calculation is deterministic and unit-tested.
  */
 import { coveredOnTime } from "./covered";
+import { localToday } from "./today";
 import type {
   Dataset,
   TowerResult,
@@ -120,7 +121,7 @@ export function buildMsmeDigest(
 ): MsmeDigest {
   const currency = ds.settings?.currency || "INR";
   const companyName = ds.settings?.company_name || "Your Company";
-  const start = ds.settings?.planning_start || new Date().toISOString().slice(0, 10);
+  const start = ds.settings?.planning_start || localToday();
   const weekCutoff = addDays(start, 10);
 
   const locMap = new Map((ds.locations ?? []).map((l) => [l.id, l.name || l.id]));

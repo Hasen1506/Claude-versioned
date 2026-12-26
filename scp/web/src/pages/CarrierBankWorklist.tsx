@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { localToday } from "../lib/today";
 import type { Dataset, PayablesView } from "../api/types";
 import { Edits, Empty, Panel } from "../components/ui";
 import { day, exactMoney } from "../lib/format";
@@ -12,7 +13,7 @@ type Line = Worklist["lines"][number];
 type Cash = Worklist["unmatched_cash"][number];
 type Original = Worklist["reversible_cash"][number];
 const cashKey = (item: Cash) => JSON.stringify([item.order, item.voucher]);
-const today = () => new Date().toISOString().slice(0, 10);
+const today = localToday;
 
 function hasSourceReference(line: Line, cash: Original) {
   return cash.reference.toLowerCase() === line.reference.toLowerCase()

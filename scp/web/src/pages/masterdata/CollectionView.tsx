@@ -1,5 +1,6 @@
 // One table: find, filter, change in place, add, remove.
 import { useEffect, useMemo, useState } from "react";
+import { localToday } from "../../lib/today";
 import type { Dataset, Issue } from "../../api/types";
 import { Edits, Empty, Panel, StageHeader } from "../../components/ui";
 import { MasterDataCompletenessStrip } from "../../components/MasterDataViews";
@@ -236,7 +237,7 @@ export function CollectionView({
         return typeof v === "string" && c.label !== "Id" ? nm.any(v) : v;
       }),
     );
-    downloadCsv(`${ckey}_${new Date().toISOString().slice(0, 10)}.csv`, headers, dataRows);
+    downloadCsv(`${ckey}_${localToday()}.csv`, headers, dataRows);
   };
 
   const add = () => {

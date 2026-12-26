@@ -28,6 +28,7 @@ import type { Dataset } from "../types.ts";
 import { commitPromise, firmOrders, salesOrder, samePlan, type OrderRequest } from "../engine/orders.ts";
 import { Refused } from "../refused.ts";
 import { datasetIn, isObject, text, type Json } from "./reading.ts";
+import { keepPast } from "../engine/keepPast.ts";
 import { computeCycleFigures } from "../engine/cycle.ts";
 import { compareFixes, type TowerOptions } from "../engine/tower.ts";
 
@@ -124,6 +125,7 @@ export const CALLS: Record<string, Call> = {
   "/actuals/batches": ({ b }) => batchBook(datasetIn(b)),
   "/actuals/roll": ({ b }) => rollForward(datasetIn(b), String(b.as_of ?? "")),
   "/actuals/post": ({ b }) => postActual(datasetIn(b), b as unknown as Parameters<typeof postActual>[1]),
+  "/accounting/keep-past": ({ b }) => ({ stamps: keepPast(datasetIn(b)) }),
   "/actuals/production-usage": ({ b }) => getProductionUsage(datasetIn(b), String(b.order ?? ""), (b.qty ?? null) as number | null),
   "/valuation": ({ b, q }) => runValuation(datasetIn(b), q.books === "group" ? "group" : "entity"),
   "/accounting": ({ b, q }) => runAccounting(datasetIn(b), query(q.period_start) || undefined, query(q.period_end) || undefined),

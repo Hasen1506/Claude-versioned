@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { localToday } from "../lib/today";
 import { api } from "../api/client";
 import type { Dataset, SupplierInvoiceView } from "../api/types";
 import { Badge, Edits } from "../components/ui";
@@ -9,7 +10,7 @@ import { minorUnits } from "./CarrierBankAccounts";
 type Party = { name: string; bic: string; iban: string; local_account: string };
 const blankParty: Party = { name: "", bic: "", iban: "", local_account: "" };
 const blankRouting = { debtor: blankParty, creditor: blankParty };
-const today = () => new Date().toISOString().slice(0, 10);
+const today = localToday;
 
 function AccountDetails({ label, party, setParty }: {
   label: string; party: Party; setParty: (value: Party) => void;

@@ -17,6 +17,21 @@ test("a posted invoice can't be deleted from master data", async ({ page }) => {
   expect((await kept(page)).invoices).toHaveLength(1);
 });
 
+test("a refused upload doesn't say it worked, and keeps the file", async ({ page }) => {
+  const ds = await (await page.request.get("/api/examples/chennai_port_pumps")).json(), lp = ds.location_products[0];
+  ds.movements = [{ id: "MOV-00001", type: "receipt", date: ds.settings.planning_start, location: lp.location, product: lp.product, qty: 10, reference: "PO-1", note: "" }];
+  await page.addInitScript((d) => { if (!localStorage.getItem("scp.dataset.v1")) localStorage.setItem("scp.dataset.v1", d); }, JSON.stringify(ds));
+  await page.goto("/#/data/movements");
+  await page.getByRole("button", { name: /^Upload/ }).first().click();
+  const file = (qty: number, id = "MOV-00001") => ({ name: "moves.csv", mimeType: "text/csv", buffer: Buffer.from(`id,type,date,location,product,qty,reference\n${id},receipt,${ds.settings.planning_start},${lp.location},${lp.product},${qty},PO-1`) });
+  await page.getByLabel("Choose a file").setInputFiles(file(99));
+  await page.getByTestId("import-commit-btn").click();
+  await expect(page.getByTestId("import-panel").getByRole("alert")).toContainText("Nothing was imported");
+  await expect(page.getByTestId("import-done-banner")).toHaveCount(0);
+  await expect(page.getByTestId("import-commit-btn")).toBeVisible();   // the file is still there to be put right
+  expect((await kept(page)).movements.map((m: { qty: number }) => m.qty)).toEqual([10]);
+});
+
 test("a new company from your files is a new one, not an update of the one that is open", async ({ page }) => {
   await openExample(page, "single_product_plant", "home");
   await page.getByTestId("twin-switcher-btn").click();
@@ -46,4 +61,21 @@ test("a supplier's new date tried in a scenario is published to the shared compa
   await page.getByRole("button", { name: /^Publish / }).click();
   await page.getByRole("button", { name: "Approve and publish" }).click();
   await expect.poll(async () => (await (await request.get(`/api/companies/${made.id}`, { headers: { "X-SCP-Session": "cookie" } })).json()).dataset.receipts[0].confirmed_date, { timeout: 15_000 }).toBe("2026-01-20");
+});
+
+test("a new dollar rate, in a company kept in this browser, leaves an older dollar invoice at what it stood at", async ({ page }) => {
+  // 20 castings at 3 USD, billed when a dollar was 87 and saved without that rate: it keeps 87 when the dollar goes to 99.6.
+  await openExample(page, "single_product_plant", "home");
+  await page.evaluate(() => {
+    const ds = JSON.parse(localStorage.getItem("scp.dataset.v1")!);
+    ds.settings.fx_rates = { USD: 87 };
+    ds.supplier_invoices = [{ id: "SI-OLD", kind: "invoice", supplier: ds.locations.find((l: { type: string }) => l.type === "supplier")?.id ?? "SUP", date: ds.settings.planning_start, due_date: "2027-02-01", currency: "USD", tax: 0, lines: [{ order: "PO-OLD", product: ds.products[0].id, qty: 20, price: 3 }], payments: [] }];
+    localStorage.setItem("scp.dataset.v1", JSON.stringify(ds));
+  });
+  await page.goto("/#/setup/company");
+  await page.reload();
+  await settled(page);
+  await page.getByLabel(/ per USD$/).fill("99.6");
+  await page.getByRole("button", { name: "Save", exact: true }).first().click();
+  await expect.poll(async () => { const d = await kept(page); return [d.settings.fx_rates.USD, d.supplier_invoices[0].fx_rate]; }).toEqual([99.6, 87]);
 });

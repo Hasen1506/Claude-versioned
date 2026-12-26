@@ -172,7 +172,7 @@ export function PromoStudio({
     const label =
       name.trim() ||
       `${EVENT_KINDS.find((k) => k.id === kind)?.label ?? "Promo"} (${Number(liftPct) >= 0 ? "+" : ""}${liftPct}%)`;
-    store.update((d) => {
+    const kept = store.update((d) => {
       const taken = new Set((d.events ?? []).map((e) => e.id));
       let n = (d.events?.length ?? 0) + 1;
       while (taken.has(`EV-${n}`)) n++;
@@ -188,6 +188,7 @@ export function PromoStudio({
       };
       d.events = [...(d.events ?? []), evt];
     });
+    if (!kept) return;
     setSavedNotice(`Saved "${label}" across ${preview.locCount} location(s) & ${preview.prodCount} product(s). Recalculating forecast…`);
     setName("");
     void store.run("forecast");

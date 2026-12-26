@@ -41,7 +41,7 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
   const unplaced = useMemo(() => !!table && cols.some((c) => c.path === "location" && c.ref === "location" && c.required)
     && !matchHeaders(table[0], cols).some((c) => c?.path === "location") && places.length > 0, [table, cols, places]);
   const at = unplaced ? (places.length === 1 ? places[0].id : place) : "";
-  const opt = useMemo(() => ({ dayFirst, autoBootstrap, lines: read?.lines, ...(at ? { place: at } : {}) }), [dayFirst, autoBootstrap, read, at]);
+  const opt = useMemo(() => ({ dayFirst, autoBootstrap, lines: read?.lines, above: [...(read?.above ?? []), file], ...(at ? { place: at } : {}) }), [dayFirst, autoBootstrap, read, file, at]);
 
   const preview = useMemo(
     () => (table && cols.length ? previewImportWithBootstrap(ds, table, cols, ckey, kind, opt) : null),
@@ -75,7 +75,7 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
   const apply = () => {
     if (!table || !res) return;
     let summary = "";
-    store.update((d) => {
+    const taken = store.update((d) => {
       const outcome = commitImportWithBootstrap(d, table, cols, ckey, kind, { ...opt, replace });
       const extras: string[] = [];
       if (outcome.created.createdProducts) extras.push(`${outcome.created.createdProducts} new product${outcome.created.createdProducts === 1 ? "" : "s"}`);
@@ -84,6 +84,9 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
       if (outcome.created.createdLocationProducts) extras.push(`${outcome.created.createdLocationProducts} stocking pair${outcome.created.createdLocationProducts === 1 ? "" : "s"}`);
       summary = `${outcome.imported} row${outcome.imported === 1 ? "" : "s"} imported${outcome.skipped ? `; ${outcome.skipped} skipped` : ""}${extras.length ? `. Also added: ${extras.join(", ")}` : ""}. Undo brings the old data back.`;
     });
+    // the file stays, to be put right
+    if (!taken) { setDone(null); setErr(`Nothing was imported. ${store.get().save.refusedWhy ?? "You can read this company, not change it."}`); return; }
+    setErr(null);
     setDone(summary);
     setGrid(null);
     setPaste("");
