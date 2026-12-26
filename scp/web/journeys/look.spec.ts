@@ -63,7 +63,8 @@ test.describe("on a phone", () => {
     await page.getByRole("button", { name: "More" }).click();
     await page.getByRole("menuitem", { name: "Use the Water look" }).click();
     expect(await theme(page)).toBe("water");
-    for (const hash of ["home", "plan", "plan/week", "buying", "schedule", "tower", "selling/new", "setup/products", "account"]) {
+    // the account page first: signed out it can be a page of its own, without the app's menu
+    for (const hash of ["account", "home", "plan", "plan/week", "buying", "schedule", "tower", "selling/new", "setup/products"]) {
       await page.evaluate((h) => { location.hash = `#/${h}`; }, hash);
       await expect(page.locator("main h1").first()).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), hash).toBeLessThanOrEqual(0);
