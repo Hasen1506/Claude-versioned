@@ -56,7 +56,7 @@ const quick = (name: string, was: number, times: number, company: () => any) => 
     ds.products[0].price += (turn += 1); // another company each time: a plan kept from the time before would take no time
     return cost(() => { assert.ok(computePlanBundle(ds).plan.orders.length > 0); assert.ok(runSchedule(ds).orders.length > 0); });
   };
-  least(2, plan); least(2, () => cost(fixed));
+  least(times, plan); least(2, () => cost(fixed)); // (the first ten rounds or so are slower: Node is still compiling the planner)
   // turn about, and the middle one of each: whatever else the computer does meets both
   const both = Array.from({ length: times }, () => [plan(), cost(fixed)]), middle = (k: number) => both.map((x) => x[k]).sort((a, b) => a - b)[times >> 1], ms = middle(0), unit = middle(1), took = ms / unit;
   console.log(`${name}: ${took.toFixed(2)} (${Math.round(ms)} ms, unit ${unit.toFixed(1)} ms)`);

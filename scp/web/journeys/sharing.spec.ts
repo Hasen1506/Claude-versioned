@@ -202,7 +202,7 @@ test("an example opened over a change that could not be saved asks first, and ke
   await expect(onHand(page)).toHaveValue("77");
   await pumps();
   await ask.getByRole("button", { name: "Open anyway" }).click();
-  await expect(page.locator(".twin-switcher-btn")).not.toContainText("Test Plant");
+  await expect(page.locator(".twin-switcher-btn")).toContainText("Coromandel");   // (it says "Switching…" until the example is there, with the menu still open)
   await (await ourStock(page)).click();
   await page.goto(STOCK);
   await expect(onHand(page)).toHaveValue("77");
@@ -236,7 +236,7 @@ async function openedCopy(page: Page) {
   await page.locator(".twin-switcher-btn").click();
   await page.getByRole("menuitem", { name: /Pumps/ }).first().click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Open anyway" }).click();
-  await expect(page.locator(".twin-switcher-btn")).not.toContainText("Test Plant");
+  await expect(page.locator(".twin-switcher-btn")).toContainText("Coromandel");   // (it says "Switching…" until the example is there, with the menu still open)
   await (await ourStock(page)).click();
   await expect(page.locator(".twin-switcher-btn")).toContainText("Test Plant");
 }

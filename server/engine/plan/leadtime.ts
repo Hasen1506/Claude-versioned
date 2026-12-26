@@ -282,7 +282,7 @@ function backwardPass(ds: Data, ps: ProductionSource, cal: WorkCalendar, due: Da
   for (let i = durs.length - 1; i >= 0; i--) {
     const dur = durs[i];
     let op = ps.operations[i];
-    const opEnd = op.queue_workdays ? cal.addWorkdays(cursor, -op.queue_workdays) : cursor;
+    const opEnd = op.queue_workdays ? cal.addWorkdays(cal.prevWorkday(cursor), -op.queue_workdays) : cursor;
     const [o, , n] = datedOperation(ds, op, dur.days, dur.machine, cal, cal.prevWorkday(opEnd - 1), false);
     op = o;
     const opStart = n > 0 ? cal.addWorkdays(cal.prevWorkday(opEnd - 1), -(n - 1)) : opEnd;
@@ -319,7 +319,7 @@ export function scheduleMake(ds: Data, ps: ProductionSource, good: number, at: {
     const lt = ps.fixed_lead_time_workdays ?? 0;
     if (at.available !== undefined) {
       due = grBefore(ds, ps.location, ps.product, at.available);
-      end = after ? cal.addWorkdays(due, -after) : due;
+      end = after ? cal.addWorkdays(cal.prevWorkday(due), -after) : due;
       prod = lt > 0 ? cal.addWorkdays(cal.prevWorkday(end), -lt) : end;
       st = before ? cal.addWorkdays(prod, -before) : prod;
     } else {
@@ -330,11 +330,12 @@ export function scheduleMake(ds: Data, ps: ProductionSource, good: number, at: {
     }
     // routing present but lead time fixed: spread the operations evenly over the fixed window
     if (ps.operations.length) {
-      const total = Math.max(1, cal.workdaysBetween(prod, end));
-      let cur = prod;
-      const per = total / ps.operations.length;
+      const total = Math.max(1, cal.workdaysBetween(prod, end)), rests = ps.operations.reduce((n, o) => n + (o.queue_workdays || 0), 0);
+      let cur = prod, rested = 0;
+      const per = Math.max(0, total - rests) / ps.operations.length; // (the days it waits after a step are part of the lead time)
       durs.forEach((dur, i) => {
-        const nxt = i < durs.length - 1 ? cal.addWorkdays(prod, roundHalfEven(per * (i + 1))) : end;
+        rested += ps.operations[i].queue_workdays || 0;
+        const nxt = i < durs.length - 1 ? cal.addWorkdays(prod, Math.min(total, roundHalfEven(per * (i + 1)) + rested)) : end;
         windows.push(opWindow(ps.operations[i], dur.seq, cur, Math.max(nxt, cur), dur.machine, dur.labor));
         cur = Math.max(nxt, cur);
       });
@@ -343,7 +344,7 @@ export function scheduleMake(ds: Data, ps: ProductionSource, good: number, at: {
   }
   if (at.available !== undefined) {
     due = grBefore(ds, ps.location, ps.product, at.available);
-    end = after ? cal.addWorkdays(due, -after) : due;
+    end = after ? cal.addWorkdays(cal.prevWorkday(due), -after) : due;
     windows = backwardPass(ds, ps, cal, end, durs);
     if (ps.operations.slice(0, -1).some((op) => op.send_ahead_qty)) {
       // overlap only shortens: from the plain backward start, move later while the order still ends in time
