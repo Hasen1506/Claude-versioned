@@ -205,12 +205,17 @@ export class Fit {
     const held = new Map<string, { start: number; end: number; by: number }[]>(); // by machine
     let late = 0, all = 0, behind = 0, forParts = 0, from: Map<string, Draw[]> | null = null;
     const known = new Map<string, number>();
-    /** By how many hours the run that makes what it waited for was held back, or one that this one waited for in turn: always the part that came last. */
+    /** By how many hours a run was held back, or one before it on its machine, or the one that makes what it waited for. */
+    const heldBy = (id: string): number => {
+      const d = this.done.get(id), before = (d?.steps ?? []).flatMap((s) => (held.get(s.resource) ?? []).filter((h) => h.start < s.start).map((h) => h.by));
+      return Math.max(this.backed.get(id) ?? -Infinity, ...before, madeLate(d?.waits?.want ?? ""));
+    };
+    /** The same for the runs that make the part that came last. */
     const madeLate = (want: string): number => {
       if (known.has(want)) return known.get(want)!;
       known.set(want, -Infinity);
       const got = (from ??= group(this.draws, (g) => g.want)).get(want) ?? [], day = Math.max(...got.map((g) => g.day));
-      const by = Math.max(-Infinity, ...got.filter((g) => g.day === day).map((g) => Math.max(this.backed.get(g.supply) ?? -Infinity, madeLate(this.done.get(g.supply)?.waits?.want ?? ""))));
+      const by = Math.max(-Infinity, ...got.filter((g) => g.day === day).map((g) => heldBy(g.supply)));
       known.set(want, by);
       return by;
     };
