@@ -9,7 +9,7 @@ import {
   applyForecastConsumption,
   buildNetworkView,
   computePlanBundle,
-  runLevelPreview,
+  runWeekLoad,
   runPlan,
   runPlanTrace,
   validateDataset,
@@ -169,21 +169,15 @@ test("Invariant 2: Multi-echelon pegging & bi-directional trace link customers t
   assert.ok(hasUpstream, `Make order ${makeOrder.id} must trace upward to downstream demand/transfers`);
 });
 
-test("Invariant 3: Finite capacity levelling produces real order moves and reduces overload", () => {
+test("Invariant 3: the weekly load says what demand asks of the machines, and the plan never gives them more than their hours", () => {
   const ds = JSON.parse(JSON.stringify(getExample("kitchenware_network"))) as Dataset;
-  const spiked = applyWhatIfChips(ds, [{ kind: "demand", pct: 40 }]);
-  const preview = runLevelPreview(spiked);
-  assert.equal(preview.ok, true);
-  const overloadedRes = preview.resources.filter((r) => r.peak_before > 1.0);
-  if (overloadedRes.length > 0) {
-    assert.ok(preview.moves.length > 0, "Overloaded plant must generate real levelling moves");
-    for (const r of overloadedRes) {
-      assert.ok(
-        r.peak_after <= r.peak_before + 1e-6 || r.overloaded_days_after <= r.overloaded_days_before,
-        `Levelling must not worsen peak on ${r.resource} (${r.peak_before} -> ${r.peak_after})`,
-      );
-    }
-  }
+  const load = runWeekLoad(ds), more = applyWhatIfChips(ds, [{ kind: "demand", pct: 40 }]), spiked = runWeekLoad(more);
+  assert.equal(load.ok, true);
+  assert.ok(load.machines.length > 0);
+  const asked = (l: typeof load) => l.machines.reduce((t, m) => t + m.weeks.reduce((s, w) => s + w.required_hours, 0), 0);
+  assert.ok(asked(spiked) > asked(load), "more demand asks for more hours");
+  assert.ok(spiked.machines.some((m) => m.weeks_over > 0), "and some week is over its hours");
+  for (const r of runPlan(more).resources) if (r.finite) for (const b of r.buckets) assert.ok(b.load_hours <= b.capacity_hours + b.overtime_hours + 1e-6, `${r.resource}: ${b.load_hours} of ${b.capacity_hours}`);
 });
 
 test("Invariant 4: Cumulative look-ahead ATP prevents double-promising and BOP honors priority", () => {
@@ -626,22 +620,18 @@ test("Invariant 11: PP/DS shift-window clock, sequence-dependent changeover matr
     "Shift-window clock must expose non-empty working shift windows",
   );
 
-  // 2. Compare all 7 dispatch & search methods
+  // 2. Compare the plan's own schedule and the 6 dispatch rules
   const cmp = compareSchedules(ds);
   assert.equal(cmp.ok, true);
-  assert.equal(cmp.rows.length, 7, "compareSchedules must evaluate 6 dispatch rules + local search improved");
+  assert.equal(cmp.rows.length, 7, "compareSchedules must evaluate the plan and 6 dispatch rules");
   const methods = new Set(cmp.rows.map((r) => r.method));
-  for (const m of ["edd", "spt", "slack", "cr", "campaign", "backward", "improved"]) {
+  for (const m of ["edd", "spt", "slack", "cr", "campaign", "backward", "plan"]) {
     assert.ok(methods.has(m), `Missing scheduling method ${m}`);
   }
   const bestRows = cmp.rows.filter((r) => r.best);
   assert.equal(bestRows.length, 1, "Exactly one scheduling method must be flagged best");
-  const improvedRow = cmp.rows.find((r) => r.method === "improved")!;
-  const eddRow = cmp.rows.find((r) => r.method === "edd")!;
-  assert.ok(
-    improvedRow.kpis.objective <= eddRow.kpis.objective + 1e-4,
-    `Local search (${improvedRow.kpis.objective}) must be <= baseline EDD (${eddRow.kpis.objective})`,
-  );
+  const improved = runSchedule(ds, { forceOptimize: true });
+  assert.ok(improved.kpis.objective <= bestRows[0].kpis.objective + 1e-4, `Improve (${improved.kpis.objective}) must be <= the best of them (${bestRows[0].kpis.objective})`);
 
   // 3. Apply schedule writes concrete scheduled dates onto dataset.receipts
   const beforeRecCount = (ds.receipts ?? []).length;
@@ -1036,7 +1026,8 @@ test("Invariant 16: PP/DS tooling exclusivity, labour pool utilization & finite-
   // Finite-capacity CTP: zero out finished stock & receipts, quote two huge sales orders sequentially
   const ctpDs = JSON.parse(JSON.stringify(getExample("single_product_plant"))) as Dataset;
   for (const lp of ctpDs.location_products ?? []) {
-    if (lp.product === ctpDs.production_sources![0].product) lp.on_hand = 0;
+    // made as ordered: in one lot of 20,000 everybody would wait for the whole lot
+    if (lp.product === ctpDs.production_sources![0].product) Object.assign(lp, { on_hand: 0, lot_sizing: { policy: "L4L" }, safety_stock: undefined });
   }
   ctpDs.receipts = [];
   const ctpPs = ctpDs.production_sources![0];
@@ -1059,7 +1050,8 @@ test("Invariant 16: PP/DS tooling exclusivity, labour pool utilization & finite-
   const reqDate = new Date(new Date(start + "T00:00:00Z").getTime() + 2 * 86400000).toISOString().slice(0, 10);
   ctpDs.demand = [
     { id: "SO-CTP-1", kind: "sales_order", location: custId, product: ctpPs.product, date: reqDate, qty: 200, priority: 1 },
-    { id: "SO-CTP-2", kind: "sales_order", location: custId, product: ctpPs.product, date: reqDate, qty: 200, priority: 1 },
+    { id: "SO-CTP-2", kind: "sales_order", location: custId, product: ctpPs.product, date: addDays(reqDate, 1), // a run of its own
+      qty: 200, priority: 1 },
   ] as Dataset["demand"];
 
   const prom = runPromise(ctpDs, "entry");

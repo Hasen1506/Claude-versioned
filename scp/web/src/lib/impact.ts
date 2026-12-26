@@ -438,7 +438,7 @@ export function buildKpiCausalTrace(
       actions: [
         { label: "Open Shop-Floor Gantt", href: "#/schedule/board" },
         { label: "Compare Sequencing Rules", href: "#/schedule/methods" },
-        { label: "Check Capacity Levelling", href: "#/capacity" },
+        { label: "See machine load", href: "#/capacity" },
       ],
     };
   }

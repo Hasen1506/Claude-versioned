@@ -224,11 +224,9 @@ export function Home({ ds }: { ds: Dataset }) {
         {risk.length > 3 && <li className="faint">and {plural(risk.length - 3, "more product and place", "more products and places")}</li>}
       </ul>}
     </>);
-    // Dates that assume a machine works more hours than it has are not dates anyone can keep.
-    if (!noDemand && k.max_utilization > 1.005 && !ds.settings.capacity_constrained) {
-      serveAttn = true;
-      serve = <>{serve}<p>This assumes a machine works <b>{pct(k.max_utilization, 0)}</b> of its hours in the busiest period. <a href={href("capacity")}>Plan within machine hours</a> to see what really fits.</p></>;
-    }
+    // The dates already say what the machines can't do in time; this says why, and where to look.
+    const full = noDemand ? 0 : plan.resources.filter((r) => r.finite && r.buckets.some((b) => b.asked_hours > b.capacity_hours + b.overtime_hours + 1e-6)).length;
+    if (full) serve = <>{serve}<p className="muted">{plural(full, "machine is", "machines are")} asked for more hours than {full === 1 ? "it has" : "they have"}. <a href={href("capacity")}>See machine load</a>.</p></>;
   }
 
   // --- customer orders

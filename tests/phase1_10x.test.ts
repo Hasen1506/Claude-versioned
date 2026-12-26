@@ -101,7 +101,7 @@ test("runSop supports MILP discrete constraints (setups, MOQ, FTL trucks) and bi
 test("runSchedule metaheuristic optimizer matches or beats all 6 greedy dispatch rules", () => {
   const ds = getExample("kitchenware_network") as Dataset;
   const rules = ["edd", "spt", "slack", "cr", "campaign", "backward"] as const;
-  const ruleObjs = rules.map((r) => runSchedule(ds, { forceRule: r, forceImprove: false, forceOptimize: false }).kpis.objective);
+  const ruleObjs = rules.map((r) => runSchedule(ds, { forceRule: r }).kpis.objective);
   const bestGreedy = Math.min(...ruleObjs);
 
   const opt = runSchedule(ds, { forceOptimize: true });

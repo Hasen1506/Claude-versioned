@@ -57,7 +57,7 @@ function config(ds: Dataset) {
 // ---- what is wrong -------------------------------------------------------------------------------------------------
 const CATEGORY: Record<string, string> = {
   STOCKOUT: "coverage", BELOW_SAFETY_STOCK: "coverage", DEMAND_AT_RISK: "coverage",
-  CAPACITY_OVERLOAD: "capacity", CAPACITY_OVERTIME: "capacity", CAPACITY_DAY_OVERLOAD: "capacity", SUPPLIER_CAPACITY: "capacity",
+  CAPACITY_OVERLOAD: "capacity", CAPACITY_OVERTIME: "capacity", SUPPLIER_CAPACITY: "capacity",
   LANE_CAPACITY: "capacity", OVERTIME_PLANNED: "capacity", SUPPLY_SPLIT: "capacity",
   EXCESS_STOCK: "inventory", SHELF_LIFE_RISK: "inventory", STOCK_EXPIRES: "inventory", LOT_EXPIRES: "inventory",
   FOLLOW_UP: "inventory", NO_DEMAND_STOCK: "inventory",
@@ -309,7 +309,7 @@ function followDemand({ requirements, pegs, reqCoverage, plan }: ReturnType<type
   return { reqs, bySupply: (id: string) => lateOf(bySupply.get(id)), byNode: (k: string) => lateOf(byNode.get(k)), feeds };
 }
 
-const OVER_CAPACITY = new Set(["CAPACITY_OVERLOAD", "CAPACITY_OVERTIME", "CAPACITY_DAY_OVERLOAD", "SUPPLIER_CAPACITY", "LANE_CAPACITY"]);
+const OVER_CAPACITY = new Set(["CAPACITY_OVERLOAD", "CAPACITY_OVERTIME", "SUPPLIER_CAPACITY", "LANE_CAPACITY"]);
 const EXCESS = new Set(["EXCESS_STOCK", "NO_DEMAND_STOCK", "RESCHEDULE_OUT", "RECEIPT_NOT_NEEDED"]);
 const EXPIRY = new Set(["SHELF_LIFE_RISK", "STOCK_EXPIRES", "LOT_EXPIRES"]);
 const OWED = new Set(["INVOICE_BLOCKED", "PAYABLE_OVERDUE", "RECEIVABLE_OVERDUE"]);
@@ -586,16 +586,15 @@ function switchSupplier(ds: Dataset, w: WorkItem): FixEdit[] {
 }
 
 function overtime(ds: Dataset, plan: PlanResult, w: WorkItem): FixEdit[] {
-  if (w.code !== "CAPACITY_OVERLOAD" && w.code !== "CAPACITY_DAY_OVERLOAD") throw new NoFix("The plan already counts on this overtime. It needs someone to approve the hours, not a change.");
+  if (w.code !== "CAPACITY_OVERLOAD") throw new NoFix("The plan already counts on this overtime. It needs someone to approve the hours, not a change.");
   const data = canonicalPlanInput(ds);
+  if (!data.overtime) throw new NoFix("The plan may not use overtime. Allow it on the Machine load page first, then add the hours.");
   const r = data.resourceById.get(w.resource ?? "");
   const load = plan.resources.find((x) => x.resource === w.resource);
   if (!r || !load) throw new NoFix("This machine is not in the plan.");
   const cal = resourceCalendar(data, r.id);
   const one = { ...r, overtime_hours_per_day: 1 };
-  const spans = w.code === "CAPACITY_OVERLOAD"
-    ? load.buckets.flatMap((b) => plan.buckets.filter((k) => k.index === b.bucket).map((k) => [toDay(k.start), toDay(k.end), b.load_hours]))
-    : Object.entries(load.daily_load).map(([d, h]) => [toDay(d), toDay(d) + 1, h]);
+  const spans = load.buckets.flatMap((b) => plan.buckets.filter((k) => k.index === b.bucket).map((k) => [toDay(k.start), toDay(k.end), b.asked_hours]));
   let need = 0;
   let busiest = 0;
   for (const [a, b, hours] of spans) {

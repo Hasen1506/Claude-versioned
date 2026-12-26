@@ -2,11 +2,11 @@
 // parts are counted again from the orders, without the planner's own arithmetic. A failure names the seed that shows it.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { computePlanBundle } from "../server/engine/core.ts";
+import { addDays, computePlanBundle } from "../server/engine/core.ts";
 import { commit, runEntry } from "../server/engine/promise/run.ts";
 import { applySchedule, runSchedule } from "../server/engine/schedule.ts";
 import { leastLate } from "./golden/bound.ts";
-import { before, lateInPlan, NOT_DOABLE, waitsInPlan } from "./golden/cases.ts";
+import { before, lateInPlan, waitsInPlan } from "./golden/cases.ts";
 import { company, dice, inUse, mixed, shuffled, twoStages, workshop } from "./golden/random.ts";
 
 const seeds = (n: number) => [...Array(n).keys()].map((i) => i + 1);
@@ -25,7 +25,8 @@ test("RANDOM-STOCK stock adds up: what was there and came in is what went out an
     const { plan, requirements, pegs } = computePlanBundle(ds), made = plan.orders.filter((o) => o.kind === "make");
     for (const l of ds.location_products) {
       const here = (x: any) => x.location === l.location && x.product === l.product, at = `${seed} ${l.product} at ${l.location}`;
-      const came = l.on_hand + total(ds.receipts.filter(here), (r) => r.qty) + total(plan.orders.filter(here), (o) => o.qty);
+      const inTime = plan.orders.filter((o) => here(o) && o.projected_available_date && o.projected_available_date < addDays(ds.settings.planning_start, ds.settings.horizon_days)); // what comes after the last day is not in its stock
+      const came = l.on_hand + total(ds.receipts.filter(here), (r) => r.qty) + total(inTime, (o) => o.qty);
       const sold = total(ds.demand.filter(here), (d) => d.qty);
       const sentOn = total(plan.orders.filter((o) => o.kind === "transfer" && o.origin === l.location && o.product === l.product), (o) => o.qty);
       const used = total(made.filter((o) => o.location === l.location), (o) => {
@@ -184,17 +185,19 @@ test("RANDOM-FRESH-BUY and where new goods can be bought, no order has to wait f
 /** Machines and stock as people have them: `company`, `mixed` and `inUse`, a few hundred of each. */
 const kinds = { r: company, m: mixed, x: inUse } as const;
 const every = (n: number): [string, any][] => seeds(n).flatMap((seed) => (Object.keys(kinds) as (keyof typeof kinds)[]).map((k): [string, any] => [k + seed, kinds[k](seed)]));
-// `before.json` has how late each of these was before the planner was changed. Not a right answer: some of those plans could not be done.
-// Two of them are named in cases.ts, and the workshops whose plan put more on a machine than its hours, or used parts that were not
-// there, are not in the file. Fewer late for a little more waiting, or the other way round, is a choice; more of both is worse.
-test("RANDOM-BEFORE hardly any company is later all round than it was before the planner was changed, and all together they wait less", () => {
+// `before.json` has how late each of these really came before the planner was rebuilt. Fewer late for a little more waiting, or the other
+// way round, is a choice; more of both is worse. For one company in twelve it is, for the reason in PROMISE-BEFORE.
+test("RANDOM-BEFORE all together fewer units are late than before the planner was rebuilt, and they wait less", () => {
   const make = { ...kinds, w: workshop } as Record<string, (seed: number) => any>;
-  const all = Object.entries(before.waits).filter(([name]) => !NOT_DOABLE.includes(name)).map(([name, was]) => ({ name, was, now: waitsInPlan(make[name[0]](Number(name.slice(1)))) }));
+  const all = Object.entries(before.waits).map(([name, was]) => ({ name, was, now: waitsInPlan(make[name[0]](Number(name.slice(1)))) }));
   const worse = all.filter(({ was, now }) => now[0] > was[0] + 1 && now[1] > 1.05 * was[1] + 10);
-  assert.ok(worse.length <= 0.03 * all.length, `${worse.length} of ${all.length} are later: ${worse.map((w) => `${w.name} ${w.was} now ${w.now}`).join(", ")}`);
-  for (const some of [all.filter((x) => x.name[0] === "w"), all.filter((x) => x.name[0] !== "w")]) for (const [i, what] of ["units late", "units times days", "longest waits"].entries()) {
-    const was = total(some, (x) => x.was[i]), now = total(some, (x) => x.now[i]);
-    assert.ok(now <= was, `${what} of ${some.length} companies: ${now}, was ${was}`);
+  assert.ok(worse.length <= all.length / 12, `${worse.length} of ${all.length} are later: ${worse.map((w) => `${w.name} ${w.was} now ${w.now}`).join(", ")}`);
+  for (const some of [all.filter((x) => x.name[0] === "w"), all.filter((x) => x.name[0] !== "w")]) {
+    for (const [i, what] of ["units late", "units times days", "longest waits"].entries()) {
+      const was = total(some, (x) => x.was[i]), now = total(some, (x) => x.now[i]);
+      assert.ok(now <= was, `${what} of ${some.length} companies: ${now}, was ${was}`);
+    }
+    assert.ok(total(some, (x) => x.now[0]) <= total(some, (x) => x.was[3]), `units late: ${total(some, (x) => x.now[0])}, was ${total(some, (x) => x.was[3])} just before`);
   }
 });
 test("RANDOM-BOUND no plan has less late than can be done", () => {

@@ -2,13 +2,13 @@ import crypto from "node:crypto";
 import { memoizeEngine } from "./cache.ts";
 import { validateDataset } from "./validate.ts";
 import { canonicalPlanInput, HOLDING_SPREAD } from "./plan/input.ts";
-import { levelPreview } from "./plan/level.ts";
-import { planData, type Coverage } from "./plan/mrp.ts";
+import { weekLoad } from "./roughcut.ts";
+import { type Placed, planData, type Coverage } from "./plan/mrp.ts";
 import { trace } from "./plan/trace.ts";
 import type {
   BucketOut,
   Dataset,
-  LevelPreview,
+  WeekLoad,
   NetEdge,
   NetLocation,
   NetNode,
@@ -497,12 +497,14 @@ export interface PlanBundle {
   requirements: Requirement[];
   pegs: Peg[];
   reqCoverage: Map<string, ReqCoverage>;
+  placed: Map<string, Placed>;
+  deliveries: Map<string, { date: string; qty: number }[]>;
 }
 
 function emptyPlan(ds: Dataset): PlanResult {
   return {
     ok: false, currency: ds.settings?.currency ?? "INR", carrying_rate: carryingRate(ds), buckets: [], nodes: [], orders: [],
-    requirements: [], receipts: [], pegs: [], resources: [], exceptions: [], issues: [], planned_again: null,
+    requirements: [], receipts: [], pegs: [], resources: [], exceptions: [], issues: [],
     firming_sha256: null,
     kpis: { purchase_cost: 0, production_cost: 0, setup_cost: 0, ordering_cost: 0, transport_cost: 0, handling_cost: 0,
       holding_cost: 0, total_cost: 0, inventory_value_start: 0, inventory_value_end: 0, inventory_value_avg: 0,
@@ -514,14 +516,14 @@ function emptyPlan(ds: Dataset): PlanResult {
 export function computePlanBundle(ds: Dataset): PlanBundle {
   return memoizeEngine("planBundle", ds, "", () => {
     const val = validateDataset(ds);
-    if (val.blocking) return { plan: { ...emptyPlan(ds), issues: val.issues }, requirements: [], pegs: [], reqCoverage: new Map() };
-    const { plan, coverage } = planData(canonicalPlanInput(ds));
+    if (val.blocking) return { plan: { ...emptyPlan(ds), issues: val.issues }, requirements: [], pegs: [], reqCoverage: new Map(), placed: new Map(), deliveries: new Map() };
+    const { plan, coverage, placed, deliveries } = planData(canonicalPlanInput(ds));
     plan.issues = val.issues;
     // what a planner reviewed when firming: planned orders' numbers, quantities and dates
     plan.firming_sha256 = crypto.createHash("sha256")
       .update(JSON.stringify(plan.orders.map((o) => [o.id, o.qty, o.start_date, o.due_date]))).digest("hex").slice(0, 16);
     const { requirements, pegs } = plan;
-    return { plan: { ...plan, requirements: [], pegs: [] }, requirements, pegs, reqCoverage: coverage() };
+    return { plan: { ...plan, requirements: [], pegs: [] }, requirements, pegs, reqCoverage: coverage(), placed, deliveries };
   }, true);
 }
 
@@ -535,6 +537,8 @@ export function runPlanTrace(ds: Dataset, what: { order?: string; location?: str
   return trace(b.requirements, b.pegs, what);
 }
 
-export function runLevelPreview(ds: Dataset): LevelPreview {
-  return levelPreview(ds, runPlan);
+/** The weekly load of the machines before the plan: what the demand asks of them, against their hours. */
+export function runWeekLoad(ds: Dataset): WeekLoad {
+  const val = validateDataset(ds);
+  return val.blocking ? { ok: false, machines: [], issues: val.issues } : memoizeEngine("weekLoad", ds, "", () => weekLoad(ds));
 }

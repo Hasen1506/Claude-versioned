@@ -203,7 +203,7 @@ describe("SAP End-to-End Strategy, Valuation & Reconciliation Proof", () => {
     const firmOrder = atoOrders.find((o) => o.convertible === true);
     assert.ok(vpOrder, "Strategy 50 creates non-convertible VP order for remaining forecast bucket");
     assert.ok(firmOrder, "Strategy 50 creates convertible order for firm SO bucket");
-    assert.equal(vpOrder!.qty, 20, "SO-W2 (30) consumed 30 of FC-W1 (50) within 14d backward window -> 20 remaining VP");
+    assert.equal(atoOrders.filter((o) => o.convertible === false).reduce((s, o) => s + o.qty, 0), 20, "SO-W2 (30) consumed 30 of FC-W1 (50) within 14d backward window -> 20 remaining VP");
     assert.equal(firmOrder!.qty, 30, "Firm SO-W2 triggers convertible final-assembly order for 30");
     assert.equal(firmOrder!.sales_order, "SO-W2", "Convertible ATO order pegged to firm SO-W2");
     const atoMotorPos = atoPlan.orders.filter((o) => o.product === "MOTOR-X" && o.kind === "buy");

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../api/client";
-import type { Dataset, ScheduleResult } from "../api/types";
+import type { ScheduleResult } from "../api/types";
 import { Kept } from "../components/SaveStatus";
 import { Badge, Edits, Empty, Panel, Provenance, RunButton, SolverIO, StageHeader, StaleMark, Tabs, Term } from "../components/ui";
 import { pct, plural, qty } from "../lib/format";
@@ -20,7 +20,6 @@ export function Schedule({ route }: { route: string[] }) {
   const rev = useStore((s) => s.revision);
   const stale = useStore((s) => isStale(s, "schedule"));
   const blocking = useStore((s) => s.validation?.blocking ?? false);
-  const partsCheck = ds.scheduling?.wait_for_parts ?? true;
   const view = ((route[1] as View) || "board") as View;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -53,35 +52,14 @@ export function Schedule({ route }: { route: string[] }) {
   const [undoStack, setUndoStack] = useState<ScheduleResult[]>([]);
   const [ruleDelta, setRuleDelta] = useState<{ rule: string; dLate: number; dTardy: number; dSetup: number } | null>(null);
 
-  /** Switch dispatch rule live directly from the Planning Board and report exact before/after KPI shifts. */
-  const tryRule = async (rule: "edd" | "spt" | "slack" | "cr" | "campaign" | "backward") => {
+  /** The same runs put in another turn: by a rule, or by a search that keeps the plan's own turn unless it finds a better one. */
+  const tryOther = async (rule: string) => {
     if (!res) return;
+    if (rule === "plan") return backToPlan();
     setBusy(true);
     setErr(null);
     try {
-      const previewDs: Dataset = {
-        ...ds,
-        scheduling: ds.scheduling
-          ? { ...ds.scheduling, profile: "custom", start_rule: rule, improve: false }
-          : ({
-              horizon_days: 42,
-              day_start_hour: 6,
-              minor_setup_factor: 0.2,
-              tardiness_weight: 4,
-              setup_weight: 1,
-              earliness_weight: 0,
-              makespan_weight: 0,
-              profile: "custom",
-              start_rule: rule,
-              improve: false,
-              backward_buffer_days: 1,
-              frozen_days: 0,
-              wait_for_parts: true,
-              optimizer: false,
-              overtime: false,
-            } as NonNullable<Dataset["scheduling"]>),
-      };
-      const next = await api.schedule(previewDs);
+      const next = await api.schedule(ds, undefined, rule === "improve" ? { optimize: true } : { rule });
       store.put("schedule", next, rev);
       setRuleDelta({
         rule,
@@ -90,34 +68,14 @@ export function Schedule({ route }: { route: string[] }) {
         dSetup: next.kpis.setup_hours - res.kpis.setup_hours,
       });
       setMoved(null);
+      setUndoStack([]);
     } catch (e) {
       setErr(String(e));
     } finally {
       setBusy(false);
     }
   };
-
-  /** Run the Multi-Start Simulated Annealing metaheuristic optimizer across all 6 dispatch seeds. */
-  const runOptimize = async () => {
-    if (!res) return;
-    setBusy(true);
-    setErr(null);
-    try {
-      const next = await api.schedule(ds, undefined, true);
-      store.put("schedule", next, rev);
-      setRuleDelta({
-        rule: "optimize",
-        dLate: next.kpis.late_orders - res.kpis.late_orders,
-        dTardy: next.kpis.tardiness_hours - res.kpis.tardiness_hours,
-        dSetup: next.kpis.setup_hours - res.kpis.setup_hours,
-      });
-      setMoved(null);
-    } catch (e) {
-      setErr(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const backToPlan = () => { setUndoStack([]); setMoved(null); setRuleDelta(null); void store.run("schedule"); };
 
   /** Re-time the schedule with an operation dragged to a new machine, sequence slot, and/or target clock hour. */
   const move = async (key: string, to: string, before: string | null, holdHour?: number | null) => {
@@ -175,23 +133,24 @@ export function Schedule({ route }: { route: string[] }) {
   };
 
   const head = (
-    <StageHeader title="Shop-floor schedule" kicker="Finite-capacity shop-floor scheduling in clock time: run DS Heuristics or the DS Optimizer (Simulated Annealing) on shift calendars and setup matrices."
-      how={<>Production orders from the supply plan are sequenced on each machine and line in finite clock time with sequence-dependent <Term t="Changeover">changeovers</Term>, parallel units, alternative machines, and component availability checks. Pick a <b>rule</b> (EDD, SPT, Least Slack, Critical Ratio, Campaign, Backward JIT) or run the <b>optimizer</b> (Multi-Start Simulated Annealing + Local Search minimizing weighted tardiness, setups, earliness &amp; makespan).</>}
+    <StageHeader title="Shop-floor schedule" kicker="When each run is on which machine, within the hours the machines have."
+      how={<>The whole supply plan is fitted into the machines' hours in one pass: what is wanted first goes first, never before its parts are there, with <Term t="Changeover">changeovers</Term>, several machines of a kind and alternative machines.
+        These are the dates Home, Orders, Promise dates and the shipping list show. <b>Improve</b> tries some hundred other orders of the runs and keeps a better one; nothing changes in the plan until you press <b>Send dates to the plan</b>.</>}
       answer={res && (res.kpis.orders ? <>{res.kpis.late_orders ? <>{res.kpis.late_orders} of {plural(res.kpis.orders, "production order")} finish late:{" "}
         {qty(res.kpis.late_qty)} units miss a customer's date, the worst by {hours(res.kpis.max_lateness_hours)}.</> : <>All {plural(res.kpis.orders, "production order")} finish on time.</>}{" "}
         {plural(res.kpis.changeovers, "changeover")} take {hours(res.kpis.setup_hours)}.
-        {partsCheck ? (res.kpis.waiting_for_parts > 0 && <> {plural(res.kpis.waiting_for_parts, "order")} {res.kpis.waiting_for_parts === 1 ? "waits" : "wait"} for parts before a step can start.</>)
-          : <> Parts are assumed to be there (the parts check is off in Settings).</>}</> : <>No production orders fall in the window.</>)}
+        {res.kpis.waiting_for_parts > 0 && <> {plural(res.kpis.waiting_for_parts, "order")} {res.kpis.waiting_for_parts === 1 ? "waits" : "wait"} for parts before a step can start.</>}</>
+        : <>The plan makes nothing on a machine.</>)}
       right={<>
       {res && <Provenance kind="solved" at={run.at} stale={stale} />}
       {res?.ok && res.orders.length > 0 && <Edits><button className="btn" onClick={() => setAsking(true)} disabled={busy || stale || run.running}
         title={stale ? "Schedule again first" : "Put these dates on the production orders, so the plan and order promises use them"}>Send dates to the plan</button></Edits>}
-      {res?.search.mode === "manual" && <button className="btn" onClick={() => { setUndoStack([]); setMoved(null); void store.run("schedule"); }} disabled={run.running}>Reset to auto-schedule</button>}
-      <RunButton running={run.running} has={!!res} onClick={() => { setUndoStack([]); setMoved(null); void store.run("schedule"); }} disabled={blocking} /></>} />
+      {res && res.search.mode !== "plan" && <button className="btn" onClick={backToPlan} disabled={busy || run.running}>Back to the plan's own</button>}
+      <RunButton running={run.running} has={!!res} onClick={backToPlan} disabled={blocking} /></>} />
   );
   const body = (children: React.ReactNode) => <div>{head}<div className="content">{children}</div></div>;
   if (view === "settings") return body(<><Nav view={view} res={res} /><SettingsView ds={ds} /></>);
-  if (view === "methods") return body(<><Nav view={view} res={res} /><Methods ds={ds} res={res} running={run.running} /></>);
+  if (view === "methods") return body(<><Nav view={view} res={res} /><Methods ds={ds} res={res} running={run.running || busy} onUse={(m) => { go("schedule"); void tryOther(m); }} /></>);
   if (view === "setups") return body(<><Nav view={view} res={res} /><SetupMatrix ds={ds} res={res} /></>);
   if (run.error) return body(<div className="banner error" role="alert"><Badge sev="error">Scheduling failed</Badge>{run.error}</div>);
   if (!res) {
@@ -202,7 +161,7 @@ export function Schedule({ route }: { route: string[] }) {
       <div style={{ height: 14 }} />
       <Panel><Empty title={blocking ? "Fix the errors in your data first" : "Not scheduled yet"}>
         {blocking ? <a className="btn" href={href("readiness")}>See the errors</a>
-          : <p>Schedule the next {ds.scheduling?.horizon_days ?? 42} days of production orders within the hours the machines have.</p>}
+          : <p>Fit every run of the plan into the hours the machines have.</p>}
       </Empty></Panel></>);
   }
   if (!res.ok || !res.origin) {
@@ -228,15 +187,13 @@ export function Schedule({ route }: { route: string[] }) {
           </button>
         )}
         {res.search.mode === "manual" && (
-          <button className="btn sm ghost" onClick={() => { setUndoStack([]); setMoved(null); void store.run("schedule"); }} disabled={busy || run.running}>
-            Reset auto
-          </button>
+          <button className="btn sm ghost" onClick={backToPlan} disabled={busy || run.running}>Back to the plan's own</button>
         )}
         {moved && <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setMoved(null)}>✕</button>}
       </div>
     )}
     <Nav view={view} res={res} />
-    {view === "board" && <Board res={res} ds={ds} sel={route[2]} busy={busy} onMove={move} onRule={tryRule} onOptimize={runOptimize} ruleDelta={ruleDelta} onClearRuleDelta={() => setRuleDelta(null)} />}
+    {view === "board" && <Board res={res} ds={ds} sel={route[2]} busy={busy} onMove={move} onRule={tryOther} ruleDelta={ruleDelta} onClearRuleDelta={() => setRuleDelta(null)} />}
     {view === "orders" && <Orders res={res} />}
     {view === "resources" && <Resources res={res} />}
   </>);
@@ -278,17 +235,12 @@ export function Kpis({ res }: { res: ScheduleResult }) {
   const k = res.kpis;
   const b = res.baseline;
   const delta = (cur: number, base: number, unit: (v: number) => string) =>
-    Math.abs(cur - base) < 1e-6 ? "same as by due date" : `${cur < base ? "−" : "+"}${unit(Math.abs(cur - base))} than by due date`;
+    Math.abs(cur - base) < 1e-6 ? "" : `${cur < base ? "−" : "+"}${unit(Math.abs(cur - base))} than as planned`;
   const busiest = [...res.resources].sort((x, y) => y.utilization - x.utilization)[0];
   const firm = res.orders.filter((o) => o.firm).length;
   const s = res.search;
-  const ruleLabel = s.mode === "manual"
-    ? "Manual sequence"
-    : s.mode === "optimized" && s.optimizer?.kept
-    ? "Best found"
-    : s.mode === "improved" && s.moves_accepted
-    ? `${RULE_NAME[s.start_rule] ?? s.start_rule}, ${plural(s.moves_accepted, "move")} better`
-    : (RULE_NAME[s.start_rule] ?? s.start_rule);
+  const ruleLabel = s.mode === "manual" ? "As you moved it" : s.mode === "optimized" ? (s.moves_accepted ? "Best found" : "As planned") : s.mode === "rule" ? RULE_NAME[s.start_rule] ?? s.start_rule : "As planned";
+  const line = (...parts: string[]) => parts.filter(Boolean).join(" · ");
   const otHours = res.overtime?.used ? Object.values(res.overtime.hours).reduce((a, h) => a + h, 0) : 0;
 
   return (
@@ -301,12 +253,12 @@ export function Kpis({ res }: { res: ScheduleResult }) {
       <div className={`sched-kpi ${k.late_orders ? "is-bad" : ""}`}>
         <span className="sched-kpi-lbl">Late orders</span>
         <span className="sched-kpi-val mono">{k.late_orders} / {k.orders}</span>
-        <span className="sched-kpi-sub">{k.late_orders ? `${qty(k.late_qty)} units late · ` : ""}{delta(k.late_orders, b.late_orders, (v) => `${v}`)}</span>
+        <span className="sched-kpi-sub">{line(k.late_orders ? `${qty(k.late_qty)} units late` : "none late", delta(k.late_orders, b.late_orders, (v) => `${v}`))}</span>
       </div>
       <div className="sched-kpi">
         <span className="sched-kpi-lbl">Hours late</span>
         <span className="sched-kpi-val mono">{hours(k.tardiness_hours)}</span>
-        <span className="sched-kpi-sub">worst {hours(Math.max(0, k.max_lateness_hours))} · {delta(k.tardiness_hours, b.tardiness_hours, hours)}</span>
+        <span className="sched-kpi-sub">{line(`worst ${hours(Math.max(0, k.max_lateness_hours))}`, delta(k.tardiness_hours, b.tardiness_hours, hours))}</span>
       </div>
       <div className={`sched-kpi ${k.waiting_for_parts ? "is-hl" : ""}`}>
         <span className="sched-kpi-lbl">Waiting for parts</span>
@@ -316,7 +268,7 @@ export function Kpis({ res }: { res: ScheduleResult }) {
       <div className="sched-kpi">
         <span className="sched-kpi-lbl">Changeovers</span>
         <span className="sched-kpi-val mono">{hours(k.setup_hours)}</span>
-        <span className="sched-kpi-sub">{k.changeovers} setups · {delta(k.setup_hours, b.setup_hours, hours)}</span>
+        <span className="sched-kpi-sub">{line(`${k.changeovers} setups`, delta(k.setup_hours, b.setup_hours, hours))}</span>
       </div>
       {busiest && (
         <div className="sched-kpi">

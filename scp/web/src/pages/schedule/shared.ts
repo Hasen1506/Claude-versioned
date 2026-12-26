@@ -6,8 +6,8 @@ import type { ScheduleResult } from "../../api/types";
 export const shown = (res: ScheduleResult) => ({ sequence: Object.fromEntries(res.resources.map((r) => [r.id, r.sequence])), hold: res.holds, as_run: res.as_run });
 
 export const RULE_NAME: Record<string, string> = {
-  edd: "Earliest due date", spt: "Shortest job first", slack: "Least slack", cr: "Critical ratio", campaign: "Campaigns",
-  backward: "Backward (just in time)", optimize: "Improved by search",
+  plan: "As planned", edd: "Earliest due date", spt: "Shortest job first", slack: "Least slack", cr: "Critical ratio", campaign: "Campaigns",
+  backward: "Backward (just in time)", improve: "Improve",
 };
 
 // ---- time helpers: engine times are clock hours from the origin (planning start, 00:00). They are the factory's own

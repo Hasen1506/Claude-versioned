@@ -59,7 +59,8 @@ test("FINAL-110 on Schedule no late run waits a whole working day for nothing", 
       const half = ds.production_sources.find((s: any) => s.product === op.product).components.some((c: any) => c.product === "S");
       const before = ops.filter((o) => o !== op && ((o.resource === op.resource && o.end <= op.setup_start + 1e-6) || (half && o.product === "S")));
       if (half && !allHalf) continue; // made without a machine, or after the weeks the Schedule covers: not to be seen on it
-      const from = Math.max(24 * came, ...before.map((o) => o.end));
+      const due = computePlanBundle(ds).plan.orders.find((o) => o.id === op.order)!.need_date!; // before the day its goods are wanted nobody waits for them
+      const from = Math.max(24 * came, (Date.parse(due) - Date.parse("2027-01-04")) / 3.6e6, ...before.map((o) => o.end));
       for (let d = Math.ceil(from / 24); (d + 1) * 24 <= op.setup_start; d++) if (open(op.resource, d)) { idle.push(`${name} ${op.order} on day ${d + 1}`); break; }
     }
   }
@@ -171,7 +172,7 @@ test("FINAL-114 the Schedule of no small workshop takes seconds", () => {
   assert.deepEqual(slow, []);
 });
 
-test("WRONG-90 a firm run keeps its date, and is warned about when a part of it comes after the day it starts", () => {
+test("WRONG-90 a firm run is there its days after the last of its parts, and is warned about when one comes after the day it starts", () => {
   for (const n of seeds(300)) {
     const roll = dice(n).int, qty = 10 * roll(2, 20), names = ["A", "B", "C"].slice(0, roll(1, 3)), start = roll(0, 11), days = roll(1, 4);
     const working = (d: number) => d % 7 < 5, next = (d: number): number => (working(d) ? d : next(d + 1)), on = (d: number, k: number): number => (k ? on(next(d + 1), k - 1) : d);
@@ -183,10 +184,13 @@ test("WRONG-90 a firm run keeps its date, and is warned about when a part of it 
       production_sources: [{ id: "MK", location: "P", product: "FG", fixed_lead_time_workdays: days, components: names.map((product) => ({ product, qty: 1 })) }],
       receipts: [{ id: "WO-1", kind: "production", location: "P", product: "FG", qty, ordered_qty: qty, start_date: day(first), due_date: day(due), source: "MK", reservations: names.map((product) => ({ location: "P", product, date: day(first), qty })) },
         ...loads.map((x, i) => ({ id: "PO-" + i, kind: "purchase", location: "P", product: x.p, qty: x.q, due_date: day(x.d) }))] });
-    // of each part, what comes after the morning the run starts
-    const after = Math.max(...names.map((p) => loads.filter((x) => x.p === p && x.d > first).reduce((t, x) => t + x.q, 0)));
+    // of the part it waits for longest, what comes after the morning the run was to start; two may come on the same last day
+    const latest = Math.max(...loads.map((x) => x.d)), after = names.filter((p) => latest > first && loads.some((x) => x.p === p && x.d === latest)).map((p) => loads.filter((x) => x.p === p && x.d > first).reduce((t, x) => t + x.q, 0));
     const [o] = orders(ds), said = computePlanBundle(ds).plan.exceptions.filter((e) => e.code === "FIRM_PARTS_LATE").map((e) => [e.order_id, +e.message.split(" of ")[0].split(": ")[1].replace(",", "")]);
-    assert.deepEqual([o.onTimeQty, said], [qty, after ? [["WO-1", after]] : []], `${n}`);
+    // it is made when the last of its parts is there, and takes its days from then
+    const last = Math.max(first, ...loads.map((x) => x.d)), there = on(next(last), days);
+    assert.deepEqual([o.onTimeQty, o.availDate, said.map((x) => x[0])], [there <= due ? qty : 0, day(there), after.length ? ["WO-1"] : []], `${n}`);
+    if (after.length) assert.ok(after.includes(said[0][1] as number), `${n}: ${said[0][1]}, not ${after}`);
   }
 });
 
@@ -246,7 +250,7 @@ test("WRONG-122 a planned order made firm as planned leaves the plan about as go
     }
   }
   assert.ok(n.buy[0] > 100 && n.make[0] > 200 && n.transfer[0] > 30, JSON.stringify(n));
-  assert.ok(n.buy[1] <= n.buy[0] * 0.05 && n.make[1] <= n.make[0] * 0.14 && n.transfer[1] <= n.transfer[0] * 0.14, `made firm, and worse for it: ${JSON.stringify(n)}`);
+  assert.ok(n.buy[1] <= n.buy[0] * 0.05 && n.make[1] <= n.make[0] * 0.06 && n.transfer[1] <= n.transfer[0] * 0.14, `made firm, and worse for it: ${JSON.stringify(n)}`);
 });
 
 test("LAST-124 every order made firm in one press, as planned: whoever had everything on time still has", () => {

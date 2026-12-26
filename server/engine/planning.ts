@@ -1,6 +1,7 @@
 import { runForecast, releaseForecast, runValueAdd } from "./forecast.ts";
 import { runSop, releaseSop } from "./sop.ts";
-import { buildSalesView } from "./selling.ts";
+import { computePlanBundle } from "./core.ts";
+import { buildSalesView, withPlanDates } from "./selling.ts";
 import { memoizeEngine } from "./cache.ts";
 import { checkLines, runBop, runEntry } from "./promise/run.ts";
 import type {
@@ -39,8 +40,10 @@ export function runPromise(
 // Purchasing, Sales & Actuals Views
 // ---------------------------------------------------------------------------
 
+/** Everything sold, with the day the plan has each open line's goods: the same day Home and Promise dates show. */
 export function runSales(ds: Dataset): SalesView {
-  return buildSalesView(ds);
+  const { requirements, reqCoverage } = computePlanBundle(ds);
+  return withPlanDates(ds, buildSalesView(ds), requirements.filter((r) => r.kind === "sales_order").map((r) => [r.id.slice(2), reqCoverage.get(r.id)?.availDate ?? null]));
 }
 
 export { runActuals } from "./journal.ts";

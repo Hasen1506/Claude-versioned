@@ -11,7 +11,8 @@ import { OrderDetail } from "./Orders";
 import { ResourceLoadChart, OrderTimelineChart } from "./Charts";
 
 const ZOOMS: [string, number][] = [["Month", 1.8], ["2 weeks", 4.4], ["Week", 7.2], ["Days", 13]];
-const QUICK_RULES: { id: "edd" | "spt" | "slack" | "cr" | "campaign" | "backward"; label: string }[] = [
+const QUICK_RULES: { id: string; label: string }[] = [
+  { id: "plan", label: "As planned" },
   { id: "edd", label: "The one due first" },
   { id: "spt", label: "The shortest job" },
   { id: "slack", label: "The one with least time to spare" },
@@ -20,14 +21,13 @@ const QUICK_RULES: { id: "edd" | "spt" | "slack" | "cr" | "campaign" | "backward
   { id: "backward", label: "As late as still on time" },
 ];
 
-export function Board({ res, ds, sel, busy, onMove, onRule, onOptimize, ruleDelta, onClearRuleDelta }: {
+export function Board({ res, ds, sel, busy, onMove, onRule, ruleDelta, onClearRuleDelta }: {
   res: ScheduleResult;
   ds: Dataset;
   sel?: string;
   busy: boolean;
   onMove: Move;
-  onRule: (rule: "edd" | "spt" | "slack" | "cr" | "campaign" | "backward") => void;
-  onOptimize: () => void;
+  onRule: (rule: string) => void;
   ruleDelta: { rule: string; dLate: number; dTardy: number; dSetup: number } | null;
   onClearRuleDelta: () => void;
 }) {
@@ -65,7 +65,8 @@ export function Board({ res, ds, sel, busy, onMove, onRule, onOptimize, ruleDelt
       routingLinks: baseFiltered.routingLinks.filter((l) => matchingOrderIds.has(l.orderId)),
     };
   }, [baseFiltered, ppdsOnly, ppdsOrderIds]);
-  const activeRule = res.search.mode === "manual" || res.search.mode === "optimized" ? null : res.search.start_rule;
+  const found = res.search.mode === "optimized" && res.search.moves_accepted > 0;
+  const activeRule = res.search.mode === "manual" || found ? null : res.search.mode === "rule" ? res.search.start_rule : "plan";
 
   const fmtSigned = (n: number, fmt: (v: number) => string) =>
     Math.abs(n) < 1e-6 ? "0" : `${n < 0 ? "−" : "+"}${fmt(Math.abs(n))}`;
@@ -77,13 +78,13 @@ export function Board({ res, ds, sel, busy, onMove, onRule, onOptimize, ruleDelt
         <div className="row wrap" style={{ gap: 8 }}>
           <label className="row small muted" style={{ gap: 6 }}>First on each machine
             <select className="select" style={{ width: "auto" }} value={activeRule ?? ""} disabled={busy} data-testid="gantt-rule-switcher" aria-label="First on each machine"
-              onChange={(e) => onRule(e.target.value as typeof QUICK_RULES[number]["id"])}>
+              onChange={(e) => onRule(e.target.value)}>
               {!activeRule && <option value="">{res.search.mode === "manual" ? "as you moved it" : "best order found"}</option>}
               {QUICK_RULES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
             </select></label>
-          <button type="button" className={`btn sm ${res.search.mode === "optimized" ? "" : "primary"}`} disabled={busy} onClick={onOptimize} data-testid="optimize-sa-btn"
+          <button type="button" className={`btn sm ${found ? "" : "primary"}`} disabled={busy} onClick={() => onRule("improve")} data-testid="optimize-sa-btn"
             title="Tries many orders of the jobs and keeps the one with the least lateness and changeover time, weighed as in the settings">
-            Find a better order
+            {busy ? "Working…" : "Improve"}
           </button>
           <div className="row" style={{ gap: 4 }}>
             {ZOOMS.map(([l, z]) => <button key={l} className={`btn sm ${zoom === z ? "primary" : ""}`} onClick={() => setZoom(z)}>{l}</button>)}

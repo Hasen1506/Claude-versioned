@@ -2,7 +2,7 @@
  * Every calculation a page can ask for, by path. Each reads a company's data from the request and answers what the
  * engine works out; none keeps anything. They run in worker threads (`worker.ts`), so a long plan stops nobody else.
  */
-import { buildNetworkView, runLevelPreview, runPlan, runPlanTrace, validateDataset } from "../engine/core.ts";
+import { buildNetworkView, runWeekLoad, runPlan, runPlanTrace, validateDataset } from "../engine/core.ts";
 import { applySchedule, compareSchedules, releaseForecast, releaseSop, runActuals, runForecast, runInventory, runInventoryPolicy, applyInventoryPolicy, applyPlacement, serviceFrontier, runPromise, runPurchasing, runSales, runSchedule, runSop, runValueAdd } from "../engine/planning.ts";
 import { createOneOffPo, createPurchaseOrders, purchasingAction } from "../engine/buying.ts";
 import { batchBook } from "../engine/journal.ts";
@@ -67,7 +67,7 @@ export const CALLS: Record<string, Call> = {
   "/plan/trace": ({ b }) => runPlanTrace(datasetIn(b), b as Parameters<typeof runPlanTrace>[1]),
   "/plan/strategy-advisor": ({ b }) => runStrategyAdvisor(datasetIn(b)),
   "/plan/strategy-advice": ({ b }) => runStrategyAdvisor(datasetIn(b)),
-  "/capacity/level": ({ b }) => runLevelPreview(datasetIn(b)),
+  "/capacity/load": ({ b }) => runWeekLoad(datasetIn(b)),
 
   // ---- demand
   "/forecast": ({ b }) => runForecast(datasetIn(b)),
@@ -90,7 +90,7 @@ export const CALLS: Record<string, Call> = {
   "/sop/figures": ({ b }) => computeCycleFigures(datasetIn(b), text(b.step) || "data"),
 
   // ---- the machine schedule and risk
-  "/schedule": ({ b }) => runSchedule(datasetIn(b), { sequence: (b.sequence ?? null) as Record<string, string[]> | null, hold: (b.hold ?? null) as Record<string, number> | null, asRun: (b.as_run ?? null) as ScheduleResult["as_run"] | null, forceOptimize: (b.optimize ?? null) as boolean | null }),
+  "/schedule": ({ b }) => runSchedule(datasetIn(b), { sequence: (b.sequence ?? null) as Record<string, string[]> | null, hold: (b.hold ?? null) as Record<string, number> | null, asRun: (b.as_run ?? null) as ScheduleResult["as_run"] | null, forceRule: (b.rule ?? null) as "edd" | null, forceOptimize: (b.optimize ?? null) as boolean | null }),
   "/schedule/compare": ({ b }) => compareSchedules(datasetIn(b)),
   "/schedule/apply": ({ b }) => applySchedule(datasetIn(b), { sequence: (b.sequence ?? null) as Record<string, string[]> | null, hold: (b.hold ?? null) as Record<string, number> | null, asRun: (b.as_run ?? null) as ScheduleResult["as_run"] | null, ids: (b.ids ?? null) as string[] | null }),
   "/risk/simulate": ({ b }) => runRisk(datasetIn(b), b.config as Partial<RiskConfig> | undefined),

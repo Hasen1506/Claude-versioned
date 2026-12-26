@@ -19,8 +19,8 @@ const partsLate = (ds: any) => computePlanBundle(ds).plan.exceptions.filter((e) 
 const bought = (ds: any) => computePlanBundle(ds).plan.orders.filter((o) => o.kind === "buy").reduce((t, o) => t + o.qty, 0);
 
 // ---- 124: 70 motors are in stock: 70 fans, ready for the customer on Fri 8 Jan. The 60 pumps are only for the reserve, their motors take 14 days and come on
-// Mon 18 Jan. All of it made firm changes nothing for the customer. Only the pumps are without their motors, and that is said.
-T("LAST-124 all orders made firm as planned: the customer still has the fans on the day", [{ "SO-1": [70, "2027-01-08"] }, { "SO-1": [70, "2027-01-08"] }, ["PUMP: 60.0 of MOTOR it needs come only on 2027-01-18"]],
+// Mon 18 Jan, and the plan dates the pumps then. All of it made firm changes nothing for the customer, and no firm run is there before its parts.
+T("LAST-124 all orders made firm as planned: the customer still has the fans on the day", [{ "SO-1": [70, "2027-01-08"] }, { "SO-1": [70, "2027-01-08"] }, []],
   () => { const ds = saved("all-made-firm"), firm = press(ds); return [answers(ds), answers(firm), partsLate(firm)]; });
 // The line makes 80 a day. Of G 60 are wanted on the 5th, 6th and 7th, made the day before each. That leaves 20 a day for B on the 4th, 5th and 6th: with a day on the
 // road they are at the depot in time for the 7th, 8th and 9th, as planned and made firm.
@@ -28,10 +28,11 @@ const onTime = { G0: [60, "2027-01-05"], G1: [60, "2027-01-06"], G2: [60, "2027-
 T("LAST-124-LINE a run spread over the free hours hands over each day's work when it is made firm too", [onTime, onTime], () => { const ds = saved("firm-as-planned"); return [answers(ds), answers(press(ds))]; });
 // 100 a day from Mon 28 Dec, 200 parts in stock, 100 more on Tue 29 Dec. Wednesday's 100 have theirs: 300 on Wed 30 Dec, and no part comes late.
 T("LAST-124-PART parts for the last day may come on the second", [{ SO1: [300, "2026-12-30"] }, { SO1: [300, "2026-12-30"] }, []], () => { const ds = saved("part-arrives-mid-run"), firm = press(ds); return [answers(ds), answers(firm), partsLate(firm)]; });
-// The examples of the list. Nothing is late in their plans, so nothing may be when they are made firm as they stand: all of it, or the first two weeks.
-for (const name of ["cpg_fresh_dairy", "auto_tier1_ev", "apparel_omnichannel"]) T(`LAST-124 ${name}: made firm as planned nobody waits`, [0, 0, 0], () => {
-  const ds = examples().find(([n]) => n === name)![1];
-  return [ds, press(ds), press(ds, 14)].map((d) => Math.round(lateInPlan(d)));
+// The examples of the list: made firm as they stand, nobody is late who was in time in the plan. All of it, or the first two weeks. (The car parts have a shipment that
+// is short of goods: decided for 7 Nov, it goes before what is wanted at the plant from the 9th on. So there only the first two weeks change nothing.)
+for (const [name, ...days] of [["cpg_fresh_dairy", 9999, 14], ["auto_tier1_ev", 14], ["apparel_omnichannel", 9999, 14]] as [string, ...number[]][]) T(`LAST-124 ${name}: made firm as planned nobody waits`, days.map(() => 0), () => {
+  const ds = examples().find(([n]) => n === name)![1], was = lateInPlan(ds);
+  return days.map((n) => Math.round(Math.max(0, lateInPlan(press(ds, n)) - was)));
 });
 
 // ---- 125: 100 fans come on Thu 7 Jan and 50 are kept in reserve. 60 go out on Wed 13 Jan, on time, and leave 40; SO-2 takes 10 in February. To have the 50 again
@@ -82,23 +83,22 @@ T("LAST-129-BACK a return taken back after its bill was cancelled leaves all of 
   return inBooks(post(off, { action: "reverse", movement: back.movements.at(-1).id, date: day }));
 });
 
-// ---- Four levels below three finished products, five items a level, each item made from three of the next, on one machine. Nothing is in stock. Every product needs all five
-// bought items in the end, and the last of them takes 18 days: Fri 22 Jan. Then a working day for each of C, B, A and the product: ready on Thu 28 Jan. The 60 orders are for
-// 1,074 in all, and those wanted before the 28th are for 945: they are late, whatever is done. A plan for 60 orders is there in a moment, not after more than a minute.
-test("LAST-DEEP a recipe of many levels with late parts is planned in seconds, with no more late than has to be", () => {
+// ---- Four levels below three finished products, five items a level, each item made from three of the next, on one machine. Nothing is in stock. The last bought item takes
+// 18 days: Fri 22 Jan. One product takes 1 + 3 + 9 + 27 = 40 pieces of 0.01 h, so the 60 orders for 1,074 are 429.6 hours: 53.7 days of 8 hours. From Fri 22 Jan the 54th
+// working day is Wed 7 Apr (1 + 5 in January, 20 in February, 23 in March, 5 in April): nobody has to wait longer than that. A plan for 60 orders is there in a moment.
+test("LAST-DEEP a recipe of many levels with late parts is planned in seconds, and nobody waits longer than all the work takes", () => {
   const d = dice(1), day = (n: number) => new Date(Date.parse("2027-01-04") + n * 864e5).toISOString().slice(0, 10), levels = ["A", "B", "C", "D"], five = [0, 1, 2, 3, 4], made = ["X0", "X1", "X2"];
   const make = (product: string, below: string, i: number) => ({ id: `M-${product}`, location: "P", product, fixed_lead_time_days: 1, operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.01 }], components: [0, 1, 2].map((k) => ({ product: `${below}${(i + k) % 5}`, qty: 1 })) });
   const items = levels.flatMap((l) => five.map((i) => `${l}${i}`));
-  const ds = base({ settings: { horizon_days: 84 }, products: [...made.map((id) => ({ id, type: "FG", price: 1000 })), ...items.map((id) => ({ id, type: id[0] === "D" ? "RM" : "SFG", price: 10 }))],
+  const ds = base({ settings: { horizon_days: 120 }, products: [...made.map((id) => ({ id, type: "FG", price: 1000 })), ...items.map((id) => ({ id, type: id[0] === "D" ? "RM" : "SFG", price: 10 }))],
     location_products: [...made, ...items].map((product) => lp({ product })), resources: [res()],
     production_sources: [...made.map((p, i) => make(p, "A", i)), ...levels.slice(0, -1).flatMap((l, n) => five.map((i) => make(`${l}${i}`, levels[n + 1], i)))],
     purchasing_sources: five.map((i) => buy({ id: `B-D${i}`, product: `D${i}`, lead_time_days: 14 + i })),
     demand: Array.from({ length: 60 }, (_, i) => ({ id: `SO${i}`, kind: "sales_order", location: "P", product: made[i % 3], qty: d.int(10, 25), date: day(d.int(0, 27)) })) });
-  const wanted = (before: string) => ds.demand.filter((x: any) => x.date < before).reduce((t: number, x: any) => t + x.qty, 0);
-  assert.deepEqual([wanted("2027-01-28"), wanted("2028-01-01")], [945, 1074]);
-  const from = performance.now(), late = lateInPlan(ds), took = performance.now() - from;
-  assert.equal(Math.round(late), 945);
-  assert.ok(took < 10_000, `planned in ${Math.round(took)} ms`);
+  assert.equal(ds.demand.reduce((t: number, x: any) => t + x.qty, 0), 1074);
+  const from = performance.now(), b = computePlanBundle(ds), took = performance.now() - from, last = b.requirements.filter((r) => r.kind === "sales_order").map((r) => b.reqCoverage.get(r.id)!.availDate).sort().at(-1)!;
+  assert.ok(last <= "2027-04-08", `the last one has it on ${last}`); // made on the 7th, there the next morning at the latest
+  assert.ok(took < 3_000, `planned in ${Math.round(took)} ms`);
 });
 
 // ==== After the merge: the rest of the list, 134 to 145, and what was found beside it ================================================================================

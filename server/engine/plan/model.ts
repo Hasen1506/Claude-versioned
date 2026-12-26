@@ -22,11 +22,9 @@ export interface Settings {
   default_service_level: number;
   default_calendar: string | null;
   capacity_constrained: boolean;
-  capacity_direction: "earlier" | "later";
   default_lot_policy: LotPolicy;
   default_lot_periods: number;
   capacity_overtime: boolean;
-  capacity_max_early_days: number | null;
   working_day_fences: boolean;
   rescheduling_horizon_days: number;
   reschedule_out_tolerance_days: number;
@@ -39,7 +37,7 @@ export interface Location {
 export interface Product {
   id: string; family: string | null; base_uom: string; weight_kg: number | null; volume_m3: number | null; shelf_life_days: number | null;
   batches: boolean | null; whole_units: boolean | null; standard_cost: number | null;
-  planning_material: string | null; planning_factor: number;
+  planning_material: string | null; planning_factor: number; setup_group?: string | null;
 }
 export interface LotSizing {
   policy: LotPolicy; fixed_qty: number | null; periods: number | null; min_qty: number; max_qty: number | null;
@@ -133,6 +131,7 @@ export interface ScheduledReceipt {
   source: string | null; reservations: Reservation[]; step_resources: Record<string, string>; scheduled: boolean;
   po: string | null; sales_order: string | null; confirmed_date: Day | null; confirmed_qty: number | null;
   confirmations: { date: Day; qty: number }[];
+  planned_for: Day | null; // made firm from the plan: the day its goods were needed there
   /** Goods that are there already and come back the same batches, after rework: each with how much. */
   batches: [string, number][];
 }
@@ -179,6 +178,10 @@ export interface CanonicalData {
   inventory: InventorySettings;
   processing_workdays: number; // purchasing.processing_workdays
   day_start_hour: number; // scheduling.day_start_hour
+  frozen_days: number; // scheduling: released runs that start by then keep their place
+  minor_setup_factor: number; // share of a changeover between two products of one setup group
+  overtime: boolean; // a run that would be late may use overtime
+  changeovers?: { resource: string; from_group: string; to_group: string; hours: number }[];
   quality_in_planning: boolean; // execution.quality_in_planning
   inspection?: { location: string; product: string; qty: number }[]; // open inspection lots, inside on_hand
 }

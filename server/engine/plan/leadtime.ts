@@ -109,7 +109,7 @@ function opWorkdays(ds: Data, ps: ProductionSource, good: number): Dur[] {
     const hours = op.setup_hours + runHours(op, q);
     let rate = 8;
     if (res) {
-      const units = Math.min(op.parallel_units || res.units, res.units);
+      const units = Math.min(op.parallel_units || 1, res.units);
       rate = hoursPerWorkdayPerUnit(res) * units;
     }
     return { seq: op.seq, days: rate > 0 ? hours / rate : 0, machine: hours, labor: op.labor_hours_per_unit * q };
@@ -151,7 +151,7 @@ function span(ds: Data, op: Operation, d: number, hours: number, cal: WorkCalend
     if (cal.isWorkday(cur)) {
       n++;
       const dc = dayCapacity(res, rcal, cur);
-      left -= dc.clockHours * dc.efficiency * Math.min(op.parallel_units || dc.units, dc.units);
+      left -= dc.clockHours * dc.efficiency * Math.min(op.parallel_units || 1, dc.units);
       if (left <= 1e-9) return n;
     }
     cur += forward ? 1 : -1;
@@ -178,7 +178,7 @@ function datedOperation(ds: Data, op: Operation, d: number, hours: number, cal: 
       const res = ds.resourceById.get(rid);
       if (!res || rid === op.resource) continue;
       const cand = { ...op, resource: rid };
-      const units = Math.min(op.parallel_units || res.units, res.units);
+      const units = Math.min(op.parallel_units || 1, res.units);
       const rate = hoursPerWorkdayPerUnit(res) * units;
       const duration = rate > 0 ? hours / rate : 0;
       try {

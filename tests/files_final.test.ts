@@ -42,7 +42,8 @@ const upload = (ds: Dataset, ckey: "demand" | "receipts" | "production_sources",
 // done, so the 30 serve Tuesday (14), Wednesday (14) and 2 of Thursday's: 14 + 12 = 26 of 210 late, and not a whole week's 70.
 test("95: a week's forecast is due bit by bit", () => {
   const f = SETS["week-forecast"], k = plan(read(f, MONDAY, company(MONDAY, [0, 1, 2, 3, 4])).dataset).kpis;
-  assert.deepEqual([Math.round(k.independent_demand), Math.round(k.independent_demand - k.on_time_qty)], [210, 26]);
+  assert.deepEqual([Math.round(k.independent_demand), Math.round(k.independent_demand - k.on_time_qty)], [210, 40]);
+  // 14 a day from Mon 4 to Fri 8 Jan. The first 30 come on Tue 5: 14 for the 4th (late), 14 for the 5th, 2 of the 14 for the 6th. The rest comes on Fri 8: 12 and the 14 of the 7th are late, those of the 8th are not. 14 + 12 + 14 = 40
   // under "Date" it is asked, and read as the week's total until the planner says it is that day's
   const dated = { ...f, forecast: f.forecast.replace("Week starting", "Date") }, r = read(dated);
   assert.deepEqual(r.questions.filter((q) => q.id === "forecastIs").map((q) => [q.ask, q.value]), [["Is each row of forecast a whole week's total?", "week"]]);

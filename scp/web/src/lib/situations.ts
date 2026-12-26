@@ -136,9 +136,9 @@ export function situations(plan: PlanResult, ds: Dataset): Situation[] {
         break;
       case "FIRM_PARTS_LATE":
         s = {
-          title: `${plural(l.length, "firm run")} whose parts come too late`,
-          why: "The parts of these runs are not there in time for their dates. The plan leaves their dates as they are and still counts on them, so what depends on them may be later than it says. Bring the parts in sooner, or give the run a later date.",
-          items: l.map((e) => ({ label: `${e.order_id}: ${n(e.qty)} ${where(e)}`, detail: e.message.slice(`${e.order_id}: `.length).replace(/\. The plan still counts on it for .*$/, ""), to: node(e) })),
+          title: `${plural(l.length, "firm order")} whose parts come too late`,
+          why: "What these runs and transfers need is not there in time for their dates. The plan shows them, and what depends on them, as late as they will be. Bring the parts in sooner, or give the order a later date.",
+          items: l.map((e) => ({ label: `${e.order_id}: ${n(e.qty)} ${where(e)}`, detail: e.message.slice(`${e.order_id}: `.length).replace(/\. It is (?:planned for|not planned to be done).*$/, ""), to: node(e) })),
           actions: [{ label: "See incoming orders", to: href("data", "receipts") }],
         };
         break;
@@ -153,7 +153,7 @@ export function situations(plan: PlanResult, ds: Dataset): Situation[] {
       case "CAPACITY_EARLIER":
         s = {
           title: `${plural(l.length, "production run")} start earlier to fit the machines`,
-          why: "Planning within capacity found their machines full on the days they'd normally run, so they start earlier and the goods wait in stock.",
+          why: "Their machines are full on the days they'd normally run, so they start earlier and the goods wait in stock.",
           items: l.map((e) => ({ label: `${e.order_id}: ${n(e.qty)} ${where(e)}`, detail: `needed ${d(e.date)}`, to: e.order_id ? href("plan", "orders", e.order_id) : undefined })),
           actions: [{ label: "See the load day by day", to: href("capacity") }],
         };
@@ -161,7 +161,7 @@ export function situations(plan: PlanResult, ds: Dataset): Situation[] {
       case "CAPACITY_LATE":
         s = {
           title: `${plural(l.length, "production run")} only fit the machines later`,
-          why: "Planning within capacity found no room early enough, even starting today, so these finish later than they're needed. Add a shift or overtime, use another machine, or promise the later date.",
+          why: "The machines have no room early enough, even starting today, so these finish later than they're needed. Add a shift or overtime, use another machine, or promise the later date.",
           items: l.map((e) => ({ label: `${e.order_id}: ${n(e.qty)} ${where(e)}`, detail: `needed ${d(e.date)}`, to: e.order_id ? href("plan", "orders", e.order_id) : undefined })),
           actions: [{ label: "See the load day by day", to: href("capacity") }],
         };
@@ -219,25 +219,17 @@ export function situations(plan: PlanResult, ds: Dataset): Situation[] {
         break;
       case "CAPACITY_OVERLOAD":
         s = {
-          title: `${plural(l.length, "machine or line", "machines or lines")} loaded beyond capacity and overtime`,
-          why: sev === "error" ? "These resources can't do the work planned for them." : "Capacity isn't a hard limit here, so the plan goes over it; in practice the work would slip.",
-          items: l.map((e) => ({ label: e.resource ?? "", detail: `from ${d(e.date)}, up to ${qty(e.qty)} h over`, to: e.resource ? href("plan", "capacity", e.resource) : undefined })),
-          actions: [{ label: "Balance capacity month by month", to: href("sop") }],
+          title: `${plural(l.length, "machine or line", "machines or lines")} asked for more hours than they have`,
+          why: sev === "error" ? "The runs do not all fit in the weeks they are wanted. What doesn't fit is done earlier or later, and the plan's dates already say so." : "This machine is not limited by its hours, so nothing is moved; in practice the work would slip.",
+          items: l.map((e) => ({ label: e.resource ?? "", detail: `from ${d(e.date)}, up to ${qty(e.qty)} h too many`, to: e.resource ? href("capacity", e.resource) : undefined })),
+          actions: [{ label: "See the weekly load", to: href("capacity") }, { label: "Balance capacity month by month", to: href("sop") }],
         };
         break;
       case "CAPACITY_OVERTIME":
         s = {
           title: `${plural(l.length, "machine or line", "machines or lines")} need overtime`,
-          why: "The regular shifts aren't enough, but the overtime allowed covers it.",
-          items: l.map((e) => ({ label: e.resource ?? "", detail: `from ${d(e.date)}`, to: e.resource ? href("plan", "capacity", e.resource) : undefined })),
-          actions: [],
-        };
-        break;
-      case "CAPACITY_DAY_OVERLOAD":
-        s = {
-          title: `${plural(l.length, "machine or line", "machines or lines")} over capacity on single days`,
-          why: "The week has room, but on these days the planned work is more than the shifts and overtime hold. Move work to a quieter day or level it on the Capacity page.",
-          items: l.map((e) => ({ label: e.resource ?? "", detail: `from ${d(e.date)}, up to ${qty(e.qty)} h over in a day`, to: e.resource ? href("plan", "capacity", e.resource) : undefined })),
+          why: "The shifts aren't enough for what is wanted, but the overtime you allow covers it.",
+          items: l.map((e) => ({ label: e.resource ?? "", detail: `from ${d(e.date)}`, to: e.resource ? href("capacity", e.resource) : undefined })),
           actions: [],
         };
         break;
@@ -260,14 +252,14 @@ export function situations(plan: PlanResult, ds: Dataset): Situation[] {
       case "OVERTIME_PLANNED":
         s = {
           title: `${plural(l.length, "production run")} kept on their day with overtime`,
-          why: "Levelling may plan overtime: these runs did not fit the shift hours, even on an alternative machine, so they use the machines' overtime (at its cost) instead of moving.",
+          why: "These runs would be late in the shift hours, even on an alternative machine, so they use the machines' overtime, at its cost.",
           items: l.map((e) => ({ label: `${e.order_id}: ${n(e.qty)} ${where(e)}`, detail: e.message.split(" fits with ")[1], to: e.order_id ? href("plan", "orders", e.order_id) : undefined })),
-          actions: [{ label: "Capacity levelling", to: href("plan", "capacity") }],
+          actions: [{ label: "See the load day by day", to: href("capacity") }],
         };
         break;
       case "SUPPLY_SPLIT":
         s = {
-          title: `${plural(l.length, "need")} split over suppliers, lanes or weeks to stay within capacity`,
+          title: `${plural(l.length, "need")} split over suppliers, lanes or weeks to stay within weekly limits`,
           why: "More was needed in a week than the supplier can make or the lane can carry; the rest goes to another source, else arrives a week or more early.",
           items: l.map((e) => ({ label: `${n(e.qty)} ${where(e)}`, detail: e.message.split(": split into ")[1], to: node(e) })),
           actions: [{ label: "Purchasing sources", to: href("data", "purchasing_sources") }],
@@ -346,13 +338,13 @@ const CODE_LABEL: Record<string, string> = {
   DEMAND_AT_RISK: "Demand late or short", START_IN_PAST: "Should already have started", FENCE_SHIFT: "Moved out of the freeze window", FENCE_SHORTAGE: "Short inside the freeze window",
   ORDER_STOCK_LEFT: "Held for an order that no longer needs it", BUFFER_RED: "Buffer in the red", BUFFER_YELLOW: "Buffer to reorder today",
   RESCHEDULE_IN: "Incoming order needed sooner", RESCHEDULE_OUT: "Incoming order could come later", RECEIPT_NOT_NEEDED: "Incoming order not needed", NO_VALID_SOURCE: "No way to supply", BELOW_SAFETY_STOCK: "Below safety stock",
-  EXCESS_STOCK: "Above maximum stock", SHELF_LIFE_RISK: "May expire", CAPACITY_OVERLOAD: "Over capacity",
-  CAPACITY_OVERTIME: "Overtime needed", CAPACITY_DAY_OVERLOAD: "Over capacity on a day", SUPPLIER_CAPACITY: "Supplier over capacity", LANE_CAPACITY: "Lane over capacity",
+  EXCESS_STOCK: "Above maximum stock", SHELF_LIFE_RISK: "May expire", CAPACITY_OVERLOAD: "Too few machine hours",
+  CAPACITY_OVERTIME: "Overtime needed", SUPPLIER_CAPACITY: "Supplier over capacity", LANE_CAPACITY: "Lane over capacity",
   EOQ_FALLBACK: "No economic lot size", STOCKOUT: "Stock runs out", SCHEDULE_LATE: "Scheduled to finish late", FIRM_PARTS_LATE: "Parts come too late",
   CAPACITY_EARLIER: "Started earlier to fit", CAPACITY_LATE: "Only fits later", ALTERNATIVE_MACHINE: "On an alternative machine",
   PO_CONFIRMED_LATE: "Supplier confirmed late", PO_CONFIRMED_SHORT: "Supplier confirmed less", PO_NOT_CONFIRMED: "Not confirmed by the supplier",
   RECEIPT_OVERDUE: "Order overdue", STOCK_EXPIRES: "Stock expires unused", LOT_EXPIRES: "Lot larger than its shelf life",
-  OVERTIME_PLANNED: "Kept on its day with overtime", SUPPLY_SPLIT: "Split to stay within capacity", FOLLOW_UP: "Follow-up takes over",
+  OVERTIME_PLANNED: "Kept on its day with overtime", SUPPLY_SPLIT: "Split to stay within weekly limits", FOLLOW_UP: "Follow-up takes over",
   DEMAND_TIME_FENCE: "Only orders count this close", REVIEW_LATE: "First review too late",
 };
 export function codeLabel(code: string): string {

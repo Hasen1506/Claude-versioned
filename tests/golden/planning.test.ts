@@ -1,6 +1,5 @@
 // Hand-worked planning cases. The working is in the comment above each case; the expected value comes from the working.
 // 2027-01-04 is a Monday. Weekly buckets: W1 01-04..10, W2 01-11..17, W3 01-18..24, W4 01-25..31. Weekends don't work.
-import { levelPreview } from "../../server/engine/plan/level.ts";
 import test from "node:test";
 import * as an from "../../server/engine/analytics.ts";
 import * as buying from "../../server/engine/buying.ts";
@@ -194,23 +193,23 @@ T("PR-01-ORDERTWICE", [1, 1, 0], () => {
   const made = (buying as any).createPurchaseOrders(ds, first.map((r: any) => ({ id: r.id })), "2027-01-04");
   return [first.length, made.report.created.length, reqs(made.dataset).length];
 });
-// Fixed lead time 1 working day, 40 units x 1 h on one 8 h machine = 40 h = 5 machine days. Within capacity the order cannot be
-// made in its one day: it needs Mon 01-18 to Fri 01-22 for Mon 01-25, 8 h each day (100%), not 40 h on Friday (500%).
-// 8 units = 8 h fit the one day: Fri 01-22 as before.
-for (const [n, start] of [[40, "2027-01-18"], [8, "2027-01-22"]] as const) T("PL-16-FIXEDLT-" + n, [start, "2027-01-25", 1], () => {
+// Fixed lead time 1 working day, 40 units x 1 h on one 8 h machine = 40 h = 5 machine days. The order cannot be made in its one day.
+// It would have to begin on Tue 01-19 to be done on Mon 01-25 at the last moment. A run that can't keep the plan's start has a week in hand:
+// Tue 01-12 to Mon 01-18, there on Tue 01-19, 8 h each day. 8 units = 8 h fit the one day: Fri 01-22 for Mon 01-25.
+for (const [n, start, there] of [[40, "2027-01-12", "2027-01-19"], [8, "2027-01-22", "2027-01-25"]] as const) T("PL-16-FIXEDLT-" + n, [start, there, 8], () => {
   const p = runPlan(base({ settings: { capacity_constrained: true }, location_products: [lp()], resources: [res()], production_sources: [route({ lead_time_days: 1 })], demand: [dem(n, "2027-01-25")] }));
-  const day = levelPreview(base({ settings: { capacity_constrained: true }, location_products: [lp()], resources: [res()], production_sources: [route({ lead_time_days: 1 })], demand: [dem(n, "2027-01-25")] }), runPlan as any).resources[0].peak_after;
+  const day = Math.max(...Object.values(p.resources[0].daily_load as Record<string, number>));
   return [p.orders[0].start_date, p.orders[0].available_date, day];
 });
-// A1 takes 10 h for every Monday: Thu and Fri before it, 5 h each, leaving 3 h. B1 needs 40 h for Mon 02-01 on the same 8 h
-// machine. Back from there: Fri 29 3, Thu 28 3, Wed 27 8, Tue 26 8, Mon 25 8 (30 h), Fri 22 3, Thu 21 3 (36 h), Wed 20 4 (40 h).
-// It starts Wed 01-20 and is on time; it must not wait for five empty days in a row, which never come.
-T("PL-17-FREEHOURS", ["2027-01-20", "2027-02-01", 1, 8], () => {
+// A1 takes 10 h for every Monday and B1 needs 40 h for Mon 02-01 on the same 8 h machine. Counted back from the evening of that Monday B1 would
+// begin on Tue 01-26; with a week in hand it may begin a week sooner, but A1 for 02-01 stands on Thu 21 and Fri 22 for 10 h and what is
+// before that is too short. So Mon 01-25 to Fri 01-29, there on Sat 01-30, in time and never more than 8 h a day.
+T("PL-17-FREEHOURS", ["2027-01-25", "2027-01-30", 1, 8], () => {
   const p = runPlan(base({ settings: { capacity_constrained: true, horizon_days: 56 }, products: ["A1", "B1"].map((id) => ({ id, type: "FG" })), location_products: ["A1", "B1"].map((product) => lp({ product })),
     resources: [res()], production_sources: ["A1", "B1"].map((product) => route({ id: "MK-" + product, product })),
     demand: [...["01-18", "01-25", "02-01"].map((d) => dem(10, "2027-" + d, { product: "A1" })), dem(40, "2027-02-01", { product: "B1" })] }));
   const b = p.orders.find((o: any) => o.product === "B1");
   return [b.start_date, b.available_date, p.kpis.on_time_fill_rate, Math.max(...Object.values(p.resources[0].daily_load as Record<string, number>))];
 });
-// 200 h within a 5-day lead time on a 40 h week = 500%. Not held to capacity, the what-if row says its service counts on that.
-T("PL-18-WHATIFNOTE", [true, false], () => [false, true].map((held) => (an as any).runWhatIf(base({ settings: { capacity_constrained: held }, resources: [res()], location_products: [lp()], production_sources: [route({ lead_time_days: 5 })], demand: [dem(200, "2027-01-25")] }), [{ label: "a", chips: [] }]).scenarios[0].note !== ""));
+// 200 h wanted in one 40 h week = 500%. The what-if row says so: what doesn't fit is made in other weeks.
+T("PL-18-WHATIFNOTE", [true, true], () => [false, true].map((held) => (an as any).runWhatIf(base({ settings: { capacity_constrained: held }, resources: [res()], location_products: [lp()], production_sources: [route({ lead_time_days: 5 })], demand: [dem(200, "2027-01-25")] }), [{ label: "a", chips: [] }]).scenarios[0].note !== ""));

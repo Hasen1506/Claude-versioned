@@ -8,9 +8,9 @@ import { salesOrder } from "../../server/engine/orders.ts";
 import { answers, before, examples, lateInPlan, lateOnPromise, promises, saved } from "./cases.ts";
 import { T, base, buy, dem, lp, res, route } from "./fixtures.ts";
 
-// ---- 33: 80 in stock, 50 of them on their way out to the depot: 30 are free. The firm run of 60 is due on Tue 5 Jan, which makes 90. SO-1005 was promised
-// 70 for the 12th, a day on the road, and has them. (That run has no motors before the 14th. A firm run keeps its date, WRONG-90; the plan says so.)
-T("MORE-33 a promise saved before a transfer was made firm is still planned", [[70, "2027-01-12"], true], () => {
+// ---- 33: 80 in stock, 50 of them on their way out to the depot: 30 are free. The firm run of 60 is due on Tue 5 Jan, but its motors come on
+// Thu 14 Jan and it takes until the 15th. SO-1005 was promised 70 for the 12th, a day on the road: it has the 30 then and the other 40 on the 16th, and the plan says why.
+T("MORE-33 a promise saved before a transfer was made firm is still planned, as far as there are goods", [[30, "2027-01-16"], true], () => {
   const ds = saved("crash-small");
   return [answers(ds)["SO-1005/10"], computePlanBundle(ds).plan.exceptions.some((e) => e.code === "FIRM_PARTS_LATE" && e.order_id === "WO-0002")];
 });
@@ -23,19 +23,21 @@ T("MORE-34-ONE nor for one part, when 499 are there", { SO1: [500, "2027-01-01"]
 T("MORE-34-SCHEDULE and on Schedule those parts are wanted on its last day", { F: [0, "2027-01-01"], S: [0, "2026-12-28"] },
   () => Object.fromEntries(runSchedule(saved("parts-in-stock")).orders.map((o) => [o.product, [o.late_qty, o.finish_date]])));
 // L makes G and F, W makes X and S, each at 100 a day. L: 1,900 G are 19 days, wanted Mon 25 Jan, the 21st working day; 150 F are a day and a
-// half, wanted on the 26th, the 22nd: 20.5 days of work in 22. F needs 150 S, 100 are there, and the other 50 are half a day on
-// W beside the 15 days for X, wanted on 18 Jan, the 16th working day. All of it fits.
-T("MORE-34-WEEKS a run split over a gap is not a month long again", { SO1: 1500, SO2: 1900, SO3: 150 }, () => Object.fromEntries(Object.entries(answers(saved("weeks-late"))).map(([id, [onTime]]) => [id, onTime])));
+// half, wanted on the 26th. G is wanted first: it has L until Fri 22 Jan. F has a lead time of two days: from Mon 25 Jan it is there on Wed 27, a day late. X is
+// wanted on 18 Jan, 15 days of work on W, and in time.
+T("MORE-34-WEEKS a run split over a gap is not a month long again", { SO1: [1500, "2027-01-18"], SO2: [1900, "2027-01-25"], SO3: [0, "2027-01-27"] }, () => answers(saved("weeks-late")));
 T("MORE-34-FANS the fan factory is on time", 0, () => Math.round(lateInPlan(saved("fan-factory"))));
 /** An order for 200 large fans in three days, before everyone else. */
 const rush = () => { const ds = saved("fan-factory"); ds.demand.push(dem(200, "2027-01-07", { id: "RUSH", location: "CUS-N", product: "FAN-L", priority: 1 })); return ds; };
-T("MORE-34-RUSH with a rush order no more is late than the 1,085 of before", "at most 1085", () => lateInPlan(rush()), (late) => late <= 1085);
+// 200 for the 7th. The depot has 130 and the orders before it take 30 + 25 + 35: 40 are left. 30 are at the factory, and the rotors there make 150 by Thu 31 Dec
+// (MORE-35): 220. Two days on the road to the depot and one to the customer: all 200 are there on the 7th.
+T("MORE-34-RUSH the rush order is in time", [200, "2027-01-07"], () => answers(rush()).RUSH);
 
 // ---- 35: with the rush order 365 large fans are to be made, two rotors each: 0.2 h a fan is 40 a day and 80 rotors. 300 rotors are
 // there and the winding line makes 100 a day, so the run can start on the first morning and never waits: half an hour to set up
-// and 73 hours are ten working days with Fri 1 Jan, done on Fri 8 Jan. Before, the line stood still until 12 Jan and the run
-// waited behind twelve of lower priority until 8 Feb.
-T("MORE-35 the big urgent run goes first and the line does not wait", ["FAN-L", 365, "2026-12-28", "2027-01-08"], () => {
+// and the 150 fans they make are 30 hours: 30.5 hours are three days and 6.5 hours of Thu 31 Dec. The rest is a run of its own, when
+// its rotors are wound. Before, the line stood still until 12 Jan and the run waited behind twelve of lower priority until 8 Feb.
+T("MORE-35 the big urgent run goes first and the line does not wait", ["FAN-L", 150, "2026-12-28", "2026-12-31"], () => {
   const { ops, orders } = runSchedule(rush()), first = ops.filter((o) => o.resource === "ASM").sort((a, b) => a.setup_start - b.setup_start)[0];
   return [first.product, first.qty, addDays("2026-12-28", Math.floor(first.setup_start / 24)), orders.find((o) => o.id === first.order)!.finish_date];
 });
@@ -56,9 +58,9 @@ const halves = (shifts: number) => base({ settings: { capacity_constrained: true
   production_sources: [route({ components: [{ product: "HF", qty: 1 }, { product: "RM", qty: 1 }], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.1 }] }),
     route({ id: "MH", product: "HF", components: [{ product: "RM", qty: 2 }], operations: [{ seq: 10, resource: "R2", run_hours_per_unit: 0.1 }] })] });
 T("MORE-36 a product leaves its half product the parts it needs first", [56, 56], () => [1, 2].map((shifts) => answers(halves(shifts)).A[0]));
-// 50 in stock, 50 more in 14 days. TRUCK's 50 were wanted today and are two days on the road, so they are late whatever happens;
-// HERE's 50 are wanted here tomorrow. On hand goes to HERE, and TRUCK's leave on the 18th and are there on the 20th.
-T("MORE-36-ROAD goods don't go on a lorry that comes too late anyway while they could be in time here", { TRUCK: [0, "2027-01-20"], HERE: [50, "2027-01-05"] }, () => answers(base({ settings: { horizon_days: 56 },
+// 50 in stock, 50 more in 14 days. TRUCK's 50 are wanted today and are two days on the road, HERE's 50 are wanted here tomorrow. Scarce goods go by the date
+// they are wanted, whoever is late: TRUCK has the stock, there on the 6th, and HERE waits for the 18th. Who should gain instead is said with the backorder segments.
+T("MORE-36-ROAD scarce goods go by the date they are wanted, not by who could still be in time", { TRUCK: [0, "2027-01-06"], HERE: [0, "2027-01-18"] }, () => answers(base({ settings: { horizon_days: 56 },
   location_products: [lp({ on_hand: 50 }), lp({ location: "DC" })], purchasing_sources: [buy({ lead_time_days: 14 })], lanes: [{ id: "L", origin: "P", destination: "DC", products: ["FG"], modes: [{ mode: "truck", transit_days: 2 }] }],
   demand: [dem(50, "2027-01-04", { id: "TRUCK", location: "DC" }), dem(50, "2027-01-05", { id: "HERE" })] })));
 // But not at any price: 100 come on 14 Jan. A wanted them on the 5th, B wants 100 on the 20th, and the next take until the 25th. If A
@@ -132,10 +134,12 @@ T("MORE-44-JUST what is good on the day it comes is", { buy: 0, S1: [0, "2026-12
 
 // ---- No case and no example has more late than before the planner was changed. `right` are those where the answer of before was
 // wrong, worked out by hand at the test named.
-const right: Record<string, string> = { "early-order": "MORE-39-EARLY", "expired-supplier": "MORE-39-BUY", "past-order": "MORE-42" };
+const right: Record<string, string> = { "weeks-late": "MORE-34-WEEKS", "early-order": "MORE-39-EARLY", "expired-supplier": "MORE-39-BUY", "past-order": "MORE-42" };
 // Kitchenware: the online shop's sales limit is 1,500 until 1 Nov, 900 of it are ordered for 9 Oct, so of the 800 for 20 Oct only 600 may go. The
 // other 200 are late, which was not counted before.
-const held: Record<string, number> = { kitchenware_network: 200 };
+// Clothing: the sewing line is asked for 143% of its hours in the first week (the plan before counted on more than it has), and one shipment to Los Angeles brings 177 for the
+// 13th a day late.
+const held: Record<string, number> = { kitchenware_network: 200, apparel_omnichannel: 177 };
 test("MORE-BEFORE no case and no example is later in the plan than it was", () => {
   const all = [...Object.keys(before.named).filter((n) => !examples().some(([e]) => e === n)).map((n): [string, any] => [n, saved(n)]), ...examples()];
   assert.equal(all.length, 28);

@@ -66,12 +66,12 @@ const short = () => bom({ qty: 1 }, day(0.1), { settings: limited, resources: [r
 T("DATE-17 one part shortage makes one customer late, the same one on both pages", { plan: { A: 10, B: 30 }, promise: { A: 10, B: 30 } }, () => ({ plan: planned(short()), promise: promised(short()) }));
 
 // ---- 18: 60 of the part in stock and 50 confirmed for Fri 22 Jan, for B's 30 on Mon 11 Jan and A's 40 on Wed 20 Jan: a run of 40 and a run of 30.
-// The run of 40 goes first and takes 40 of the 60. It serves B's 30 and 10 of A's. The run of 30 has 20 parts and waits for the other
-// 10 until the 22nd at 06:00 (hour 18 × 24 + 6 = 438), so 30 of A's are late. The other way round all 40 would be.
+// B is wanted first and takes 30 of the 60. A's run has the other 30: they are made in time, and only the 10 without a part wait until
+// the 22nd at 06:00 (hour 18 × 24 + 6 = 438).
 const waiting = () => bom({ qty: 1 }, day(0.2), { settings: limited, resources: [res()], purchasing_sources: [buy({ product: "RM", id: "PR", lead_time_days: 21 })],
   location_products: [lp(), lp({ product: "RM", on_hand: 60 })], receipts: [{ id: "PO-1", kind: "purchase", location: "P", product: "RM", qty: 50, due_date: "2027-01-05", confirmed_date: "2027-01-22", source: "PR" }],
   demand: [dem(40, "2027-01-20", { id: "A" }), dem(30, "2027-01-11", { id: "B" })] });
-T("DATE-18 a run waits for the purchase order its parts are on, and is late", [[30, true, [["PO-1", 438]]], [40, false, []]], () => runSchedule(waiting()).orders
+T("DATE-18 a run waits for the purchase order its parts are on, and is late", [[10, true, [["PO-1", 438]]], [30, false, []], [30, false, []]], () => runSchedule(waiting()).orders
   .map((o) => [o.qty, o.tardy, o.parts_from.map((p) => [p.supply, p.available])]).sort((a, b) => Number(a[0]) - Number(b[0])));
 
 // ---- 19: 20 of A at 0.1 h with an hour to set up for Mon 11 Jan, 20 of B at 0.4 h with an hour to set up for Tue 12 Jan: 3 h + 9 h, done in two

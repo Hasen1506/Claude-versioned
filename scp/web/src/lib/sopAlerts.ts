@@ -75,7 +75,7 @@ export function buildSopCycleAlerts({ figures: f, plan, ds }: { figures?: CycleF
   if (over.length) alerts.push({
     id: "busy-weeks", severity: "warning", title: `${plural(over.length, "machine has", "machines have")} a week with more work than hours`,
     detail: `${some(over.map((r) => `${ds.resources?.find((x) => x.id === r.id)?.name || r.id} ${pct(r.load, 0)}`), 3)}. The month as a whole may still have room.`,
-    actionLabel: "Move the work", actionHref: href("capacity"),
+    actionLabel: "See machine load", actionHref: href("capacity"),
   });
 
   const budget = total((m) => m.budget_revenue), planned = total((m) => (supplied ? m.supply_revenue : m.demand_revenue));

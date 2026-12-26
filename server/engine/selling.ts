@@ -606,3 +606,18 @@ export function buildSalesView(ds: Dataset, asOf?: string): SalesView {
     invoices: invoices.sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id, "en", { numeric: true })),
     returns: last((ds.returns ?? []).map((r) => ({ id: r.id, customer: r.customer, product: r.product, qty: r.qty, received_qty: r.received_qty ?? null, status: r.credit_note ? "credited" : r.received_on ? "received" : "expected", value: round((r.received_qty ?? r.qty) * r.price), order: r.order ?? null, credit_note: r.credit_note ?? null }))) };
 }
+
+/** The view with the day the customer has all of a line by the plan, and the day its goods leave when that is later than the list says. */
+export function withPlanDates(ds: Dataset, view: SalesView, days: [string, string | null][]): SalesView {
+  const byId = new Map((ds.demand ?? []).map((d) => [d.id, d])), at = new Map<string, string>();
+  for (const [part, day] of days) {
+    const id = byId.has(part) ? part : part.replace(/~\d+$/, ""); // an order planned in parts is there with the last of them
+    if (day && day > (at.get(id) ?? "")) at.set(id, day);
+  }
+  return { ...view,
+    orders: view.orders.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l, planned: l.open > EPS ? at.get(l.id) ?? null : null })) })),
+    to_deliver: view.to_deliver.map((t) => {
+      const day = at.get(t.order), leaves = day ? leavesOn(ds, { ...byId.get(t.order)!, date: day }, t.ship_from) : null;
+      return { ...t, planned: leaves && leaves > t.ship_date ? leaves : null };
+    }) };
+}

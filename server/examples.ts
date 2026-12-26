@@ -159,11 +159,9 @@ export function normalizeDataset(raw: Partial<Dataset>): Dataset {
       default_service_level: s.default_service_level ?? 0.95,
       default_calendar: s.default_calendar ?? "CAL-5D",
       capacity_constrained: s.capacity_constrained ?? false,
-      capacity_direction: s.capacity_direction ?? "earlier",
       default_lot_policy: s.default_lot_policy ?? "POQ",
       default_lot_periods: s.default_lot_periods ?? 1,
       capacity_overtime: s.capacity_overtime ?? false,
-      capacity_max_early_days: s.capacity_max_early_days ?? 14,
       working_day_fences: s.working_day_fences ?? false,
       rescheduling_horizon_days: s.rescheduling_horizon_days ?? 10,
       reschedule_out_tolerance_days: s.reschedule_out_tolerance_days ?? 3,
@@ -258,29 +256,32 @@ export const FORECAST_MODELS: ForecastModels = {
 
 export const SCHEDULE_CATALOGUE: ScheduleCatalogue = {
   heuristics: [
+    { id: "plan", name: "As planned", what: "What is wanted first goes first, never before its parts are there.", good_for: "The dates the plan, Home and Promise dates show.", sap: "" },
     { id: "edd", name: "Earliest due date", what: "Run jobs in order of their plan due date.", good_for: "Protects delivery dates first.", sap: "EDD" },
     { id: "spt", name: "Shortest job first", what: "Run shorter jobs before longer ones.", good_for: "Reduces average wait and work in progress.", sap: "SPT" },
-    { id: "slack", name: "Least slack", what: "Prioritise jobs with the least buffer before due date.", good_for: "Balances urgency and run duration.", sap: "CR/SLACK" },
+    { id: "slack", name: "Least slack", what: "Prioritise jobs with the least buffer before due date.", good_for: "Balances urgency and run duration.", sap: "SLACK" },
+    { id: "cr", name: "Critical ratio", what: "The one with least time left for the work left goes first.", good_for: "Catching up when several jobs are behind.", sap: "CR" },
     { id: "campaign", name: "Campaign by setup group", what: "Group similar products to reduce changeovers.", good_for: "Minimises changeover hours on bottleneck lines.", sap: "SETUP" },
+    { id: "backward", name: "Backward (just in time)", what: "Start each job as late as it can and still be on time.", good_for: "Keeps stock low when there are hours to spare.", sap: "BACKWARD" },
   ],
   profiles: [
     {
       id: "balanced",
       name: "Balanced",
       what: "Weighs late delivery four times as heavily as changeover time.",
-      settings: { heuristic: "edd", tardiness_weight: 4, setup_weight: 1, earliness_weight: 0.1, makespan_weight: 0.2 },
+      settings: { tardiness_weight: 4, setup_weight: 1, earliness_weight: 0.1, makespan_weight: 0.2 },
     },
     {
       id: "due_dates",
       name: "Protect due dates",
       what: "Minimises late orders even if extra changeovers are needed.",
-      settings: { heuristic: "edd", tardiness_weight: 10, setup_weight: 0.5, earliness_weight: 0, makespan_weight: 0.1 },
+      settings: { tardiness_weight: 10, setup_weight: 0.5, earliness_weight: 0, makespan_weight: 0.1 },
     },
     {
       id: "fewest_changeovers",
       name: "Fewest changeovers",
       what: "Campaigns products together to keep lines running.",
-      settings: { heuristic: "campaign", tardiness_weight: 1, setup_weight: 5, earliness_weight: 0, makespan_weight: 0.2 },
+      settings: { tardiness_weight: 1, setup_weight: 5, earliness_weight: 0, makespan_weight: 0.2 },
     },
   ],
 };
