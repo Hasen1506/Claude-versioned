@@ -140,7 +140,7 @@ const right: Record<string, string> = { "early-order": "MORE-39-EARLY", "expired
 const held: Record<string, number> = { kitchenware_network: 200 };
 test("MORE-BEFORE no case and no example is later in the plan than it was", () => {
   const all = [...Object.keys(before.named).filter((n) => !examples().some(([e]) => e === n)).map((n): [string, any] => [n, saved(n)]), ...examples()];
-  assert.equal(all.length, 28);
+  assert.equal(all.length, 30);
   const worse = all.filter(([n]) => !right[n]).map(([n, ds]) => [n, before.named[n][0] + (held[n] ?? 0), lateInPlan(ds)] as const).filter(([, was, now]) => now > was + 1); // whole units: a part of one rounds up
   assert.deepEqual(worse, []);
 });

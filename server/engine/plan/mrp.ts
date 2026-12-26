@@ -1319,9 +1319,15 @@ class Planner {
       }
     }
     if (got >= short - EPS) return out();
-    // a run that comes later is there because the machines were full: one more beside it, that nobody needs once it comes, would only take their hours
+    // a run that comes later is there because the machines were full: one more beside it, that nobody needs once it comes, would only take their hours.
+    // Where those it was made for go short without what is taken now, one more is made anyway: it can as well come now, where the machines have the hours (`anew`)
+    const lacking = (s: Supply) => [...new Set([s.date, ...reqOn.keys()])].some((x) => x >= s.date && sum([...reqOn], ([y, q]) => (y > d && y <= x ? q : 0)) - sum([...recOn], ([y, q]) => (y > d && y <= x ? q : 0)) + short - got > EPS);
     if (made && !oneMore && !promised) for (const s of receipts) {
       if (got >= short - EPS) return out();
+      if (s.kind === "receipt" && s.date > d && lacking(s) && (this.earliestNew(node, st, d, lot, true) ?? s.date) < s.date) {
+        if (this.way.anew) return out();
+        this.couldBeNew = true;
+      }
       if (s.kind === "receipt" && s.date > d && worth(s) > EPS && !elsewhere(s)) expedite(s, "all that is needed later is covered, so it is brought in rather than ordered again");
     }
     if (earliest === null || earliest <= d) return out();
@@ -1932,10 +1938,11 @@ class Planner {
   }
 
   /** What the Schedule says another try could be better for: by how many days a run is late behind one that was held back to its last moment, and
-   *  whether something was taken apart because only a part of it was promised. */
-  get again(): { behind: number; cut: boolean } {
-    return { behind: this.fit.lateBehind, cut: this.fit.cutForPromise };
+   *  whether something was taken apart because only a part of it was promised, or a firm run was brought in that is all needed later. */
+  get again(): { behind: number; cut: boolean; anew: boolean } {
+    return { behind: this.fit.lateBehind, cut: this.fit.cutForPromise, anew: this.couldBeNew };
   }
+  private couldBeNew = false;
   /** What customers get too late, and what was promised and doesn't come on the day it was promised for. */
   late(): { qty: number; broken: number } {
     const all = [...this.state.values()].flatMap((st) => st.reqs).filter((r) => r.parent_order === null && (r.kind === "forecast" || r.kind === "sales_order"));
@@ -2294,14 +2301,23 @@ class Planner {
       const rc = this.firm.get(id), from = rc?.kind === "transfer" ? rc.reservations : [], out = (rc?.start_date ?? day) - day;
       return !this.fit.roomLater(id, needed - day, needed) || from.some((v) => this.state.get(nodeKey(v.location, v.product))?.reqs.some((r) => r.parent_order !== id && r.qty > EPS && r.date >= day + out && r.date <= needed + out));
     };
+    const one = new Map<string, Exc>(); // a run that comes on several days is one order, and is moved once
+    for (const e of this.exceptions) if (e.code === "RESCHEDULE_OUT") {
+      const had = one.get(e.order_id!);
+      if (had) Object.assign(had, { date: Math.min(had.date!, e.date!), qty: (had.qty ?? 0) + (e.qty ?? 0) });
+      else one.set(e.order_id!, e);
+    }
     this.exceptions = this.exceptions.flatMap((e): Exc[] => {
       if (e.code !== "RESCHEDULE_OUT" && e.code !== "RECEIPT_NOT_NEEDED") return [e];
+      if (e.code === "RESCHEDULE_OUT" && one.get(e.order_id!) !== e) return [];
       const id = e.order_id!, st = this.state.get(nodeKey(e.location!, e.product!))!, rc = this.firm.get(id), day = Math.max(this.receiptDates.get(id) ?? e.date!, rc ? rc.confirmed_date ?? rc.due_date : 0);
-      const taken = (this.pegsOfSupply.get(id) ?? []).filter((p) => p.supply_kind === "receipt" && p.qty > EPS).map((p) => this.reqById.get(p.requirement_id)!).filter((r) => r && r.kind !== "expiry").map((r) => r.date);
+      const taken = (this.pegsOfSupply.get(id) ?? []).filter((p) => p.supply_kind === "receipt" && p.qty > EPS).map((p) => this.reqById.get(p.requirement_id)!).filter((r) => r && r.kind !== "expiry");
       if (!taken.length) return e.code === "RESCHEDULE_OUT" && stays(id, day, e.date!) ? [] : [e];
-      const needed = Math.min(...taken, e.code === "RESCHEDULE_OUT" ? e.date! : Infinity), tolerance = st.lp.reschedule_out_tolerance_days ?? this.ds.settings.reschedule_out_tolerance_days;
+      const first = Math.min(...taken.map((r) => r.date), e.code === "RESCHEDULE_OUT" ? e.date! : Infinity), tolerance = st.lp.reschedule_out_tolerance_days ?? this.ds.settings.reschedule_out_tolerance_days;
+      // what leaves or is used in the morning has to be made by the evening before; a customer can have it the day it is made
+      const before = rc?.kind === "production" && taken.some((r) => r.parent_order !== null && r.date === first), needed = before ? locationCalendar(this.ds, e.location!).prevWorkday(first - 1) : first;
       if (needed - day <= tolerance + EPS || stays(id, day, needed)) return [];
-      return [this.make("RESCHEDULE_OUT", e.severity, `${id}: arrives ${toIso(day)} but is first needed ${toIso(needed)}; push it out by ${needed - day} d`, { node: nodeKey(e.location!, e.product!), order: id, when: needed, qty: e.qty ?? undefined })];
+      return [this.make("RESCHEDULE_OUT", e.severity, `${id}: arrives ${toIso(day)} but is first needed ${toIso(needed)}${before ? ", the evening before it leaves or is used" : ""}; push it out by ${needed - day} d`, { node: nodeKey(e.location!, e.product!), order: id, when: needed, qty: e.qty ?? undefined })];
     });
   }
   /** Give the firm orders the places of the planned ones they were made from. False: not all of them have one. */
@@ -2887,14 +2903,14 @@ class Planner {
  *  in hand, and then without holding any back. Where something was taken apart for a promise, also with it in one piece; and where customers have
  *  promises, also with those in line with the other orders: a promise that is kept anyway needn't make anybody wait. The one with the fewest goods
  *  late stays, as long as it keeps the promises as well. */
-const LIKE_ALWAYS: Way = { sooner: 0, whole: false, inLine: false, byHour: false, asGiven: false, refilled: null };
+const LIKE_ALWAYS: Way = { sooner: 0, whole: false, inLine: false, byHour: false, asGiven: false, refilled: null, anew: false };
 type Made = { plan: Planned; late: ReturnType<Planner["late"]> };
 function planned(ds: Data, asPlanned?: Set<string>, whole?: Data): Made | null {
   const once = (way: Way) => new Planner(ds, buildGraph(ds), way).work();
   let way = LIKE_ALWAYS, best = once(way), late = best.late();
-  const { behind, cut } = best.again, told = ds.promises.size > 0;
+  const { behind, cut, anew } = best.again, told = ds.promises.size > 0;
   const given = hasRuns(ds), refilled = late.qty > EPS ? best.reservesInTheWay() : new Map<Node, Day>();
-  if (behind || cut || told || given || refilled.size) {
+  if (behind || cut || told || given || refilled.size || anew) {
     const tryWay = (more: Partial<Way>) => {
       if (late.qty <= EPS) return;
       const next = { ...way, ...more }, planner = once(next), n = planner.late();
@@ -2905,6 +2921,7 @@ function planned(ds: Data, asPlanned?: Set<string>, whole?: Data): Made | null {
     if (told) (tryWay({ inLine: true }), tryWay({ byHour: true }));
     if (given) tryWay({ asGiven: true });
     if (refilled.size) tryWay({ refilled });
+    if (anew) tryWay({ anew });
   }
   const plan = best.outcome(asPlanned, whole);
   return plan && { plan, late };
