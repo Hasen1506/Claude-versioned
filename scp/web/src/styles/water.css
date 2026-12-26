@@ -59,6 +59,30 @@
 :root[data-theme="water"] :is(.situation.error, .wz-card.attn, .setup-card:hover) { box-shadow: none; }
 :root[data-theme="water"] .wz-card.attn { border-color: transparent; }
 
+/* the river: what customers want each week, a band for each, and red for what comes late */
+.river { display: grid; gap: 8px; }
+.river-water { position: relative; height: 176px; outline-offset: 6px; border-radius: 12px; cursor: crosshair; touch-action: pan-y; }
+.river-water svg { display: block; overflow: visible; animation: river-in 0.9s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.river-water line { stroke: var(--ink); stroke-width: 1.5; }
+.river .b0 { fill: #0f5c63; background: #0f5c63; } .river .b1 { fill: #3d8f8d; background: #3d8f8d; }
+.river .b2 { fill: #8fbfb4; background: #8fbfb4; } .river .b3 { fill: #5c8fa8; background: #5c8fa8; } .river .late { fill: var(--critical); }
+.river-axis span { position: absolute; bottom: 0; font-size: 12.5px; color: var(--text-3); white-space: nowrap; }
+.river-words { display: flex; flex-wrap: wrap; gap: 4px 22px; align-items: baseline; min-height: 22px; font-variant-numeric: tabular-nums; }
+.river-words ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--text-2); }
+.river-words i { display: inline-block; width: 10px; height: 10px; border-radius: 99px; margin-right: 7px; }
+.river-words em { font-style: normal; color: var(--critical-text); font-weight: 600; margin-left: 6px; }
+@keyframes river-in { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@media (prefers-reduced-motion: reduce) { .river-water svg { animation: none; } }
+
+/* a run is a vessel, a working day is a tank filled to its hours */
+:root[data-theme="water"] .gantt svg rect[rx="3"] { rx: 10px; }
+.gantt-wave { fill: var(--ink); opacity: 0.1; pointer-events: none; }
+:root[data-theme="water"] .cap-day-tile { --full: 0%; position: relative; overflow: hidden; isolation: isolate; border-color: transparent; background: var(--surface-2); border-radius: 12px; }
+:root[data-theme="water"] .cap-day-tile.is-sel { box-shadow: inset 0 0 0 2px var(--accent); }
+:root[data-theme="water"] .cap-day-bar { position: absolute; inset: 0; z-index: -1; width: auto; height: auto; background: none; border: 0; border-radius: 0; }
+:root[data-theme="water"] .cap-day-bar i { position: absolute; left: 0; bottom: 0; width: 100% !important; height: var(--full); background: #a9d9d0 !important; transition: height 0.5s; }
+:root[data-theme="water"] .cap-day-tile.is-over .cap-day-bar i { background: #f7c3b5 !important; }
+
 /* controls: pills; the one main action is filled */
 :root[data-theme="water"] .btn { border-radius: 99px; box-shadow: none; }
 :root[data-theme="water"] .btn:not(.primary, .accent, .ghost, .danger) { border-color: rgba(14, 47, 51, 0.3); }
