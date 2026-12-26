@@ -122,7 +122,7 @@ export function mapColumns(kind: Kind, headers: string[], rows: Grid = []): Colu
   return out;
 }
 const HEADINGS = Object.values(FIELDS).flatMap((f) => Object.values(f).flat());
-const isHeading = (text: string) => { const h = readHeading(text); return HEADINGS.some((w) => says(h, w)) || /(qty|quantity|date|code|name)$/.test(h.key); };
+const isHeading = (text: string) => { const h = readHeading(text); return HEADINGS.some((w) => says(h, w)) || /(qty|quantity|date|code|name|stock|onhand)$|^(name|code|description|qty|quantity)(of|on|in)/.test(h.key); };
 
 const NAMED: [Kind, RegExp][] = [
   ["purchases", /purchaseorder|openpo|openorders?$|inbound|^pos?$|receipt|ekpo|me2m/], ["parts", /bom|partslist|recipe|component/], ["stock", /stock|inventory|onhand|soh|mb52|balance/],
