@@ -11,8 +11,10 @@ import { NoWorkingTime, toDay, toIso, type Day } from "../plan/time.ts";
 import type { Dataset } from "../../types.ts";
 
 /** What a customer waits for from an order, straight from it or through what is made and shipped with it: how much of the
- *  order it takes, the hour it has to be off the line by, and which `units` of whose demand (`leaf`, for the customer's line `of`) it is; `late`: how much of that line is late in the plan. */
-export interface Want { byHr: number; qty: number; priority: number; leaf: string; units: number; of: string; late: number }
+ *  order it takes, the hour it has to be off the line by, and which `units` of whose demand (`leaf`, for the customer's line `of`) it is; `late`: how much of that line is late in the plan;
+ *  `asks`: the day the plan draws it here, which decides whose turn it is (a load leaves with all that goes on it, also what could have left later);
+ *  `through`: it reaches the customer in the goods of another run of this schedule, so whether it is there in time is seen at that one. */
+export interface Want { byHr: number; qty: number; priority: number; leaf: string; units: number; of: string; late: number; asks: Day; through?: boolean }
 
 /** A part a step uses: how much of it, what of that comes at which hour, and what it takes from the runs of this schedule:
  *  the units after the first `from` a run makes, which are for others the plan serves first. Runs with the same `pool` may
@@ -44,6 +46,7 @@ export interface SchedOrderSpec {
   totalWorkHours: number;
   placed: Placed | null; // where the plan put it
   after: ((hr: number) => number) | null; // what follows the last machine: waiting, or a step done outside
+  parts: PartNeed[]; // of a run that is on no machine: it begins when they are there
   steps: {
     seq: number;
     qty: number; // what enters the step
@@ -91,6 +94,9 @@ export function buildOrderSpecs(
     const o = planned.get(id), rc = firm.get(id), was = o ? toDay(o.available_date) : rc ? rc.confirmed_date ?? rc.due_date : on;
     if (was === on) return drawn;
     const ps = rc?.kind === "production" ? data.productionSourceById.get(rc.source ?? "") : undefined;
+    // a load leaves so many days before it arrives, whether all of it goes at once or some of it later
+    const lane = o?.kind === "transfer" ? o : rc?.kind === "transfer" && rc.source ? { kind: rc.kind, source_id: rc.source, location: rc.location, product: rc.product } : null;
+    if (lane && on >= toDay(origin)) return leadSchedule(data, { kind: "transfer", source_id: lane.source_id, node: nodeKey(lane.location, lane.product) } as SupplyOption, o?.qty ?? rc!.qty, { available: on }).start_date;
     const start = (available: Day) => (o ? leadSchedule(data, { kind: o.kind, source_id: o.source_id, node: nodeKey(o.location, o.product) } as SupplyOption, o.qty, { available }).start_date
       : ps ? scheduleMake(data, ps, rc!.qty, { available }).start_date : available);
     try {
@@ -109,7 +115,7 @@ export function buildOrderSpecs(
     if (!by) {
       shares.set(r.id, (by = new Map()));
       const parent = r.parent_order!, total = planned.get(parent)?.qty ?? firm.get(parent)?.qty ?? 0, each = total > 0 ? r.qty / total : 0;
-      const queue = each > 0 ? waitsOf(parent).map((w) => ({ ...w, on: drawnBy(parent, toDay(r.date), w.on), allDay: false, qty: w.qty * each })) : [];
+      const queue = each > 0 ? waitsOf(parent).map((w) => ({ ...w, on: drawnBy(parent, toDay(r.date), w.on), allDay: false, asks: toDay(r.date), ...(planned.get(parent)?.kind === "make" || firm.get(parent)?.kind === "production" ? { through: true } : {}), qty: w.qty * each })) : [];
       // a run of several days works off what it takes day by day: the last of it can come as many days later
       const uses = (reqCoverage.get(r.id)?.uses ?? []).map(([d, qty]) => ({ later: diffDays(r.date, d), qty }));
       let i = 0, k = 0;
@@ -140,7 +146,7 @@ export function buildOrderSpecs(
       const r = reqById.get(p.requirement_id);
       if (!r) continue;
       if (r.kind === "forecast" || r.kind === "sales_order") {
-        out.push({ on: toDay(r.date), allDay: true, past: r.past_due, qty: p.qty, priority: r.priority, leaf: `${id}\u0001${r.id}`, units: p.qty, of: r.id, late: reqCoverage.get(r.id)?.lateQty ?? 0 });
+        out.push({ on: toDay(r.date), asks: toDay(r.date), allDay: true, past: r.past_due, qty: p.qty, priority: r.priority, leaf: `${id}\u0001${r.id}`, units: p.qty, of: r.id, late: reqCoverage.get(r.id)?.lateQty ?? 0 });
       } else if (r.parent_order && !seen.has(r.id)) {
         seen.add(r.id);
         out.push(...shareOf(r, id));
@@ -257,7 +263,7 @@ export function buildOrderSpecs(
     const dueHr = wants[0]?.byHr ?? day(ord.needDate) * 24 + 24 + turn;
 
     // Parts: each is there when the supply the plan gives it to this order arrives. The step that uses it waits.
-    const missingParts: string[] = [];
+    const missingParts: string[] = [], loose: PartNeed[] = [];
     let partsReadyHr = releaseHr;
     const usedAt = new Map((source ? needs(data, source) : []).map((n) => [n.product, n.operation]));
     for (const r of partsOf.get(ord.id) ?? []) {
@@ -285,7 +291,7 @@ export function buildOrderSpecs(
       // what goes off, what is bought or made for one order, and what a released run has set aside is no other run's to take
       const own = ord.firm || goesOff(r.product) || (cover.comes ?? []).some((c) => c.supply && (planned.get(c.supply)?.sales_order ?? firm.get(c.supply)?.sales_order));
       if (!own) part.pool = [r.location, r.product].join("\u0001");
-      step?.parts.push(part);
+      (step?.parts ?? loose).push(part);
       partsReadyHr = Math.max(partsReadyHr, ...part.comes.map(([hr]) => hr));
     }
 
@@ -330,10 +336,11 @@ export function buildOrderSpecs(
       totalWorkHours,
       placed: placed.get(ord.id) ?? null,
       after: tail,
+      parts: loose,
       steps,
     });
   }
 
-  for (const p of pools.values()) p.sort((a, b) => a.byHr - b.byHr || a.priority - b.priority);
+  for (const p of pools.values()) p.sort((a, b) => a.asks - b.asks || a.byHr - b.byHr || a.priority - b.priority);
   return { specs, withoutRouting };
 }

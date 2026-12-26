@@ -1,5 +1,6 @@
 // The working hours of a machine's units, and where a run still fits between those that are there already.
 // Hours count from the start of the planning day 0. They are read day by day as far as somebody asks.
+import { Crews, Shifts, type Asks, type Days } from "./crews.ts";
 import type { Data, Resource } from "./model.ts";
 import { resourceCalendar } from "./leadtime.ts";
 import { dayCapacity, type Day } from "./time.ts";
@@ -8,7 +9,7 @@ const DAYS = 7300; // a machine with no hours in twenty years has none
 const TINY = 1e-7;
 
 /** One unit's hours: windows with the work done in them, regular and with overtime. */
-class Hours {
+export class Hours {
   private from: number[] = [];
   private to: number[] = [];
   private late: number[] = []; // the end with overtime
@@ -102,7 +103,10 @@ class Hours {
 
 /** A run on a unit: `start` to `run` is its changeover. */
 export interface Block { start: number; run: number; end: number; setup: number; usual: number; product: string; group: string; order: string; ot: number }
-export interface Slot { resource: string; unit: number; start: number; run: number; end: number; setup: number; ot: number; until: number }
+export interface Slot { resource: string; unit: number; start: number; run: number; end: number; setup: number; ot: number; until: number; asks?: Asks; days?: Days }
+
+/** What a step asks for: hours on one of these machines, the changeover before them, its crew's hours and its tools. */
+interface Job { on: string[]; work: number; setup: number; tools: string[]; labor: string | null; labor_hours: number }
 
 /** Every machine with the runs on it. */
 export class Machines {
@@ -111,9 +115,11 @@ export class Machines {
   private toolUse = new Map<string, [number, number][]>();
   private ds: Data;
   private origin: Day;
-  constructor(ds: Data, origin: Day) {
+  readonly crews: Crews;
+  constructor(ds: Data, origin: Day, turn: number) {
     this.ds = ds;
     this.origin = origin;
+    this.crews = new Crews(new Shifts(ds, origin, turn));
     this.changes = new Map((ds.changeovers ?? []).map((c) => [`${c.resource}|${c.from_group}|${c.to_group}`, Math.max(0, c.hours)]));
   }
   unitsOf(resource: string) {
@@ -138,17 +144,17 @@ export class Machines {
   limited = (resource: string) => this.ds.resourceById.get(resource)!.finite;
 
   /** The first place for a run from `from` on: on its machine or one it may use instead, wherever it is done first. */
-  first(on: string[], from: number, work: number, usual: number, product: string, group: string, tools: string[], ot = 0): Slot | null {
+  first({ on, work, setup: usual, tools, labor, labor_hours }: Job, from: number, product: string, group: string, ot = 0): Slot | null {
     let best: Slot | null = null;
     for (const resource of on) for (const [unit, { hours, blocks }] of this.unitsOf(resource).entries()) {
-      const slot = this.place(resource, unit, hours, blocks, from, work, usual, product, group, tools, ot, best?.end ?? Infinity);
+      const slot = this.place(resource, unit, hours, blocks, from, work, usual, product, group, tools, this.crews.shifts.asks(resource, labor, labor_hours, work, tools), ot, best?.end ?? Infinity);
       if (slot && (!best || slot.end < best.end - TINY || (slot.end < best.end + TINY && slot.setup < best.setup - TINY))) best = slot;
       if (!this.limited(resource)) break; // no queue: its units are all alike
     }
     return best;
   }
   private place(resource: string, unit: number, hours: Hours, blocks: Block[], from: number, work: number, usual: number, product: string, group: string,
-    tools: string[], ot: number, before: number): Slot | null {
+    tools: string[], asks: Asks | null, ot: number, before: number): Slot | null {
     const queue = this.limited(resource);
     let i = 0;
     if (queue) for (let hi = blocks.length; i < hi;) {
@@ -160,8 +166,10 @@ export class Machines {
       at = Math.max(at, last?.end ?? 0);
       if (next && next.run - at < work / 2 - TINY) { i++; continue; } // (nothing runs at more than twice its speed)
       const setup = queue ? this.setup(resource, last, usual, product, group) : usual;
-      const start = hours.open(at, ot), run = start === null ? null : hours.done(start, setup, ot), end = run === null ? null : hours.done(run, work, ot);
+      let start = hours.open(at, ot), run = start === null ? null : hours.done(start, setup, ot);
+      const crewed = asks && run !== null ? this.crews.from(hours, run, work, asks, ot, next?.run) : null, end = run === null ? null : asks ? crewed?.end ?? null : hours.done(run, work, ot);
       if (end === null) return null;
+      if (crewed && crewed.start > run! + TINY) (run = crewed.start, start = setup > TINY ? Math.max(start!, hours.back(run, setup) ?? start!) : run); // it isn't made ready days before the crew comes
       if (next && !this.fits(resource, hours, end, next, product, group)) { i++; continue; }
       const busy = tools.length ? this.toolsFree(tools, start!, end) : 0;
       if (busy > start! + TINY) {
@@ -169,7 +177,8 @@ export class Machines {
         while (queue && blocks[i] && blocks[i].end <= at + TINY) i++;
         continue;
       }
-      return { resource, unit, start: start!, run: run!, end, setup, ot: ot ? Math.max(0, setup + work - (hours.by(end) - hours.by(start!))) : 0, until: ot };
+      return { resource, unit, start: start!, run: run!, end, setup, ot: !ot ? 0 : crewed ? crewed.ot + Math.max(0, setup - (hours.by(run!) - hours.by(start!))) : Math.max(0, setup + work - (hours.by(end) - hours.by(start!))), until: ot,
+        ...(asks ? { asks, days: crewed!.days } : {}) };
     }
     return null;
   }
@@ -183,7 +192,7 @@ export class Machines {
   private toolsFree(tools: string[], start: number, end: number): number {
     let free = start;
     for (const t of tools) {
-      const units = Math.max(1, Math.round(this.ds.resourceById.get(t)?.units ?? 1));
+      const units = this.crews.shifts.units(t, start, end);
       const clash = (this.toolUse.get(t) ?? []).filter(([a, b]) => a < end - 1e-6 && b > start + 1e-6).map((x) => x[1]).sort((a, b) => a - b);
       if (clash.length >= units) free = Math.max(free, clash[clash.length - units]);
     }
@@ -191,14 +200,31 @@ export class Machines {
   }
   book(slot: Slot, usual: number, product: string, group: string, order: string, tools: string[]): void {
     for (const t of tools) (this.toolUse.get(t) ?? this.toolUse.set(t, []).get(t)!).push([slot.start, slot.end]);
+    if (slot.asks) this.crews.take(slot.asks, slot.days!);
     if (!this.limited(slot.resource)) return;
     const { hours, blocks } = this.unitsOf(slot.resource)[slot.unit];
     let i = blocks.length;
     while (i > 0 && blocks[i - 1].start >= slot.start) i--;
     blocks.splice(i, 0, Object.assign(slot, { usual, product, group, order }));
-    const next = blocks[i + 1];
+    this.changeover(slot.resource, hours, blocks, i + 1);
+  }
+  /** Give a run's hours back. */
+  unbook(slot: Slot, tools: string[]): void {
+    for (const t of tools) {
+      const use = this.toolUse.get(t)!;
+      use.splice(use.findIndex(([a, b]) => a === slot.start && b === slot.end), 1);
+    }
+    if (slot.asks) this.crews.take(slot.asks, slot.days!, -1);
+    if (!this.limited(slot.resource)) return;
+    const { hours, blocks } = this.unitsOf(slot.resource)[slot.unit], i = blocks.findIndex((b) => b.start === slot.start && b.end === slot.end);
+    blocks.splice(i, 1);
+    this.changeover(slot.resource, hours, blocks, i);
+  }
+  /** The changeover of a run after another one came or went before it. */
+  private changeover(resource: string, hours: Hours, blocks: Block[], i: number): void {
+    const next = blocks[i], before = blocks[i - 1];
     if (!next) return;
-    next.setup = this.setup(slot.resource, blocks[i], next.usual, next.product, next.group);
-    next.start = next.setup <= TINY ? next.run : Math.max(slot.end, hours.back(next.run, next.setup) ?? slot.end);
+    next.setup = this.setup(resource, before, next.usual, next.product, next.group);
+    next.start = next.setup <= TINY ? next.run : Math.max(before?.end ?? 0, hours.back(next.run, next.setup) ?? before?.end ?? 0);
   }
 }

@@ -1,7 +1,8 @@
 // One sequence worked out: when each operation runs, and what that costs.
-import { addDays, diffDays, isWorkday, resourceHoursPerDay } from "../core.ts";
+import { addDays, diffDays, resourceHoursPerDay } from "../core.ts";
 import type { Dataset, S, ScheduleResult } from "../../types.ts";
 import type { PartNeed, SchedOrderSpec, Want } from "./orders.ts";
+import { byDay, Crews, doneBy, type Asks, type Days, type Shifts } from "../plan/crews.ts";
 import { type MachineClock, advanceOnClock, dayTurn, shareDone } from "./clock.ts";
 
 export interface EvalOutput {
@@ -10,6 +11,7 @@ export interface EvalOutput {
   resources: ScheduleResult["resources"];
   labour: ScheduleResult["labour"];
   kpis: ScheduleResult["kpis"];
+  waited: number; // units late to customers, each by the hours it is late
   otHoursByRes: Record<string, number>;
   otCost: number;
   as_run: ScheduleResult["as_run"];
@@ -51,6 +53,7 @@ export function evaluateSequence(
   ds: Dataset,
   orderedSpecs: SchedOrderSpec[],
   clocks: Map<string, MachineClock>,
+  shifts: Shifts,
   origin: string,
   dayStart: number,
   minorFactor: number,
@@ -78,28 +81,16 @@ export function evaluateSequence(
 
   // Secondary resource constraints: Tooling exclusivity intervals & Labour pools
   const toolIntervals = new Map<string, [number, number][]>();
-  const toolUnits = new Map<string, number>();
+  const crews = new Crews(shifts), until = allowOvertime ? Infinity : 0;
   const resById = new Map((ds.resources ?? []).map((r) => [r.id, r]));
   const laborResources = (ds.resources ?? []).filter((r) => r.kind === "labor");
   const laborLoadByResDay = new Map<string, Map<number, number>>();
-  for (const r of ds.resources ?? []) {
-    if (r.kind === "tool") {
-      toolUnits.set(r.id, Math.max(1, Math.round(r.units ?? 1)));
-    }
-  }
 
   const turn = dayTurn(clocks.values(), dayStart);
-  const addLaborLoad = (laborResId: string, startHr: number, endHr: number, totalHrs: number) => {
-    if (totalHrs <= 1e-6) return;
-    if (!laborLoadByResDay.has(laborResId)) laborLoadByResDay.set(laborResId, new Map());
-    const dayMap = laborLoadByResDay.get(laborResId)!;
-    const d0 = Math.max(0, Math.floor((startHr - turn) / 24));
-    const d1 = Math.max(d0, Math.floor((Math.max(startHr, endHr - 1e-6) - turn) / 24));
-    const spanDays = Math.max(1, d1 - d0 + 1);
-    const perDay = totalHrs / spanDays;
-    for (let d = d0; d <= d1; d++) {
-      dayMap.set(d, (dayMap.get(d) ?? 0) + perDay);
-    }
+  /** A crew's hours, on the days its run is worked. */
+  const addLaborLoad = (id: string, days: Days, hours: number) => {
+    const on = laborLoadByResDay.get(id) ?? laborLoadByResDay.set(id, new Map()).get(id)!, all = days.reduce((sum, [, h]) => sum + h, 0);
+    if (hours > 1e-6 && all > 1e-9) for (const [d, h] of days) on.set(d, (on.get(d) ?? 0) + (hours * h) / all);
   };
 
   const ensureRes = (rId: string) => {
@@ -122,7 +113,7 @@ export function evaluateSequence(
   let lateOrders = 0;
   let waitingForParts = 0;
   let totalTardiness = 0;
-  let weighedTardiness = 0;
+  let weighedTardiness = 0, waited = 0;
   let totalEarliness = 0;
   let totalSetup = 0;
   let totalChangeovers = 0;
@@ -151,7 +142,7 @@ export function evaluateSequence(
   // and leaves its own for the other, unless that one is for a customer of higher priority.
   type There = { hr: number; qty: number; supply: string | null; made: boolean; run: string; priority: number };
   const shelves = new Map<string, { there: There[]; toCome: { made: PartNeed["made"]; run: string; priority: number }[] }>();
-  for (const { id: run, priority, steps } of orderedSpecs) for (const st of steps) for (const p of st.parts) {
+  for (const { id: run, priority, steps, parts } of orderedSpecs) for (const p of [...parts, ...steps.flatMap((st) => st.parts)]) {
     if (p.pool === null) continue;
     const shelf = shelves.get(p.pool) ?? shelves.set(p.pool, { there: [], toCome: [] }).get(p.pool)!;
     for (const [hr, qty, supply] of p.comes) shelf.there.push({ hr, qty, supply, made: false, run, priority });
@@ -231,7 +222,7 @@ export function evaluateSequence(
     if (doneAt.has(spec.id) || under.has(spec.id)) return;
     under.add(spec.id);
     const partsFrom: (S["PartSupply"] & { needHr: number })[] = [];
-    const comes = new Map(spec.steps.map((st) => [st, st.parts.map((p): [number, number][] => {
+    const given = (p: PartNeed): [number, number][] => {
       const got = take(p, spec);
       for (const g of got) {
         if (!g.supply || (!g.made && g.hr <= spec.releaseHr) || partsFrom.some((x) => x.supply === g.supply && x.product === p.product)) continue;
@@ -239,17 +230,19 @@ export function evaluateSequence(
         partsFrom.push({ supply: g.supply, product: p.product, available: Math.round((g.made ? doneAt.get(g.supply) ?? last : last) * 100) / 100, scheduled: g.made, needHr: p.needHr });
       }
       return got.map((g) => [g.hr, g.qty]);
-    })]));
-    let partsReady = spec.releaseHr;
+    };
+    const comes = new Map(spec.steps.map((st) => [st, st.parts.map(given)])), loose = Math.max(0, ...spec.parts.flatMap((p) => given(p).map(([hr]) => hr)));
+    const allThere = loose > 0 ? Math.ceil((loose - turn) / 24 - 1e-6) * 24 + spec.dayStart : 0; // on no machine: it begins the morning all its parts are there
+    let partsReady = Math.max(spec.releaseHr, allThere);
     const holdHr = holds[spec.id] ?? 0;
-    let earliestStart = Math.max(spec.releaseHr, holdHr);
+    let earliestStart = Math.max(spec.releaseHr, holdHr, allThere);
     if (backwardMode) {
       const jitTarget = spec.dueHr - spec.totalWorkHours - backwardBufferDays * 24;
       if (jitTarget > earliestStart) earliestStart = jitTarget;
     }
 
     let orderCursor = earliestStart;
-    let lastRun: { rId: string; from: number; end: number; inOneGo: boolean } | null = null;
+    let lastRun: { from: number; end: number; inOneGo: boolean; share: (at: number) => number } | null = null;
 
     const fixed = new Map((asPlanned ? spec.placed?.steps ?? [] : []).map((x) => [x.seq, x]));
     for (const st of spec.steps) {
@@ -270,12 +263,14 @@ export function evaluateSequence(
         prevProd: string | null;
         otUsed: number;
         partsHr: number;
+        asks: Asks | null;
+        days?: Days; // the work of each day, where a crew or a tool limits it
       } | null = null;
 
       const plannedAt = fixed.get(st.seq);
       if (plannedAt) {
         ensureRes(plannedAt.resource);
-        bestChoice = { rId: plannedAt.resource, unitIdx: plannedAt.unit, setupStart: plannedAt.start, runStart: plannedAt.run, endHr: plannedAt.end, setupH: plannedAt.setup, runH: plannedAt.hours, prevProd: null, otUsed: plannedAt.ot,
+        bestChoice = { rId: plannedAt.resource, unitIdx: plannedAt.unit, setupStart: plannedAt.start, runStart: plannedAt.run, endHr: plannedAt.end, setupH: plannedAt.setup, runH: plannedAt.hours, prevProd: null, otUsed: plannedAt.ot, asks: plannedAt.asks ?? null, days: plannedAt.days,
           partsHr: Math.min(plannedAt.start, Math.max(0, ...comes.get(st)!.flatMap((c) => c.map(([hr]) => hr)))) };
       } else for (const candRes of candidates) {
         ensureRes(candRes);
@@ -302,7 +297,18 @@ export function evaluateSequence(
           const partsHr = Math.max(0, ...comes.get(st)!.flatMap((c) => c.map(([hr]) => hr))); // all of them, before the machine is set up
           let readyAt = Math.max(orderCursor, queue ? cursors[u] : 0, partsHr);
           let setupAdv = advanceOnClock(clk, readyAt, setupH, allowOvertime);
-          let runAdv = advanceOnClock(clk, setupAdv.endHr, st.runHours, allowOvertime);
+          const asks = shifts.asks(candRes, st.labor, st.laborHours, st.runHours, st.tools);
+          /** The run after its changeover: in the machine's hours, and where its crew and tools are there. */
+          const runs = () => {
+            const crewed = asks && crews.from(clock!.hours(u), setupAdv.endHr, st.runHours, asks, until);
+            if (!crewed) return { ...advanceOnClock(clk, setupAdv.endHr, st.runHours, allowOvertime), days: undefined };
+            if (crewed.start > setupAdv.endHr + 1e-6) { // it isn't made ready days before the crew comes
+              const at = setupH > 1e-6 ? Math.max(setupAdv.startHr, clock!.hours(u).back(crewed.start, setupH) ?? setupAdv.startHr) : crewed.start;
+              setupAdv = { ...setupAdv, startHr: at, endHr: crewed.start };
+            }
+            return { startHr: crewed.start, endHr: crewed.end, overtimeUsed: crewed.ot, days: crewed.days };
+          };
+          let runAdv = runs();
 
           // Enforce secondary tooling exclusivity: two operations needing the same tool never overlap
           if (st.tools.length > 0) {
@@ -311,7 +317,7 @@ export function evaluateSequence(
               const occEnd = runAdv.endHr;
               let pushTo: number | null = null;
               for (const tId of st.tools) {
-                const cap = toolUnits.get(tId) ?? 1;
+                const cap = shifts.units(tId, occStart, occEnd);
                 const ivs = toolIntervals.get(tId) ?? [];
                 const overlapping = ivs.filter(([a, b]) => a < occEnd - 1e-6 && b > occStart + 1e-6);
                 if (overlapping.length >= cap) {
@@ -324,7 +330,7 @@ export function evaluateSequence(
               if (pushTo === null || pushTo <= readyAt + 1e-6) break;
               readyAt = pushTo;
               setupAdv = advanceOnClock(clk, readyAt, setupH, allowOvertime);
-              runAdv = advanceOnClock(clk, setupAdv.endHr, st.runHours, allowOvertime);
+              runAdv = runs();
             }
           }
 
@@ -346,15 +352,19 @@ export function evaluateSequence(
               prevProd: prevP,
               otUsed: setupAdv.overtimeUsed + runAdv.overtimeUsed,
               partsHr,
+              asks,
+              days: runAdv.days,
             };
           }
         }
       }
 
-      const chosen = bestChoice!;
+      const chosen = bestChoice!, clk = clocks.get(chosen.rId);
+      if (chosen.asks && chosen.days) crews.take(chosen.asks, chosen.days);
+      const share = (at: number) => (chosen.days ? doneBy(clk!.hours(chosen.unitIdx), chosen.days, chosen.runStart, at, until, turn) : shareDone(clk, chosen.runStart, chosen.endHr, at, allowOvertime));
       const inPeriod = (id: string, work: number) => {
-        const clk = clocks.get(chosen.rId), until = clocks.get(id)?.periodEnd ?? Infinity;
-        resInPeriod.set(id, (resInPeriod.get(id) ?? 0) + work * shareDone(clk, chosen.setupStart, chosen.endHr, until, allowOvertime));
+        const end = clocks.get(id)?.periodEnd ?? Infinity, done = chosen.days ? (chosen.setupH * shareDone(clk, chosen.setupStart, chosen.runStart, end, allowOvertime) + chosen.runH * share(end)) / (chosen.setupH + chosen.runH) : shareDone(clk, chosen.setupStart, chosen.endHr, end, allowOvertime);
+        resInPeriod.set(id, (resInPeriod.get(id) ?? 0) + work * done);
       };
       partsReady = Math.max(partsReady, chosen.partsHr);
       const key = `${spec.id}:${st.seq}`;
@@ -393,11 +403,11 @@ export function evaluateSequence(
       // Track daily labour pool utilization
       const chosenResObj = resById.get(chosen.rId);
       if (chosenResObj?.kind === "labor") {
-        addLaborLoad(chosen.rId, chosen.setupStart, chosen.endHr, chosen.setupH + chosen.runH);
+        addLaborLoad(chosen.rId, [...byDay(clk!.hours(chosen.unitIdx), chosen.setupStart, chosen.runStart, until, turn), ...(chosen.days ?? byDay(clk!.hours(chosen.unitIdx), chosen.runStart, chosen.endHr, until, turn))], chosen.setupH + chosen.runH);
       } else if (st.laborHours > 0) {
         const pool = resById.get(st.labor ?? "") ?? laborResources.find((lr) => lr.location === spec.location) ?? laborResources[0];
         if (pool) {
-          addLaborLoad(pool.id, chosen.runStart, chosen.endHr, st.laborHours);
+          addLaborLoad(pool.id, chosen.days ?? byDay(clk!.hours(chosen.unitIdx), chosen.runStart, chosen.endHr, until, turn), st.laborHours);
           resBusy.set(pool.id, (resBusy.get(pool.id) ?? 0) + st.laborHours);
           inPeriod(pool.id, st.laborHours);
         }
@@ -422,23 +432,23 @@ export function evaluateSequence(
       totalSetup += chosen.setupH;
       if (chosen.endHr > makespan) makespan = chosen.endHr;
       orderCursor = chosen.endHr;
-      lastRun = { rId: chosen.rId, from: chosen.runStart, end: chosen.endHr, inOneGo: st.inOneGo };
+      lastRun = { from: chosen.runStart, end: chosen.endHr, inOneGo: st.inOneGo, share };
     }
 
     // a recipe with a lead time of its own is not ready before that, however short its steps are
     if (spec.after) orderCursor = spec.after(orderCursor);
     const leadHr = spec.readyFrom ? spec.readyFrom(ops[ops.length - spec.steps.length]?.setup_start ?? earliestStart) : 0;
     const idle = asPlanned && !spec.steps.length && spec.placed?.out ? spec.placed : null; // on no machine: the days the plan has for it
-    const byLead = !!idle || leadHr > orderCursor + 1e-6; // a lead time in days ends on the morning of a day, not with the night before
+    const byLead = !!idle || (!spec.steps.length && !spec.after) || leadHr > orderCursor + 1e-6; // a lead time in days ends on the morning of a day, not with the night before
     orderCursor = idle ? diffDays(origin, idle.due) * 24 + spec.dayStart : Math.max(orderCursor, leadHr);
-    const own = lastRun as { rId: string; from: number; end: number; inOneGo: boolean } | null;
+    const own = lastRun as { from: number; end: number; inOneGo: boolean; share: (at: number) => number } | null;
     const units = (x: number) => (spec.whole ? Math.floor(x + 1e-6) : x);
     // A run hands over what it finishes, so a long one can serve the first customers in time and be late for the rest;
     // without its parts nothing of it is on time.
     const ready = (at: number) => (spec.missingParts.length ? 0
       : at >= orderCursor - 1e-6 ? Infinity
       : !own || own.inOneGo || spec.readyFrom ? 0
-      : units(spec.qty * shareDone(clocks.get(own.rId), own.from, own.end, at, allowOvertime)));
+      : units(spec.qty * own.share(at)));
     const needHr = Math.min(Infinity, ...partsFrom.map((p) => p.needHr)), heldForParts = Math.max(0, Math.round((partsReady - (partsFrom.length ? needHr : partsReady)) * 100) / 100);
     if (heldForParts > 0.1 || spec.missingParts.length > 0) waitingForParts += 1;
     const finishDate = addDays(origin, Math.max(0, Math.floor((orderCursor - (byLead ? 0 : 1e-6) - turn) / 24)));
@@ -450,7 +460,7 @@ export function evaluateSequence(
       product: spec.product,
       group: spec.group,
       qty: spec.qty,
-      release: idle ? diffDays(origin, idle.start) * 24 + spec.dayStart : Math.round(spec.releaseHr * 100) / 100,
+      release: idle ? diffDays(origin, idle.start) * 24 + spec.dayStart : Math.round((spec.steps.length ? spec.releaseHr : earliestStart) * 100) / 100, // on no machine, the hour it begins
       due: 0,
       completion: Math.round(orderCursor * 100) / 100,
       lateness_hours: 0,
@@ -463,7 +473,7 @@ export function evaluateSequence(
       parts_ready: Math.round(partsReady * 100) / 100,
       held_for_parts: heldForParts,
       parts_from: partsFrom.map(({ needHr: _, ...p }) => p),
-      made_from: [...new Set([...spec.steps.flatMap((st) => st.parts.flatMap((p) => p.made.map((m) => m.id))), ...partsFrom.flatMap((p) => (p.scheduled ? [p.supply] : []))])],
+      made_from: [...new Set([...[...spec.parts, ...spec.steps.flatMap((st) => st.parts)].flatMap((p) => p.made.map((m) => m.id)), ...partsFrom.flatMap((p) => (p.scheduled ? [p.supply] : []))])],
       missing_parts: spec.missingParts,
       finish_date: finishDate,
       available_date: (asPlanned && spec.placed?.out) || addDays(finishDate, Math.round(spec.afterHr / 24)),
@@ -496,9 +506,8 @@ export function evaluateSequence(
   }
 
   // What is not there when it is wanted, product by product: the run that is done first serves who asks first.
-  for (const [pool, made] of runs) {
+  const gets = [...runs].map(([pool, made]) => {
     made.sort((a, b) => Number(a.spec.missingParts.length > 0) - Number(b.spec.missingParts.length > 0) || a.done - b.done);
-    const late = new Map<string, number>(), usual = made.reduce((t, m) => t + m.spec.qty, 0) / made.length;
     let i = 0, used = 0; // the next want, and how much of it the runs before served
     const parts = made.map(({ spec, ready }) => { // what each run gives to whom, and how much of it too late
       const out: { w: Want; short: number }[] = [];
@@ -511,13 +520,25 @@ export function evaluateSequence(
       }
       return out;
     });
-    if (asPlanned) { // the plan as it stands: nobody is late here who is in time there. What a customer has too late is what comes last
+    if (asPlanned || made.every((m) => m.done <= (baselineCompletionMap?.get(m.spec.id) ?? -1) + 0.02)) { // as the plan has it, or sooner: nobody is late here who is in time there. What a customer has too late is what comes last
       const planLate = new Map<string, number>();
       for (const x of parts.flat().reverse()) if (x.short > 1e-6) {
         const units = (x.w.units * x.short) / x.w.qty, left = planLate.get(x.w.of) ?? x.w.late;
         if (units > left) x.short *= left / units;
         planLate.set(x.w.of, Math.max(0, left - units));
       }
+    }
+    return { made, parts };
+  });
+  // Who gets it in the goods of another run is late when that one is: a part that comes later in the day than it was to be keeps nobody waiting by itself
+  const atEnd = new Map<string, number>();
+  for (const { parts } of gets) for (const { w, short } of parts.flat()) if (!w.through && short > 1e-6) atEnd.set(w.leaf, (atEnd.get(w.leaf) ?? 0) + (w.units * short) / w.qty);
+  for (const { made, parts } of gets) {
+    const left = new Map(atEnd), late = new Map<string, number>(), usual = made.reduce((t, m) => t + m.spec.qty, 0) / made.length;
+    for (const x of parts.flat().reverse()) if (x.w.through && x.short > 1e-6) {
+      const units = (x.w.units * x.short) / x.w.qty, may = left.get(x.w.leaf) ?? 0;
+      if (units > may) x.short *= may / units;
+      left.set(x.w.leaf, Math.max(0, may - units));
     }
     for (const [n, { spec, row, done }] of made.entries()) {
       let lateQty = 0, first: number | null = null, lateFrom: number | null = null;
@@ -532,6 +553,7 @@ export function evaluateSequence(
           const by = Math.max(0, done - w.byHr);
           weighedTardiness += ((((72 + by * (1 + by / 84)) * (10 - Math.min(9, Math.max(1, w.priority)))) / 5) * short) / usual;
           late.set(w.leaf, (late.get(w.leaf) ?? 0) + (w.units * short) / w.qty);
+          if (!w.through) waited += (by * w.units * short) / w.qty;
           lineOf.set(w.leaf, w);
         }
       }
@@ -603,13 +625,9 @@ export function evaluateSequence(
   // Assemble daily labour pool utilization table
   const labour: ScheduleResult["labour"] = [];
   for (const [resId, dayMap] of laborLoadByResDay.entries()) {
-    const lr = resById.get(resId);
-    const dailyAvailBase = lr ? resourceHoursPerDay(lr) : 8;
-    const calId = lr?.calendar ?? null;
     for (const [dayIdx, reqRaw] of dayMap.entries()) {
       const date = addDays(origin, dayIdx);
-      const working = isWorkday(ds, calId, date);
-      const avail = working ? Math.round(dailyAvailBase * 100) / 100 : 0;
+      const avail = Math.round(shifts.hours(resId, dayIdx)[allowOvertime ? 1 : 0] * 100) / 100;
       const req = Math.round(reqRaw * 100) / 100;
       labour.push({
         resource: resId,
@@ -628,6 +646,7 @@ export function evaluateSequence(
     resources,
     labour,
     kpis,
+    waited,
     otHoursByRes,
     otCost: Math.round(totalOtCost * 100) / 100,
     as_run: { order: orderedSpecs.map((s) => s.id), early: orderedSpecs.filter((s) => s.early).map((s) => s.id), backward: backwardMode, overtime: allowOvertime, ...(asPlanned ? { plan: true } : {}) },
