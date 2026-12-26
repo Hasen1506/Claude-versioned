@@ -46,7 +46,7 @@ export function WeekLoadPanel({ ds }: { ds: Dataset }) {
           : <ul className="plain small" style={{ margin: 0 }}>{over.slice(0, 5).map((m) => (
             <li key={m.resource}><b>{nm.res(m.resource)}</b> is asked for more than it has in {plural(m.weeks_over, "week")}.{" "}
               {m.short_hours > 0 ? <>By {day(m.short_by)} it is <b className="neg">{qty(m.short_hours)} h short</b>, even when it works ahead every hour before that: expect something to be late unless you add {m.crew ? "people or shifts" : "hours"}{m.may_run_on.length ? <> or use {m.may_run_on.map((r) => nm.res(r)).join(" or ")}</> : null}.</>
-                : <>The weeks before have room for it, so working ahead is enough.</>}</li>))}
+                : <>The weeks before have room for it: counting hours alone, working ahead is enough.</>}</li>))}
             {over.length > 5 && <li className="faint">and {over.length - 5} more</li>}</ul>}
       </div>
       <div className="table-wrap"><table className="t nowrap" data-testid="week-load">

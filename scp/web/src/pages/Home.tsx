@@ -2,7 +2,7 @@
 // they need, what do I do this week, what does it cost, what is off track) from the results "Plan
 // everything" calculates, and links each answer to the page where you act on it.
 import { measured } from "../../../../server/engine/accuracy";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { localToday } from "../lib/today";
 import { SevIcon, Edits } from "../components/ui";
 import { api } from "../api/client";
@@ -11,13 +11,15 @@ import { addDays, dayName, money, pct, plural, qty, unitMoney, wholeParts } from
 import { href } from "../lib/router";
 import { earliestArrival } from "../lib/situations";
 import { earnings, uncosted } from "../lib/earnings";
+import { startLesson } from "../components/LessonStrip";
 import { guideDone } from "../lib/guide";
+import { onLesson, readLesson } from "../lib/lesson";
 import { Checklist, setupTodo } from "../components/Checklist";
 import { NewWeek } from "../components/NewWeek";
 import { River } from "../components/River";
 import { WorkList } from "../components/WorkWaiting";
 import { resolveIndustryProfile } from "../lib/industryProfile";
-import { freshness, PLAN_STEPS, planFreshness, store, useStore, type RunKey } from "../state/store";
+import { onExample, freshness, PLAN_STEPS, planFreshness, store, useStore, type RunKey } from "../state/store";
 
 // ---- first-run guide: remembers which pages this browser has visited --------------------------------
 const VISITED_KEY = "scp.visited.v1";
@@ -59,6 +61,7 @@ function Guide({ planned, onHide }: { planned: boolean; onHide: () => void }) {
     <section className="guide-strip" aria-label="Getting started" data-testid="home-guide">
       <span className="faint">Step {n + 1} of {steps.length}</span>
       <span className="guide-step"><b>{next.to ? <a href={next.to}>{next.title}</a> : next.title}</b> <span className="muted">{next.body}</span></span>
+      <button type="button" className="btn sm" onClick={() => void startLesson()}>Learn by doing one week</button>
       <button type="button" className="linkish small" onClick={onHide} data-testid="home-guide-hide">Hide guide</button>
     </section>
   );
@@ -160,6 +163,7 @@ function byProduct(orders: PlannedOrder[]) {
 
 export function Home({ ds }: { ds: Dataset }) {
   const s = useStore((x) => x);
+  const lesson = useSyncExternalStore(onLesson, readLesson);
   const [guideHidden, setGuideHidden] = useState(() => {
     try {
       return localStorage.getItem(GUIDE_KEY) === "hidden";
@@ -277,7 +281,8 @@ export function Home({ ds }: { ds: Dataset }) {
         {kinds.map(([kind, l]) => {
           const list = byProduct(l), words = kind === "make" ? profile.terms.orderNoun : KIND_WORDS[kind];
           return <section key={kind} aria-label={`${VERB[kind]} this week`}>
-            <h3>{VERB[kind]} <span className="faint small">{qty(l.length)} {words[l.length === 1 ? 0 : 1]}</span></h3>
+            <h3>{VERB[kind]} <span className="faint small">{qty(l.length)} {words[l.length === 1 ? 0 : 1]}</span>
+              {kind !== "transfer" && <a className="small" href={kind === "buy" ? href("buying") : href("plan", "firm")}>{kind === "buy" ? "Order them" : "Release them"}</a>}</h3>
             <ul className="plain">
               {list.slice(0, WEEK_ROWS).map((r) => <li key={r.product}><b className="num">{qty(r.qty)}</b> <span>{prodName[r.product] ?? r.product}</span>
                 <span className="faint small">{r.start <= start && start === localToday() ? "today" : dayName(r.start, year)}</span></li>)}
@@ -369,6 +374,11 @@ export function Home({ ds }: { ds: Dataset }) {
 
   const staleNote = (keys: RunKey[]) => keys.some(stale) ? <span className="stale-tag">Out of date</span> : null;
 
+  // the lesson, while it runs, is the guide
+  const first = onExample();
+  const guide = locations.length > 0 && !settingUp && !guideHidden && lesson?.company !== ds.settings.company_name
+    && <Guide planned={planned !== "none"} onHide={() => setGuideVisibility(true)} />;
+
   return (
     <div className="home animate-in">
       <header className="home-head">
@@ -389,6 +399,7 @@ export function Home({ ds }: { ds: Dataset }) {
       </header>
 
       {locations.length > 0 && !settingUp && !noDemand && <River plan={plan} ds={ds} />}
+      {first && guide}
       <Status />
       {!!s.company?.pending && <div className="banner info" role="status">
         <span><b>{plural(s.company.pending, "master data change")} {s.company.pending === 1 ? "waits" : "wait"} for approval.</b>{" "}
@@ -445,7 +456,7 @@ export function Home({ ds }: { ds: Dataset }) {
           {dataCard}
         </div>
       )}
-      {locations.length > 0 && !settingUp && !guideHidden && <Guide planned={planned !== "none"} onHide={() => setGuideVisibility(true)} />}
+      {!first && guide}
     </div>
   );
 }

@@ -6,12 +6,14 @@ import "@fontsource-variable/jetbrains-mono";
 import { App } from "./App";
 import { applyFont, applyTheme, readFont, readTheme } from "./components/ui";
 import { installKeyboard } from "./lib/keyboard";
+import { restoreRows } from "./lib/keys";
 import "./styles.css";
 import { store } from "./state/store";
 
 applyTheme(readTheme());
 applyFont(readFont());
 installKeyboard();
+restoreRows();
 
 // One address for search engines, unless the server, told its public one, has written it already.
 if (!document.querySelector('link[rel="canonical"]')) {

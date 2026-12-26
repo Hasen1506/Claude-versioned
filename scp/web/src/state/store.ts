@@ -758,6 +758,8 @@ function rewrites(next: Dataset): boolean {
 /** An example nobody has touched is the one thing that may be replaced without keeping it. */
 const EXAMPLE_KEY = "scp.example";
 let untouchedExample = (() => { try { return localStorage.getItem(EXAMPLE_KEY) === "1"; } catch { return false; } })();
+/** The open company is an example as it came: whoever has it open is most likely looking around for the first time. */
+export const onExample = () => untouchedExample;
 function markExample(yes: boolean) {
   if (untouchedExample === yes) return;
   untouchedExample = yes;

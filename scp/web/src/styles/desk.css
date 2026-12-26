@@ -89,3 +89,32 @@ table.t tr.clickable:hover > td:last-child::after, table.t tr.clickable.selected
 .hcard .q .sev-icon { margin-right: 7px; vertical-align: -2px; }
 @media (min-width: 1180px) { .grid-auto:has(> :is(.tile, .stat-tile-link):nth-child(6):last-child):not(:has(> button)) { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
 .grid-auto .stat-tile-link, .grid-auto .stat-tile-link * { text-decoration: none; }
+
+/* learn by doing: one line of instruction above the page it is about */
+.lesson { display: flex; align-items: center; gap: 10px 20px; flex-wrap: wrap; margin: 14px 28px 6px; padding: 12px 18px; background: var(--ink); color: var(--surface); border-radius: var(--radius); }
+.lesson-words { flex: 1 1 420px; min-width: 0; display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; align-items: baseline; }
+.lesson-words h2 { margin: 0; font-size: 15px; color: inherit; grid-column: 2; }
+.lesson-words h2:first-child { grid-column: 1 / -1; }
+.lesson-words p { margin: 0; font-size: 14px; line-height: 1.5; grid-column: 1 / -1; max-width: 90ch; }
+.lesson-at { font-size: 13px; font-variant-numeric: tabular-nums; opacity: 0.8; }
+.lesson .btn.ghost { color: inherit; }
+.modal-card.keys-help { max-width: 620px; max-height: calc(100vh - 32px); overflow: auto; }
+.keys-help > label { padding: 0 18px 16px; }
+.keys-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0 32px; padding: 2px 18px 14px; }
+.keys-cols dl { margin: 0; }
+.keys-cols h3 { margin: 12px 0 4px; }
+.keys-cols dl > div { display: flex; gap: 12px; align-items: center; padding: 3px 0; }
+.keys-cols dt { min-width: 52px; }
+.keys-cols dd { margin: 0; }
+.keys-help kbd { display: inline-block; min-width: 24px; padding: 2px 7px; text-align: center; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-2); font: 600 12px var(--font); }
+table.t tbody tr:has(:focus-visible) > td { background: var(--accent-soft); }
+.todo-week h3 a { margin-left: 8px; font-weight: 500; }
+
+/* compact rows: about half as many again on a screen; on a phone rows stay big enough to touch */
+@media (min-width: 761px) {
+  :root[data-rows="compact"] table.t td { padding-block: 4px; line-height: 1.3; }
+  :root[data-rows="compact"] table.t th { padding-block: 5px; }
+  :root[data-rows="compact"] table.t { font-size: 12.5px; }
+  :root[data-rows="compact"] table.t td.num { font-size: 12.5px; }
+}
+@media (max-width: 760px) { .lesson { margin: 10px 16px 6px; padding: 12px 14px; } }
