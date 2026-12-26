@@ -2,7 +2,7 @@
 // Mon 4 Jan 2027 is the first day. Machines work 8 hours a day.
 import { applySchedule, runSchedule } from "../../server/engine/schedule.ts";
 import { addDays, computePlanBundle } from "../../server/engine/core.ts";
-import { firmOrders } from "../../server/engine/orders.ts";
+import { firmOrders, salesOrder } from "../../server/engine/orders.ts";
 import { runEntry } from "../../server/engine/promise/run.ts";
 import { weekLoad } from "../../server/engine/roughcut.ts";
 import { base, buy, dem, lp, res, route, T } from "./fixtures.ts";
@@ -179,6 +179,30 @@ T("SMALL-17 the days on the Schedule are the days once they are sent", [38, "202
   return [run.completion, run.finish_date, at(run.id).due_date, then.find((o) => o.id === at(run.id).receipt)!.finish_date, shown.orders.every((o) => then.find((x) => x.id === at(o.id).receipt)!.finish_date === o.finish_date)];
 });
 
+// ---- 12. a run too long for the gap before another one ----
+// Every day is a working day of 8 hours here (06:00 to 14:00) and a piece takes an hour. G needs a part that comes on Wed 6, the day its 8 are wanted: it has the machine all Wed 6. 24 F are wanted on Thu 7.
+// In one go they begin on Thu 7 after G, 8 a day: 16 late. Now 16 are made on Mon 4 and Tue 5, and the other 8 on Thu 7: nothing is late.
+// With 2 hours to set F up: Mon and Tue hold 14, then G, and F is set up again on Thu, 6 that day and 4 on Fri 8: 4 late (in one go 6 on Thu: 18 late).
+// With one person who works 8 hours a day and an hour on each F: the same 16 and 8. The part for the gap needs its own hours of that person, not those of all 24.
+// With two steps of half an hour, the first on a machine of its own: 16 F take it all Mon 4 and R1 all Tue 5; the other 8 have their first step on Tue 5 (4 hours) and R1 on Thu 7. In one go R1 is needed for 12 hours from
+// Tue 10:00 on, which only begin after G: 16 on Thu 7, 8 late.
+const gap = (f: { ops?: any[]; more?: any[]; parts?: string }) => base({ settings: { capacity_constrained: true }, products: [...["F", "G"].map((id) => ({ id, type: "FG", price: 100 })), ...["RF", "RG"].map((id) => ({ id, type: "RM", price: 1 }))],
+  location_products: ["F", "G", "RF", "RG"].map((product) => lp({ product, on_hand: product === "RF" && !f.parts ? 24 : 0 })), resources: [res(), ...(f.more ?? [])],
+  production_sources: [route({ id: "MK-F", product: "F", components: [{ product: "RF", qty: 1 }], operations: f.ops ?? [{ seq: 10, resource: "R1", run_hours_per_unit: 1 }] }),
+    route({ id: "MK-G", product: "G", components: [{ product: "RG", qty: 1 }], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 1 }] })], purchasing_sources: ["RF", "RG"].map((product) => buy({ id: `BUY-${product}`, product, lead_time_days: 28 })),
+  receipts: [["RG", 8, "2027-01-06"], ...(f.parts ? [["RF", 24, f.parts]] : [])].map(([product, qty, due_date]) => ({ id: `PO-${product}`, kind: "purchase", location: "P", product, qty, due_date })),
+  demand: [dem(8, "2027-01-06", { id: "A", product: "G" }), dem(24, "2027-01-07", { id: "B", product: "F" })] });
+const inGap = (f: Parameters<typeof gap>[0]) => {
+  const ds = gap(f), { plan } = computePlanBundle(ds), next = structuredClone(applySchedule(ds).dataset!), sent = homeLate(next);
+  return [homeLate(ds), plan.orders.filter((o) => o.kind === "make" && o.product === "F").map((o) => [o.qty, o.start_date]).sort((a, b) => String(a[1]).localeCompare(String(b[1]))), runSchedule(ds).kpis.late_qty, sent];
+};
+T("SMALL-12 the part that is in time goes into the gap", [[0, [[16, "2027-01-04"], [8, "2027-01-07"]], 0, 0], [4, [[14, "2027-01-04"], [10, "2027-01-07"]], 4, 4], [0, [[16, "2027-01-04"], [8, "2027-01-07"]], 0, 0], [0, [[16, "2027-01-04"], [8, "2027-01-05"]], 0, 0]], () => [
+  inGap({}), inGap({ ops: [{ seq: 10, resource: "R1", setup_hours: 2, run_hours_per_unit: 1 }] }),
+  inGap({ ops: [{ seq: 10, resource: "R1", run_hours_per_unit: 1, labor_resource: "W", labor_hours_per_unit: 1 }], more: [res({ id: "W", kind: "labor" })] }),
+  inGap({ ops: [{ seq: 10, resource: "R2", run_hours_per_unit: 0.5 }, { seq: 20, resource: "R1", run_hours_per_unit: 0.5 }], more: [res({ id: "R2" })] })]);
+// The parts of F come on Wed 6: there is nothing to put into the gap, and all 24 are made in one go from Thu 7 on, 16 late. When they come on Tue 5, that day holds 8; then 8 on Thu 7 and 8 on Fri 8, which are late.
+T("SMALL-12 nothing goes into the gap before its parts are there", [[16, [[24, "2027-01-07"]], 16, 16], [8, [[8, "2027-01-05"], [16, "2027-01-07"]], 8, 8]], () => [inGap({ parts: "2027-01-06" }), inGap({ parts: "2027-01-05" })]);
+
 // ---- 18. a promise that is later than the plan by now ----
 // 10 F lie at P and more take 14 days: ordered today, Mon 4, they come on Mon 18. A had 10 promised for Mon 25, wanted on Fri 8, when nothing was in stock yet. The 10 that came since are nobody else's: the plan has them there
 // today, so A can have them on Fri 8. The promise stays as it was given, and Promise dates says that they can go sooner. B, promised 10 for Wed 20 out of the 10 of Mon 18, has nothing to be told.
@@ -186,6 +210,26 @@ T("SMALL-18 Promise dates says when the plan has a late promise sooner", [["2027
   const ds = base({ location_products: [lp({ on_hand: 10 })], purchasing_sources: [buy({ lead_time_days: 14 })], demand: [dem(10, "2027-01-08", { id: "A" }), dem(10, "2027-01-20", { id: "B" })],
     confirmations: [["A", "2027-01-25"], ["B", "2027-01-20"]].map(([order, date]) => ({ order, ship_from: "P", ship_date: date, date, qty: 10, method: "atp", goods_issue: date })) });
   return runEntry(ds).orders.map((o) => [o.lines.at(-1)!.date, o.at_risk, o.reason.includes("The plan has it there by 2027-01-08 now")]);
+});
+
+// "Promise it for" moves that promise and no other. A of the company above goes to Fri 8 and B stays on Wed 20.
+// The second: 10 come to P on Mon 18 and 10 on Tue 19. X, a day away, wanted 10 on Mon 11 and was promised Fri 29; Y, two days away, wanted 10 on Wed 20 and was promised that. Y's leave on Mon 18, X's on Tue 19: X has them on
+// Wed 20 too, and can be promised that. Both promises are for one day then, and Y's still have to leave first. (X, who matters more, took those of Mon 18, and Y's came on Thu 21.)
+// The third: 10 RM come on Mon 18 and 10 on Wed 20, one goes into each piece. Y wants 10 G on Thu 21, 24 hours on R1: Mon 18 to Wed 20 or Tue 19 to Thu 21, with the RM of Mon 18. X wanted 10 F on Mon 11, a day's work on R2, was
+// promised Fri 29 and gets them on Wed 20 with the RM of Wed 20. Promised for Wed 20 its turn is before Y's: it takes the RM of Mon 18, and Y's G are only done on Fri 22. So it stays, and the server says who would be late.
+const promisedOn = (order: string, day: string, leaves = day) => ({ order, ship_from: "P", ship_date: leaves, date: day, qty: 10, method: "atp", goods_issue: leaves });
+const moveUp = (ds: any, id: string) => { try { return salesOrder(ds, { action: "sooner", id }).dataset!.confirmations!.map((c) => `${c.order} ${c.date}`).sort(); } catch (e) { return (e as Error).message; } };
+T("SMALL-18 a late promise moves to the day the plan has it, when nobody gets later", [["A 2027-01-08", "B 2027-01-20"], ["X 2027-01-20", "Y 2027-01-20"], 0, "Promised sooner, X would make Y later, so its promise stays.", "Y can't be promised sooner as things are, so its promise stays."], () => {
+  const one = base({ location_products: [lp({ on_hand: 10 })], purchasing_sources: [buy({ lead_time_days: 14 })], demand: [dem(10, "2027-01-08", { id: "A" }), dem(10, "2027-01-20", { id: "B" })], confirmations: [promisedOn("A", "2027-01-25"), promisedOn("B", "2027-01-20")] });
+  const come = (product: string, days: string[]) => days.map((due_date, i) => ({ id: `PO-${i}`, kind: "purchase", location: "P", product, qty: 10, due_date }));
+  const lane = (destination: string, transit_days: number) => ({ id: `P-${destination}`, origin: "P", destination, products: null, modes: [{ mode: "truck_ftl", transit_days, cost_per_unit: 1, default: true }] });
+  const two = base({ locations: [{ id: "P", type: "plant" }, { id: "SUP", type: "supplier" }, { id: "NEAR", type: "customer" }, { id: "FAR", type: "customer" }], location_products: [lp()], lanes: [lane("NEAR", 1), lane("FAR", 2)], purchasing_sources: [buy({ lead_time_days: 28 })],
+    receipts: come("FG", ["2027-01-18", "2027-01-19"]), demand: [dem(10, "2027-01-11", { id: "X", location: "NEAR", priority: 1 }), dem(10, "2027-01-20", { id: "Y", location: "FAR", priority: 5 })], confirmations: [promisedOn("X", "2027-01-29", "2027-01-28"), promisedOn("Y", "2027-01-20", "2027-01-18")] });
+  const three = base({ settings: { capacity_constrained: true }, products: [...["F", "G"].map((id) => ({ id, type: "FG" })), { id: "RM", type: "RM" }], location_products: ["F", "G", "RM"].map((product) => lp({ product })), resources: [res(), res({ id: "R2" })], purchasing_sources: [buy({ product: "RM", lead_time_days: 28 })],
+    production_sources: [["F", "R2", 0.8], ["G", "R1", 2.4]].map(([product, resource, run_hours_per_unit]) => route({ id: `MK-${product}`, product, components: [{ product: "RM", qty: 1 }], operations: [{ seq: 10, resource, run_hours_per_unit }] })),
+    receipts: come("RM", ["2027-01-18", "2027-01-20"]), demand: [dem(10, "2027-01-11", { id: "X", product: "F" }), dem(10, "2027-01-21", { id: "Y", product: "G" })], confirmations: [promisedOn("X", "2027-01-29"), promisedOn("Y", "2027-01-21")] });
+  const then = salesOrder(two, { action: "sooner", id: "X" }).dataset!, { requirements, reqCoverage } = computePlanBundle(then);
+  return [moveUp(one, "A"), moveUp(two, "X"), reqCoverage.get(requirements.find((r) => r.id === "D:Y")!.id)!.lateQty, moveUp(three, "X"), moveUp(three, "Y")];
 });
 
 // ---- 19. the weekly load of a step done in batches ----

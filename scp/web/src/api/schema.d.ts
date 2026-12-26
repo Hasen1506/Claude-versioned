@@ -4593,7 +4593,7 @@ export interface components {
     };
     "SalesOrderRequest": {
       "dataset": components["schemas"]["Dataset"];
-      "action": ("accept" | "change" | "cancel" | "substitute");
+      "action": ("accept" | "change" | "sooner" | "cancel" | "substitute");
       "order"?: (components["schemas"]["DemandRecord"] | null);
       "id"?: (string | null);
       "changes"?: (components["schemas"]["SalesOrderChange"] | null);

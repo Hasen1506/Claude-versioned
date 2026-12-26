@@ -153,7 +153,7 @@ const summary = (lines: ScheduleLine[]): [number, number] =>
 const STRATEGY_ORDER = { lose: 0, win: 1, gain: 2, redistribute: 3, fill: 4 };
 
 /** Gain must preserve the amount available by each existing confirmation date. */
-function noLater(lines: ScheduleLine[], previous: Confirmation[]): boolean {
+function noLater(lines: Pick<ScheduleLine, "date" | "qty">[], previous: Pick<Confirmation, "date" | "qty">[]): boolean {
   const after = [...lines].sort((a, b) => a.date.localeCompare(b.date));
   let i = 0;
   let required = 0;
@@ -430,6 +430,25 @@ function broken(was: Map<string, number>, then: Dataset): PromiseResult["breaks"
     return o.change === "kept" && late > EPS ? [{ order: o.order, location: o.location, product: o.product, qty: round6(late),
       date: o.previous.reduce((m, x) => (x.date > m ? x.date : m), ""), reason: o.reason }] : [];
   });
+}
+/** A saved promise that is later than the plan has the goods by now, moved to the day it has them. Only that one moves. `later`: the orders that would
+ *  get theirs later than before, so it stays. Null: the plan has it no sooner, or it goes together with other lines. */
+export function promiseSooner(ds: Dataset, id: string): { promise: OrderPromise; dataset: Dataset } | { later: string[] } | null {
+  type Lines = Pick<ScheduleLine, "date" | "qty">[];
+  const [, P] = start(ds, "entry"), said = persisted(ds).get(id), d = salesOrders(ds).find(([key]) => key === id)?.[1];
+  if (!P || !said || !d || (d.order && singleDelivery(ds).has(d.order))) return null;
+  const was = entry(ds, P), old = was.find((o) => o.order === id)!, plan = (x: Promiser, order: string): Lines => x.planned.used(`D:${order}`).map(([on, qty]) => ({ date: toIso(on), qty }));
+  const lines = old.at_risk ? null : P.asThere(d, id, old.lines);
+  if (!lines || !noLater(lines, said)) return null;
+  const promise = { ...finish(value(ds, d, blank(id, d, lines))), previous: old.lines, change: "changed" as const };
+  const dataset = { ...ds, confirmations: [...list(ds.confirmations).filter((c) => c.order !== id), ...confirmationsOf({ orders: [promise] })] } as Dataset, [, Q] = start(dataset, "entry");
+  if (!Q) return null;
+  const now = new Map(entry(dataset, Q).map((o) => [o.order, o]));
+  if (now.get(id)!.at_risk) return null;
+  // the others, by what the plan brings them and by what they are or can be promised (before the day it was asked for is no sooner)
+  const worse = (o: OrderPromise, then: Lines, before: Lines) => { const [a, b] = [then, before].map((l) => l.map((x) => (x.date < o.requested ? { ...x, date: o.requested } : x))); return !noLater(a, b); };
+  const later = was.filter((o) => { const n = now.get(o.order)!; return o !== old && (worse(o, plan(Q, o.order), plan(P, o.order)) || worse(o, n.lines, o.lines) || (n.at_risk && !o.at_risk)); });
+  return later.length ? { later: later.map((o) => o.order) } : { promise, dataset };
 }
 /** The same for a change that is already made. */
 export function breaks(ds: Dataset, then: Dataset): PromiseResult["breaks"] {

@@ -11,7 +11,7 @@ import { canonicalPlanInput } from "./plan/input.ts";
 import { scheduleMake } from "./plan/leadtime.ts";
 import { toDay, toIso } from "./plan/time.ts";
 import { runPromise } from "./planning.ts";
-import { breaks, promiseInPlace, shipTogether } from "./promise/run.ts";
+import { breaks, promiseInPlace, promiseSooner, shipTogether } from "./promise/run.ts";
 
 type Demand = NonNullable<Dataset["demand"]>[number];
 type Promise_ = S["OrderPromise"];
@@ -118,6 +118,11 @@ export function salesOrder(ds: Dataset, req: OrderRequest): S["SalesOrderRespons
     if (c.customer_ref != null) line.customer_ref = c.customer_ref;
     const r = promiseChange(ds, d, line);
     return done(r.dataset, d.id!, `${d.id} changed; ${promisedWords(r.promise)}.${supply(r.promise)}${brokenWords(ds, r.dataset)}`, r.promise);
+  }
+  if (req.action === "sooner") {
+    const d = open(), r = promiseSooner(ds, d.id!) ?? no(`${d.id} can't be promised sooner as things are, so its promise stays.`);
+    if ("later" in r) return no(`Promised sooner, ${d.id} would make ${r.later.join(", ")} later, so its promise stays.`);
+    return done(r.dataset, d.id!, `${d.id} is promised sooner: ${promisedWords(r.promise)}. No other order gets later.`, r.promise);
   }
   if (req.action === "cancel") {
     const d = open(), ordered = orderedQty(ds, d);
