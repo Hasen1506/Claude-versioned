@@ -172,6 +172,78 @@ test("opening the same company again over a change that could not be saved keeps
   await expect(onHand(page)).toHaveValue("77");
 });
 
+/** Asha's change could not be saved; she opened something else and then her kept copy again. */
+async function openedCopy(page: Page) {
+  await open(page);
+  await failSaves(page);
+  await setStock(page, 77);
+  await expect(banner(page)).toContainText("Not saved", { timeout: 15_000 });
+  await closeRecord(page);
+  await page.locator(".twin-switcher-btn").click();
+  await page.getByRole("menuitem", { name: /Pumps/ }).first().click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Open anyway" }).click();
+  await expect(page.locator(".twin-switcher-btn")).not.toContainText("Test Plant");
+  await (await ourStock(page)).click();
+  await expect(page.locator(".twin-switcher-btn")).toContainText("Test Plant");
+}
+const signsIn = async (page: Page, who: Person, name: string) => { await page.getByLabel(/^E-?mail/i).fill(who.email); await page.getByLabel(/^Password/).fill(PASSWORD); await page.locator("form").getByRole("button", { name: "Sign in", exact: true }).click(); await expect(page.getByText(`Signed in as ${name}`)).toBeVisible(); };
+async function seesNothing(page: Page) {
+  await expect(page.getByText("Test Plant")).toHaveCount(0);
+  await page.goto("/#/home");
+  await expect(page.getByText("Test Plant")).toHaveCount(0);
+  expect(await page.evaluate(() => Object.values({ ...localStorage }).filter((v) => String(v).includes("Test Plant")).length)).toBe(0);
+}
+
+test("29: a kept copy that was opened still belongs to its person: signing out takes it along", async ({ browser }) => {
+  const [asha, ravi] = await Promise.all([person(browser, "Asha"), person(browser, "Ravi")]), page = asha.page;
+  await asha.send("POST", "/api/companies", { dataset: plant() });
+  await openedCopy(page);
+  await page.reload();
+  await expect(page.locator(".twin-switcher-btn")).toContainText("Test Plant");   // still there for her
+  await page.goto("/#/account");
+  await page.getByRole("button", { name: "Sign out", exact: true }).first().click();
+  const ask = page.getByRole("alertdialog");
+  await expect.soft(ask).toContainText("Test Plant");   // said first: signing out removes it
+  if (await ask.isVisible()) await ask.getByRole("button", { name: "Sign out" }).click();
+  await signsIn(page, ravi, "Ravi");
+  await seesNothing(page);
+});
+
+test("29: somebody else signing in over a sign-in that ended doesn't get the opened copy, and its person gets it back", async ({ browser }) => {
+  const [asha, ravi] = await Promise.all([person(browser, "Asha"), person(browser, "Ravi")]), page = asha.page;
+  await asha.send("POST", "/api/companies", { dataset: plant() });
+  await openedCopy(page);
+  await signOutElsewhere(asha);
+  await page.goto("/#/account");
+  await expect(page.getByRole("heading", { name: "Sign in again" })).toBeVisible();
+  await signsIn(page, ravi, "Ravi");
+  await seesNothing(page);
+  await page.goto("/#/account");
+  await page.getByRole("button", { name: "Sign out", exact: true }).first().click();
+  await signsIn(page, asha, "Asha");
+  await page.goto("/#/");
+  await page.getByRole("button", { name: "Open the example" }).click();
+  await (await ourStock(page)).click();
+  await page.goto(STOCK);
+  await expect(onHand(page)).toHaveValue("77");
+});
+
+test("29: the bank details one person typed for their company are not another's, whose company has the same name", async ({ browser }) => {
+  const [asha, ravi] = await Promise.all([person(browser, "Asha"), person(browser, "Ravi")]), page = asha.page;
+  await Promise.all([asha, ravi].map((p) => p.send("POST", "/api/companies", { dataset: plant() })));
+  const number = async () => { await page.goto("/#/msme/billing"); await page.getByRole("button", { name: /bank/i }).first().click(); return page.locator("label", { hasText: /account n/i }).locator("input"); };
+  await open(page);
+  await (await number()).fill("5010001234");
+  await page.reload();
+  await expect(await number()).toHaveValue("5010001234");
+  await page.goto("/#/account");
+  await page.getByRole("button", { name: "Sign out", exact: true }).first().click();
+  await signsIn(page, ravi, "Ravi");
+  await page.getByRole("button", { name: "Open Test Plant", exact: true }).click();
+  await expect(page).toHaveURL(/#\/home/);
+  await expect(await number()).toHaveValue("");
+});
+
 test("a change made in a new scenario stays in the scenario", async ({ browser }) => {
   const asha = await person(browser, "Asha"), page = asha.page;
   const { id } = await asha.send("POST", "/api/companies", { dataset: plant() });

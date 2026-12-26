@@ -1,6 +1,7 @@
 import { addDays, computePlanBundle } from "./core.ts";
 import { memoizeEngine } from "./cache.ts";
 import { freeNumber, reservationsOf } from "./firm.ts";
+import { suggested } from "./suggestions.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
 import { needs } from "./plan/structure.ts";
 import type { Dataset, S, ScheduleComparison, ScheduleResult } from "../types.ts";
@@ -390,7 +391,7 @@ export function applySchedule(
 
   const applied: S["AppliedOrder"][] = [];
   const skipped: Record<string, string> = {};
-  const { plan, requirements } = computePlanBundle(ds), planned = new Map(plan.orders.map((o) => [o.id, o]));
+  const { plan, requirements } = computePlanBundle(ds), planned = new Map(plan.orders.map((o) => [o.id, o])), from = suggested(plan.orders);
   const data = canonicalPlanInput(ds);
 
   for (const ord of sched.orders) {
@@ -400,7 +401,7 @@ export function applySchedule(
     const newStartDate = addDays(origin, Math.floor(firstStartHr / 24));
     const newDueDate = ord.finish_date ?? ord.mrp_due_date;
 
-    const existing = next.receipts.find((r) => r.id === ord.id || r.planned_as === ord.id), proposal = planned.get(ord.id);
+    const existing = next.receipts.find((r) => r.id === ord.id), proposal = planned.get(ord.id);
     const source = data.productionSourceById.get(existing?.source ?? proposal?.source_id ?? "");
     if (!existing && !proposal) { skipped[ord.id] = "not in the current plan: plan again"; continue; }
     if (proposal && !proposal.convertible) { skipped[ord.id] = "it covers a forecast of a product assembled to order: the customer's order makes it firm"; continue; }
@@ -446,7 +447,7 @@ export function applySchedule(
         reservations: reservationsOf(requirements, ord.id, (r) => drawnOn(r.product), origin),
         step_resources,
         sales_order: proposal!.sales_order ?? null,
-        planned_as: ord.id,
+        ...from(proposal!),
         scheduled: true,
         erp_ref: "",
         erp_sent: "",

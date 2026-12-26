@@ -2802,6 +2802,7 @@ export interface components {
       "clashes": (components["schemas"]["Clash"])[];
       /** What the other person had ordered already, so that it is not ordered twice. */
       "left_out": (string)[];
+      "also": (string)[];
     };
     "MergeResult": {
       "meta": components["schemas"]["CompanyMeta"];
@@ -3548,6 +3549,8 @@ export interface components {
       "qty"?: (number | null);
       "date"?: (string | null);
       "price"?: (number | null);
+      /** Why more than was ordered is kept. */
+      "over_reason"?: (string | null);
       "final"?: boolean;
       "parts"?: ((components["schemas"]["ConfirmPart"])[] | null);
       "batch"?: (string | null);
@@ -3757,6 +3760,8 @@ export interface components {
       "order"?: (string | null);
       "qty"?: (number | null);
       "date"?: (string | null);
+      /** Why more than was ordered is kept. */
+      "over_reason"?: (string | null);
       "final"?: boolean;
       "usage"?: ((components["schemas"]["UsageInput"])[] | null);
       "counts"?: ((components["schemas"]["CountInput"])[] | null);
@@ -4022,6 +4027,7 @@ export interface components {
       "fx_rate"?: (number | null);
       "approved": boolean;
       "sent_on"?: (string | null);
+      "sent_before"?: ({ "on": string; "lines": { "id": string; "qty": number; "price": (number | null); "due_date": (string | null) }[] } | null);
       "vendor_reference": string;
       "note": string;
       "approvals"?: (components["schemas"]["Approval"])[];
@@ -4852,6 +4858,8 @@ export interface components {
       "po"?: (string | null);
       "sales_order"?: (string | null);
       "planned_as"?: (string | null);
+      "planned_due"?: (string | null);
+      "planned_nth"?: (number | null);
       "price"?: (number | null);
       "confirmed_date"?: (string | null);
       "confirmed_qty"?: (number | null);
@@ -5463,6 +5471,8 @@ export interface components {
       "batch"?: (string | null);
       "replace": boolean;
       "movement"?: (string | null);
+      /** Units of it that had come on top of the order. */
+      "extra"?: number;
       "credit_memo"?: (string | null);
     };
     "SupplierReturnView": {

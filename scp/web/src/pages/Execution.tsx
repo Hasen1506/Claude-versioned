@@ -15,7 +15,7 @@ import { Batches } from "./Batches";
 import { CycleCounts } from "./CycleCounts";
 import { Quality } from "./Quality";
 import {
-  daysBetween, hasDetail, LotFields, lotExtra, LotsDetail, NO_LOT, PhysicalInventory, postAct, ShortOrders, StockRules, StockTypeCells, type LotInput,
+  daysBetween, hasDetail, LotFields, lotExtra, LotsDetail, NO_LOT, overBy, OverReason, PhysicalInventory, postAct, ShortOrders, StockRules, StockTypeCells, type LotInput,
 } from "./ExecutionStock";
 
 type View = "stock" | "batches" | "count" | "orders" | "quality" | "journal" | "roll" | "accuracy" | "yield";
@@ -497,7 +497,8 @@ function PostForm({ o, ds, busy, onPost, onShip }: { o: OpenOrderRow; ds: Datase
   const [final, setFinal] = useState(false);
   const [actual, setActual] = useState(false);
   const [usage, setUsage] = useState<Record<string, string>>({});
-  const n = Number(q);
+  const n = Number(q), over = o.kind === "purchase" ? overBy(ds, o.counterparty, o.open, n) : 0;
+  const [why, setWhy] = useState("");
   const [preview, setPreview] = useState<{ on: Dataset; qty: number; parts: ProductionUsageInput[] } | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
@@ -523,10 +524,11 @@ function PostForm({ o, ds, busy, onPost, onShip }: { o: OpenOrderRow; ds: Datase
         <span className="spacer" />
         {o.kind === "transfer" && <button className="btn sm" disabled={busy || !(n > 0)} onClick={() => onShip(n, lot)}>Ship {qty(n || 0)}</button>}
         <button className="btn sm accent" disabled={busy || !(n > 0) || !ready}
-          onClick={() => onPost({ qty: n, final, ...lotExtra(lot),
+          onClick={() => onPost({ qty: n, final, ...(over ? { over_reason: why } : {}), ...lotExtra(lot),
             usage: actual ? parts.map((r) => ({ product: r.product, qty: Number(usage[r.product] ?? r.qty.toFixed(6)) || 0 })) : null })}>
           {o.kind === "production" ? "Confirm" : "Receive"} {qty(n || 0)}</button>
       </div>
+      {over > 0 && <OverReason id={o.id} over={over} open={o.open} value={why} onChange={setWhy} />}
       <LotFields ds={ds} product={o.product} value={lot} onChange={setLot} receiving={o.kind !== "transfer"} />
       {o.kind === "production" && parts.length > 0 && (
         <div className="small muted">{actual ? "Parts used:" : "Parts issued with it:"}{" "}

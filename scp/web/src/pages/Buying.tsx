@@ -15,7 +15,7 @@ import { download, toCsv } from "../lib/tabular";
 import { go, href } from "../lib/router";
 import { SchemaForm, type Obj } from "../schema/SchemaForm";
 import { isStale, store, useFreshResult, useStore } from "../state/store";
-import { LotFields, lotExtra, NO_LOT, ShortOrders, type LotInput } from "./ExecutionStock";
+import { LotFields, lotExtra, NO_LOT, overBy, OverReason, ShortOrders, type LotInput } from "./ExecutionStock";
 import { applyPurchasing, Contracts, Invoices, Owed, Returns, usePoAction } from "./BuyingPay";
 import { PortalTab } from "./BuyingPortal";
 
@@ -369,6 +369,7 @@ function OrderDetail({ po, ds }: { po: PoView; ds: Dataset }) {
   const [edit, setEdit] = useState<Record<string, { qty: string; date: string; price: string; final: boolean; on: boolean;
     parts: { date: string; qty: string }[] | null }>>({});
   const [lots, setLots] = useState<Record<string, LotInput>>({});
+  const [whys, setWhys] = useState<Record<string, string>>({});
   const [on, setOn] = useState(ds.settings.planning_start);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -390,7 +391,7 @@ function OrderDetail({ po, ds }: { po: PoView; ds: Dataset }) {
       const lines: PoLineInput[] | undefined = action === "approve" || action === "send" ? undefined : open.filter((x) => edit[x.id]?.on).map((x) => {
         const e = edit[x.id];
         return action === "cancel" ? { id: x.id, qty: null, date: null, price: null, final: false }
-          : action === "receive" ? { id: x.id, qty: Number(e.qty), date: null, price: null, final: e.final, ...lotExtra(lots[x.id] ?? NO_LOT) }
+          : action === "receive" ? { id: x.id, qty: Number(e.qty), date: null, price: null, final: e.final, ...(overBy(ds, po.supplier, x.open, e.qty) ? { over_reason: whys[x.id] ?? "" } : {}), ...lotExtra(lots[x.id] ?? NO_LOT) }
           : action === "confirm" ? (e.parts ? { id: x.id, final: false, parts: e.parts.map((p) => ({ date: p.date, qty: Number(p.qty) })) }
             : { id: x.id, qty: Number(e.qty), date: e.date, price: null, final: false })
           : { id: x.id, qty: Number(e.qty), date: e.date, price: e.price === "" ? null : Number(e.price), final: false };
@@ -410,6 +411,7 @@ function OrderDetail({ po, ds }: { po: PoView; ds: Dataset }) {
   const set = (id: string, patch: Partial<(typeof edit)[string]>) => setEdit({ ...edit, [id]: { ...edit[id], ...patch } });
   const hasOpen = open.some((x) => x.open > 1e-6);
   const agreement = po.kind === "scheduling_agreement";
+  const before = ds.purchase_orders?.find((x) => x.id === po.id)?.sent_before?.on;
   const levels = (ds.purchasing?.release_levels?.length ?? 0) > 0;
   const toBill = po.lines.some((x) => x.received - x.invoiced > 1e-6);
   const received = po.lines.some((x) => x.received > 1e-6);
@@ -430,7 +432,7 @@ function OrderDetail({ po, ds }: { po: PoView; ds: Dataset }) {
       <div className="row wrap small muted" style={{ gap: 16, marginBottom: 10 }}>
         <span>To <Loc id={po.location} /></span>
         {po.order_date && <span>Ordered {day(po.order_date)}</span>}
-        <span>{po.sent_on ? `Sent ${day(po.sent_on)}` : po.header ? "Not sent yet" : "Imported open order"}</span>
+        <span>{po.sent_on ? `Sent ${day(po.sent_on)}` : before ? `Sent ${day(before)}, changed since` : po.header ? "Not sent yet" : "Imported open order"}</span>
         {po.vendor_reference && <span>Supplier ref. {po.vendor_reference}</span>}
         <span>{money(po.value, po.currency)}</span>
         {agreement && <span>Scheduling agreement for <Prod id={po.product ?? ""} />{po.valid_to ? ` until ${day(po.valid_to)}` : ""}
@@ -474,8 +476,8 @@ function OrderDetail({ po, ds }: { po: PoView; ds: Dataset }) {
                     ? <input className="input num" style={{ width: 90 }} type="number" min={0} aria-label={`${mode === "confirm" ? "Confirmed" : "Ordered"} quantity ${x.id}`} value={e.qty} onChange={(ev) => set(x.id, { qty: ev.target.value })} />
                     : qty(x.ordered)}</td>
                   <td className="num">{editing && mode === "receive"
-                    ? <span className="row" style={{ justifyContent: "flex-end" }}>
-                        <input className="input num" style={{ width: 90 }} type="number" min={0} aria-label={`Receive quantity ${x.id}`} value={e.qty} onChange={(ev) => set(x.id, { qty: ev.target.value })} />
+                    ? <span className="row wrap" style={{ justifyContent: "flex-end" }}>
+                        <input className="input num" style={{ width: 90, flexShrink: 0 }} type="number" min={0} aria-label={`Receive quantity ${x.id}`} value={e.qty} onChange={(ev) => set(x.id, { qty: ev.target.value })} />
                         <label className="small row" title="Last delivery: close the line even if short"><input type="checkbox" checked={e.final} onChange={(ev) => set(x.id, { final: ev.target.checked })} />final</label></span>
                     : x.received ? qty(x.received) : ""}</td>
                   <td className="num">{x.closed ? "" : qty(x.open)}</td>
@@ -509,6 +511,8 @@ function OrderDetail({ po, ds }: { po: PoView; ds: Dataset }) {
                     <button className="btn sm ghost" type="button" onClick={() => set(x.id, { parts: null })}>One delivery</button>
                     <span className="small faint">{qty(e.parts.reduce((a, q) => a + Number(q.qty || 0), 0))} of {qty(x.ordered)} confirmed</span>
                   </div></td></tr>}
+                {editing && mode === "receive" && e.on && overBy(ds, po.supplier, x.open, e.qty) > 0 && <tr className="sub"><td colSpan={10}>
+                  <OverReason id={x.id} over={overBy(ds, po.supplier, x.open, e.qty)} open={x.open} value={whys[x.id] ?? ""} onChange={(v) => setWhys({ ...whys, [x.id]: v })} /></td></tr>}
                 {editing && mode === "receive" && traced && e.on && <tr className="sub"><td colSpan={10}>
                   <LotFields ds={ds} product={x.product} value={lots[x.id] ?? NO_LOT} receiving onChange={(v) => setLots({ ...lots, [x.id]: v })} /></td></tr>}
                 </Fragment>

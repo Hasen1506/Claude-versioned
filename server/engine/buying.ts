@@ -10,16 +10,17 @@ import { moneyRounder } from "./money.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
 import { scheduleBuy } from "./plan/leadtime.ts";
 import { toDay, toIso } from "./plan/time.ts";
-import { agreedPrice, billable, blockedReason, cannotRelease, invoicedOn, isCredit, levelsFor, levelsMissing, lotOf, minimumOf, orderOf, orderValue, packOf, invoiceLines, purchaseLines, rateKnown,
+import { agreedPrice, asSent, billable, blockedReason, cannotRelease, invoicedOn, isCredit, levelsFor, levelsMissing, lotOf, minimumOf, orderOf, orderValue, packOf, invoiceLines, purchaseLines, rateKnown,
   replacementsDue, same, supplierInvoiceTotals, supplierTerms, validOn, vendorOf, type Closed, type PurchaseLine, type PurchaseOrder, type Receipt, type Source, type SupplierInvoice } from "./purchases.ts";
 import { pieceFields, readyStock, record, takeOut, type TakeOptions } from "./stocklots.ts";
 import { count, currencyOf, EPS, isDay, money, nameOf, no, numbered, r6, says, sum, today } from "./say.ts";
+import { suggested } from "./suggestions.ts";
 
 export type BuyingRequest = Partial<S["PoActionRequest"]>;
 export type LineInput = Partial<S["PoLineInput"]>;
 interface Done { message: string; movements?: string[]; doc?: string; id?: string; sent?: string[]; dataset?: Dataset }
 type Create = S["CreatePoResponse"];
-interface Wanted { key: string; source: Source; qty: number; planned?: { qty: number; source: string; start: string; due: string }; due?: string | null; sales_order?: string | null; planned_as?: string | null }
+interface Wanted { key: string; source: Source; qty: number; planned?: { qty: number; source: string; start: string; due: string }; due?: string | null; sales_order?: string | null; from?: ReturnType<ReturnType<typeof suggested>> }
 
 const poIds = (ds: Dataset) => [...(ds.purchase_orders ?? []), ...(ds.cancelled_purchase_orders ?? [])].map((p) => p.id)
   .concat([...(ds.receipts ?? []).map((r) => r.po ?? ""), ...(ds.closed_orders ?? []).map((c) => c.po ?? "")]);
@@ -71,7 +72,7 @@ function placeOrders(ds: Dataset, wanted: Wanted[], day: string, skipped: Record
       if (id.startsWith(`${g.po.id}-`)) n = Math.max(n, Number(id.slice(g.po.id.length + 1)) || 0);
     const id = `${g.po.id}-${(Math.floor(n / 10) + 1) * 10}`;
     next.receipts.push({ id, kind: "purchase", location: s.location, product: s.product, qty, ordered_qty: qty, due_date: due, start_date: day, source: s.id, po: g.po.id, price: deal.price, contract: deal.contract,
-      planned_as: w.planned_as ?? null, sales_order: w.sales_order ?? null, scheduled: false, erp_ref: "", erp_sent: "", erp_generation: "" });
+      ...(w.from ?? { planned_as: null }), sales_order: w.sales_order ?? null, scheduled: false, erp_ref: "", erp_sent: "", erp_generation: "" });
     lineOf[w.key] = id;
     g.lines.push(id);
     g.notes.push(...notes);
@@ -85,7 +86,7 @@ function placeOrders(ds: Dataset, wanted: Wanted[], day: string, skipped: Record
       if (need.length) notes.push(`Worth ${says(ds, worth)}: ${need.length === 1 && need[0].name === "Approval" ? `above the approval limit of ${says(ds, need[0].above)}, so approve it before sending` : `to be released by ${need.map((l) => l.name).join(", then ")} before sending`}.`);
       if (value < least - 0.005) notes.push(`${nameOf(ds, po.supplier)} asks for orders of at least ${money(least, po.currency || currencyOf(ds))}; this one is ${money(value, po.currency || currencyOf(ds))}.`);
     } else {
-      po.sent_on = null;
+      Object.assign(po, { sent_before: asSent(ds, po), sent_on: null });
       const taken = sum([...all.values()].filter((l) => l.po === po.id), (l) => l.ordered);
       notes.push(`Added to scheduling agreement ${po.id}: send the changed schedule.`);
       if (po.target_qty && taken > po.target_qty + EPS) notes.push(`${taken} are called off, more than the ${po.target_qty} agreed.`);
@@ -98,7 +99,7 @@ function placeOrders(ds: Dataset, wanted: Wanted[], day: string, skipped: Record
 
 /** Purchase orders for what the plan wants bought: the suggested source and quantity, or those chosen instead. */
 export function createPurchaseOrders(ds: Dataset, picks: { requisition_id?: string; id?: string; source_id?: string | null; qty?: number | null }[], orderDate?: string | null): Create {
-  const day = dayOr(orderDate, today(ds)), plan = new Map(runPlan(ds).orders.map((o) => [o.id, o])), skipped: Record<string, string> = {}, wanted: Wanted[] = [];
+  const day = dayOr(orderDate, today(ds)), planned = runPlan(ds).orders, plan = new Map(planned.map((o) => [o.id, o])), from = suggested(planned), skipped: Record<string, string> = {}, wanted: Wanted[] = [];
   for (const p of picks ?? []) {
     const id = (p.requisition_id || p.id || "").trim(), o = plan.get(id), key = id || "(no number)";
     if (skipped[key] || wanted.some((w) => w.key === key)) continue;
@@ -108,7 +109,7 @@ export function createPurchaseOrders(ds: Dataset, picks: { requisition_id?: stri
     else if (!source) skipped[key] = `There is no source ${p.source_id || o.source_id}.`;
     else if (source.product !== o.product || source.location !== o.location) skipped[key] = `${nameOf(ds, source.supplier)} does not sell ${nameOf(ds, o.product)} to ${nameOf(ds, o.location)} under source ${source.id}.`;
     else if (!(qty > 0) || !Number.isFinite(qty)) skipped[key] = "The quantity must be more than 0.";
-    else wanted.push({ key, source, qty, planned: { qty: o.qty, source: o.source_id, start: o.start_date, due: o.due_date }, sales_order: o.sales_order, planned_as: o.id });
+    else wanted.push({ key, source, qty, planned: { qty: o.qty, source: o.source_id, start: o.start_date, due: o.due_date }, sales_order: o.sales_order, from: from(o) });
   }
   return placeOrders(ds, wanted, day, skipped);
 }
@@ -142,13 +143,21 @@ function approve(ds: Dataset, req: BuyingRequest, day: string): Done {
   const po = header(ds, req.po ?? ""), by = (req.by ?? "").trim();
   if (po.approved) no(`${po.id} is released already.`);
   const missing = levelsMissing(ds, po), level = missing[0], single = !(ds.purchasing?.release_levels ?? []).length;
-  if (!level) { po.approved = true; return { message: `${po.id} is below every limit now and can be sent.`, id: po.id }; }
+  if (!level) { po.approved = true; staleConfirmations(ds, po); return { message: `${po.id} is below every limit now and can be sent.`, id: po.id }; }
   const why = cannotRelease(po, level, by);
   if (why) no(why);
   po.approvals = [...(po.approvals ?? []), { level: level.name, by, on: day, value: orderValue(ds, po) }];
   po.approved = missing.length === 1;
+  if (po.approved) staleConfirmations(ds, po);
   const then = missing[1];
-  return { id: po.id, message: then ? `${po.id} is released at level ${level.name}. Next: ${then.name}${then.approvers.length ? ` (${then.approvers.join(" or ")})` : ""}.` : `${po.id} is ${single ? "approved" : "released"}. Send it to the supplier.` };
+  return { id: po.id, message: then ? `${po.id} is released at level ${level.name}. Next: ${then.name}${then.approvers.length ? ` (${then.approvers.join(" or ")})` : ""}.` : `${po.id} is ${single ? "approved" : "released"}. ${po.sent_before ? `Tell the supplier about the change: they have the order as sent on ${po.sent_before.on}` : "Send it to the supplier"}.` };
+}
+/** What the supplier confirmed while a change waited to be released was the order they had, not the one released now. */
+function staleConfirmations(ds: Dataset, po: PurchaseOrder): void {
+  for (const l of po.sent_before?.lines ?? []) {
+    const r = (ds.receipts ?? []).find((x) => x.id === l.id);
+    if (r && (Math.abs((r.ordered_qty ?? r.qty) - l.qty) > EPS || r.due_date !== l.due_date)) Object.assign(r, { confirmed_date: null, confirmed_qty: null, confirmations: [] });
+  }
 }
 
 function sendOne(ds: Dataset, po: PurchaseOrder, day: string): void {
@@ -157,6 +166,7 @@ function sendOne(ds: Dataset, po: PurchaseOrder, day: string): void {
   if (po.kind !== "scheduling_agreement" && !(ds.receipts ?? []).some((r) => r.po === po.id)) no(`${po.id} has no open lines to send.`);
   if (day < po.order_date) no(`${po.id} was ordered on ${po.order_date}: it can't have been sent before that.`);
   po.sent_on = day;
+  delete po.sent_before;
 }
 function send(ds: Dataset, req: BuyingRequest, day: string): Done {
   const po = header(ds, req.po ?? "");
@@ -175,17 +185,18 @@ function sendAll(ds: Dataset, req: BuyingRequest, day: string): Done {
 /** The supplier's confirmation: per line a date (default: as asked) and quantity (default: all of it), or several
  *  deliveries. All the lines, or none. */
 export function confirmLines(ds: Dataset, poId: string, lines: LineInput[] | null | undefined, reference = ""): { dataset: Dataset; message: string } {
-  const next = structuredClone(ds), picked = pickLines(next, poId, lines), po = orderOf(next, poId), was = po ? orderValue(ds, po) : 0;
+  const next = structuredClone(ds), picked = pickLines(next, poId, lines), po = orderOf(next, poId), was = po ? orderValue(ds, po) : 0, sent = po ? asSent(next, po) : null;
   let late = 0, short = 0;
-  if (po && !po.approved) no(`${poId} is not released yet, so the supplier can't have it. Approve it first.`);
+  if (po && !po.approved && !sent) no(`${poId} is not released yet, so the supplier can't have it. Approve it first.`);
   for (const [r, l] of picked) {
-    const ordered = r.ordered_qty ?? r.qty, got = Math.max(0, ordered - r.qty);
+    const had = po && !po.approved ? sent!.lines.find((x) => x.id === r.id) ?? no(`${r.id} is not released yet, so the supplier can't have it. Approve ${poId} first.`) : null;
+    const now = r.ordered_qty ?? r.qty, got = Math.max(0, now - r.qty), ordered = had ? Math.min(now, had.qty) : now;
     const parts = (l.parts ?? []).map((p) => ({ date: p.date, qty: Number(p.qty) })).sort((a, b) => String(a.date).localeCompare(String(b.date)));
     if (parts.some((p) => !isDay(p.date) || !(p.qty > 0))) no(`${r.id}: each delivery needs a date and a quantity of more than 0.`);
     const date = parts.at(-1)?.date ?? l.date ?? r.due_date;
     const qty = parts.length ? sum(parts, (p) => p.qty) : l.qty == null ? ordered : Number(l.qty);
     if (!isDay(date)) no(`${r.id}: “${date}” is not a date.`);
-    if (!(qty >= 0) || qty > ordered + EPS) no(`${r.id}: a confirmation is between 0 and the ${ordered} ordered.`);
+    if (!(qty >= 0) || qty > ordered + EPS) no(`${r.id}: a confirmation is between 0 and the ${ordered} ordered${had ? " when it was sent" : ""}.`);
     if (qty < got - EPS) no(`${r.id}: ${got} are received already, more than ${qty}.`);
     if (l.price != null && !(Number(l.price) >= 0)) no(`${r.id}: a price can't be less than 0.`);
     r.confirmed_date = date;
@@ -195,7 +206,7 @@ export function confirmLines(ds: Dataset, poId: string, lines: LineInput[] | nul
     late += Number(date > r.due_date);
     short += Number(qty < ordered - EPS);
   }
-  const again = po ? raised(next, po, was) : "";
+  const again = po ? raised(next, po, was, sent) : "";
   if (po && reference) po.vendor_reference = reference;
   return { dataset: next, message: `${count(picked.length, "line")} of ${poId} confirmed${late ? `, ${late} later than asked` : ""}${short ? `, ${short} for less than ordered: the plan counts only what is confirmed` : ""}.${again}` };
 }
@@ -208,7 +219,7 @@ export function receiveLines(ds: Dataset, poId: string, lines: LineInput[] | nul
     const qty = l.qty == null ? r.qty : Number(l.qty);
     if (!(qty > 0)) no(`${r.id}: the quantity received must be more than 0.`);
     const note = deliveryNote && `Delivery note ${deliveryNote}`;
-    const res = postActual(next, { action: "receive", order: r.id, qty, date: l.date ?? day, final: l.final, note: note || undefined, batch: l.batch, expires_on: l.expires_on, supplier_batch: l.supplier_batch, serials: l.serials });
+    const res = postActual(next, { action: "receive", order: r.id, qty, date: l.date ?? day, final: l.final, over_reason: l.over_reason, note: note || undefined, batch: l.batch, expires_on: l.expires_on, supplier_batch: l.supplier_batch, serials: l.serials });
     if (!res.report.ok || !res.dataset) no(res.report.message.startsWith(r.id) ? res.report.message : `${r.id}: ${res.report.message}`);
     next = res.dataset!;
     movements.push(...res.report.movements);
@@ -218,13 +229,13 @@ export function receiveLines(ds: Dataset, poId: string, lines: LineInput[] | nul
 }
 
 /** An order over a limit that is worth more than it was released at goes back to be released; said in words, or "".
- *  `was`: what it was worth before this change. */
-function raised(ds: Dataset, po: PurchaseOrder, was: number): string {
+ *  `was`: what it was worth before this change; `sent`: the order the supplier has. */
+function raised(ds: Dataset, po: PurchaseOrder, was: number, sent: ReturnType<typeof asSent>): string {
   const value = orderValue(ds, po), given = po.approvals ?? [];
   if (!(po.approved || given.length) || value <= was + 0.005) return "";
   if (levelsFor(ds, value).every((l) => given.some((a) => a.level === l.name && a.value != null && value <= a.value + 0.005))) return "";
-  Object.assign(po, { approved: false, sent_on: null, approvals: [] });
-  return ` ${po.id} is now worth ${says(ds, value)} and has to be released again before it is sent.`;
+  Object.assign(po, { approved: false, sent_on: null, approvals: [], ...(sent ? { sent_before: sent } : {}) });
+  return ` ${po.id} is now worth ${says(ds, value)} and has to be released again before it is sent.${sent ? ` The supplier has the order as sent on ${sent.on}: that much can still be received. Tell them about the change once it is released.` : ""}`;
 }
 
 /** A line with nothing left to come is closed. */
@@ -238,7 +249,7 @@ function closeLine(ds: Dataset, r: Receipt, day: string): void {
 function change(ds: Dataset, req: BuyingRequest, day: string): Done {
   const id = req.po ?? "", po = orderOf(ds, id), said: string[] = [], dropped: string[] = [];
   if (!req.lines?.length) no("Say which line to change, and to what.");
-  const was = po ? orderValue(ds, po) : 0;
+  const was = po ? orderValue(ds, po) : 0, sent = po ? asSent(ds, po) : null;
   for (const [r, l] of pickLines(ds, id, req.lines)) {
     const ordered = r.ordered_qty ?? r.qty, got = r6(ordered - r.qty), what: string[] = [];
     if (l.qty != null && Math.abs(numberOf(l.qty, `${r.id}: the quantity`) - ordered) > EPS) {
@@ -261,7 +272,7 @@ function change(ds: Dataset, req: BuyingRequest, day: string): Done {
     if (r.qty <= EPS) closeLine(ds, r, day);
   }
   if (!said.length) no("Nothing would change.");
-  const again = po ? raised(ds, po, was) : "";
+  const again = po ? raised(ds, po, was, sent) : "";
   return { id, message: `${said.join("; ")}.${dropped.length ? ` The supplier's confirmation of ${dropped.join(", ")} was for the old line and no longer counts.` : ""}${again || (po?.sent_on ? " Tell the supplier: the order went out before this change." : "")}` };
 }
 
@@ -278,10 +289,10 @@ function cancel(ds: Dataset, req: BuyingRequest): Done {
   if (!po) return { id, message: `${id} is cancelled.` };
   po.cancelled_lines = [...(po.cancelled_lines ?? []), ...lines];
   const left = [...purchaseLines(ds).values()].filter((l) => l.po === id);
-  if (left.length) return { id, message: `${lines.map((r) => r.id).join(", ")} ${lines.length === 1 ? "is" : "are"} cancelled. ${count(left.length, "line")} of ${id} ${left.length === 1 ? "stays" : "stay"}.` };
+  if (left.length) return { id, message: `${lines.map((r) => r.id).join(", ")} ${lines.length === 1 ? "is" : "are"} cancelled. ${count(left.length, "line")} of ${id} ${left.length === 1 ? "stays" : "stay"}.${po.sent_on || po.sent_before ? ` Tell the supplier: the order went out on ${po.sent_on || po.sent_before!.on}.` : ""}` };
   ds.purchase_orders = ds.purchase_orders!.filter((p) => p !== po);
   ds.cancelled_purchase_orders = [...(ds.cancelled_purchase_orders ?? []), po];
-  return { id, message: `${id} is cancelled.${po.sent_on ? ` It was sent on ${po.sent_on}: tell the supplier.` : ""}` };
+  return { id, message: `${id} is cancelled.${po.sent_on || po.sent_before ? ` It was sent on ${po.sent_on || po.sent_before!.on}: tell the supplier.` : ""}` };
 }
 
 function createAgreement(ds: Dataset, req: BuyingRequest, day: string): Done {
@@ -486,10 +497,13 @@ export function sendBack(ds: Dataset, line: { order: string; qty: number; batch?
   const cost = l.price === null ? null : r6(toCompanyCurrency(ds, l.price, l.currency));
   const pieces = takeOut(ds, l.location, l.product, q, { from: [o.stock_type], batch: line.batch || null, expired: true, on: o.day, order: l.id, ...o.take });
   const movements = pieces.map((p) => record(ds, { type: "return", date: o.day, location: l.location, product: l.product, qty: p.qty, ...(cost ? { unit_cost: cost } : {}), reference: l.id, counterparty: l.supplier, ...pieceFields(p), stock_type: o.stock_type, note: o.reason }));
+  // goods that came on top of the order go back first: the order itself then counts for no less
+  let above = l.done && !o.replace ? Math.max(0, r6(l.received - l.ordered)) : 0;
+  const cut = pieces.map((p) => { const n = Math.min(above, p.qty); above = r6(above - n); return n; }), less = r6(q - sum(cut, (n) => n));
   // a return is one batch: goods of several batches go back as a return each
   const ids = pieces.map((p, i) => {
     const id = numbered((ds.supplier_returns ?? []).map((r) => r.id), "RS");
-    (ds.supplier_returns ??= []).push({ id, supplier: l.supplier, order: l.id, product: l.product, location: l.location, qty: p.qty, date: o.day, reason: o.reason, stock_type: o.stock_type, batch: p.batch ?? line.batch ?? null, replace: o.replace, movement: movements[i], credit_memo: null });
+    (ds.supplier_returns ??= []).push({ id, supplier: l.supplier, order: l.id, product: l.product, location: l.location, qty: p.qty, date: o.day, reason: o.reason, stock_type: o.stock_type, batch: p.batch ?? line.batch ?? null, replace: o.replace, movement: movements[i], credit_memo: null, ...(cut[i] > EPS ? { extra: cut[i] } : {}) });
     return id;
   });
   if (l.rec && o.replace) Object.assign(l.rec, { ordered_qty: l.ordered, qty: r6(l.rec.qty + q) });
@@ -500,9 +514,9 @@ export function sendBack(ds: Dataset, line: { order: string; qty: number; batch?
     (ds.receipts ??= []).push({ scheduled: false, erp_ref: "", erp_sent: "", erp_generation: "", ...was, id: l.id, kind: "purchase", location: l.location, product: l.product, qty: q, ordered_qty: l.received, due_date: o.day > l.done.due_date ? o.day : l.done.due_date,
       source: was.source ?? l.done.counterparty ?? null, po: l.po, price: l.price, confirmed_date: null, confirmed_qty: null, confirmations: [] } as Receipt);
   } else if (l.done) {
-    Object.assign(l.done, { ordered_qty: r6(l.done.ordered_qty - q), delivered_qty: r6(l.done.delivered_qty - q) });
+    Object.assign(l.done, { ordered_qty: r6(l.done.ordered_qty - less), delivered_qty: r6(l.received - q) });
     const was = l.done.source_order as { ordered_qty?: number } | null | undefined;
-    if (was?.ordered_qty != null) was.ordered_qty = r6(was.ordered_qty - q);
+    if (was?.ordered_qty != null) was.ordered_qty = r6(was.ordered_qty - less);
   }
   return { ids, movements };
 }
@@ -518,9 +532,10 @@ export function undoReturn(ds: Dataset, movement: string, day: string): void {
   if (l?.rec && r.replace) { l.rec.ordered_qty = l.ordered; l.rec.qty = r6(l.rec.qty - r.qty); if (l.rec.qty <= EPS) closeLine(ds, l.rec, day); }
   else if (l?.rec) l.rec.ordered_qty = r6(l.ordered + r.qty);
   else if (l?.done && !r.replace) {
-    Object.assign(l.done, { ordered_qty: r6(l.done.ordered_qty + r.qty), delivered_qty: r6(l.done.delivered_qty + r.qty) });
+    const more = r6(r.qty - (r.extra ?? 0));
+    Object.assign(l.done, { ordered_qty: r6(l.done.ordered_qty + more), delivered_qty: r6(l.done.delivered_qty + r.qty) });
     const was = l.done.source_order as { ordered_qty?: number } | null | undefined;
-    if (was?.ordered_qty != null) was.ordered_qty = r6(was.ordered_qty + r.qty);
+    if (was?.ordered_qty != null) was.ordered_qty = r6(was.ordered_qty + more);
   }
   ds.supplier_returns = ds.supplier_returns!.filter((x) => x !== r);
 }

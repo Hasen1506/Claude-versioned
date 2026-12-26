@@ -58,6 +58,17 @@ export function agreedPrice(ds: Dataset, s: Source, qty: number, on: string): { 
   return { price: scale?.price ?? (s.price || null), contract: null };
 }
 
+/** What the journal says came in and stayed, by `order|product`. */
+export function cameIn(ds: Dataset): Map<string, number> {
+  const kept = new Map<string, number>(), taken = new Set((ds.movements ?? []).flatMap((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1] ?? []));
+  for (const m of ds.movements ?? []) {
+    if (!m.reference || (m.type !== "receipt" && m.type !== "return") || taken.has(m.id)) continue;
+    const k = `${m.reference}|${m.product}`;
+    kept.set(k, r6((kept.get(k) ?? 0) + (m.type === "receipt" ? m.qty : -m.qty)));
+  }
+  return kept;
+}
+
 /** Every purchase order line, open or closed, by its number. */
 export function purchaseLines(ds: Dataset): Map<string, PurchaseLine> {
   const out = new Map<string, PurchaseLine>(), src = new Map((ds.purchasing_sources ?? []).map((s) => [s.id, s]));
@@ -66,6 +77,7 @@ export function purchaseLines(ds: Dataset): Map<string, PurchaseLine> {
   for (const m of ds.movements ?? []) if (m.type === "receipt" && m.reference && !taken.has(m.id) && m.date > (last.get(m.reference) ?? "")) last.set(m.reference, m.date);
   const find = (id: string | null | undefined, location: string, product: string) => (id ? src.get(id) : undefined)
     ?? (ds.purchasing_sources ?? []).find((s) => s.supplier === id && s.location === location && s.product === product);
+  const kept = cameIn(ds);   // an order closed with more than was ordered counts all of it
   const line = (id: string, po: string | null, source: string | null | undefined, at: { location: string; product: string }, price: number | null | undefined, ordered: number, received: number): PurchaseLine => {
     const h = po ? headers.get(po) : undefined, s = find(source, at.location, at.product);
     return { id, po: h ? po : null, supplier: h?.supplier ?? s?.supplier ?? source ?? "", location: at.location, product: at.product, currency: h?.currency || s?.currency || currencyOf(ds),
@@ -79,7 +91,7 @@ export function purchaseLines(ds: Dataset): Map<string, PurchaseLine> {
   for (const c of ds.closed_orders ?? []) {
     if (c.kind !== "purchase") continue;
     const was = (c.source_order ?? {}) as Partial<Receipt>;
-    const l = line(c.id, c.po ?? was.po ?? null, was.source ?? c.counterparty, c, c.price ?? was.price, c.ordered_qty, c.delivered_qty);
+    const l = line(c.id, c.po ?? was.po ?? null, was.source ?? c.counterparty, c, c.price ?? was.price, c.ordered_qty, Math.max(c.delivered_qty, kept.get(`${c.id}|${c.product}`) ?? 0));
     out.set(c.id, { ...l, closed: true, contract: was.contract ?? null, last_receipt: l.last_receipt ?? c.last_delivery ?? c.closed_on, done: c });
   }
   return out;
@@ -205,13 +217,34 @@ export function releaseProblem(before: Dataset, after: Dataset, may: boolean): s
   return null;
 }
 
-/** Said when goods arrive for a line: over the supplier's tolerance is refused, and just short of the order closes it. */
-export function deliveryLimits(ds: Dataset, r: Receipt, qty: number): { refused: string | null; closes: boolean } {
+type Sent = NonNullable<PurchaseOrder["sent_before"]>;
+/** The order as the supplier has it: what was released and sent, kept while a change to it still has to be released or sent. */
+export function asSent(ds: Dataset, po: PurchaseOrder): Sent | null {
+  return !po.sent_on ? po.sent_before ?? null
+    : { on: po.sent_on, lines: [...purchaseLines(ds).values()].filter((l) => l.po === po.id).map((l) => ({ id: l.id, qty: l.ordered, price: l.price, due_date: l.rec?.due_date ?? null })) };
+}
+
+/** Said when goods arrive for a line: over the supplier's tolerance is refused, and just short of the order closes it.
+ *  Where no tolerance is agreed, more than was ordered comes in only with the reason it is kept (`over_reason`), and not
+ *  when it takes the order over a limit nobody released it for. `extra`: the units above the order that come in now. */
+export function deliveryLimits(ds: Dataset, r: Receipt, qty: number, reason = ""): { refused: string | null; closes: boolean; extra: number } {
   const po = orderOf(ds, r.po), v = vendorOf(ds, supplierOf(ds, r.po, r.source)), ordered = r.ordered_qty ?? r.qty, total = r6(ordered - r.qty + qty);
-  if (po && !po.approved) return { refused: `${po.id} is not released yet. Approve it before goods are received on it.`, closes: false };
   const over = v?.over_delivery_tolerance;
-  if (over != null && total > ordered * (1 + over) + EPS) return { refused: `${r.id}: receiving ${qty} makes ${total} of ${ordered} ordered, more than the supplier's over-delivery tolerance of ${Math.round(over * 1000) / 10}%.`, closes: false };
-  return { refused: null, closes: (v?.under_delivery_tolerance ?? 0) > 0 && total < ordered - EPS && total >= ordered * (1 - v!.under_delivery_tolerance) - EPS };
+  if (po && !po.approved) {
+    // what was released and sent before the order was raised is on its way, and comes in as ordered then
+    const had = po.sent_before?.lines.find((l) => l.id === r.id);
+    if (!had) return { refused: `${po.id} is not released yet. Approve it before goods are received on it.`, closes: false, extra: 0 };
+    if (total > had.qty * (1 + (over ?? 0)) + EPS) return { refused: `${r.id}: ${had.qty} were released and sent on ${po.sent_before!.on}, and ${total} would be received. ${po.id} was raised since: approve it before more than the ${had.qty} are received on it.`, closes: false, extra: 0 };
+  }
+  if (over != null && total > ordered * (1 + over) + EPS) return { refused: `${r.id}: receiving ${qty} makes ${total} of ${ordered} ordered, more than the supplier's over-delivery tolerance of ${Math.round(over * 1000) / 10}%.`, closes: false, extra: 0 };
+  const extra = Math.max(0, r6(total - ordered));
+  if (extra > EPS && over == null) {
+    if (!reason.trim()) return { refused: `${r.id}: receiving ${qty} makes ${total} of ${ordered} ordered. Receive ${r6(r.qty)} and send the other ${extra} back with the driver, or say why the ${extra} extra are kept.`, closes: false, extra };
+    const l = purchaseLines(ds).get(r.id), was = po ? orderValue(ds, po) : 0, now = was + toCompanyCurrency(ds, extra * (l?.price ?? 0), l?.currency);
+    const above = po ? levelsFor(ds, now).filter((x) => was <= x.above + 0.005) : [];
+    if (above.length) return { refused: `${r.id}: the ${extra} extra take ${po!.id} over the limit of ${above[0].above} it was released under. Receive ${r6(r.qty)}, or change the order to ${total} and have it released first.`, closes: false, extra };
+  }
+  return { refused: null, closes: (v?.under_delivery_tolerance ?? 0) > 0 && total < ordered - EPS && total >= ordered * (1 - v!.under_delivery_tolerance) - EPS, extra };
 }
 /** What one received unit cost in the company's currency: the order's price; null when the order has none. */
 export function receivedCost(ds: Dataset, r: Receipt): number | null {

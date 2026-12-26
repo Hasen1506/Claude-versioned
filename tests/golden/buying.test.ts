@@ -10,6 +10,7 @@ import { buildAccountingView } from "../../server/engine/commercial.ts";
 import { runPlan } from "../../server/engine/core.ts";
 import { postActual } from "../../server/engine/execution.ts";
 import { runValuationEngine } from "../../server/engine/operations.ts";
+import { buildPortalView, generateUblOrderXml } from "../../server/engine/portal.ts";
 import { runPurchasing } from "../../server/engine/planning.ts";
 import { createQmLot, recordQmDecision } from "../../server/engine/quality.ts";
 import type { Dataset } from "../../server/types.ts";
@@ -347,6 +348,35 @@ test("BUY-22 an order that grows after its release goes back to be released", ()
 // 20 controllers at 20.15 dollars (euros here), as an importer buys them.
 const chips = (rate: number, qty = 20) => { const ds = euros(rate); Object.assign(ds.purchasing_sources![0], { price: 20.15 }); return order(ds, qty); };
 
+test("BUY-28 an order raised after it was sent: what was sent before still comes in, and the page says to tell the supplier", () => {
+  // The limit is 1,00,000. 150 tins at 800 are 1,20,000: released and sent. 200 are 1,60,000: nobody released the 50 more.
+  const dear = shop({ purchasing: { approval_limit: 100000 } }, { over_delivery_tolerance: 0 }); dear.purchasing_sources![0] = { ...dear.purchasing_sources![0], price: 800, price_scales: [] };
+  const line = "PO-00001-10", sent = must(must(order(dear, 150), "approve", { po: "PO-00001", by: "boss@x.in" }), "send", { po: "PO-00001", date: "2026-01-06" });
+  const supplier = sent.purchase_orders![0].supplier, raise = act(sent, "change", { po: "PO-00001", lines: [{ id: line, qty: 200 } as never] }), grown = raise.dataset!;
+  assert.match(raise.report.message, /released again.*as sent on 2026-01-06.*Tell them/);
+  assert.equal(po(grown).status, "awaiting approval");
+  assert.match(po(grown).attention.join(), /PO-00001-10 150, now 200.*tell them about the change/);
+  // the 150 on the road come in, in two lots, and not one more
+  const some = receive(grown, 100), all = receive(some, 50);
+  assert.deepEqual([some.receipts![0].qty, all.receipts![0].qty], [100, 50]);
+  assert.throws(() => receive(some, 51), /150 were released and sent on 2026-01-06, and 151 would be received/);
+  // raised once more, they still have the first one; the supplier's link shows that order, not the one nobody released
+  const twice = must(grown, "change", { po: "PO-00001", lines: [{ id: line, qty: 220 } as never] });
+  assert.deepEqual(buildPortalView(twice, supplier).lines.map((l) => [l.order, l.ordered, l.open]), [[line, 150, 150]]);
+  assert.match(generateUblOrderXml(twice, "PO-00001", supplier), />150<\/cbc:Quantity>/);
+  refused(twice, "confirm", { po: "PO-00001", lines: [{ id: line, qty: 200 } as never] }, /150 ordered when it was sent/);
+  const said = must(twice, "confirm", { po: "PO-00001", lines: [{ id: line, qty: 150 } as never] });
+  // released: to send, and what they said about the old order no longer counts
+  const again = must(said, "approve", { po: "PO-00001", by: "boss@x.in" });
+  assert.deepEqual([po(again).status, again.receipts![0].confirmed_qty], ["to send", null]);
+  assert.match(po(again).attention.join(), /tell the supplier about the change: they have the order as sent on 2026-01-06 \(PO-00001-10 150, now 220\)/);
+  const told = must(again, "send", { po: "PO-00001", date: "2026-01-07" });
+  assert.deepEqual([buildPortalView(told, supplier).lines[0].ordered, receive(told, 220).receipts!.length, /change/.test(po(told).attention.join())], [220, 0, false]);
+  // an order that was never sent still waits for its release
+  const never = must(must(order(dear, 150), "approve", { po: "PO-00001", by: "boss@x.in" }), "change", { po: "PO-00001", lines: [{ id: line, qty: 200 } as never] });
+  assert.throws(() => receive(never, 10), /not released yet/);
+});
+
 test("BUY-23 an invoice dated before the goods came is matched with them, whatever the rate does after", () => {
   // In on the 11th at 84; the invoice is dated the 5th, at 86: 20 x 20.15 x 86 = 34,658. The goods cost what was billed, and nothing waits for a bill.
   const got = receive(chips(84), 20, "2026-01-11"), billed = bill(got, 20, undefined, "2026-01-05", { fx_rate: 86 });
@@ -440,4 +470,82 @@ test("BUY-27 a rate far from the one known is asked about before a bill or a pay
   assert.ok(purchasingAction(euro(billed, 60), { action: "pay_invoice", po: id, ...typed(96) } as never).report.ok);
   const none = structuredClone(got); none.settings.fx_rates = {};
   assert.ok(purchasingAction(none, { action: "enter_invoice", lines: [{ id: "PO-00001-10", qty: 40, price: 5 } as never], ...typed(95) } as never).report.ok);
+});
+
+test("BUY-29 more than was ordered is sent back or kept with a reason, and then stock, invoice and accounts agree on it", () => {
+  // 20 ordered at 40, 28 on the lorry, no tolerance agreed. Without a word about the 8 extra nothing is posted. Taken in with a
+  // reason: stock 100 + 28 = 128, owed for goods 28 x 40 = 1,120. The supplier bills 28 and is not blocked: 0 owed for goods after it.
+  const ds = order(shop({}, { over_delivery_tolerance: null }), 20), lines = (qty: number, over_reason?: string) => [{ id: "PO-00001-10", qty, over_reason } as never], on = (d: Dataset) => d.location_products![0].on_hand;
+  refused(ds, "receive", { po: "PO-00001", lines: lines(28) }, /28 of 20 ordered.*other 8 back/);
+  assert.equal(on(receive(ds, 20)), 120, "the 20 ordered come in, the 8 go back with the driver");
+  const got = must(ds, "receive", { po: "PO-00001", date: "2026-01-12", lines: lines(28, "Kept for February") });
+  assert.equal(on(got), 128);
+  assert.match(got.movements!.at(-1)!.note!, /8 more than ordered: Kept for February/);
+  near(account(got, "2110"), -1120);
+  booksAgree(got);
+  const line = (d: Dataset) => { const l = po(d).lines[0]; return [l.ordered, l.received]; };
+  assert.deepEqual(line(got), [20, 28]);
+  const billed = bill(got, 28, 40);
+  assert.equal(billed.supplier_invoices![0].blocked ?? false, false);
+  assert.deepEqual(runPurchasing(billed).payables!.invoices[0].blocks ?? [], []);
+  near(account(billed, "2110"), 0);
+  booksAgree(billed);
+  // The 8 extra go back: 20 of the 20 ordered stay. Undone, 28 are here again.
+  const back = must(got, "return_goods", { lines: lines(8), stock_type: "unrestricted", note: "too many" });
+  assert.deepEqual(line(back), [20, 20]);
+  booksAgree(back);
+  const undone = (d: Dataset, type: string) => { const r = postActual(d, { action: "reverse", movement: d.movements!.filter((m) => m.type === type).at(-1)!.id, date: "2026-01-13" }); assert.ok(r.report.ok, r.report.message); return r.dataset!; };
+  assert.deepEqual(line(undone(back, "return")), [20, 28]);
+  // The receipt never happened: 20 are still to come, not 28.
+  const again = undone(got, "receipt");
+  assert.deepEqual([line(again), again.receipts![0].qty, on(again)], [[20, 0], 20, 100]);
+  booksAgree(again);
+  // In two loads, 10 and 18. The 10 undone: 18 are here and 2 to come.
+  const two = undone({ ...must(must(ds, "receive", { po: "PO-00001", lines: lines(18) }), "receive", { po: "PO-00001", lines: lines(10, "Kept") }) }, "receipt");
+  assert.deepEqual([line(two), two.receipts![0].qty], [[20, 18], 2]);
+  booksAgree(two);
+});
+
+test("BUY-30 an order closed before with only 20 of its 28 counted agrees with its books again", () => {
+  // As the app wrote it until now: 28 in the journal, 20 on the closed line. 28 x 40 = 1,120 are owed and can be billed.
+  const ds = structuredClone(must(order(shop({}, { over_delivery_tolerance: 1 }), 20), "receive", { po: "PO-00001", date: "2026-01-12", lines: [{ id: "PO-00001-10", qty: 28 } as never] }));
+  ds.closed_orders![0].delivered_qty = 20;
+  booksAgree(ds);
+  near(account(bill(ds, 28, 40), "2110"), 0);
+  booksAgree(bill(ds, 28, 40));
+});
+
+test("BUY-31 extra goods don't take an order over a limit it was not released for", () => {
+  // Orders above 1,000 need a release. 20 x 40 = 800 needed none; 28 x 40 = 1,120 does.
+  const ds = order(shop({ purchasing: { approval_limit: 1000 } }, { over_delivery_tolerance: null }), 20), take = (qty: number) => ({ po: "PO-00001", lines: [{ id: "PO-00001-10", qty, over_reason: "Kept" } as never] });
+  refused(ds, "receive", take(28), /over the limit of 1000/);
+  assert.equal(must(ds, "receive", take(25)).location_products![0].on_hand, 125);   // 1,000 is not above it
+});
+
+test("BUY-32 with more or less than ordered coming, going back, undone and billed in any order, the books agree at every step", () => {
+  // 150 random orders of 40. Whatever happens, the line says as many are here as the shelf does (it began with 100), and once
+  // all of them are billed nothing is owed for goods.
+  for (let seed = 1; seed <= 150; seed++) {
+    const { int } = dice(seed), line = (qty: number) => [{ id: "PO-00001-10", qty, over_reason: "Kept" } as never];
+    let ds = order(shop({}, { over_delivery_tolerance: null, under_delivery_tolerance: 0 }), 40), n = 0;
+    const here = () => ds.location_products![0].on_hand - 100, billed = () => (ds.supplier_invoices ?? []).reduce((a, i) => a + i.lines.reduce((b, l) => b + (i.kind === "credit_memo" ? -l.qty : l.qty), 0), 0);
+    const step = (kind: number) => {
+      const date = `2026-01-${String(6 + n++).padStart(2, "0")}`;
+      if (kind === 0 && ds.receipts!.length) ds = must(ds, "receive", { po: "PO-00001", date, lines: line(int(1, 45)) });
+      else if (kind === 1 && here() > billed()) ds = must(ds, "enter_invoice", { date, lines: line(int(1, here() - billed())) });
+      else if (kind === 2 && here() > 0) ds = must(ds, "return_goods", { date, lines: line(int(1, here())), stock_type: "unrestricted", note: "dented" });
+      else if (kind === 3) {
+        const undone = new Set((ds.movements ?? []).map((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1])), all = (ds.movements ?? []).filter((m) => (m.type === "receipt" || m.type === "return") && !undone.has(m.id));
+        const r = all.length ? postActual(ds, { action: "reverse", movement: all[int(0, all.length - 1)].id, date }) : null;
+        if (r?.report.ok) ds = r.dataset!;
+      }
+      const wrong = buildAccountingView(ds).checks.filter((c) => !c.ok);
+      assert.deepEqual(wrong.map((c) => `${c.what}: ${c.why}`), [], `seed ${seed}, step ${n}`);
+      const l = po(ds)?.lines[0];
+      if (l) assert.ok(Math.abs(l.received - here()) < 1e-6 && l.open >= -1e-6 && (l.closed || Math.abs(l.ordered - l.received - l.open) < 1e-6), `seed ${seed}, step ${n}: ${JSON.stringify([l.ordered, l.received, l.open, here()])}`);
+    };
+    for (let i = 0; i < 9; i++) step(int(0, 3));
+    if (here() > billed()) ds = must(ds, "enter_invoice", { date: "2026-01-20", lines: line(here() - billed()) });
+    if (here() === billed()) near(account(ds, "2110"), 0);
+  }
 });

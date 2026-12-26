@@ -110,3 +110,29 @@ test("a dollar invoice is booked at its own rate and paid at the bank's", async 
   const books = await (await page.request.post("/api/accounting", { data: { dataset: await company(page) } })).json();
   expect(books.balances.find((b: { account: string }) => b.account === "5250").balance).toBeCloseTo(qty * price, 2);
 });
+
+test("more goods than ordered are kept with a reason, and their invoice is not blocked", async ({ page }) => {
+  await openExample(page, "kitchenware_network", "buying/orders");
+  // a supplier with no agreed tolerance
+  const source = await page.evaluate(() => { const d = JSON.parse(localStorage.getItem("scp.dataset.v1") ?? "null"), agreed = new Set((d.vendors ?? []).filter((v: { over_delivery_tolerance?: number }) => v.over_delivery_tolerance != null).map((v: { supplier: string }) => v.supplier)); return d.purchasing_sources.find((s: { supplier: string }) => !agreed.has(s.supplier))?.id as string; });
+  await page.getByRole("button", { name: "New purchase order" }).click();
+  await page.getByLabel("What to buy").selectOption(source);
+  await page.getByLabel("Quantity to buy").fill("1000");
+  await page.getByRole("button", { name: "Create the purchase order" }).click();
+  await page.getByRole("button", { name: "Receive goods" }).click();
+  const box = page.getByLabel(/^Receive quantity/), why = page.getByLabel(/^Why keep the extra/), ordered = Number(await box.inputValue());
+  await expect(why).toHaveCount(0);
+  await box.fill(String(ordered + 8));
+  await page.getByRole("button", { name: "Post goods receipt" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Not done" })).toContainText("send the other 8 back");
+  await why.fill("Kept for next month");
+  await page.getByRole("button", { name: "Post goods receipt" }).click();
+  await done(page, /8 more than ordered came in/);
+  await open(page, "buying/invoices/PO-00001");
+  await page.getByRole("button", { name: /^Enter the invoice/ }).click();
+  await done(page, /SI-00001/);
+  const kept = await company(page);
+  expect(kept.supplier_invoices[0].lines[0].qty).toBe(ordered + 8);
+  await open(page, "buying/invoices/SI-00001");
+  await expect(page.getByRole("button", { name: /^Pay / })).toBeVisible();   // not blocked
+});

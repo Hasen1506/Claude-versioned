@@ -84,9 +84,17 @@ export interface CompanyBankDetails {
 
 const BANK_KEY_PREFIX = "scp.bank_prefs.v1:";
 
-export function loadBankDetails(companyName: string): CompanyBankDetails {
+const bankKey = (companyName: string, whose: string) => BANK_KEY_PREFIX + (whose ? `${whose}:` : "") + (companyName || "default").toLowerCase();
+
+/** The bank details printed on invoices, kept in this browser. `whose`: the company on the server and the person signed in
+ *  ("" for a company of this browser), so the next person here does not get another's account number. */
+export function loadBankDetails(companyName: string, whose = ""): CompanyBankDetails {
   try {
-    const raw = localStorage.getItem(BANK_KEY_PREFIX + (companyName || "default").toLowerCase());
+    let raw = localStorage.getItem(bankKey(companyName, whose));
+    if (!raw && whose) {   // kept under the name alone before: it goes to the first who opens the company, and to nobody after
+      raw = localStorage.getItem(bankKey(companyName, ""));
+      if (raw) { localStorage.setItem(bankKey(companyName, whose), raw); localStorage.removeItem(bankKey(companyName, "")); }
+    }
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<CompanyBankDetails>;
       return {
@@ -103,9 +111,9 @@ export function loadBankDetails(companyName: string): CompanyBankDetails {
   return { bankName: "", accountNo: "", ifsc: "", upiId: "", footerNote: "Thank you for your business." };
 }
 
-export function saveBankDetails(companyName: string, details: CompanyBankDetails): void {
+export function saveBankDetails(companyName: string, details: CompanyBankDetails, whose = ""): void {
   try {
-    localStorage.setItem(BANK_KEY_PREFIX + (companyName || "default").toLowerCase(), JSON.stringify(details));
+    localStorage.setItem(bankKey(companyName, whose), JSON.stringify(details));
   } catch {
     /* ignore storage errors */
   }

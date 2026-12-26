@@ -227,7 +227,7 @@ export function takePostings(ds: Dataset, rows: Row[]): Taken {
     const qty = num(r.qty, "quantity"), date = day(r.date, "date");
     if (qty !== null && qty <= 0) no("the quantity must be more than 0");
     const before = new Set((cur.movements ?? []).map((m) => m.id));
-    const res = postActual(cur, { action, order: order ? ourOrder(cur, order) : null, qty, date, final: yes(r.final), location: str(r.location) || null, product: str(r.product) || null, note: str(r.note), batch: str(r.batch) || null, expires_on: day(r.expires_on, "expiry date"), supplier_batch: str(r.supplier_batch) || null });
+    const res = postActual(cur, { action, order: order ? ourOrder(cur, order) : null, qty, date, final: yes(r.final), over_reason: str(r.note) || "taken in by the system that sent this", location: str(r.location) || null, product: str(r.product) || null, note: str(r.note), batch: str(r.batch) || null, expires_on: day(r.expires_on, "expiry date"), supplier_batch: str(r.supplier_batch) || null });
     if (!res.report.ok || !res.dataset) return no(res.report.message);
     const movements = res.dataset.movements!.map((m) => (before.has(m.id) ? m : { ...m, erp_ref: ref }));
     return { dataset: { ...res.dataset, movements }, result: { status: "applied", message: res.report.message, id: res.report.movements[0] ?? null } };

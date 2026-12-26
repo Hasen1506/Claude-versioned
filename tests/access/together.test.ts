@@ -2,9 +2,11 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import type { Dataset } from "../../server/types.ts";
-import { createPurchaseOrders, purchasingAction } from "../../server/engine/buying.ts";
+import { createOneOffPo, createPurchaseOrders, purchasingAction } from "../../server/engine/buying.ts";
 import { runPlan } from "../../server/engine/core.ts";
+import { firmOrders } from "../../server/engine/orders.ts";
 import { postActual } from "../../server/engine/execution.ts";
+import { applySchedule } from "../../server/engine/schedule.ts";
 import { batchBook, runActuals } from "../../server/engine/journal.ts";
 import { Person, start, stop, type Json } from "./app.ts";
 import { plant } from "./plant.ts";
@@ -97,9 +99,107 @@ test("a suggestion two people order at the same moment is ordered once", async (
   assert.match(report.summary, /left out of yours: MOTOR, on PO-00001/);
 });
 
+/** The plant, selling blenders too, which it buys: the plan asks for 30 motors and 40 blenders. */
+const twoSuggestions = (): Dataset => {
+  const ds = plant();
+  ds.purchasing_sources!.push({ ...ds.purchasing_sources![0], id: "BUY-BLENDER", supplier: "RIVAL", product: "BLENDER" });
+  ds.demand!.push({ ...ds.demand![0], id: "SO-00002", product: "BLENDER", qty: 60, date: "2026-01-22" });
+  return ds;
+};
+const suggestions = (ds: Dataset) => runPlan(ds).orders.filter((o) => o.kind === "buy");
+const orderOf = (product: string, qty?: number): Do => (ds) => {
+  const r = createPurchaseOrders(ds, suggestions(ds).filter((o) => o.product === product).map((o) => ({ id: o.id, qty })), DAY); assert.ok(r.dataset, JSON.stringify(r.report)); return r.dataset as Dataset; };
+const onOrder = (ds: Dataset) => ds.receipts!.map((r) => [r.product, r.qty]).sort();
+
+test("27: a suggestion whose number went to something else is not taken for ordered", async () => {
+  // belts are wanted, bearings are not. Asha takes an order for 40 bearings and buys them, under the number the belts had
+  const ds = plant(), like = (list: "products" | "location_products" | "purchasing_sources", id: string, more: object) => { (ds[list] as object[]).push({ ...ds[list]![0], ...more, ...(list === "products" ? { id } : { product: id }) }); };
+  for (const id of ["BELT", "BEARING"]) { like("products", id, { name: id }); like("location_products", id, { on_hand: 0 }); like("purchasing_sources", id, { id: `BUY-${id}` }); }
+  const wants = (id: string, product: string) => ({ ...ds.demand![0], id, product, qty: 40, date: "2026-01-22" });
+  ds.demand = [wants("SO-00001", "BELT")];
+  const number = suggestions(ds)[0].id, first: Do = (d) => orderOf("BEARING")({ ...d, demand: [...d.demand!, wants("SO-00002", "BEARING")] });
+  assert.equal(first(structuredClone(ds)).receipts![0].planned_as, number, "the example must give the bearings the belts' number");
+  const { now, report } = await kept(ds, first, orderOf("BELT"));
+  assert.deepEqual(onOrder(now), [["BEARING", 40], ["BELT", 40]]);
+  assert.deepEqual([report.left_out, report.also], [[], []]);
+});
+
+test("27: the same suggestion under another number is still ordered once, and a different quantity is said", async () => {
+  // Asha takes an order for motors, which shifts the numbers, and orders the 40 blenders; Ravi orders 50 of the same ones
+  const ds = twoSuggestions(), first: Do = (d) => orderOf("BLENDER")({ ...d, demand: [...d.demand!, { ...d.demand![0], id: "SO-00003", product: "MOTOR", qty: 5, date: "2026-01-28" }] });
+  assert.notEqual(first(structuredClone(ds)).receipts![0].planned_as, suggestions(ds).find((o) => o.product === "BLENDER")!.id, "the example must shift the numbers");
+  const { now, report } = await kept(ds, first, orderOf("BLENDER", 50));
+  assert.deepEqual(onOrder(now), [["BLENDER", 40]]);
+  assert.match(report.left_out[0], /BLENDER, on PO-00001 \(40 ordered there, 50 in yours\)/);
+});
+
+test("27: production made from suggestions is told apart the same way", async () => {
+  const ds = twoSuggestions();
+  ds.production_sources!.push({ ...ds.production_sources![0], id: "MAKE-BLENDER", product: "BLENDER", components: [] });
+  ds.purchasing_sources = ds.purchasing_sources!.filter((s) => s.product !== "BLENDER");
+  const make = (product: string, as?: string): Do => (d) => { const o = runPlan(d).orders.find((x) => x.kind === "make" && x.product === product)!, r = firmOrders(d, { ids: [o.id] }).dataset as Dataset; if (as) r.receipts![0].planned_as = as; return r; };
+  const number = runPlan(ds).orders.find((o) => o.kind === "make" && o.product === "BLENDER")!.id;
+  assert.deepEqual(onOrder((await kept(ds, make("MIXER", number), make("BLENDER"))).now), [["BLENDER", 40], ["MIXER", 30]]);
+  assert.deepEqual(onOrder((await kept(ds, make("BLENDER", "PR-9999"), make("BLENDER"))).now), [["BLENDER", 40]]);
+});
+
+test("27: an order already filled counts as ordered, one that went out stays, and goods both ordered apart are said", async () => {
+  const ds = twoSuggestions(), sent: Do = (d) => { const r = orderOf("BLENDER")(d); return buy("send", { po: r.purchase_orders![0].id })(r); };
+  const filled: Do = (d) => { const r = orderOf("BLENDER")(d); return post("receive", { order: r.receipts![0].id, qty: 40 })(r); };
+  const one = await kept(ds, filled, orderOf("BLENDER"));
+  assert.deepEqual([onOrder(one.now), stock(one.now, "BLENDER").master_on_hand], [[], 60]);
+  const two = await kept(ds, orderOf("BLENDER"), sent);
+  assert.deepEqual(onOrder(two.now), [["BLENDER", 40], ["BLENDER", 40]]);
+  assert.match(two.report.also[0], /BLENDER: 40 due .* on PO-00001, and yours of 40/);
+  const apart: Do = (d) => createOneOffPo(d, "BUY-BLENDER", 40, null, DAY).dataset as Dataset;
+  assert.match((await kept(ds, apart, orderOf("BLENDER"))).report.also[0], /BLENDER: 40 due/);
+});
+
+const count = (qty: number, more: Json = {}) => post("count", { counts: [{ location: "PLANT", product: "MOTOR", qty }], ...more });
+test("28: two counts of one shelf are never taken off twice", async () => {
+  // 60 in the books. Both count 50: 50 are there, not 40. Asha's 50 and Ravi's 55: not 45
+  for (const mine of [50, 55, 60]) for (const more of [{}, { sheet: false }]) {
+    if (mine === 60 && "sheet" in more) continue;   // agrees with the books and leaves no paper: there is nothing to save
+    const now = await refused(waiting(), count(50, more), count(mine, more), /Asha counted MOTOR at PLANT at the same time/);
+    assert.deepEqual([stock(now, "MOTOR").master_on_hand, stock(now, "MOTOR").difference], [50, 0]);
+  }
+});
+
+test("28: a count sheet posted by both is posted once, and one changed meanwhile isn't posted over", async () => {
+  const sheet = post("count_doc", { nodes: [{ location: "PLANT", product: "MOTOR" }] })(waiting()), id = sheet.inventory_docs![0].id;
+  const enter = (qty: number) => post("count_enter", { doc: id, counts: [{ location: "PLANT", product: "MOTOR", qty }] }), done = post("count_post", { doc: id }), ready = enter(50)(sheet);
+  assert.equal(stock(await refused(ready, done, done, /Asha counted MOTOR/), "MOTOR").master_on_hand, 50);
+  assert.equal(stock(await refused(ready, enter(58), done, /Asha changed the count PI-00001 while you posted it/), "MOTOR").master_on_hand, 60);
+  assert.equal(stock(await refused(ready, done, enter(58), /Asha posted the count PI-00001 while you changed it/), "MOTOR").master_on_hand, 50);
+  // a sheet opened now holds postings: 25 received meanwhile would be counted as found
+  await refused(waiting(), post("count_doc", { nodes: [{ location: "PLANT", product: "MOTOR" }] }), receive(1, 25), /Asha started to count MOTOR at PLANT/);
+  await refused(waiting(), receive(1, 25), post("count_doc", { nodes: [{ location: "PLANT", product: "MOTOR" }] }), /Asha posted MOTOR at PLANT while you started to count it/);
+});
+
+test("28: counts of two shelves, and a count next to a delivery, are all kept", async () => {
+  // motors 60 counted 50, blenders 20 counted 18
+  const { now } = await kept(waiting(), count(50), post("count", { counts: [{ location: "PLANT", product: "BLENDER", qty: 18 }] }));
+  assert.deepEqual([stock(now, "MOTOR").master_on_hand, stock(now, "BLENDER").master_on_hand], [50, 18]);
+  assert.equal(new Set(now.inventory_docs!.map((d) => d.id)).size, 2);
+  // 10 fewer than the books said, and 25 came in: 60 - 10 + 25
+  assert.equal(stock((await kept(waiting(), receive(1, 25), count(50))).now, "MOTOR").master_on_hand, 75);
+});
+
 test("two different orders that got the same number are both kept, each with its own lines", async () => {
   const one = (product: string, supplier: string, qty: number): Do => (ds) => ({ ...ds, purchase_orders: [{ id: "PO-00001", kind: "standard", supplier, location: "PLANT", order_date: DAY, currency: "INR", approved: true, approvals: [] }],
     receipts: [{ id: "PO-00001-10", po: "PO-00001", kind: "purchase", location: "PLANT", product, qty, ordered_qty: qty, due_date: "2026-01-12", source: supplier, price: 10 }] }) as unknown as Dataset;
   const { now } = await kept(plant(), one("MOTOR", "ACME", 5), one("BLENDER", "RIVAL", 7));
   assert.deepEqual(now.receipts!.map((r) => [r.id, r.po, r.product]).sort(), [["PO-00001-10", "PO-00001", "MOTOR"], ["PO-00002-10", "PO-00002", "BLENDER"]]);
+});
+
+test("27: a schedule makes a new suggestion firm, not the order that once had its number", () => {
+  const ds = twoSuggestions();
+  ds.resources = [{ id: "LINE", location: "PLANT", name: "Line" }] as never;
+  ds.production_sources![0].operations = [{ seq: 10, resource: "LINE", run_hours: 0.1 }] as never;
+  const make = runPlan(ds).orders.find((o) => o.kind === "make")!;
+  // an order for blenders, made firm last week from a suggestion that had the number the mixers have today
+  ds.receipts = [{ id: "WO-00001", kind: "production", location: "PLANT", product: "BLENDER", qty: 1, ordered_qty: 1, due_date: "2026-01-09", source: null, reservations: [], planned_as: make.id }] as never;
+  assert.equal(runPlan(ds).orders.find((o) => o.kind === "make")!.id, make.id);
+  const r = applySchedule(ds).dataset!.receipts!;
+  assert.deepEqual(r.map((x) => [x.product, x.qty]), [["BLENDER", 1], ["MIXER", 30]]);
 });

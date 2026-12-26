@@ -406,3 +406,13 @@ export function StockRules({ ds }: { ds: Dataset }) {
     </details>
   );
 }
+
+/** Units received above what is open on a purchase line, where the supplier has no agreed tolerance for them. */
+export const overBy = (ds: Dataset, supplier: string | null | undefined, open: number, got: number | string) =>
+  ds.vendors?.find((v) => v.supplier === supplier)?.over_delivery_tolerance != null ? 0 : Math.max(0, Math.round((Number(got) - open) * 1000) / 1000) || 0;
+
+/** More came than was ordered: send the extra back, or say why it is kept. */
+export function OverReason({ id, over, open, value, onChange }: { id: string; over: number; open: number; value: string; onChange: (v: string) => void }) {
+  return <label className="small">{qty(over)} more than ordered. To send them back with the driver, receive {qty(open)}. To keep them, say why:{" "}
+    <input className="input" style={{ width: 260, maxWidth: "100%" }} value={value} onChange={(e) => onChange(e.target.value)} aria-label={`Why keep the extra ${id}`} /></label>;
+}
