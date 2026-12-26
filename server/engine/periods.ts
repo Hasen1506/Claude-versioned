@@ -146,6 +146,16 @@ export function buildHistory(ds: Dataset, period: Grain, planStart: number): Ser
     }
   }
 
+  // a week closed here with sales posted in it is on record to its end, whatever day the last of them left
+  const posted = (ds.history ?? []).filter((h) => h.from_journal).map((h) => dayNum(h.date));
+  for (const w of posted.length ? ds.rolled_weeks ?? [] : []) {
+    const stop = Math.min(dayNum(w.end), planStart);
+    for (let d = dayNum(w.start); d < stop; d += 7) {
+      const end = Math.min(d + 7, stop);
+      if (posted.some((x) => x >= d && x < end)) for (const [c, was] of dataEnd) dataEnd.set(c, Math.max(was, end));
+    }
+  }
+
   const out: SeriesHistory[] = [];
   for (const { key, rows, cadence, g, works, parts } of spans) {
     const used = parts.filter((p) => p.span[0] < planStart);

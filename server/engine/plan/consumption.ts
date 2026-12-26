@@ -51,8 +51,8 @@ export function consume(fcs: [string, Day, number][], cap: Map<string, number>, 
 }
 
 /** What orders at node already delivered, on their requested dates (and those of the variants that use up its
- *  forecast, in its units). Orders dated before `first`, the node's earliest forecast period, are left out. */
-function deliveredOrders(ds: Data, node: Node, records: Records, variants: Variants, first: Day): [Day, number][] {
+ *  forecast, in its units), and for sub-assembly planning what runs already used of it, on the day they did. Orders dated before `first`, the node's earliest forecast period, are left out. */
+function deliveredOrders(ds: Data, node: Node, records: Records, variants: Variants, first: Day, assembly: boolean): [Day, number][] {
   const out: [Day, string, number][] = [];
   const all: Variants = [[1, node, records], ...variants];
   for (const [factor, at, recs] of all) {
@@ -66,6 +66,9 @@ function deliveredOrders(ds: Data, node: Node, records: Records, variants: Varia
         out.push([c.due_date, `C:${c.id}`, c.delivered_qty * factor]);
       }
     }
+  }
+  if (assembly) for (const m of ds.movements) {
+    if (m.type === "issue" && m.reference !== null && m.qty > 1e-9 && m.date >= first && nodeKey(m.location, m.product) === node) out.push([m.date, `U:${m.reference}`, m.qty]);
   }
   return out.sort((a, b) => a[0] - b[0] || cmp(a[1], b[1]) || a[2] - b[2]).map(([d, , q]) => [d, q]);
 }
@@ -83,9 +86,13 @@ function elapsedShare(ds: Data, r: DemandRecord): number {
 export const byNeed = (a: IndependentReq, b: IndependentReq): number =>
   a.date - b.date || (a.kind === "sales_order" ? 0 : 1) - (b.kind === "sales_order" ? 0 : 1) || cmp(a.id, b.id);
 
-/** The node's independent requirements by strategy: forecasts after delivered and open orders, plus the orders. */
+/** A closed week's forecast that nothing used: its first day, how many days, and how much. */
+export type Unused = [Day, number, number];
+
+/** The node's independent requirements by strategy: forecasts after delivered and open orders, plus the orders. What
+ *  closed weeks have left is put in `unused`, for the runs that use up a sub-assembly's forecast. */
 export function effectiveDemand(records: Records, strategy: Strategy, backDays: number, fwdDays: number, ds: Data,
-  node: Node, variants: Variants = []): IndependentReq[] {
+  node: Node, variants: Variants = [], unused: Unused[] = []): IndependentReq[] {
   const make = (rid: string, r: DemandRecord, qty = r.qty, consumed = 0): IndependentReq =>
     ({ id: `D:${rid}`, date: r.date, qty, kind: r.kind, priority: r.priority, source_ref: rid, consumed });
   const fcs = records.filter(([, r]) => r.kind === "forecast").map(([rid, r]) => make(rid, r));
@@ -104,7 +111,7 @@ export function effectiveDemand(records: Records, strategy: Strategy, backDays: 
     .map(([id]) => [id, win.get(id)![0], win.get(id)![1]]);
   if (windows.length) {
     // what delivered orders took of the original forecasts, and what of the record that leaves for the rest of it
-    const took = consume(windows, cap, deliveredOrders(ds, node, records, variants, windows[0][1]), backDays, fwdDays, made);
+    const took = consume(windows, cap, deliveredOrders(ds, node, records, variants, windows[0][1], strategy === "ASSEMBLY"), backDays, fwdDays, made);
     for (const [id, q] of took) {
       cap.set(id, cap.get(id)! - q);
       gone.set(id, gone.get(id)! - q);
@@ -121,6 +128,7 @@ export function effectiveDemand(records: Records, strategy: Strategy, backDays: 
   // once weeks are closed, an order from before all that is known of the forecast was part of one that is over
   const known = past.length ? windows[0][1] : -Infinity;
   const took = consume(windows, cap, eating.filter(([d]) => d >= known).map(([d, , q]) => [d, q]), backDays, fwdDays, made);
+  past.forEach((p, i) => unused.push([p.date, p.days, cap.get(`P:${i}`)! - took.get(`P:${i}`)!]));
   const eaten = (f: IndependentReq) => Math.min(f.qty, Math.max(0, took.get(f.id)! - Math.max(0, gone.get(f.id)!)));
   const left = fcs.filter((f) => f.qty - eaten(f) > 1e-9).map((f) => ({ ...f, qty: f.qty - eaten(f), consumed: eaten(f) }));
   return [...left, ...sos].sort(byNeed);

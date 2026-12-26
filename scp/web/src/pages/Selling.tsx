@@ -557,9 +557,10 @@ function DeliveryDetail({ d, ds }: { d: DeliveryView; ds: Dataset }) {
 // ------------------------------------------------------------------------------------------------ invoices
 function Invoices({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: string }) {
   const { busy, run, banners } = useAction();
-  const [on, setOn] = useState(ds.settings.planning_start);
+  const [chosen, setOn] = useState<string | null>(null);
   const [all, setAll] = useState(false);
-  const value = res.to_bill.reduce((a, b) => a + (b.value ?? 0), 0);
+  const last = [ds.settings.planning_start, ...res.to_bill.map((b) => b.delivered_on)].sort().at(-1)!, on = chosen ?? last;   // goods shipped later this week can be invoiced from the day they left
+  const due = res.to_bill.filter((b) => b.delivered_on <= on), value = due.reduce((a, b) => a + (b.value ?? 0), 0);
   const rows = res.invoices.filter((i) => all || i.open > 0.005);
   const open = res.invoices.find((i) => i.id === sel);
   return <div className="stack">
@@ -604,7 +605,7 @@ function InvoiceDetail({ i, ds, res }: { i: InvoiceView; ds: Dataset; res: Sales
   const rec = (ds.invoices ?? []).find((x) => x.id === i.id);
   const { busy, run, banners, retryPayment, paymentPending } = useAction(i.id);
   const [amount, setAmount] = useState<number | null>(null);
-  const [on, setOn] = useState(ds.settings.planning_start);
+  const [on, setOn] = useState([ds.settings.planning_start, rec?.date ?? ""].sort()[1]);   // never before the invoice itself
   const [ref, setRef] = useState("");
   if (!rec) return null;
   const clearPayment = () => { setAmount(null); setRef(""); };

@@ -391,7 +391,9 @@ const ACTIONS: Record<string, (ds: Dataset, q: SalesRequest, day: string) => Don
       }
     } else {
       const only = q.orders?.length ? new Set(q.orders) : null;
-      const due = toBill(ds).filter((b) => b.delivered_on <= day && (!q.customer || b.customer === q.customer) && (!only || only.has(b.order) || only.has(lineRecord(ds, b.order)?.order ?? "")));
+      const open = toBill(ds).filter((b) => (!q.customer || b.customer === q.customer) && (!only || only.has(b.order) || only.has(lineRecord(ds, b.order)?.order ?? "")));
+      const due = open.filter((b) => b.delivered_on <= day);
+      if (!due.length && open.length) no(`What waits for an invoice left on ${open[0].delivered_on} or later: an invoice can't be dated ${day}, before the goods went. Choose ${open[0].delivered_on} or a later date.`);
       if (!due.length) no("Nothing shipped is waiting for an invoice.");
       for (const b of due) {
         const price = b.price ?? no(`${b.order} has no price. Give the order line or the product a price first.`);

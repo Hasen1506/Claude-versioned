@@ -2,7 +2,7 @@
 import { nodeKey, nodeLoc, nodeProd, type Data, type LocationProduct, type Node } from "./model.ts";
 import { supplyOptions, type NetworkGraph, type SupplyOption } from "./network.ts";
 import { componentFactor, setupCost } from "./costing.ts";
-import { byNeed, effectiveDemand, type IndependentReq, type Records, type Variants } from "./consumption.ts";
+import { byNeed, effectiveDemand, type IndependentReq, type Records, type Unused, type Variants } from "./consumption.ts";
 import { locationCalendar } from "./leadtime.ts";
 import { eoq } from "./lotsize.ts";
 import { statisticalSs } from "./safety.ts";
@@ -49,8 +49,9 @@ function forecastServing(ds: Data, recs: Map<Node, Records>): Map<Node, Node> {
   return out;
 }
 
-/** Each node's independent requirements as planned, each with the days it spreads over (an order: one). */
-export function independentDemand(ds: Data, ordersConsume = false): Map<Node, [IndependentReq, number][]> {
+/** Each node's independent requirements as planned, each with the days it spreads over (an order: one), and in `unused`
+ *  what its closed weeks have left of their forecast. */
+export function independentDemand(ds: Data, ordersConsume = false, unused?: Map<Node, Unused[]>): Map<Node, [IndependentReq, number][]> {
   const recs = new Map<Node, Records>();
   ds.demand.forEach((d, i) => {
     const k = nodeKey(d.location, d.product);
@@ -76,8 +77,10 @@ export function independentDemand(ds: Data, ordersConsume = false): Map<Node, [I
     const lp = ds.demandLp(node);
     const period = new Map(rs.map(([rid, r]) => [rid, r.period_days || 1]));
     const strategy = ordersConsume && lp.strategy === "MTS" ? "MTS_CONSUME" : lp.strategy;
+    const over: Unused[] = [];
+    unused?.set(node, over);
     const list: [IndependentReq, number][] = effectiveDemand(rs, strategy, lp.consumption_backward_days,
-      lp.consumption_forward_days, ds, node, variants.get(node) ?? [])
+      lp.consumption_forward_days, ds, node, variants.get(node) ?? [], over)
       .map((r) => [r, r.kind === "forecast" ? period.get(r.source_ref)! : 1]);
     // inside a demand time fence the customer orders are the demand, also under make to stock
     const fence = strategy === "MTS" ? demandFenceEnd(ds, node, lp) : null;

@@ -34,6 +34,8 @@ test("an order goes from quotation to paid invoice, and a return to its credit n
   await page.getByRole("button", { name: "Picked", exact: true }).click();
   await done(page, /picked in full/);
   await page.getByRole("button", { name: "Packed", exact: true }).click();
+  const start = (await company(page)).settings.planning_start as string, next = new Date(Date.parse(start) + 864e5).toISOString().slice(0, 10);
+  await page.getByLabel("Ships on").fill(next);   // it leaves the day after the plan starts: the invoice and the payment follow that day by themselves
   await page.getByRole("button", { name: "Ship it" }).click();
   await done(page, /shipped/i);
   await page.getByLabel("Signed by").fill("R. Rao");
@@ -41,6 +43,7 @@ test("an order goes from quotation to paid invoice, and a return to its credit n
   await done(page, /R\. Rao|signed/i);
 
   await open(page, "selling/bill");
+  await expect(page.getByLabel("Invoice date")).toHaveValue(next);
   await page.getByRole("button", { name: /^Invoice / }).click();
   await done(page, /INV-\d+/);
   const inv = (await company(page)).invoices.at(-1).id as string;
