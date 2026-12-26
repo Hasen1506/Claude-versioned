@@ -2187,6 +2187,7 @@ class Planner {
         o.available_date = d.ready > o.need_date ? out : d.ready;
         if (o.available_date < d.ready) o.due_date = o.available_date;
       }
+      if (o.kind === "make" && !never && d.out < o.available_date) o.due_date = Math.min(o.due_date, o.available_date = d.out); // done that evening: the day the Schedule shows, whoever takes it the next morning
       o.projected_available_date = never ? null : o.available_date;
       o.delay_days = never ? -1 : Math.max(0, o.available_date - o.need_date);
       o.projected_on_time_qty = sum(d.lots.filter(([on]) => Math.min(on, d.ready > o.need_date ? out : on) <= o.need_date), (c) => c[1]);

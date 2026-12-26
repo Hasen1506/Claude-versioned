@@ -1,4 +1,4 @@
-import { addDays, computePlanBundle } from "./core.ts";
+import { addDays, computePlanBundle, diffDays } from "./core.ts";
 import { memoizeEngine } from "./cache.ts";
 import { freeNumber, reservationsOf } from "./firm.ts";
 import { suggested } from "./suggestions.ts";
@@ -94,10 +94,15 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
     else accepted = 0;
   }
 
+  // what the plan says customers get too late of what these runs make: the number on Home
+  const lateFor = new Map(specs.flatMap((x) => x.pool.map((w): [string, number] => [w.of, w.late]))), late_qty = Math.round([...lateFor.values()].reduce((t, q) => t + q, 0) * 1e6) / 1e6;
   if (mode !== "plan") {
-    const sent = whenSent(ds, result);
-    // an order of the runs that would leave customers worse off once its dates are sent is not an improvement
-    if (mode === "optimized" && result !== plan && sent.kpis.late_qty > plan.kpis.late_qty + 1e-3) (result = plan, accepted = 0, trace = [plan.kpis.objective]);
+    let sent = whenSent(ds, result);
+    // the plan may still fetch a run forward for a customer, or let it wait for a part: then its days are the ones shown and sent
+    for (let i = 0, was = result; i < 3 && sent.orders.some((o, k) => o.completion !== was.orders[k].completion); i++) (was = sent, sent = whenSent(ds, sent));
+    const board = (r: typeof result) => r.ops.map((o) => [o.key, o.resource, o.setup_start].join()).sort().join("|");
+    // an order of the runs that would leave customers worse off once its dates are sent is not an improvement, nor is one the plan would turn back into its own
+    if (mode === "optimized" && result !== plan && (sent.kpis.late_qty > late_qty + 1e-3 || board(sent) === board(plan))) (result = plan, accepted = 0, trace = [plan.kpis.objective]);
     else if (result !== plan) result = sent;
     if (mode === "optimized" && result !== plan) accepted = Math.max(1, accepted); // a better order it began from is one too
   }
@@ -113,8 +118,8 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
     resources: result.resources,
     labour: result.labour,
     as_run: result.as_run,
-    baseline: plan.kpis,
-    kpis: result.kpis,
+    baseline: { ...plan.kpis, late_qty },
+    kpis: result === plan ? { ...plan.kpis, late_qty } : result.kpis,
     search: {
       mode,
       start_rule: startRule,
@@ -155,18 +160,25 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
 }
 
 /** Who is late by these dates: the plan is made once more with them, so the page says what Home says once they are sent. */
-function whenSent<R extends Pick<ScheduleResult, "ops" | "orders" | "kpis">>(ds: Dataset, result: R): R {
+function whenSent<R extends Pick<ScheduleResult, "ops" | "orders" | "kpis" | "resources" | "labour">>(ds: Dataset, result: R): R {
   const { dataset, report } = send(ds, result);
   if (!dataset || !report.applied.length) return result;
   const after = runSchedule(dataset), then = new Map(after.orders.map((o) => [o.id, o])), as = new Map(report.applied.map((a) => [a.order, a.receipt]));
   const orders = result.orders.map((o) => {
     const x = then.get(as.get(o.id) ?? "");
     if (!x) return o;
-    const by = Math.round((o.completion - x.due) * 100) / 100;
-    return { ...o, due: x.due, tardy: x.tardy, late_qty: x.late_qty, lateness_hours: x.tardy ? Math.max(0, by) : Math.min(0, by) };
+    return { ...o, due: x.due, tardy: x.tardy, late_qty: x.late_qty, lateness_hours: x.lateness_hours, completion: x.completion, finish_date: x.finish_date, available_date: x.available_date, days_late: Math.max(0, diffDays(o.mrp_due_date, x.finish_date ?? o.mrp_due_date)) };
   });
   const tardy = new Set(orders.filter((o) => o.tardy).map((o) => o.id)), { late_qty, objective, tardiness_hours } = after.kpis;
-  return { ...result, orders, ops: result.ops.map((o) => ({ ...o, late: tardy.has(o.order) })), kpis: { ...result.kpis, late_qty, objective, tardiness_hours, late_orders: tardy.size, max_lateness_hours: Math.max(0, ...orders.map((o) => o.lateness_hours)) } };
+  const steps = new Map<string, typeof after.ops>();
+  for (const o of after.ops) steps.set(o.order, [...(steps.get(o.order) ?? []), o]);
+  const ops = orders.flatMap((o) => {
+    const own = result.ops.filter((x) => x.order === o.id), then = steps.get(as.get(o.id) ?? "");
+    return (then ? then.map((x) => ({ ...x, order: o.id, key: `${o.id}:${x.seq}` })) : own).map((x) => ({ ...x, late: tardy.has(o.id) }));
+  });
+  const all = after.orders.length === orders.length ? after : result; // the hours and changeovers of the same runs
+  return { ...result, orders, ops, labour: all.labour, resources: all.resources.map((r) => ({ ...r, sequence: result.resources.find((x) => x.id === r.id)!.sequence })),
+    kpis: { ...all.kpis, late_qty, objective, tardiness_hours, late_orders: tardy.size, max_lateness_hours: Math.max(0, ...orders.map((o) => o.lateness_hours)) } };
 }
 
 export function compareSchedules(ds: Dataset): ScheduleComparison {
