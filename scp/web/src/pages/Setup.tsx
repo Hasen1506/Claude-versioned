@@ -13,7 +13,7 @@ import { Checklist } from "../components/Checklist";
 import { Kept } from "../components/SaveStatus";
 import { Badge, Edits, Panel, StageHeader } from "../components/ui";
 import { confirmAction } from "../components/ConfirmDialog";
-import { day, TYPE_LABEL } from "../lib/format";
+import { MODES, day, TYPE_LABEL } from "../lib/format";
 import { namesOf } from "../lib/names";
 import { saveSettings } from "../lib/startDay";
 import { postAct } from "./ExecutionStock";
@@ -50,10 +50,6 @@ const PRODUCT_TYPES: { type: string; label: string; what: string }[] = [
   { type: "SFG", label: "Semi-finished", what: "made here, then used to make something else" },
   { type: "RM", label: "Raw material", what: "bought, then used to make something" },
   { type: "PKG", label: "Packaging", what: "bought packing material" },
-];
-const MODES: { mode: string; label: string }[] = [
-  { mode: "truck_ftl", label: "Truck (full load)" }, { mode: "truck_ltl", label: "Truck (part load)" }, { mode: "reefer", label: "Refrigerated truck" }, { mode: "rail", label: "Rail" },
-  { mode: "sea", label: "Sea" }, { mode: "air", label: "Air" }, { mode: "courier", label: "Courier" },
 ];
 const modeLabel = (m: string) => MODES.find((x) => x.mode === m)?.label ?? m;
 const STOCKING = ["plant", "dc", "warehouse", "store"];

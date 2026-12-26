@@ -104,3 +104,13 @@
   :root[data-theme="water"] h1, :root[data-theme="water"] .stage-head .title { font-size: 25px; }
   :root[data-theme="water"] .rail { background: var(--surface); }
 }
+
+/* the map: lines are channels, and a plant fills to the load of its fullest machine */
+:root[data-theme="water"] .net .edge { stroke: #9fd3cc; }
+:root[data-theme="water"] .net .edge-flow { stroke: #effaf7; stroke-width: 1.6; opacity: 0.9; stroke-dasharray: 34 56; animation: net-channel 5s linear infinite; }
+:root[data-theme="water"] .net .edge-flow.s1 { stroke-dasharray: 18 72; animation-duration: 3.6s; }
+:root[data-theme="water"] .net .edge-flow.s2 { stroke-dasharray: 50 40; animation-duration: 6.4s; }
+:root[data-theme="water"] .net .node .shape { stroke: #b9d6d0; }
+:root[data-theme="water"] .net .node:is(.sel, :focus-visible) .shape { stroke: var(--ink); }
+:root[data-theme="water"] .net .node-water { fill: #cfe9e4; }
+@keyframes net-channel { from { stroke-dashoffset: 90; } to { stroke-dashoffset: 0; } }
