@@ -25,3 +25,11 @@ test("planned purchases to place within seven days are the first thing a planner
 test("with nothing to order this week the planner is not told to buy", () => {
   assert.equal(situations(plan([order("B3", "buy", "2026-10-05")]), ds()).some((s) => s.code === "BUY_THIS_WEEK"), false);
 });
+
+// 145: the line says what is missing and when it comes, whatever full stops and colons stand in the part's own code
+test("a firm order's late part is named in full", () => {
+  const says = (part: string, id = "PR-1") => situations({ orders: [], kpis: {}, exceptions: [{ code: "FIRM_PARTS_LATE", severity: "warning", order_id: id, location: "P", product: "A", qty: 10, date: "2026-10-05",
+    message: `${id}: 40 of ${part} it needs come only on 2026-10-12. The plan still counts on it for 2026-10-06: check its date` }] } as never, ds()).find((s) => s.code === "FIRM_PARTS_LATE")!.items[0].detail;
+  for (const part of ["ROTOR", "M.No. 5 MOTOR", "Size: 5. It fits all"]) assert.equal(says(part), `40 of ${part} it needs come only on 2026-10-12`);
+  assert.equal(says("M.No. 5 MOTOR", "Job: 7"), "40 of M.No. 5 MOTOR it needs come only on 2026-10-12");
+});

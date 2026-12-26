@@ -135,8 +135,8 @@ test("74: a count in a title is read whatever stands after it, or asked", () => 
   const d74 = dice(74), die = (n: number) => d74.int(0, n - 1), after = ["", " (5 HP)", " dt 12-12-2026", " 5 HP", " rev 3", " - 2027", " as on 12/12/2026", " [monoblock]", " in cast iron"], before = ["BOM for ", "Parts for ", "Batch size: ", "Material for "];
   for (const title of ["BOM for 100 pumps (5 HP)", "BOM for 100 pumps dt 12-12-2026"]) assert.deepEqual(recipe(read(files(title)).dataset), [["PUMP", 100, [["BODY", 100], ["BOLT", 800]]]], title);
   for (let run = 0; run < 80; run++) {
-    const n = 2 + die(99), title = `${before[die(4)]}${n} ${["pumps", "nos pump", "Nos", "sets"][die(4)]}${after[die(after.length)]}`, asked = /nos (pump|5 HP|in )/i.test(title);
-    // "7 nos pump" can be seven pumps or a set for seven: that is asked, and the answer is what counts
+    const n = 2 + die(99), title = `${before[die(4)]}${n} ${["pumps", "nos pump", "Nos", "sets"][die(4)]}${after[die(after.length)]}`, asked = /nos in /i.test(title) || (/nos (pump|5 HP)/i.test(title) && 100 % n > 0);
+    // "7 nos pump" can be seven pumps or a set for seven: that is asked, and the answer is what counts. Not when all goes in by that number: 100 and 800 for 50 pumps
     assert.equal(read(files(title)).questions.filter((q) => q.id === "batch").length, asked ? 1 : 0, title);
     assert.equal(read(files(title), MONDAY, undefined, asked ? { other: { "batch|PUMP": String(n) } } : {}).dataset.production_sources![0].output_qty, n, title);
   }
@@ -287,4 +287,79 @@ test("a purchase order the supplier has received, been paid for or made is still
   for (const state of ["Received", "Goods received", "Completed", "PO received - goods received", "Closed", "Cancelled"]) assert.deepEqual(by(state), [[], [["FAN", 100]]], state);
   const ds = read({ ...f, "sales_orders.csv": orders }, DEC23).dataset, up = upload(ds, "receipts", "id,kind,location,product,Order Qty,due_date,Status\nX1,purchase,Factory,FAN,30,20/01/2027,PO Received");
   assert.deepEqual([up.missing, up.problems, ds.receipts!.find((r) => r.id === "X1")?.qty], [[], [], 30]);
+});
+
+// ---- 145: the rest of the files ------------------------------------------------------------------------------------------------
+// 100 ordered, 30 shipped. Of a customer's order 70 are still to go. What a supplier has shipped is still to come: 100. What has been received is here: 70.
+test("145: the quantity of an order is what was ordered, whatever it is called and wherever the shipped one stands", () => {
+  const places = "Place,Type\nFactory,plant\nABC,customer\nKOV,supplier", products = "Item Code,Item Name,Unit\nFAN,Fan,Nos";
+  const both = (kind: "demand" | "receipts", heads: string) => {
+    const [a, b] = heads.split(","), row = [a, b].map((h) => (/ship|dispatch|deliver|receiv/i.test(h) ? 30 : 100)), sells = kind === "demand";
+    const start = read({ places, products, [sells ? "sales_orders" : "open_po"]: `${sells ? "Order No,Customer" : "PO No,Vendor"},Item Code,${heads},Due Date\nO1,${sells ? "ABC" : "KOV"},FAN,${row},2027-01-20` }).dataset;
+    const ds = read({ places, products }).dataset, up = upload(ds, kind, `id,kind,location,product,${heads},${sells ? "date" : "due_date"}\nO1,${sells ? "order,ABC" : "purchase,Factory"},FAN,${row},2027-01-20`);
+    assert.deepEqual([up.missing, up.problems], [[], []], heads);
+    return [start[kind]!.map((x) => x.qty), ds[kind]!.map((x) => x.qty)];
+  };
+  for (const ordered of ["Ordered Qty", "Order Qty", "Qty Ordered", "Ordered Quantity", "Booked Qty", "PO Qty"]) for (const gone of ["Shipped Qty", "Qty Shipped", "Dispatched Qty"]) for (const heads of [`${ordered},${gone}`, `${gone},${ordered}`]) {
+    assert.deepEqual(both("demand", heads), [[70], [70]], heads);
+    assert.deepEqual(both("receipts", heads), [[100], [100]], heads);
+  }
+  assert.deepEqual(both("receipts", "Ordered Qty,Received Qty"), [[70], [70]]);
+  // the only number there is, is the one
+  assert.deepEqual(read({ places, products, sales_orders: "Order No,Customer,Item Code,Shipped Qty,Due Date\nO1,ABC,FAN,30,2027-01-20" }).dataset.demand!.map((x) => x.qty), [30]);
+});
+// 100 wanted, none in stock. An order that is completed needs nothing; one whose goods are only made, packed or tested still has to go, and a payment is no delivery.
+test("145: a customer's order that is completed is over, one that is only made is not", () => {
+  const f = SETS["order-received"], left = (state: string, buys = false) => read({ ...f, "sales_orders.csv": `Order No,Customer,Item Code,Order Qty,Due Date,Status\nSO1,ABC Traders,FAN,100,20/01/2027,${buys ? "Open" : state}`,
+    ...(buys ? { "open_po.csv": `PO No,Vendor,Item Code,Order Qty,Delivery Date,Status\nPO1,Kovai Motors,FAN,100,08/01/2027,${state}` } : {}) }, DEC23).dataset[buys ? "receipts" : "demand"]!.map((x) => x.qty);
+  for (const state of ["Completed", "COMPLETED", "Order completed", "Complete", "Completed.", "Fully completed", "Dispatch completed", "100% completed", "Completed 18/12/2026"]) assert.deepEqual(left(state), [], state);
+  for (const state of ["Production completed", "Work completed", "Packing completed", "Payment completed", "Testing completed", "Partially completed", "Not completed", "To be completed", "Incomplete", "50% completed", "Received"]) assert.deepEqual(left(state), [100], state);
+  for (const state of ["Manufacturing completed", "Packing completed", "Payment received", "Payment completed"]) assert.deepEqual(left(state, true), [100], state);
+});
+// MG 10 and TS 25 add up to 35. A row that says so is no third product; "Overall" at a place of its own, or with another number, is one.
+test("145: a total is one however it is written, and a product called Overall stays", () => {
+  const ids = (row: string) => read({ "stock.csv": `Item,Plant,Qty\nMG,Pune Plant,10\nTS,Pune Plant,25\n${row}` }).dataset.products!.map((p) => p.name || p.id);
+  for (const name of ["** Total **", "*Total*", "== TOTAL ==", "__Total__", "Total c/f", "Total C/F", "Total b/f", "Total carried forward", "Total brought forward", "Tot.", "Tot", "Grand Tot.", "Sub Tot", "C/F", "Overall", "** Overall **", "*** Page Total ***"]) assert.deepEqual(ids(`${name},,35`), ["MG", "TS"], name);
+  for (const row of ["Overall,Pune Plant,35", "Tot,Pune Plant,35", "Summary,Pune Plant,35", "Overall,,60", "Tot,,60", "C/F,,12", "Totem,,35", "Total Station,,35"]) assert.deepEqual(ids(row), ["MG", "TS", row.split(",")[0]], row);
+});
+// 10 % off 100 is 90. Under "Net Price" the 90 is what is paid; under "Price" the 90 is before the discount: 81.
+test("145: a net price has its discount taken off already", () => {
+  const price = (heads: string, row: string) => { const r = read({ places: "Place,Type\nWorks,plant", sales_orders: `Order No,Customer,Item,Qty,${heads},Due Date\nSO1,ABC,FAN,100,${row},2027-01-20`, open_po: `PO No,Vendor,Item,Qty,${heads},Due Date\nPO1,KOV,MOTOR,100,${row},2027-01-20`, vendors: `Vendor,Item,Lead Time Days,${heads}\nKOV,BOLT,7,${row}` }).dataset;
+    return [r.demand![0].price, r.receipts![0].price, r.purchasing_sources!.find((x) => x.product === "BOLT")!.price]; };
+  for (const head of ["Net Price", "Net Rate", "Nett Price", "Net Unit Price", "Discounted Price", "Price after discount"]) assert.deepEqual(price(`${head},Discount %`, "90,10"), [90, 90, 90], head);
+  for (const head of ["Price", "Rate", "List Price"]) assert.deepEqual(price(`${head},Discount %`, "90,10"), [81, 81, 81], head);
+  assert.deepEqual(price("List Price,Discount %,Net Price", "100,10,90"), [90, 90, 90]);
+});
+// 100 bodies and 800 bolts for 100 pumps: 1 and 8 each. 60 pumps wanted: 60 and 480.
+const PUMP = { places: "Place,Type\nWorks,plant\nABC,customer", products: "Item code,Item name,Unit\nPUMP,Pump 5 HP,Nos\nFAN,Fan,Nos\nBODY,Body,Nos\nBOLT,Bolt,Nos", orders: "Order No,Customer,Item,Qty,Due Date\nSO1,ABC,PUMP,60,2027-02-20", vendors: "Vendor,Item,Price,Lead time days\nKOV,BODY,50,5\nKOV,BOLT,2,5", routes: "From,To,Transit days\nWorks,ABC,2" };
+const batchAsked = (r: ReturnType<typeof read>) => r.questions.filter((q) => q.id === "batch").map((q) => q.value);
+test("145: a title that counts the product is how many its recipe makes, and nothing is asked", () => {
+  const right = [["PUMP", 100, [["BODY", 100], ["BOLT", 800]]]], rows = "PUMP,BODY,100\nPUMP,BOLT,800";
+  for (const title of ["BOM for 100 nos pump", "BOM - 100 nos", "BOM 100 nos", "BOM (100 Nos)", "PUMP - 100 Nos", "Pump 5 HP - 100 pcs", "BOM PUMP 100 Nos.", "Batch Size,100,Nos", "Batch Size,,100,Nos", "Batch size:,100,pcs"]) {
+    const r = read({ ...PUMP, bom: `${title}\nProduct,Component,Qty\n${rows}` });
+    assert.deepEqual([recipe(r.dataset), batchAsked(r), planned(r.dataset, "buy")], [right, [], [["BODY", 60], ["BOLT", 480]]], title);
+    const ds = read(PUMP).dataset, up = upload(ds, "production_sources", `${title}\nLocation,Product,Component,Qty\n${rows.replace(/^/gm, "Works,")}`);
+    assert.deepEqual([up.missing, up.problems, recipe(ds)], [[], [], right], `upload ${title}`);
+  }
+  // one sheet, two recipes: each under its own title
+  const two = read({ ...PUMP, bom: `PUMP - 100 Nos\nProduct,Component,Qty\n${rows}\nFAN - 50 Nos\nProduct,Component,Qty\nFAN,BODY,50\nFAN,BOLT,200` });
+  assert.deepEqual([recipe(two.dataset), batchAsked(two)], [[...right, ["FAN", 50, [["BODY", 50], ["BOLT", 200]]]], []]);
+});
+test("145: a count that is no batch changes nothing, or is asked", () => {
+  const one = [["PUMP", 1, [["BODY", 1], ["BOLT", 8]]]], rows = "Product,Component,Qty\nPUMP,BODY,1\nPUMP,BOLT,8";
+  // 1 body goes into a pump: the 100 may be how many are wanted. What the 12 fasteners are nobody knows
+  for (const title of ["BOM for 100 nos pump", "PUMP - 100 Nos", "Fasteners - 12 nos"]) { const r = read({ ...PUMP, bom: `${title}\n${rows}` }); assert.deepEqual([recipe(r.dataset), batchAsked(r)], [one, ["1"]], title); }
+  // the count is of another product of the file, or a detergent's size
+  assert.deepEqual(recipe(read({ ...PUMP, bom: `FAN - 50 Nos\n${rows}\nFAN,BODY,50` }).dataset)[0], one[0]);
+  const size = read({ ...PUMP, bom: `Detergent - 500 g\n${rows}` });
+  assert.deepEqual([recipe(size.dataset), batchAsked(size)], [one, []]);
+});
+test("145: what was answered about a recipe is not asked again when the same file comes next week", () => {
+  const files = { ...PUMP, bom: "BOM for 100 nos pump\nProduct,Component,Qty\nPUMP,BODY,1\nPUMP,BOLT,8" };
+  for (const answer of ["1", "100"]) {
+    const first = read(files, MONDAY, undefined, { other: { "batch|PUMP": answer } }).dataset, next = read(files, "2027-01-11", structuredClone(first), { replace: false });
+    assert.deepEqual([batchAsked(next), recipe(next.dataset)], [[], [["PUMP", Number(answer), [["BODY", 1], ["BOLT", 8]]]]], answer);
+    // another recipe under the same title is another question
+    assert.deepEqual(batchAsked(read({ ...files, bom: files.bom.replace("BOLT,8", "BOLT,9") }, "2027-01-11", structuredClone(first), { replace: false })), ["1"], answer);
+  }
 });
