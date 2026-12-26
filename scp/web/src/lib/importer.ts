@@ -7,7 +7,7 @@ import type { Dataset, DemandRecord } from "../api/types";
 import { settleForecasts } from "./forecasts";
 import { byKey, items, type CollectionKey } from "../model/collections";
 import { humanize, unwrap } from "../schema/SchemaForm";
-import { canCount, fillDown, isOpen, openBeside, roughly, COME_QTY, DONE_QTY, orderedBeside, DUE, FAR_MORE, isOver, periodHeading, periodUnder, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, titleFits, titleOf, surely, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
+import { canCount, fillDown, isOpen, openBeside, readOpen, saysOpen, roughly, COME_QTY, DONE_QTY, orderedBeside, DUE, FAR_MORE, isOver, periodHeading, periodUnder, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, titleFits, titleOf, surely, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
   tableIn, unitsIn, unpivotPeriods, UOM, type Heading, type Table } from "./columns";
 import type { Grid } from "./tabular";
 
@@ -322,7 +322,8 @@ export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionK
             break;
           }
           const f = leaf(c), split = COUNTS.test(f) && readNumber(raw) === null ? AMOUNT.exec(raw) : null;
-          const n = readNumber(split ? split[1] : raw);
+          const open = f === "qty" && (ckey === "receipts" || ckey === "demand") && saysOpen(h), n = open && !split ? readOpen(raw) : readNumber(split ? split[1] : raw);
+          if (open && n === 0) { problems.push(`“${(header[i] ?? "").trim()}” is ${raw}: nothing more is to ${ckey === "receipts" ? "come" : "go"}. If the order is here, delete it`); return; }
           if (n === null || (split && !readUnit(split[2]))) { problems.push(`${c.label}: “${raw}” is not a number`); return; }
           v = n;
           if (COUNTS.test(f)) {
