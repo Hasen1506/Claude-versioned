@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { T, base, buy, lp, res } from "./fixtures.ts";
-import { dice } from "./random.ts";
+import { dice, workshop } from "./random.ts";
 import { answers, examples, lateInPlan, saved } from "./cases.ts";
 import { purchasingAction } from "../../server/engine/buying.ts";
 import { buildAccountingView } from "../../server/engine/commercial.ts";
@@ -114,6 +114,20 @@ T("NEXT-BOOKS-UPDATE the first bill after the update leaves the days before it a
   return [until(kept, "2027-01-06"), until(now, "2027-01-06"), until(now)];
 });
 
+// ---- the day of the update itself. 12 castings at 100 come on Mon 4 Jan: 1,200. They are billed at 130 on the 5th, wrongly: 1,560. On the 6th that bill is cancelled, 1,200 again, and
+// the app is updated. The right bill, 12 at 120, comes in on the same 6th: 1,440, all of it in stock. Then, still on the 6th, all 12 go to the shop. They cost what was paid for them:
+// 1,440, with nothing left in stock, nothing to bill and no price difference. Sold before the update instead, the books of that day have them going out ahead of the cancellation, and that
+// stays: at 1,560, less the 360 of the wrong bill, and with the 240 of the right one. The 120 too much are taken off as a price difference (5220): 1,440 in all.
+T("BOOKS-UPDATE-DAY a bill entered on the day of the update is in the stock before goods sold after it", [[0, 0, 1440, 0], [0, 0, 1560, -120]], () => [false, true].map((before) => {
+  const ds0 = base({ location_products: [lp({ unit_cost: 100 })], purchasing_sources: [buy({ price: 100 })], receipts: [{ id: "PO1", kind: "purchase", source: "PU", location: "P", product: "FG", qty: 12, due_date: "2027-01-04", price: 100 }],
+    locations: [{ id: "P", type: "plant" }, { id: "SUP", type: "supplier" }, { id: "C", type: "customer" }], demand: [{ id: "SO1", kind: "sales_order", location: "C", product: "FG", qty: 12, date: "2027-01-08" }], lanes: [{ id: "PC", origin: "P", destination: "C", modes: [{ mode: "road", transit_days: 1 }] }] });
+  const bill = (ds: any, date: string, price: number) => supplier({ ...ds, settings: { ...ds.settings, planning_start: date } }, { action: "enter_invoice", date, tax: 0, lines: [{ id: "PO1", qty: 12, price }] });
+  const sell = (ds: any) => post(ds, { action: "deliver", order: "SO1", ship_from: "P", qty: 12, date: "2027-01-06" });
+  const wrong = supplier(bill(post(ds0, { action: "receive", order: "PO1", qty: 12, date: "2027-01-04" }), "2027-01-05", 130), { action: "cancel_invoice", po: "SI-00001", date: "2027-01-06" }), old = before ? sell(wrong) : wrong;
+  const kept = { ...old, supplier_invoices: old.supplier_invoices.map(({ booked_after: _, booked_on: __, cancelled_entry: ___, ...i }: any) => i) }, right = bill(kept, "2027-01-06", 120), all = before ? right : sell(right);
+  return ["1400", "2110", "5100", "5220"].map((a) => Math.round((buildAccountingView(all).balances.find((b) => b.account === a)?.balance ?? 0) * 100) / 100);
+}));
+
 // ---- 138: SO-1 is due at the depot itself on Fri 8 Jan, two days on the road from the factory. It is picked up at the depot, from the 30 there, on the 8th; on the list for three
 // days ahead it stands from Tue 5 Jan on, not on the 4th. SO-2 goes to a customer a day from the depot: it leaves there on the 7th for the 8th, so it stands on the list on the 4th already.
 T("NEXT-138 an order due at a depot leaves from the depot on its day, not from the factory before it", [[["SO-2", "DC", "2027-01-07", 10]], [["SO-2", "DC", "2027-01-07", 10], ["SO-1", "DC", "2027-01-08", 20]]], () => {
@@ -137,10 +151,41 @@ T("NEXT-142 a step dragged to another place in its machine's list is in that pla
   }
   return wrong;
 });
-// The page says what became of it. A and B are on the line, B is put first: it starts on Mon 4 Jan at 06:00 instead of 08:00, still at 08:00, or not before A.
-T("NEXT-142 the page says where a moved step is and when it starts", ["It starts on Mon 04 Jan 06:00.", "It still starts on Mon 04 Jan 08:00: it was not the order on this machine that held it.", "It could not go there: A still runs before it. It still starts on Mon 04 Jan 08:00."], () => {
-  const lane = (list: string[], b: number): any => ({ origin: "2027-01-04", resources: [{ id: "LINE", sequence: list }], ops: [{ key: "A:10", setup_start: 6 }, { key: "B:10", setup_start: b }] }), was = lane(["A:10", "B:10"], 8), wanted = ["B:10", "A:10"];
-  return [lane(wanted, 6), lane(wanted, 8), was].map((now) => outcome(was, now, "B:10", "LINE", wanted));
+// The page says what became of it, and why. A and B are on the line, B is put first: it starts on Mon 4 Jan at 06:00 instead of 08:00; still at 08:00 for its parts
+// come then, or it is released then, or C is on the machine until then; or not before A, that makes its parts, or what goes into the C they are made from.
+T("NEXT-142 the page says where a moved step is and when it starts", [
+  "It starts on Mon 04 Jan 06:00.", "It still starts on Mon 04 Jan 08:00: its parts are not all there before Mon 04 Jan 08:00.", "It still starts on Mon 04 Jan 08:00: it is not released before Mon 04 Jan 08:00.", "It still starts on Mon 04 Jan 08:00, after C on the same machine.",
+  "It could not go there: A makes parts of B and has to run before it. It still starts on Mon 04 Jan 08:00.", "It could not go there: A makes what goes into the parts of B and has to run before it. It still starts on Mon 04 Jan 08:00.",
+], () => {
+  const op = (order: string, setup_start: number, end: number) => ({ key: `${order}:10`, order, seq: 10, resource: "LINE", unit: 0, setup_start, end }), run = (id: string, made_from: string[], release = 0, parts_ready = 0) => ({ id, made_from, release, parts_ready, hold: null });
+  const lane = (list: string[], b: number, orders = [run("A", []), run("B", [])], more: object[] = []): any => ({ origin: "2027-01-04", resources: [{ id: "LINE", sequence: list }], ops: [list.indexOf("A:10") < list.indexOf("B:10") ? op("A", 6, 8) : op("A", b + 2, b + 4), op("B", b, b + 2), ...more], orders }), was = lane(["A:10", "B:10"], 8), wanted = ["B:10", "A:10"];
+  return [lane(wanted, 6), lane(wanted, 8, [run("B", [], 6, 8)]), lane(wanted, 8, [run("B", [], 8, 8)]), lane(["C:10", ...wanted], 8, [run("B", [], 6, 6)], [op("C", 6, 8)]), lane(["A:10", "B:10"], 8, [run("A", []), run("B", ["A"])]), lane(["A:10", "B:10"], 8, [run("A", []), run("C", ["A"]), run("B", ["C"])])]
+    .map((now) => outcome(was, now, "B:10", "LINE", wanted));
+});
+// Five runs of S share line L: 01, 02, 03, 04, 05. 05 is put second, before 02. Nothing they need is made on another line, so it is second. A run on the
+// other line that could have the goods of 02 sooner than its own took 02 ahead of it, and 05 came third.
+T("NEXT-142 a run is not taken ahead of the one that was put before it", ["MO-0004-01:10", "MO-0004-05:10", "MO-0004-02:10", "MO-0004-03:10", "MO-0004-04:10"], () => {
+  const ds = workshop(70), was = runSchedule(ds), sequence = Object.fromEntries(was.resources.map((r) => [r.id, r.sequence])), rest = sequence.L.filter((k) => k !== "MO-0004-05:10");
+  return runSchedule(ds, { sequence: { ...sequence, L: [rest[0], "MO-0004-05:10", ...rest.slice(1)] }, hold: was.holds, asRun: was.as_run }).resources.find((r) => r.id === "L")!.sequence.slice(0, 5);
+});
+// Every step of 30 workshops, put in some place of the machines it can run on: it is there, or the page names the run that makes its parts, or that is made of it.
+T("NEXT-142 a step that is not where it was put is kept from it by a run it is made from or goes into, and the page says which", [], () => {
+  const wrong: string[] = [];
+  let kept = 0;
+  for (let seed = 1; seed <= 30; seed++) {
+    const ds = workshop(seed), was = runSchedule(ds), sequence = Object.fromEntries(was.resources.map((r) => [r.id, r.sequence])), d = dice(seed);
+    for (const o of was.ops) for (const to of [o.resource, ...o.machines.filter((m) => m !== o.resource)]) {
+      const all = { ...sequence, [o.resource]: sequence[o.resource].filter((k) => k !== o.key) }, wanted = [...all[to]], at = d.int(0, wanted.length);
+      wanted.splice(at, 0, o.key);
+      const now = runSchedule(ds, { sequence: { ...all, [to]: wanted }, hold: was.holds, asRun: was.as_run }), got = now.resources.find((r) => r.id === to)!.sequence, says = outcome(was, now, o.key, to, wanted);
+      if (got.join() === wanted.join()) { if (/could not/.test(says)) wrong.push(`${seed} ${o.key} to place ${at + 1}: ${says}`); continue; }
+      kept++;
+      const m = /^It could not go there: (\S+) makes (?:parts of|what goes into the parts of) (\S+) and has to run before it\./.exec(says), of = new Map(now.orders.map((x) => [x.id, x.made_from]));
+      const into = (id: string): string[] => (of.get(id) ?? []).flatMap((x) => [x, ...into(x)]);
+      if (!m || !into(m[2]).includes(m[1]) || !m.slice(1).includes(o.order)) wrong.push(`${seed} ${o.key} to place ${at + 1}: ${says}`);
+    }
+  }
+  return kept > 20 ? wrong : [`only ${kept} were kept from their place`];
 });
 // The dates sent to the plan are the Schedule's own. Scheduled again, no more is late than when they were sent.
 T("NEXT-SENT what was sent is as late as it was when it is scheduled again", [], () => examples().filter(([n]) => ["chennai_port_pumps", "kitchenware_network", "cpg_fresh_dairy", "pharma_cold_chain"].includes(n)).flatMap(([n, ds]) => {

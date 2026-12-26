@@ -7,6 +7,8 @@ import { api } from "../api/client";
 import type { Clash } from "../api/types";
 import { href, go } from "../lib/router";
 import { confirmAction } from "./ConfirmDialog";
+import { dayName, qty } from "../lib/format";
+import { Loc, Prod } from "../lib/names";
 import { Badge } from "./ui";
 import { store, unsaved, useStore } from "../state/store";
 
@@ -73,7 +75,34 @@ export function NotTaken() {
 
 /** Speaks up when saving needs the planner. */
 export function SaveBanner() {
-  return <><NotTaken /><SavingBanner /></>;
+  return <><NotTaken /><LeftOut /><SavingBanner /></>;
+}
+
+/** Orders of yours that were not kept, because a colleague had ordered the same goods first: both side by side, until
+ *  you say whether yours is wanted too. */
+function LeftOut() {
+  const company = useStore((s) => s.company), left = company?.live && company.role !== "viewer" ? company.leftOut : undefined;
+  if (!left) return null;
+  const orders = [...new Set(left.orders.map((l) => l.order))], many = orders.length > 1, { by } = left, n = left.orders.length;
+  const made = (l: { kind: string }) => (l.kind === "purchase" ? "order" : l.kind === "transfer" ? "transfer" : "production order");
+  return <div className="banner warning left-out clash-chooser" role="alert" aria-label="Ordered by both of you">
+    <div className="clash-head">
+      <span><b>{by === "You" ? "You had ordered" : `${by} ordered`} the same goods first{by === "You" ? ", in another window" : ""}.</b> The first order stands and {n === 1 ? "yours is" : "yours are"} left out, so nothing is bought twice. Everything else you both changed is kept.</span>
+      <span className="spacer" />
+      {many && <button className="btn sm" onClick={() => store.answerLeftOut(left.orders, true)}>Order all of mine too</button>}
+      <button className="btn sm ghost" onClick={() => store.answerLeftOut(left.orders, false)}>Leave {n === 1 ? "it" : "them"} out</button>
+    </div>
+    <ul className="clash-list left-rows">{left.orders.map((l, i) => {
+      const lines = left.orders.filter((x) => x.order === l.order), one = left.orders.findIndex((x) => x.order === l.order) === i;
+      return <li key={`${l.order} ${i}`} className="clash">
+        <span><b><Prod id={l.product} /></b> <span className="muted"><Loc id={l.location} /></span></span>
+        <span><span className="muted">{by === "You" ? "First order" : `${by}'s order`}: </span>{l.theirs.map((t) => `${qty(t.qty)} due ${dayName(t.due)} (${t.order})`).join(", ")}</span>
+        <span><span className="muted">Yours, left out: </span>{qty(l.qty)} due {dayName(l.due)}</span>
+        {one && <button className="btn sm accent" title={`Adds your ${made(l)} beside the first, under the next free number`}
+          onClick={() => store.answerLeftOut(lines, true)}>Order mine too{lines.length > 1 ? ` (${lines.length} lines)` : ""}</button>}
+      </li>;
+    })}</ul>
+  </div>;
 }
 
 function SavingBanner() {

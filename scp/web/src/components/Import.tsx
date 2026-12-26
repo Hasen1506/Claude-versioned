@@ -36,7 +36,7 @@ export function ImportPanel({ ds, ckey, onClose, kinds }: { ds: Dataset; ckey: C
 
   const cols = useMemo(() => (schema ? columnsFor(schema, ckey, kind) : []), [schema, ckey, kind]);
   // title and total rows left out; months (or weeks) across the top of a sales sheet become one row per period
-  const read = useMemo(() => (grid && cols.length ? tableFor(grid, cols, ckey, dayFirst) : null), [grid, cols, ckey, dayFirst]);
+  const read = useMemo(() => (grid && cols.length ? tableFor(grid, cols, ckey, dayFirst, (x) => (ds.products ?? []).some((p) => [p.id, p.name].some((n) => n?.toLowerCase() === x.toLowerCase()))) : null), [grid, cols, ckey, dayFirst, ds]);
   const table = read?.grid ?? null;
   // a file with no column for the place is about one place: the only one there is, or the one chosen here
   const places = useMemo(() => (ds.locations ?? []).filter((l) => l.type !== "supplier" && (l.type !== "customer" || ckey === "demand" || ckey === "history")), [ds, ckey]);

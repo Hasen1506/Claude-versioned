@@ -7,7 +7,7 @@
 .save-chip.warn { color: var(--warning-text); border-color: var(--warning); background: var(--warning-soft); }
 .save-chip.bad { color: var(--critical-text); border-color: var(--critical); background: var(--critical-soft); }
 .save-chip.bad .save-dot { background: var(--critical); }
-.save-banner { margin: 14px 22px 0; }
+.save-banner, .left-out { margin: 14px 22px 0; }
 .save-banner .spacer { flex: 1; }
 /* an open record covers the page: what was not saved, and its buttons, stay in reach at the foot of the record */
 body:has(.md-drawer-backdrop) .save-banner:not(.info) { position: fixed; z-index: 61; right: 12px; bottom: 12px; margin: 0; width: min(616px, calc(100vw - 24px)); box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2); }
@@ -16,6 +16,9 @@ body:has(.save-banner:not(.info)) .md-drawer-body { padding-bottom: 170px; }
 .clash-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .clash-list { display: flex; flex-direction: column; gap: 10px; max-height: 55vh; overflow: auto; }
 .clash { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px 8px; margin: 0; background: var(--surface); min-width: 0; }
+.left-rows { list-style: none; margin: 0; padding: 0; }
+.left-rows .clash { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; padding: 8px 10px; color: var(--text); flex: none; }
+.left-rows .btn { margin-left: auto; }
 .clash legend { font-weight: 600; font-size: 13px; padding: 0 4px; overflow-wrap: anywhere; }
 .clash td.strong { font-weight: 700; }
 .clash th label { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; }
@@ -35,7 +38,7 @@ ol.history > li > .btn.ghost { align-self: flex-start; }
 .history-compare { margin-top: 8px; display: flex; flex-direction: column; gap: 12px; }
 @media (max-width: 900px) {
   .save-chip { max-width: 44vw; padding: 3px 6px; }
-  .save-banner { margin: 10px 16px 0; }
+  .save-banner, .left-out { margin: 10px 16px 0; }
   .history-when { min-width: 0; }
 }
 .inline-form .input { flex: 1 1 200px; width: auto; max-width: 320px; }

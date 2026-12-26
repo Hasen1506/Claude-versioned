@@ -378,13 +378,23 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
     // without its place: on its day, ahead of the bills that were entered after it, the right one most likely
     return [{ kept: !!after, e: !e || !after ? { date: on, rank: 1, n, ...about(i), run } : { date: i.lines.some((l) => direct.has(l.order)) && on > after.date ? on : after.date, rank: 0, at: after.at + 0.4, n, ...about(i), run } }];
   })].sort((a, b) => a.e.n - b.e.n);
-  // those from before their place was kept stand on their day, which can be later than the last goods: what was entered since comes after all of them
+  // those from before their place was kept stand on their day, which can be later than the last goods: what was entered since comes after all of them,
+  // and still before the goods that were posted after it. Where both can't be, on the day of the update itself, the ones without a place give way
   let newest: Event | undefined;
-  const entries = inOrder.map(({ e, kept }): Event => {
-    const x = kept && newest && inTurn(e, newest) < 0 ? { ...e, date: newest.date, rank: newest.rank, at: newest.at } : e;
+  const entries: Event[] = [];
+  for (const { e, kept } of inOrder) {
+    let x = e;
+    if (kept && newest && inTurn(e, newest) < 0) {
+      const next = all[Math.floor(e.at!) + 1], stop = next && place.get(next.id)!;
+      if (stop && inTurn({ ...newest, date: stop.date, rank: 0, at: stop.at }, newest) < 0) {
+        const to = { date: stop.date, rank: 0, at: e.at };
+        for (const y of entries) if (inTurn({ ...y, ...to }, y) < 0) Object.assign(y, to);
+        x = { ...e, ...to };
+      } else x = { ...e, date: newest.date, rank: newest.rank, at: newest.at };
+    }
     if (!newest || inTurn(newest, x) < 0) newest = x;
-    return x;
-  });
+    entries.push(x);
+  }
   const moved = moves.map((m, n): Event => ({ ...place.get(m.id)!, rank: 0, n, on: [{ order: m.reference ?? "", product: m.product }], run: () => move(m) }));
   const events = [...[...outside, ...revaluations].map((x, n): Event => ({ ...x, n })), ...moved, ...entries].sort(inTurn);
   events.forEach((e, at) => e.run(at));

@@ -510,8 +510,44 @@ test("70: the place said to get the most of a product there in time does, and it
     const now = late(r);
     for (const at of ["PUNE-PLANT", "DELHI-DEPOT"]) { const other = late(start(files, { other: { "serves|Zenith": at } } as Answers)); for (const i of items) if (now[i] > other[i] + 1e-6) wrong.push(`seed ${seed}: ${i} ${now[i]} late as proposed, ${other[i]} from ${at}`); }
   }
-  // the reading of files works it out without the whole plan, which shares goods between a late order and the next in its own way: 1 in 100 may differ
-  assert.ok(said > 80 && wrong.length <= said / 50, `${said}: ${wrong.join("; ")}`);
+  // it is said only where it holds whichever way the plan shares the goods out: never wrong, and still said
+  assert.ok(said > 50 && !wrong.length, `${said}: ${wrong.join("; ")}`);
+});
+// Zenith wants 100 on Tue 29 Dec and 20 on 5 Jan, two days from either place, and 14 days to buy is too late for both. The factory has 40: in time for the 29th.
+// 130 on order come into the depot on Sun 27 Dec: they leave on Monday, are with Zenith on the 30th, and only the 20 are in time. The depot got "the most there in time":
+// not so. With nothing anywhere, none comes in time from either; with 100 in both, all of it from both.
+test("70: what is said of the places that can serve a customer is so in the plan, or it is left to the plan", () => {
+  const why = (files: ReturnType<typeof factoryAndDepot>, answers: Answers = {}) => asked(start(files, answers), "serves").map((q) => q.why), one = factoryAndDepot(40, 0, 14, [["Zenith", 14, 20], ["Zenith", 7, 100]], TODAY, [csv("open purchases", `PO No,Supplier,Item,Plant,Qty,Delivery Date\nP0,Steel Co,MG,Delhi Depot,130,${inDays(5)}`)]);
+  assert.deepEqual(why(one), ["The files don't say. Delhi Depot is proposed because it has the goods or gets them. Whether another place gets more there in time, the plan will show."]);
+  const chosen = { other: { "serves|Zenith": "DELHI-DEPOT" } } as Answers;
+  assert.deepEqual(why(factoryAndDepot(0, 0, 14, [["Zenith", 3, 100]]), { other: { "serves|Zenith": "DELHI-DEPOT" } } as Answers).concat(why(factoryAndDepot(100, 100, 14, [["Zenith", 5, 100]]), chosen)),
+    ["You chose Delhi Depot. By our estimate nothing gets there in time from any of these places.", "You chose Delhi Depot. By our estimate as much gets there in time from any of these places."]);
+  // two or three places, one to three products and customers, goods on order: every such sentence held against the plan with each place chosen
+  let said = 0;
+  const wrong: string[] = [];
+  for (let seed = 1; seed <= 400; seed++) {
+    const d = dice(seed), places = ["Pune Plant", "Delhi Depot", ...(d.chance(0.5) ? ["Goa Depot"] : [])], items = ["MG", "TS", "RX"].slice(0, d.int(1, 3)), rows = (n: number, make: () => string[]) => Array.from({ length: n }, make).flat().join("\n");
+    const files = [csv("stock", "Item,Plant,Qty\n" + items.flatMap((i) => places.map((p) => `${i},${p},${d.pick([0, 0, 5, 40, 90, 300])}`)).join("\n")), csv("suppliers", "Supplier,Item,Plant,Lead Time (Days),Price\n" + items.map((i) => `Steel Co,${i},Pune Plant,${d.pick([2, 7, 14])},Rs 100`).join("\n")),
+      csv("orders", "Customer,Item,Delivery Date,Qty\n" + rows(d.int(2, 7), () => [`${d.pick(["Zenith", "Apex", "Omega"])},${d.pick(items)},${inDays(d.int(2, 14))},${d.int(1, 12) * 10}`])),
+      ...(d.chance(0.4) ? [csv("open purchases", `PO No,Supplier,Item,Plant,Qty,Delivery Date\nP1,Steel Co,${d.pick(items)},${d.pick(places)},${d.int(1, 20) * 10},${inDays(d.int(1, 8))}`)] : [])];
+    const first = start(files);
+    for (const q of asked(first, "serves")) {
+      const seen = q.choices!.map((c) => c.value).filter((v) => v && v !== "each"), names = new Map(q.choices!.map((c) => [c.label, c.value]));
+      const of = (v: string) => { const r = v ? start(files, { other: { [`serves|${q.subject}`]: v } } as Answers) : first, b = computePlanBundle(r.dataset as never), own = r.dataset.demand!.filter((o) => o.location === q.subject), got = Object.fromEntries(own.map((o) => [o.product, 0]));
+        for (const o of own) got[o.product] += o.qty - [...b.reqCoverage].filter(([id]) => id === `D:${o.id}` || id.startsWith(`D:${o.id}:`)).reduce((t, [, c]) => t + c.lateQty, 0);
+        return { v, why: asked(r, "serves").find((x) => x.subject === q.subject)?.why ?? "", got }; };
+      const runs = ["", ...seen].map(of), sum = (x: { got: Record<string, number> }) => Object.values(x.got).reduce((a, b) => a + b, 0), most = Math.max(...runs.map(sum));
+      for (const x of runs) {
+        const bad = (is: boolean) => { said++; if (!is) wrong.push(`seed ${seed} ${q.subject} ${x.v}: ${x.why} ${JSON.stringify(runs.map((r) => [r.v, r.got]))}`); };
+        if (/each product comes from the place that gets the most/.test(x.why)) bad(Object.keys(x.got).every((i) => runs.every((r) => x.got[i] >= r.got[i] - 1e-6)));
+        else if (/gets the most there in time/.test(x.why)) bad(sum(x) >= most - 1e-6 && most > 0);
+        else if (/nothing gets there/.test(x.why)) bad(most <= 1e-6);
+        else if (/as much gets there/.test(x.why)) bad(runs.every((r) => Math.abs(sum(r) - most) < 1e-6));
+        else if (/ would by our estimate get more /.test(x.why)) bad([...names].some(([label, v]) => x.why.includes(`${label} `) && runs.some((r) => r.v === v && Object.keys(r.got).some((i) => r.got[i] > x.got[i] + 1e-6))));
+      }
+    }
+  }
+  assert.ok(said > 200 && !wrong.length, `${said} said, ${wrong.length} wrong: ${wrong.slice(0, 4).join("\n")}`);
 });
 
 test("121: a place that was chosen and has run empty is asked about again", () => {

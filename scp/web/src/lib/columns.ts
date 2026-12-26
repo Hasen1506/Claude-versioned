@@ -4,7 +4,7 @@
 import { countsIt, isTotalHeading, isTotalRow, isWorth, plain, readBatch, readDate, readHeading, readNumber, readPeriod, readUnit, type Heading } from "../../../../server/cells";
 import { lineOf, type Grid } from "./tabular";
 
-export { canCount, roughly, FAR_MORE, titleFits, isWorth, plain, readBatch, surely, titleOf, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, unitsIn, type Heading, type Unit } from "../../../../server/cells";
+export { canCount, roughly, FAR_MORE, countsIt, titleFits, isWorth, plain, readBatch, surely, titleOf, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, unitsIn, type Heading, type Unit } from "../../../../server/cells";
 
 // ---- the words, best first -----------------------------------------------------------------------------------------
 export const ITEM = ["product", "productid", "productcode", "sku", "skucode", "skuid", "itemcode", "itemno", "itemid", "item", "stockitem", "material", "materialcode", "materialnumber", "materialno", "partnumber", "partno", "article", "productname", "itemname", "itemdescription", "particulars"];
@@ -22,13 +22,19 @@ export const PERIOD = [...["month", "week", "period"].flatMap((p) => ["", "of", 
   "wc", "forecastdate", "startdate", "startingdate"];
 /** An order's quantity is what was ordered: what has been shipped of it is another number. */
 export const ORDER_QTY = ["orderedqty", "orderedquantity", "qtyordered", "quantityordered", ...QTY.filter((w) => w !== "shippedqty")];
+/** What is still to come or to go. Beside what was ordered, this is an order's quantity. */
+export const OPEN_QTY = ["open", "pending", "balance", "bal", "outstanding", "remaining"].flatMap((w) => [`${w}qty`, `${w}quantity`, `qty${w}`, `quantity${w}`, `${w}orderqty`]);
+/** The column with what was ordered at first, in a list whose quantity is what is still open. */
+export const orderedBeside = (heads: Heading[], qty: number): number =>
+  OPEN_QTY.some((w) => says(heads[qty], w)) ? heads.findIndex((h, i) => i !== qty && h.unit?.name === heads[qty].unit?.name && ["orderedqty", "orderedquantity", "qtyordered", "quantityordered", "orderqty", "orderquantity", "qty", "quantity"].some((w) => says(h, w))) : -1;
 /** What has already come of an order: the quantity beside it is what was ordered. */
 export const COME_QTY = ["receivedqty", "qtyreceived", "received", "receivedquantity", "grnqty", "grqty", "grn", "goodsreceived", "inwardqty", "deliveredqty", "qtydelivered", "delivered", "deliveredquantity", "suppliedqty"];
 /** And of a customer's order what has gone. What a supplier has shipped is still to come. */
-export const DONE_QTY = [...COME_QTY, "dispatchedqty", "despatchedqty", "shippedqty", "qtyshipped"];
+export const SHIPPED_QTY = ["dispatched", "despatched", "shipped"].flatMap((w) => [`${w}qty`, `qty${w}`, `${w}quantity`, `quantity${w}`]);
+export const DONE_QTY = [...COME_QTY, ...SHIPPED_QTY];
 export const STATE = ["status", "orderstatus", "postatus", "sostatus", "linestatus", "deliverystatus"];
 /** What is left of an order's quantity: that itself, or what was ordered less what has come. */
-export const stillOpen = (qtyHeading: string, qty: number, done: number) => (/open|pending|balance|outstanding|remaining/.test(plain(qtyHeading)) ? qty : Math.max(0, +(qty - done).toFixed(6)));
+export const stillOpen = (qtyHeading: string, qty: number, done: number) => (/open|pending|bal|outstanding|remaining/.test(plain(qtyHeading)) ? qty : Math.max(0, +(qty - done).toFixed(6)));
 /** Does a status say nothing more is to come? What a supplier has shipped still is, and a customer's order that is received or made has yet to go. */
 export const isOver = (status: string, purchase: boolean) => {
   // an order, an advance or an invoice that is received, or goods that are made, have not come yet
@@ -69,6 +75,12 @@ export function rhythm(dates: string[]): "week" | "month" | null {
 /** How many the quantities of a parts list are for. */
 export const OUTPUT = ["makes", "batchsize", "batchqty", "batchquantity", "outputqty", "output", "baseqty", "basequantity", "standardbatch", "batchoutput", "yieldqty", "parentqty", "fgqty"];
 
+/** Is this price what is left after the discount? "Net Rate" and "Price after discount" are; "Rate (net of GST)" only has the tax off. */
+export const afterDiscount = (h: Heading): boolean => {
+  const t = h.words.join(" ");
+  return !/\bbefore\b.*\bdisc/.test(t) && (/\bdiscounted\b/.test(t) || /\b(after|nett?|less)\b.*\bdisc/.test(t) || /\bnett?\b(?! (of|gst|cgst|sgst|igst|vat|tax|taxes|duty|duties|cess|freight)\b)/.test(t));
+};
+
 /** The columns that say what a row is about: the item, the place, the customer, a recipe's product and its part. */
 const NAMED = [ITEM, PLACE, PARTY, ["id", "code"], ["parent", "parentitem", "finishedproduct", "finishedgood", "fg", "assembly"],
   ["component", "componentitem", "componentname", "child", "childitem", "part", "partname", "rawmaterial", "input", "ingredient"]];
@@ -89,7 +101,7 @@ export interface Table {
 }
 
 /** Find the headings (a report often has its name and dates above them) and leave out the rows that are totals. */
-export function tableIn(grid: Grid, known: (heading: string) => boolean): Table {
+export function tableIn(grid: Grid, known: (heading: string) => boolean, product: (name: string) => boolean = () => false): Table {
   const line = (i: number) => lineOf(grid, i);
   // "Batch Size | 50 | Nos" are words of a heading with a number between them: a title in cells of its own
   const titled = (cells: string[]) => (cells.length <= 2 || (cells.length === 3 && readNumber(cells[1]) !== null && !!readUnit(cells[2]))) ? readBatch(cells.join(" ")) : null;
@@ -104,17 +116,23 @@ export function tableIn(grid: Grid, known: (heading: string) => boolean): Table 
   const sum = (row: string[]) => numbers(row).some(([k, n]) => n !== 0 && [all[k], part[k]].some((s) => s !== undefined && Math.abs(s - n) < 0.005 * Math.abs(n)));
   let under = out.above;
   const top = (grid[head] ?? []).map(plain), wide = (grid[head] ?? []).filter((c) => c.trim()).length;
+  // the column of the product a recipe is of
+  const made = names[4][0] ?? names[0].find((i) => !names[5].includes(i)) ?? -1;
+  let last = "";
   grid.slice(head + 1).forEach((row, i) => {
     const cells = row.filter((c) => c.trim());
     if (!cells.length || top.every((h, k) => h === plain(row[k] ?? ""))) return;
     // the next recipe's own title, and its headings once more; only a parts list has recipes
     if (wide > 2 && names[names.length - 1].length) {
       const title = titled(cells), below = title?.last ? grid.slice(head + 2 + i).find((r) => r.filter((c) => c.trim()).length > 2 && !top.every((h, k) => h === plain(r[k] ?? ""))) : null;
-      // "PUMP - 100 Nos" is a title when the pump's parts follow
-      if (title && (!title.last || below?.some((c) => countsIt(title, c)))) { under = [cells.join(" ")]; return; }
+      // "PUMP - 100 Nos" is a title when the pump's parts follow, or those of another product than above: its rows may only
+      // have codes. Between two rows of one recipe "Fasteners - 12 nos" is no title, and "BOLT | 12 nos" is a part
+      const next = (below?.[made] ?? "").trim(), other = next && next !== last && names[5].every((k) => !(row[k] ?? "").trim() || cells.length === 1);
+      if (title && (!title.last || other || below?.some((c) => countsIt(title, c)))) { under = [cells.join(" ")]; return; }
     }
+    last = (row[made] ?? "").trim() || last;
     out.under.set(line(head + 1 + i), under);
-    if (isTotalRow(row, (v, c) => seen.has(`${c}|${v.toLowerCase()}`), names, () => sum(row))) { part.length = 0; out.totals.push({ line: line(head + 1 + i), why: "a total of the rows above" }); return; }
+    if (isTotalRow(row, (v, c) => seen.has(`${c}|${v.toLowerCase()}`), names, () => sum(row), product)) { part.length = 0; out.totals.push({ line: line(head + 1 + i), why: "a total of the rows above" }); return; }
     for (const [k, n] of numbers(row)) { all[k] = (all[k] ?? 0) + n; part[k] = (part[k] ?? 0) + n; }
     row.forEach((c, k) => seen.add(`${k}|${c.trim().toLowerCase()}`));
     out.grid.push(row); out.lines.push(line(head + 1 + i));

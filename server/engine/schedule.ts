@@ -44,8 +44,8 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
   const startOf = (x: SchedOrderSpec) => x.placed?.steps[0]?.start ?? Infinity;
   const inPlace = [...specs].sort((a, b) => startOf(a) - startOf(b) || a.id.localeCompare(b.id));
   const sooner = (x: SchedOrderSpec): SchedOrderSpec => ({ ...x, releaseHr: x.couldHr, early: true });
-  const evaluate = (order: SchedOrderSpec[], o: { backward?: boolean; overtime?: boolean; machines?: Map<string, string> | null; compare?: Map<string, number>; plan?: boolean } = {}) =>
-    evaluateSequence(ds, order, clocks, origin, dayStart, minorFactor, weights, o.overtime ?? allowOvertime, holds, o.backward ?? false, backwardBufferDays, o.compare, o.machines, o.plan ?? false);
+  const evaluate = (order: SchedOrderSpec[], o: { backward?: boolean; overtime?: boolean; machines?: Map<string, string> | null; compare?: Map<string, number>; plan?: boolean; strict?: boolean } = {}) =>
+    evaluateSequence(ds, order, clocks, origin, dayStart, minorFactor, weights, o.overtime ?? allowOvertime, holds, o.backward ?? false, backwardBufferDays, o.compare, o.machines, o.plan ?? false, o.strict);
 
   const plan = evaluate(inPlace, { plan: true }), before = new Map(plan.orders.map((o) => [o.id, o.completion]));
   const held = Object.values(holds).some((hr) => hr > 0), same = plan.resources.every((r) => !wanted[r.id] || r.sequence.join() === wanted[r.id].join());
@@ -57,10 +57,11 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
     const machines = lists.length ? new Map(lists.flatMap(([id, keys]) => keys.map((k): [string, string] => [k, id]))) : null, early = new Set(asRun?.early ?? []);
     const fromPlan = !asRun || !!(asRun.plan || asRun.moved); // started from the plan's own: a run may still start where the plan had it, also after a second move
     const runs = specs.map((x) => (early.has(x.id) ? sooner(x) : !fromPlan ? x : { ...x, releaseHr: Math.min(x.releaseHr, startOf(x)) })), known = new Map(runs.map((x) => [x.id, x]));
-    const inOrder = (turn: Map<string, number>) => evaluate([...runs].sort((a, b) => (turn.get(a.id) ?? 1e9) - (turn.get(b.id) ?? 1e9) || a.dueHr - b.dueHr), { backward: asRun?.backward, overtime: asRun ? asRun.overtime : allowOvertime, machines, compare: before });
+    const inOrder = (turn: Map<string, number>, strict = false) => evaluate([...runs].sort((a, b) => (turn.get(a.id) ?? 1e9) - (turn.get(b.id) ?? 1e9) || a.dueHr - b.dueHr), { backward: asRun?.backward, overtime: asRun ? asRun.overtime : allowOvertime, machines, compare: before, strict });
+    const asked = (r: typeof result) => r.resources.every((x) => !wanted[x.id] || x.sequence.join() === wanted[x.id].join());
     const turn = inTurn([...(asRun?.order ?? inPlace.map((x) => x.id)), ...lists.flatMap(([, keys]) => keys.map(orderOf))].filter((id) => known.has(id)));
     result = inOrder(turn);
-    if (result.resources.some((r) => wanted[r.id] && r.sequence.join() !== wanted[r.id].join())) {
+    if (!asked(result)) {
       // somebody moved a step: next is always a run that is first on every machine it needs. A run goes over all its machines in one turn, so where the
       // others still list it as it was, the machine it was moved on decides, and what is made from a run moved back waits for it; else in the turn it had
       const makers = new Map(runs.map((x) => [x.id, x.steps.flatMap((st) => st.parts.flatMap((q) => q.made.map((m) => m.id)))])), shown = asRun && !asRun.plan ? result : plan, off = new Set(shown.resources.filter((r) => wanted[r.id] && r.sequence.join() !== wanted[r.id].join()).map((r) => r.id));
@@ -73,6 +74,9 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
         left.delete(id);
       }
       result = inOrder(inTurn(next));
+      // a run that another could use the goods of sooner went ahead of what was put before it: not if the order can be had without that
+      const strict = asked(result) ? result : inOrder(inTurn(next), true);
+      if (asked(strict)) result = strict;
     }
     if (fromPlan) result = { ...result, as_run: { ...result.as_run, moved: true } };
   } else if (opts?.forceRule) {

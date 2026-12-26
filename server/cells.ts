@@ -158,8 +158,11 @@ export function readBatch(title: string): Batch | null {
       const rest = text.slice(m.index + m[0].length);
       return { qty, unit: readUnit("EA")!, word: `${word} ${/^\s*([a-z0-9]*)/i.exec(rest)![1].toLowerCase()}`, ...(PIECES.test(word) && ONLY_BOM.test(text.slice(0, m.index)) ? { of: rest.trim() } : {}) };
     }
-    if (qty && qty > 1 && Number.isInteger(qty) && word.length > 2 && !readUnit(word) && !NO_THING.test(word)) return { qty, unit: readUnit("EA")!, word };
+    if (qty && qty > 1 && Number.isInteger(qty) && word.length > 2 && !readUnit(word) && !NO_THING.test(word)) return { qty, unit: readUnit("EA")!, word, called: `${word}${text.slice(m.index + m[0].length).split(/\b(?:for|with|of|in|to|by|w)\b|[^\sa-z0-9]/i)[0]}` };
   }
+  // "Batch Size: 50": of whatever the product is counted in
+  const b = /\b(?:(?:batch|lot)\s+(?:size|qty|quantity|of)|(?:base|std|standard)\s+(?:qty|quantity|batch))\s*[:=\u2013-]?\s*(\d[\d,]*(?:\.\d+)?)\s*(?=$|[^\sa-z0-9%.,]|(?:dt|dtd|dated|date|as on|wef|rev|ref)\b)/i.exec(text), size = b && readNumber(b[1]);
+  if (size && size > 1) return { qty: size, unit: readUnit("EA")!, bare: true };
   // "BOM - 100 nos", and "PUMP - 100 Nos" when it is about the pump
   const m = /^(.*?)[\s:=\u2013-]*(?<![\d.,])(\d[\d,]*)\s*(nos|pcs|pieces|units)\s*\.?\s*$/i.exec(text), qty = m && readNumber(m[2]);
   if (!m || !qty || qty < 2) return null;
@@ -170,16 +173,34 @@ const BOM = /\b(?:bom|bill of materials?|recipe|formula|(?:parts?|materials?)(?:
 /** How many a recipe's title says it makes. `word` is what it calls them when that is no unit: "100 pumps". */
 export interface Batch {
   qty: number; unit: Unit; word?: string;
+  /** That word and what follows it: "control panels". */
+  called?: string;
   /** What the count is of, by the title's own words: "100 nos pump". `last`: the count stands after it, "PUMP - 100 Nos". */
   of?: string; last?: boolean;
+  /** "Batch Size: 50" names no unit: it is the product's own. */
+  bare?: boolean;
 }
 const COUNTED = new Set<Unit["of"]>(["piece", "pack", "mass", "volume", "length"]);
 // a size, a time or a version, not a number of things made
 const NO_THING = /^(phase|pole|poles|stage|way|core|ply|star|speed|inch|inches|watt|watts|volt|volts|amp|amps|rpm|bar|bhp|kva|people|persons|shifts?|years?|quarters?|revision|rev|version|batch|batches|lots?|orders?|customers?|and|the|to|or|jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)$/;
+const WHITE = /^(black|white|blue|red|green|grey|gray|brown|yellow|silver|gold|golden|ivory|cream|large|medium|small|mini|big|new|old|assembly|assy|model|type|series|single|double|deluxe|premium|standard|std|nos|pcs|pieces|units)$/;
+/** What a product is, by its name: a "Motor Control Panel" is a panel and a "Panel for 2 motors" too, a "Ceiling Fan 48 inch White" is a fan. */
+const headOf = (name: string): string => {
+  const words = name.toLowerCase().split(/\b(?:for|with|of|in|to|by|w)\b|[,;([/]|\s\d/)[0].split(/[^a-z]+/).filter((w) => w.length > 2);
+  return words.filter((w) => !WHITE.test(w) && !readUnit(w)).at(-1) ?? "";
+};
+const stemOf = (word: string) => word.replace(/(?<=[sxzh])es$|s$/, "").replace(/ie$/, "y");
+/** Do the title's words name this product (its code, then its name), and not only something in it? "2 nos motor" over a
+ *  "Motor Control Panel" is what the panel is for, perhaps. */
+const namesIt = (words: string, name: string) => {
+  const at = words.toLowerCase(), code = name.trim().split(/\s+/)[0].toLowerCase(), called = name.trim().slice(code.length).trim() || name, head = headOf(called);
+  if (!head || !/[a-z]{3}/.test(at.replace(/\b(nos|pcs|pieces|units)\b/g, "")) || (at.split(/\s+/).includes(code) && (/\d/.test(code) || code === called.toLowerCase() || !called.toLowerCase().split(/[^a-z0-9]+/).includes(code)))) return true;
+  return at.split(/[^a-z0-9]+/).some((w) => w.length > 2 && stemOf(w) === stemOf(head));
+};
 /** Is that word this product's own name? "pumps" is, of a "Pump 5 HP", and "3 phase" is not how many of a "3 phase motor". */
 const callsIt = (batch: Batch, name: string) => {
   const stem = (batch.word ?? "").replace(/(?<=[sxzh])es$|s$/, "").replace(/ie$/, "y"), at = name.toLowerCase();
-  return !batch.word || /^sets?$/.test(batch.word) || (new RegExp(`\\b${stem}`).test(at) && !new RegExp(`\\b${batch.qty}[ -]*${stem}`).test(at));
+  return !batch.word || /^sets?$/.test(batch.word) || (new RegExp(`\\b${stem}`).test(at) && !new RegExp(`\\b${batch.qty}[ -]*${stem}`).test(at) && namesIt(batch.called ?? batch.word, name));
 };
 /** Does the title count this product by its name? Not when the count is in the name itself: a "Strip of 10 pcs". */
 export const countsIt = (batch: Batch, name: string) => {
@@ -189,7 +210,7 @@ export const countsIt = (batch: Batch, name: string) => {
 /** Is the recipe surely for as many as its title says? "100 nos pump" can be a set for a hundred: it is not when every
  *  part goes in by the hundred. A set or a pack of 24 has 24 in it itself. */
 export const surely = (batch: Batch, name: string, parts: number[]) =>
-  batch.of === undefined ? callsIt(batch, name) : countsIt(batch, name) && !/\b(sets?|kits?|packs?|box|combo|assorted)\b/i.test(`${name} ${batch.of}`) && parts.length > 0 && parts.every((q) => q > 0 && Number.isInteger(+(q / batch.qty).toFixed(6)));
+  batch.of === undefined ? callsIt(batch, name) : countsIt(batch, name) && namesIt(batch.of, name) && !/\b(sets?|kits?|packs?|box|combo|assorted)\b/i.test(`${name} ${batch.of}`) && parts.length > 0 && parts.every((q) => q > 0 && Number.isInteger(+(q / batch.qty).toFixed(6)));
 /** The title among these, nearest first, that says how much of this product is made. One that counts another product of the file is not about it. */
 export function titleOf(titles: string[], name: string, others: () => string[]): { title: string; batch: Batch } | null {
   let maybe: { title: string; batch: Batch } | null = null;
@@ -197,7 +218,9 @@ export function titleOf(titles: string[], name: string, others: () => string[]):
     const batch = readBatch(title);
     if (!batch) continue;
     if (!batch.last || countsIt(batch, name)) return { title, batch };
-    if (!others().some((x) => countsIt(batch, x))) maybe ??= { title, batch };
+    // another one of the file, by all its words: a "Table Fan" beside it is not the title's "Ceiling Fan"
+    const words = (batch.of ?? "").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+    if (!others().some((x) => countsIt(batch, x) && words.every((w) => new RegExp(`\\b${stemOf(w)}`).test(x.toLowerCase())))) maybe ??= { title, batch };
   }
   return maybe;
 }
@@ -232,11 +255,13 @@ const MAYBE_TOTAL = /\S\s+totals?[ :.=-]*$|^(?:sub[ -]?|grand )?totals?[ :-]+(?:
 /** A row that adds up the ones above: "Total" with nothing but numbers beside it, or "MG-750 Total" under MG-750's rows.
  *  "Total" alone is no item, place or customer either, whatever else stands in the row: `names` says which columns hold
  *  which of them, and a row with "Total" as its item's name but a code of its own is an item. `sum`: whether one of its
- *  numbers is what the rows above add up to. */
-export function isTotalRow(cells: string[], above: (value: string, column: number) => boolean, names: number[][] = [], sum: () => boolean = () => false): boolean {
+ *  numbers is what the rows above add up to. "Overall" with nothing but numbers beside it is a total whatever they add
+ *  up to, unless `product` knows one of that name: then the sum decides. */
+export function isTotalRow(cells: string[], above: (value: string, column: number) => boolean, names: number[][] = [], sum: () => boolean = () => false, product: (name: string) => boolean = () => false): boolean {
   // "Overall" with a place beside it is a product of that name, even when its number is what the others add up to
   const alone = cells.filter((c) => /[a-z0-9]/i.test(c) && readNumber(c) === null).length <= 1;
-  const total = (cell: string) => { const c = cell.replace(/^[\s*_=~#]+|[\s*_=~#]+$/g, ""); return TOTAL.test(c) || PART_TOTAL.test(c) || ((MAYBE_TOTAL.test(c) || (alone && ONE_WORD.test(c))) && sum()); };
+  const only = alone && cells.some((c) => readNumber(c) !== null);
+  const total = (cell: string) => { const c = cell.replace(/^[\s*_=~#]+|[\s*_=~#]+$/g, ""); return TOTAL.test(c) || PART_TOTAL.test(c) || (only && ONE_WORD.test(c) && !product(cell.trim())) || ((MAYBE_TOTAL.test(c) || (alone && ONE_WORD.test(c))) && sum()); };
   if (names.some((cols) => { const said = cols.map((i) => (cells[i] ?? "").trim()).filter(Boolean); return said.length > 0 && said.every(total); })) return true;
   const filled = cells.map((c, i) => [c.trim(), i] as const).filter(([c]) => c);
   const at = filled.find(([c, i]) => total(c) || (/\S\s+total$/i.test(c) && above(c.replace(/\s+total$/i, "").trim(), i)));
