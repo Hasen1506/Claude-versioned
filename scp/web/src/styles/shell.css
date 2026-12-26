@@ -223,8 +223,11 @@ abbr.term { text-decoration: underline dotted; text-underline-offset: 3px; curso
 .kpi-waiting summary { cursor: pointer; font-weight: 600; min-height: 32px; }
 .kpi-waiting ul { margin-top: 6px; }
 
-/* Phone: the board's tools are one row each that slides sideways, so the board itself is in reach */
+/* Phone: the board's tools take two rows and its filters one that slides sideways, so the board itself is in reach */
 @media (max-width: 720px) {
-  .board-tools, .gantt-toolbar > .row:first-child { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; }
-  .board-tools > *, .gantt-toolbar > .row:first-child > * { flex: none; }
+  .board-tools { align-items: flex-end; width: 100%; }
+  .board-tools > label { flex: 1 1 180px; flex-direction: column; align-items: stretch; }
+  .board-tools > label > .select { width: 100% !important; }
+  .gantt-toolbar > .row:first-child { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+  .gantt-toolbar > .row:first-child > * { flex: none; }
 }

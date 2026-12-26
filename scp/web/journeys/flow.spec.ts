@@ -118,3 +118,15 @@ test("the planning board is on the first screen, and each place in the menu has 
   const icons = await page.locator("#main-nav .rail-icon").evaluateAll((els) => els.map((e) => e.innerHTML));
   expect(new Set(icons).size).toBe(icons.length);
 });
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test("the board's own controls are whole, and the board starts on the first screen", async ({ page }) => {
+    await openExample(page, "chennai_port_pumps", "schedule");
+    const pick = page.getByTestId("gantt-rule-switcher"), card = page.locator(".panel", { has: pick });
+    const a = (await pick.boundingBox())!, b = (await card.boundingBox())!;
+    expect(a.x + a.width).toBeLessThanOrEqual(b.x + b.width);
+    expect(a.width).toBeGreaterThan(150);
+    await expect(page.getByTestId("ppds-gantt")).toBeInViewport();
+  });
+});
