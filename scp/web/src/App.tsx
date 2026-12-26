@@ -17,6 +17,9 @@ import { Privacy } from "./pages/Privacy";
 import { Account } from "./pages/Account";
 import { SaveBanner, SaveChip } from "./components/SaveStatus";
 import { ImpactStrip } from "./components/ImpactStrip";
+import { KeysHelp, RowsSwitch } from "./components/KeysHelp";
+import { LessonStrip, startLesson } from "./components/LessonStrip";
+import { installKeys } from "./lib/keys";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialogHost } from "./components/ConfirmDialog";
 import { PrintPreviewHost } from "./components/PrintPreviewModal";
@@ -120,6 +123,10 @@ export function App() {
   }, [supplier, isAutostart]);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [wsMode] = useWorkspaceMode();
+  const [keysOpen, setKeysOpen] = useState(false);
+  useEffect(() => (supplier ? undefined : installKeys({
+    help: () => setKeysOpen(true), search: () => { setNavOpen(false); setCmdOpen(true); }, plan: () => { if (store.get().dataset) void store.planAll(); },
+  })), [supplier]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
@@ -267,10 +274,11 @@ export function App() {
           setNavOpen(false);
           setCmdOpen(true);
         }}
+        onKeys={() => setKeysOpen(true)}
         page={page}
-        
       />
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
+      {keysOpen && <KeysHelp onClose={() => setKeysOpen(false)} />}
       {navOpen && <div className="nav-scrim" onClick={() => setNavOpen(false)} aria-hidden />}
       {ds ? (
         <Rail
@@ -300,6 +308,7 @@ export function App() {
         {item?.tabs && wsMode !== "msme" && wsMode !== "executive" && <SectionTabs item={item} page={page} />}
         <CameBack />
         <SaveBanner />
+        {ds && <LessonStrip page={page} />}
         {ds && <ImpactStrip />}
         <PageErrorBoundary resetKey={route.join("/")}>
         <Suspense fallback={<PageSkeleton />}>
@@ -491,6 +500,12 @@ function AppearanceMenu({ page }: { page: string }) {
               <FontSwitch />
             </div>
           </>}
+          {hasData && (
+            <div className="app-pop-group">
+              <div className="app-pop-label">Rows</div>
+              <RowsSwitch />
+            </div>
+          )}
           {hasData && (
             <div className="app-pop-group">
               <div className="app-pop-label">View</div>
@@ -710,6 +725,7 @@ function TopBar({
   railCollapsed,
   onToggleRail,
   onOpenCmd,
+  onKeys,
   page,
 }: {
   navOpen: boolean;
@@ -717,6 +733,7 @@ function TopBar({
   railCollapsed: boolean;
   onToggleRail: () => void;
   onOpenCmd: () => void;
+  onKeys: () => void;
   page: string;
 }) {
   const ds = useStore((s) => s.dataset);
@@ -813,6 +830,8 @@ function TopBar({
           {company && <a role="menuitem" data-close href={href("history")}>History: who changed what</a>}
           {company?.live && <a role="menuitem" data-close href={href("connections")}>Connections: ERP, imports, e-mail</a>}
           <a role="menuitem" data-close href={href("proof")}>Proof: check the numbers</a>
+          <button role="menuitem" data-close onClick={() => void startLesson()}>Learn by doing one week</button>
+          <button role="menuitem" data-close onClick={onKeys}>Keyboard</button>
           <hr />
         </>}
         <button role="menuitem" data-close className="phone-only" onClick={() => pickLook(!water)}>{water ? "Use the current look" : "Use the Water look"}</button>

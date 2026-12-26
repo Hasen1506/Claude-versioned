@@ -228,17 +228,17 @@ export function situations(plan: PlanResult, ds: Dataset): Situation[] {
         break;
       case "CAPACITY_OVERLOAD":
         s = {
-          title: `${plural(l.length, "machine or line", "machines or lines")} asked for more hours than they have`,
+          title: `${plural(l.length, "machine or line", "machines or lines")} asked for more hours than ${l.length === 1 ? "it has" : "they have"}`,
           why: sev === "error" ? "The runs do not all fit in the weeks they are wanted. What doesn't fit is done earlier or later, and the plan's dates already say so." : "This machine is not limited by its hours, so nothing is moved; in practice the work would slip.",
-          items: l.map((e) => ({ label: e.resource ?? "", detail: `from ${d(e.date)}, up to ${qty(e.qty)} h too many`, to: e.resource ? href("capacity", e.resource) : undefined })),
+          items: l.map((e) => ({ label: res[e.resource ?? ""] ?? e.resource ?? "", detail: `from ${d(e.date)}, up to ${qty(e.qty)} h too many`, to: e.resource ? href("capacity", e.resource) : undefined })),
           actions: [{ label: "See the weekly load", to: href("capacity") }, { label: "Balance capacity month by month", to: href("sop") }],
         };
         break;
       case "CAPACITY_OVERTIME":
         s = {
-          title: `${plural(l.length, "machine or line", "machines or lines")} need overtime`,
+          title: `${plural(l.length, "machine or line", "machines or lines")} ${l.length === 1 ? "needs" : "need"} overtime`,
           why: "The shifts aren't enough for what is wanted, but the overtime you allow covers it.",
-          items: l.map((e) => ({ label: e.resource ?? "", detail: `from ${d(e.date)}`, to: e.resource ? href("capacity", e.resource) : undefined })),
+          items: l.map((e) => ({ label: res[e.resource ?? ""] ?? e.resource ?? "", detail: `from ${d(e.date)}`, to: e.resource ? href("capacity", e.resource) : undefined })),
           actions: [],
         };
         break;
