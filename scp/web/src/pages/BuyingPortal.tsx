@@ -4,6 +4,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, PortalAction, PortalActionInput, PortalLink, PortalView } from "../api/types";
+import { Kept } from "../components/SaveStatus";
 import { Badge, Empty, Panel } from "../components/ui";
 import { day, exactMoney, qty } from "../lib/format";
 import { useLatest } from "../lib/latest";
@@ -37,7 +38,7 @@ function useStep() {
     }
   };
   const banners = <>
-    {msg && <div className="banner info" role="status"><Badge sev="ok">Done</Badge><span><Msg text={msg} /></span><span className="spacer" />
+    {msg && <div className="banner info" role="status"><Kept>Done</Kept><span><Msg text={msg} /></span><span className="spacer" />
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setMsg(null)}>✕</button></div>}
     {err && <div className="banner error" role="alert"><Badge sev="error">Not done</Badge><span>{err}</span><span className="spacer" />
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setErr(null)}>✕</button></div>}

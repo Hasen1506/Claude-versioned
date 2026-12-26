@@ -4855,6 +4855,7 @@ export interface components {
       "confirmed_qty"?: (number | null);
       "confirmations"?: (components["schemas"]["ConfirmedDelivery"])[];
       "contract"?: (string | null);
+      "batch"?: (string | null);
       "erp_ref"?: string;
       "erp_sent"?: string;
       "erp_generation"?: string;

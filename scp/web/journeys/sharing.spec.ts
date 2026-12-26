@@ -217,3 +217,49 @@ test("goods that can't be posted are announced as refused", async ({ page }) => 
   await page.getByRole("button", { name: "Deliver SO-00001" }).click();   // 80 ordered, 50 in stock
   await expect(page.getByRole("alert").filter({ hasText: "Not posted" })).toContainText("50");
 });
+
+const refuse = (page: Page, status: number, detail: string) => page.route("**/api/companies/*", (r) => (r.request().method() === "PUT" ? r.fulfill({ status, json: { detail } }) : r.fallback()));
+
+test("a save the server refuses says the server's own reason", async ({ browser }) => {
+  const asha = await person(browser, "Asha"), page = asha.page;
+  await asha.send("POST", "/api/companies", { dataset: plant() });
+  await open(page);
+  await refuse(page, 503, "The database's free amount for today is used up. It starts again at midnight Pacific time.");
+  await setStock(page, 5);
+  await closeRecord(page);
+  await expect(banner(page)).toContainText("The database's free amount for today is used up", { timeout: 15_000 });
+  await expect(banner(page)).not.toContainText("could not be reached");
+});
+
+test("\"Saved\" on Your company waits for the server", async ({ browser }) => {
+  const asha = await person(browser, "Asha"), page = asha.page;
+  await asha.send("POST", "/api/companies", { dataset: plant() });
+  await open(page);
+  await failSaves(page);
+  await page.goto("/#/setup/company");
+  const name = page.getByLabel("Company name", { exact: true }).or(page.locator("main input.input").first()).first();
+  await name.fill("Test Plant Two");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const note = page.locator("main .content > .banner").first();
+  await expect(note).toContainText("Not saved yet", { timeout: 15_000 });
+  await expect(note.getByText("Saved", { exact: true })).toHaveCount(0);
+  await page.unroute("**/api/companies/*");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(note.getByText("Saved", { exact: true })).toBeVisible({ timeout: 15_000 });
+});
+
+test("a save that fails after two people's changes were joined is said, not hidden behind that news", async ({ browser }) => {
+  const [asha, ravi] = await Promise.all([person(browser, "Asha"), person(browser, "Ravi")]), page = ravi.page;
+  const id = await shared(asha, plant(), ravi);
+  await open(page);
+  await page.goto(STOCK);
+  await expect(onHand(page)).toHaveValue("0");
+  await saves(asha, id, (ds) => ({ ...ds, location_products: ds.location_products.map((r) => (r.product === "BLENDER" ? { ...r, on_hand: 21 } : r)) }));
+  await setStock(page, 7);
+  await closeRecord(page);
+  await expect(banner(page)).toContainText("both sets of changes are kept", { timeout: 15_000 });
+  await failSaves(page);
+  await setStock(page, 9);
+  await closeRecord(page);
+  await expect(banner(page)).toContainText("Not saved", { timeout: 15_000 });
+});

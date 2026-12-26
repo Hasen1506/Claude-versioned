@@ -7,6 +7,7 @@
  */
 import { useMemo, useState } from "react";
 import type { Dataset, DemandEvent, ForecastResult } from "../api/types";
+import { Kept } from "./SaveStatus";
 import { Badge, Edits, Panel } from "./ui";
 import { money, plural, qty } from "../lib/format";
 import { store } from "../state/store";
@@ -189,7 +190,7 @@ export function PromoStudio({
       d.events = [...(d.events ?? []), evt];
     });
     if (!kept) return;
-    setSavedNotice(`Saved "${label}" across ${preview.locCount} location(s) & ${preview.prodCount} product(s). Recalculating forecast…`);
+    setSavedNotice(`"${label}" across ${preview.locCount} location(s) & ${preview.prodCount} product(s). Recalculating forecast…`);
     setName("");
     void store.run("forecast");
   };
@@ -215,7 +216,7 @@ export function PromoStudio({
 
         {savedNotice && (
           <div className="banner ok" role="status">
-            <span>{savedNotice}</span>
+            <Kept>Saved</Kept><span>{savedNotice}</span>
             <span className="spacer" />
             <button type="button" className="btn sm ghost" onClick={() => setSavedNotice(null)}>✕</button>
           </div>

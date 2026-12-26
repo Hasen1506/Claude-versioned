@@ -129,6 +129,8 @@ export interface ScheduledReceipt {
   source: string | null; reservations: Reservation[]; step_resources: Record<string, string>; scheduled: boolean;
   po: string | null; sales_order: string | null; confirmed_date: Day | null; confirmed_qty: number | null;
   confirmations: { date: Day; qty: number }[];
+  /** Goods that are there already and come back the same batch, after rework. */
+  batch: string | null;
 }
 export interface ClosedOrder { kind: string; id: string; location: string; product: string; delivered_qty: number; due_date: Day }
 export interface StockTarget { location: string; product: string; date: Day; qty: number }
@@ -140,7 +142,7 @@ export interface InventorySettings {
 export interface Batch { product: string; id: string; expires_on: Day | null }
 export interface Movement {
   date: Day; type: string; location: string; product: string; qty: number; batch: string | null;
-  stock_type: string; sales_order: string | null;
+  stock_type: string; sales_order: string | null; reference: string | null;
 }
 
 /** What a customer was promised: how much of an order, from where and when. */

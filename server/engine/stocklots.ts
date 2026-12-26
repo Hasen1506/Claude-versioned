@@ -118,6 +118,8 @@ export interface TakeOptions {
   from?: Kind[];
   batch?: string | null;
   on?: string;
+  /** The day they are there: a batch still good then goes before one that isn't. */
+  until?: string;
   /** Goods past their last day of use may leave too (scrapped, counted away, sent back), never sold or used. */
   expired?: boolean;
   /** Goods in inspection: which order's, or which inspection lot, they are taken off first. */
@@ -142,7 +144,8 @@ export function takeOut(ds: Dataset, location: string, product: string, qty: num
   }
   const out: Piece[] = [];
   let left = need;
-  for (const l of [...mine].sort((a, b) => from.indexOf(a.stock_type) - from.indexOf(b.stock_type) || firstOut(a, b))) {
+  const gone = (l: StockLot) => +!!(o.until && l.expires_on && l.expires_on < o.until);
+  for (const l of [...mine].sort((a, b) => from.indexOf(a.stock_type) - from.indexOf(b.stock_type) || gone(a) - gone(b) || firstOut(a, b))) {
     const n = r3(Math.min(left, l.qty));
     if (n <= EPS) continue;
     out.push({ batch: l.batch, stock_type: l.stock_type, qty: n });

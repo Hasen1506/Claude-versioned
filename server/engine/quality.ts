@@ -432,21 +432,28 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
   if (reworkQty > 0 && (!isDay(reworkReady) || addDays(reworkReady, 0) !== reworkReady || reworkReady < asOf)) return { ok: false, message: `Say on which day the rework is ready, ${asOf} or later.`, lot, movements: [], dataset: ds, view: buildQmView(ds) };
   const line = { date: asOf, location, product, reference: lot.id };
   const from = (): TakeOptions => ({ from: ["quality"], lot: lot.id, expired: true, on: asOf, batch: lotsAt(next, location, product, asOf).some((l) => l.stock_type === "quality" && l.batch && l.batch === lot.batch) ? lot.batch : null });
-  const held = (kind: Kind, qty: number, note: string) => {
+  const held = (kind: Kind, qty: number, note: string): Piece[] => {
     // stock typed lower than the lot: only what is there changes
     const n = Math.min(qty, readyStock(next, location, product).inspection);
-    if (n > 1e-6) movements.push(...recordKind(next, changeKind(next, location, product, n, "quality", kind, from()), kind, { ...line, note }));
+    if (n <= 1e-6) return [];
+    const pieces = changeKind(next, location, product, n, "quality", kind, from());
+    movements.push(...recordKind(next, pieces, kind, { ...line, note }));
+    return pieces;
   };
   const leaves = (type: "scrap" | "return", qty: number, note: string) => { for (const p of takeOut(next, location, product, qty, from())) movements.push(record(next, { ...line, type, qty: p.qty, ...pieceFields(p), note })); };
   try {
     if (passQty > 0) held("unrestricted", passQty, `Passed inspection ${lot.id}`);
     if (reworkQty > 0) {
-      reworkOrderId = nextReworkId(next);
-      (next.receipts ??= []).push({
-        id: reworkOrderId, kind: "production", location, product, qty: reworkQty, ordered_qty: reworkQty, due_date: reworkReady, start_date: asOf, source: lot.order_ref ?? null,
+      // rework makes goods good again, not younger: they stay the batch they are, one order for each
+      const id = nextReworkId(next), byBatch = new Map<string | null, number>();
+      reworkOrderId = id;
+      for (const p of held("blocked", reworkQty, `To be reworked (${id}), from inspection ${lot.id}`)) byBatch.set(p.batch, round3((byBatch.get(p.batch) ?? 0) + p.qty));
+      const missing = round3(reworkQty - [...byBatch.values()].reduce((t, q) => t + q, 0));
+      if (missing > 1e-6) byBatch.set(null, round3((byBatch.get(null) ?? 0) + missing));
+      for (const [batch, qty] of byBatch) (next.receipts ??= []).push({
+        id: nextReworkId(next), kind: "production", location, product, qty, ordered_qty: qty, due_date: reworkReady, start_date: asOf, source: lot.order_ref ?? null, ...(batch ? { batch } : {}),
         note: `Rework from inspection ${lot.id}${input.defect_code ? ` [${input.defect_code}]` : ""}`,
       } as unknown as NonNullable<Dataset["receipts"]>[number]);
-      held("blocked", reworkQty, `To be reworked (${reworkOrderId}), from inspection ${lot.id}`);
     }
     if (scrapQty > 0) leaves("scrap", scrapQty, `Scrapped in inspection ${lot.id}${input.defect_code ? ` · ${input.defect_code}` : ""}`);
     const bought = returnQty > 0 && lot.order_ref && purchaseLines(next).has(lot.order_ref) ? lot.order_ref : null;

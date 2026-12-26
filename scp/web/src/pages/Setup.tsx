@@ -9,10 +9,12 @@ import { useEffect, useMemo, useState, type InputHTMLAttributes, type ReactNode 
 import { api } from "../api/client";
 import type { Dataset, LocationProduct, NetworkView, ProductionSource, ValidationResult } from "../api/types";
 import { Checklist } from "../components/Checklist";
+import { Kept } from "../components/SaveStatus";
 import { Badge, Edits, Panel, StageHeader } from "../components/ui";
 import { confirmAction } from "../components/ConfirmDialog";
 import { TYPE_LABEL } from "../lib/format";
 import { namesOf } from "../lib/names";
+import { saveSettings } from "../lib/startDay";
 import { postAct } from "./ExecutionStock";
 import { go, href } from "../lib/router";
 import { store, useStore } from "../state/store";
@@ -154,14 +156,19 @@ function SetupHome({ ds }: { ds: Dataset }) {
 }
 
 function CompanySetup({ ds }: { ds: Dataset }) {
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState(false), [err, setErr] = useState<string | null>(null);
+  const save = async (edit: (d: Dataset) => void) => {
+    setSaved(false); setErr(null);
+    try { setSaved(await saveSettings(edit)); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+  };
   return (
     <div>
       <StageHeader title="Your company" kicker="The settings every plan starts from. Change them any time; the plan goes out of date and is worked out again."
         right={<a className="btn" href={href("setup")}>Back to setup</a>} />
       <div className="content stack">
-        {saved && <div className="banner ok" role="status">Saved. <a href={href("setup")}>Back to setup</a></div>}
-        <CompanyPanel key={JSON.stringify(ds.settings)} ds={ds} onSave={(v, alsoExact) => { store.update((d) => applyCompany(d, v, alsoExact)); setSaved(true); }} />
+        {saved && <div className="banner info" role="status"><Kept>Saved</Kept><a href={href("setup")}>Back to setup</a></div>}
+        {err && <div className="banner error" role="alert"><span><b>Nothing was changed.</b> {err}</span></div>}
+        <CompanyPanel key={JSON.stringify(ds.settings)} ds={ds} onSave={(v, alsoExact) => void save((d) => applyCompany(d, v, alsoExact))} />
         <p className="faint small">More settings (horizon, cost of capital, service level, capacity rules) are in <a href={href("data", "settings")}>Master data → Company settings</a>.</p>
       </div>
     </div>

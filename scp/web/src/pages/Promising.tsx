@@ -4,6 +4,7 @@ import type { AtpNode, CtpStep, Dataset, DemandRecord, OrderPromise, PromiseResu
 import { BucketChart } from "../components/charts";
 import {
   Badge, CardTable, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, type Severity, useTooltip, PickRow } from "../components/ui";
+import { Kept } from "../components/SaveStatus";
 import { addDays, day, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { Loc, Prod, namesOf, useNames } from "../lib/names";
 import { checkBlocked, orderProblems, orderWarnings } from "../lib/orderchecks";
@@ -73,11 +74,11 @@ export function Promising({ route }: { route: string[] }) {
   );
   const body = (children: React.ReactNode) => <div>{head}<div className="content">{children}</div></div>;
   const banners = <>
-    {note && <div className="banner info"><Badge sev="ok">Saved</Badge><span>{note}</span><span className="spacer" />
+    {note && <div className="banner info"><Kept>Saved</Kept><span>{note}</span><span className="spacer" />
       <a className="btn sm" href={href("data", "confirmations")}>View the promises</a>
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setNote(null)}>✕</button></div>}
     {err && <div className="banner error" role="alert"><Badge sev="error">Not saved</Badge>{err}</div>}
-    {done && <div className="banner info" role="status"><Badge sev="ok">Saved</Badge><span>{done}</span><span className="spacer" />
+    {done && <div className="banner info" role="status"><Kept>Saved</Kept><span>{done}</span><span className="spacer" />
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setDone(null)}>✕</button></div>}
   </>;
   if (view === "settings") return body(<><Nav view={view} res={res} /><SettingsView ds={ds} /></>);
@@ -334,7 +335,7 @@ const STEP_COLOR: Record<CtpStep["kind"], string> = {
 /** CTP chain as a small Gantt: each step's window, earliest at the top. */
 function CtpTimeline({ steps }: { steps: CtpStep[] }) {
   const tip = useTooltip();
-  const t = (d: string) => new Date(d + "T00:00:00").getTime() / 86400_000;
+  const t = (d: string) => Date.parse(d + "T00:00:00Z") / 86400_000;
   const starts = steps.map((s) => t(s.start ?? s.end!));
   const ends = steps.map((s) => t(s.end ?? s.start!));
   const lo = Math.min(...starts), hi = Math.max(...ends, lo + 1);
@@ -346,7 +347,7 @@ function CtpTimeline({ steps }: { steps: CtpStep[] }) {
     <div>
       <svg className="chart" viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="What has to happen first">
         {ticks.map((v) => <g key={v}><line x1={x(v)} x2={x(v)} y1={TOP - 4} y2={H} className="gridline" />
-          <text x={x(v) + 3} y={TOP - 8}>{new Date(v * 86400_000).toLocaleDateString("en-GB", { day: "2-digit", month: "short" })}</text></g>)}
+          <text x={x(v) + 3} y={TOP - 8}>{new Date(v * 86400_000).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" })}</text></g>)}
         {steps.map((s, i) => {
           const y = TOP + i * RH + 4;
           const a = x(starts[i]), b = x(ends[i]);

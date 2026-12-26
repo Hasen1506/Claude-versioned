@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { addDays, firmCandidates } from "../lib/firm";
 import { api } from "../api/client";
 import type { Dataset, PlannedOrder } from "../api/types";
+import { Kept } from "../components/SaveStatus";
 import { Badge, Edits, Empty, Panel } from "../components/ui";
 import { addressList, useServerMail } from "../components/ServerSend";
 import { day, plural, qty } from "../lib/format";
@@ -122,7 +123,7 @@ export function Firming({ ds }: { ds: Dataset }) {
         {chosen.size ? "Select none" : "Select all"}</button><button className="btn sm accent" disabled={busy || planStale || chosen.size === 0} onClick={firm}
         title={planStale ? "Recalculate the supply plan first" : "Turns these planned orders into firm purchase, production and transfer orders in your data. Undo reverts it."}>
         {busy ? "Saving…" : `Make ${chosen.size} order${chosen.size === 1 ? "" : "s"} firm`}</button></></Edits> : null}>
-      {msg && <div className="banner info" role="status" style={{ margin: 12 }}><Badge sev="ok">Firmed</Badge><span>{msg}</span><span className="spacer" />
+      {msg && <div className="banner info" role="status" style={{ margin: 12 }}><Kept>Firmed</Kept><span>{msg}</span><span className="spacer" />
         {toSend.length > 0 && <Edits><button className="btn sm accent" disabled={busy} onClick={sendThem}
           title={serverMail ? "The server e-mails each one that needs no release to its supplier, the order attached, and records it as sent; the rest wait on Buying"
             : "Records every one of them that needs no release as sent; the rest wait on Buying"}>

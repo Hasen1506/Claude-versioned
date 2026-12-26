@@ -4,6 +4,7 @@ import type { AccuracySeries, ActualsView, Dataset, GoodsMovement, OpenOrderRow,
 import { BucketChart } from "../components/charts";
 import {
   Badge, CardTable, Edits, Empty, MoreRows, Panel, Provenance, Reading, ROW_LIMIT, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, PickRow } from "../components/ui";
+import { Kept } from "../components/SaveStatus";
 import { day, pct, plural, qty } from "../lib/format";
 import { Loc, Msg, namesOf, Prod, useNames } from "../lib/names";
 import { localToday } from "../lib/today";
@@ -136,7 +137,7 @@ function Stock({ res, ds }: { res: ActualsView; ds: Dataset }) {
           tone={expired.length ? "hl" : undefined} />
         {res.unmatched.length > 0 && <StatTile label="Unknown references" value={qty(res.unmatched.length)} sub="movements naming no order here" />}
       </div>
-      {done && <div className="banner info" role="status"><Badge sev="ok">Posted</Badge><span>{done}</span><span className="spacer" />
+      {done && <div className="banner info" role="status"><Kept>Posted</Kept><span>{done}</span><span className="spacer" />
         <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setDone(null)}>✕</button></div>}
       {off.length > 0 && <div className="banner warning"><Badge sev="warning">{plural(off.length, "place")} to count</Badge>
         <span>The stock there is not what its opening balance and movements add up to. Count it: the difference is posted, and both agree again.</span>
@@ -278,7 +279,7 @@ function Count({ ds, res }: { ds: Dataset; res: ActualsView | null }) {
           </select>
           <span className="faint small">What differs from the books is posted on this day, and the stock is what you counted from then on.</span>
         </div>
-        {msg && <div className="banner info" style={{ marginTop: 10 }}><Badge sev="ok">Saved</Badge><span>{msg}</span></div>}
+        {msg && <div className="banner info" style={{ marginTop: 10 }}><Kept>Saved</Kept><span>{msg}</span></div>}
         {err && <div className="banner error" role="alert" style={{ marginTop: 10 }}><Badge sev="error">Not saved</Badge>{err}</div>}
         {below.length > 0 && <div className="banner warning" style={{ marginTop: 10 }} role="status">A count is what is on the shelf: 0 or more.
           Fix {below.map(([k]) => { const [l, p] = k.split("|"); return `${nm.prod(p)} at ${nm.loc(l)}`; }).join(", ")}.</div>}
@@ -398,7 +399,7 @@ function Orders({ res, ds }: { res: ActualsView; ds: Dataset }) {
         <StatTile label="To ship" value={qty(outDue)} sub={`customer orders to leave by ${day(postDate)}`} />
         <StatTile label="Past due" value={qty(late)} sub="open after the date due" tone={late ? "hl" : undefined} />
       </div>
-      {msg && <div className="banner info"><Badge sev="ok">Posted</Badge><span>{msg}</span><span className="spacer" />
+      {msg && <div className="banner info"><Kept>Posted</Kept><span>{msg}</span><span className="spacer" />
         <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setMsg(null)}>✕</button></div>}
       {err && <div className="banner error" role="alert"><Badge sev="error">Not posted</Badge>{err}</div>}
       <ShortOrders list={short} ds={ds} onDone={setMsg} />
@@ -581,7 +582,7 @@ function Journal({ ds }: { ds: Dataset }) {
           {TYPES.map((t) => <option key={t} value={t}>{t === "all" ? "All types" : TYPE_TEXT[t] ?? t}</option>)}
         </select>
         {!form && <Edits><button className="btn sm" onClick={() => setForm(true)}>Post goods without an order</button></Edits>}</div>}>
-        {done && <div className="banner info" style={{ margin: 12 }}><Badge sev="ok">Reversed</Badge><span>{done}</span><span className="spacer" />
+        {done && <div className="banner info" style={{ margin: 12 }}><Kept>Reversed</Kept><span>{done}</span><span className="spacer" />
           <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setDone(null)}>✕</button></div>}
         {err && <div className="banner error" role="alert" style={{ margin: 12 }}><Badge sev="error">Not reversed</Badge><span>{err.replace(/^Error:\s*/, "")}</span></div>}
         {rows.length === 0 ? <Empty title="No movements">Receiving, shipping, using, scrapping and counting goods all show here.</Empty> : (
@@ -659,7 +660,7 @@ function WithoutOrder({ ds, close }: { ds: Dataset; close: () => void }) {
           placeholder={what === "goods_in" ? "Free samples from the supplier" : what === "goods_out" ? "Trade fair" : "Damaged by a forklift"} /></label>
         <div><button className="btn accent" type="submit" disabled={busy || !ready}>{busy ? "Posting…" : "Post"}</button></div>
       </form></Edits>
-      {msg && <div className="banner info" role="status" style={{ marginTop: 10 }}><Badge sev="ok">Posted</Badge><span>{msg}</span></div>}
+      {msg && <div className="banner info" role="status" style={{ marginTop: 10 }}><Kept>Posted</Kept><span>{msg}</span></div>}
       {err && <div className="banner error" role="alert" style={{ marginTop: 10 }}><Badge sev="error">Not posted</Badge><span>{err}</span></div>}
       <p className="small muted" style={{ marginTop: 10 }}>Goods of an order are posted on <a href={href("execution", "orders")}>Goods in &amp; out</a>, so the order knows about them. Stock that is simply wrong is <a href={href("execution", "count")}>counted</a>.</p>
     </Panel>

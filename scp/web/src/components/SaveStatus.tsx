@@ -7,6 +7,7 @@ import { api } from "../api/client";
 import type { Clash } from "../api/types";
 import { href, go } from "../lib/router";
 import { confirmAction } from "./ConfirmDialog";
+import { Badge } from "./ui";
 import { store, unsaved, useStore } from "../state/store";
 
 /** "Mon 28 Sep, 10:42" in the viewer's time from the server's UTC time. */
@@ -46,6 +47,12 @@ export function SaveChip() {
     : ["ok", save.at ? `Saved ${save.at}` : "Saved", "Saved", `${company.name} is kept on the server: every change is saved as you go`];
   return <a className={`save-chip ${cls}`} href={href("history")} title={title} aria-live="polite">
     <span className="save-dot" aria-hidden />{label(text, short)}</a>;
+}
+
+/** "Saved", "Posted" or "Done" beside a note on the page: said only once the server has the change. */
+export function Kept({ children }: { children: string }) {
+  const dirty = useStore(unsaved), status = useStore((s) => s.save.status);
+  return !dirty ? <Badge sev="ok">{children}</Badge> : status === "failed" || status === "conflict" ? <Badge sev="error">Not saved yet</Badge> : <Badge>Saving…</Badge>;
 }
 
 /** Why the last edit was not taken, for a while after it: something posted would have been deleted or rewritten. */
@@ -204,9 +211,11 @@ function SavingBanner() {
       <button className="btn sm ghost" onClick={download}>Download mine</button>
     </div>;
   }
-  if (save.waiting) return <Waiting />;
+  // what was not saved comes before the news of an earlier save
+  const failed = save.status === "failed";
+  if (save.waiting && !failed) return <Waiting />;
   const news = merged ?? save.merged;
-  if (news) {
+  if (news && !failed) {
     return <div className="banner ok save-banner" role="status">
       <span>{news}</span><span className="spacer" />
       <a href={href("history")}>History</a>

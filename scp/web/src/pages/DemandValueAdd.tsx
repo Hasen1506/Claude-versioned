@@ -4,7 +4,7 @@
 import type { Dataset, ValueAddGroup } from "../api/types";
 import { api } from "../api/client";
 import { Badge, Empty, Panel } from "../components/ui";
-import { day, pct, qty } from "../lib/format";
+import { addDays, day, pct, qty } from "../lib/format";
 import { useLatest } from "../lib/latest";
 import { namesOf } from "../lib/names";
 import { go, href } from "../lib/router";
@@ -54,7 +54,7 @@ export function ValueAddView({ ds }: { ds: Dataset }) {
   const [naive, stat, adj, fin] = (["naive", "statistical", "adjusted", "final"] as Layer[]).map((l) => layer(t, l));
   const what = (v: number | null | undefined, name: string) =>
     v === null || v === undefined ? null : Math.abs(v) < 0.0005 ? <>{name} changed nothing</> : <>{name} {v > 0 ? "took off" : "added"} {(Math.abs(v) * 100).toFixed(1)} points of error</>;
-  const until = va.measured_to ? day(new Date(new Date(`${va.measured_to}T00:00:00`).getTime() - 86_400_000).toISOString().slice(0, 10)) : "";
+  const until = va.measured_to ? day(addDays(va.measured_to, -1)) : "";
 
   return <div className="stack">
     {intro}

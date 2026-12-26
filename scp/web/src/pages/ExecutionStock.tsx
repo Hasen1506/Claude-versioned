@@ -4,6 +4,7 @@
 import { useMemo, useState } from "react";
 import { api, ApiError, type PostExtra } from "../api/client";
 import type { ActionReport, CountItem, Dataset, InventoryDoc, LotRow, PostAction, ShortOrder, StockRow, StockType } from "../api/types";
+import { Kept } from "../components/SaveStatus";
 import { Badge, Edits, Panel, Reading } from "../components/ui";
 import { day, plural, qty } from "../lib/format";
 import { Loc, namesOf, Prod, useNames } from "../lib/names";
@@ -278,7 +279,7 @@ export function PhysicalInventory({ ds, nodes }: { ds: Dataset; nodes: [string, 
           { nodes: chosen.map(([location, product]) => ({ location, product })), date: on, block, book_basis: bookBasis })}>
           {chosen.length ? `Start counting ${plural(chosen.length, "product")}` : "Start counting"}</button>
       </div></Edits>
-      {msg && <div className="banner info" role="status" style={{ marginTop: 10 }}><Badge sev="ok">Done</Badge><span>{msg}</span><span className="spacer" />
+      {msg && <div className="banner info" role="status" style={{ marginTop: 10 }}><Kept>Done</Kept><span>{msg}</span><span className="spacer" />
         <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setMsg(null)}>✕</button></div>}
       {err && <div className="banner error" role="alert" style={{ marginTop: 10 }}><span>{err}</span></div>}
       {open.map((d) => <CountSheet key={d.id} d={d} busy={busy} run={run}

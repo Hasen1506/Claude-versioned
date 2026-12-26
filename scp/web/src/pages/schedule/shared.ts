@@ -11,14 +11,16 @@ export const RULE_NAME: Record<string, string> = {
   backward: "Backward (just in time)", optimize: "Improved by search",
 };
 
-// ---- time helpers: engine times are clock hours from the origin (planning start, 00:00) -----------
+// ---- time helpers: engine times are clock hours from the origin (planning start, 00:00). They are the factory's own
+// clock, wherever the page is read, so they are kept and printed as UTC, never in the reader's time zone.
 export const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 export function clock(origin: string, h: number): Date {
-  return new Date(new Date(origin).getTime() + h * 3600_000);
+  return new Date(Date.parse(`${origin.slice(0, 10)}T00:00:00Z`) + h * 3600_000);
 }
+export const clockDay = (d: Date) => d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" });
 export function when(origin: string, h: number): string {
   const d = clock(origin, h);
-  return `${WD[d.getDay()]} ${d.toLocaleDateString("en-GB", { day: "2-digit", month: "short" })} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return `${WD[d.getUTCDay()]} ${clockDay(d)} ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
 }
 export function hours(h: number): string {
   const a = Math.abs(h);

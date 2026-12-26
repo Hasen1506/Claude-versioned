@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, FixComparison, FixOption, WorkItem } from "../api/types";
+import { Kept } from "../components/SaveStatus";
 import { Badge, Empty, Panel, StatTile } from "../components/ui";
 import { money, pct, plural } from "../lib/format";
 import { Msg } from "../lib/names";
@@ -37,7 +38,7 @@ export function TowerFixes({ ds, cur }: { ds: Dataset; cur: string }) {
   return (
     <div className="stack">
       <p className="small muted" style={{ margin: 0 }}>Each fix is tried on a copy of your company and the whole supply plan is worked out again. Nothing changes until you keep one.</p>
-      {kept && <div className="banner ok" role="status"><Badge sev="ok">Kept</Badge>{kept}</div>}
+      {kept && <div className="banner ok" role="status"><Kept>Kept</Kept>{kept}</div>}
       {err && <div className="banner error" role="alert"><Badge sev="error">Could not compare the fixes</Badge>{err}</div>}
       {!res && !err && <Panel><Empty title="Trying the fixes…">Planning once for each fix.</Empty></Panel>}
       {res && <>

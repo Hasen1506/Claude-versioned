@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { ChallanRow, Dataset, OutsideAction, OutsideActionInput, OutsideView, ThirdPartyRow } from "../api/types";
+import { Kept } from "../components/SaveStatus";
 import { Badge, CardTable, Edits, Empty, Panel, StageHeader, StatTile, Tabs } from "../components/ui";
 import { challanDocument } from "../lib/challandoc";
 import { openPrintPreview } from "../components/PrintPreviewModal";
@@ -54,7 +55,7 @@ function useStep() {
     }
   };
   const banners = <>
-    {msg && <div className="banner info" role="status"><Badge sev="ok">Done</Badge><span><Msg text={msg} /></span><span className="spacer" />
+    {msg && <div className="banner info" role="status"><Kept>Done</Kept><span><Msg text={msg} /></span><span className="spacer" />
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setMsg(null)}>✕</button></div>}
     {err && <div className="banner error" role="alert"><Badge sev="error">Not done</Badge><span>{err}</span><span className="spacer" />
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setErr(null)}>✕</button></div>}

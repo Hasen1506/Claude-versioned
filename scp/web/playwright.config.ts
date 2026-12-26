@@ -11,6 +11,7 @@ export default defineConfig({
   workers: process.env.CI ? 3 : 2,
   retries: 0,   // a test that passes the second time is a bug report, not a pass
   use: {
+    timezoneId: process.env.E2E_TZ ?? "Asia/Kolkata",   // where the planners are; the server's machine runs in UTC
     baseURL: `http://127.0.0.1:${port}`, trace: "retain-on-failure",
     launchOptions: process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {},
   },

@@ -6,7 +6,7 @@ import { plural, qty } from "../../lib/format";
 import type { RoutingLink } from "../../lib/impact";
 import { useNames } from "../../lib/names";
 import { go } from "../../lib/router";
-import { type Move, hours, clock, WD, when } from "./shared";
+import { type Move, clock, clockDay, hours, WD, when } from "./shared";
 
 /** A machine with a few parallel units shows each one, idle ones too, so work can be dragged there. A pool of dozens
  *  (a team of operators) shows only the units with work, and one row when it has none. */
@@ -144,13 +144,13 @@ export function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, m
           {/* day grid + alternating subtle bands + axis */}
           {days.map((d) => {
             const dt = clock(origin, d * 24);
-            const monday = dt.getDay() === 1;
+            const monday = dt.getUTCDay() === 1;
             return (
               <g key={d}>
                 {d % 2 === 1 && <rect x={x(d * 24)} y={TOP} width={x(24)} height={H - TOP} fill="var(--surface-2)" opacity={0.35} />}
                 <line x1={x(d * 24)} x2={x(d * 24)} y1={TOP - 6} y2={H} className="gridline" style={monday ? { stroke: "var(--border-strong)" } : undefined} />
-                {(dayLabel || monday) && <text x={x(d * 24) + 5} y={TOP - 22} className="gantt-day-lbl">{dayLabel ? WD[dt.getDay()] : "WK"}</text>}
-                {(dayLabel || monday) && <text x={x(d * 24) + 5} y={TOP - 8} className="gantt-date-lbl">{dt.toLocaleDateString("en-GB", { day: "2-digit", month: "short" })}</text>}
+                {(dayLabel || monday) && <text x={x(d * 24) + 5} y={TOP - 22} className="gantt-day-lbl">{dayLabel ? WD[dt.getUTCDay()] : "WK"}</text>}
+                {(dayLabel || monday) && <text x={x(d * 24) + 5} y={TOP - 8} className="gantt-date-lbl">{clockDay(dt)}</text>}
               </g>
             );
           })}
