@@ -167,6 +167,15 @@ test("SELL-05 tax per product, split CGST and SGST in the same state and IGST ac
   assert.deepEqual([invoiced(abroad).v.tax, invoiced(abroad).parts], [0, []]);
 });
 
+test("SELL-05b goods that left on Wednesday can't be invoiced on Monday: the refusal says when, and Wednesday works", () => {
+  // The plan starts on Monday 5 January; the delivery of 25 x 76 = 1,900 and 10 x 19 = 190 leaves on Wednesday 7 January.
+  const ds = step(step(taken().ds, "create_deliveries").ds, "issue", { id: "DL-00001", date: "2026-01-07" }).ds;
+  refused(ds, "create_invoices", { date: "2026-01-05" }, /left on 2026-01-07 or later.*Choose 2026-01-07/);
+  const made = step(ds, "create_invoices", { date: "2026-01-07" }).ds, view = buildSalesView(made).invoices[0];
+  assert.equal(made.invoices![0].date, "2026-01-07");
+  near(view.net, 2090);
+});
+
 test("SELL-06 without a tax rate no tax is guessed", () => {
   const d = shop();
   d.customers![0].tax_rate = null;

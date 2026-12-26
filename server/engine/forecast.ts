@@ -12,6 +12,8 @@ import { measured } from "./accuracy.ts";
 import { suggestedService } from "./inventoryPolicy.ts";
 import { sellingPriceOf, validateDataset } from "./core.ts";
 import { memoizeEngine } from "./cache.ts";
+import { canonicalPlanInput } from "./plan/input.ts";
+import { nodeKey } from "./plan/model.ts";
 import { buildHistory, dayNum, grid, isoOf, spread, type Cadence, type Grid, type SeriesHistory } from "./periods.ts";
 import {
   fitGbdt,
@@ -1095,7 +1097,9 @@ export function releaseForecast(ds: Dataset, keys?: string[] | null) {
   const start = ds.settings?.planning_start ?? fc.periods[0];
   const last = fc.series[0]?.forecast[fc.periods.length - 1]?.end ?? null;
   const picked = fc.series.filter((s) => !keys || keys.includes(s.key));
-  const mto = new Set(picked.filter((s) => lpByKey.get(s.key)?.strategy === "MTO").map((s) => s.key));
+  // a customer's place without a policy of its own goes by the place that supplies it, as in the plan
+  const plan = canonicalPlanInput(ds);
+  const mto = new Set(picked.filter((s) => plan.demandLp(nodeKey(s.location, s.product)).strategy === "MTO").map((s) => s.key));
   const chosen = picked.filter((s) => !mto.has(s.key));
   const releasedKeys = new Set(chosen.map((s) => s.key));
 

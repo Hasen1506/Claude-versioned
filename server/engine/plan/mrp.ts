@@ -22,7 +22,7 @@ import { applyModifiers, baseLot, dynamicPeriods } from "./lotsize.ts";
 import { coOutput, needQty, needs, startedFactor } from "./structure.ts";
 import * as costing from "./costing.ts";
 import * as rates from "./rates.ts";
-import { consume, type IndependentReq } from "./consumption.ts";
+import { consume, type IndependentReq, type Unused } from "./consumption.ts";
 import { sizeAll, type Buffer } from "./ddbuffer.ts";
 import { limitedOrders, type OrderPart } from "./limits.ts";
 import { Fit, type Draw, type Job, type Step, type Turn, type Want, type Way } from "./fit.ts";
@@ -233,6 +233,7 @@ class Planner {
   private refused: Req[] = [];
   private refusedAt = (st: State) => (this.refused.length ? this.refused.filter((r) => this.state.get(nodeKey(r.location, r.product)) === st) : []);
   private indep = new Map<Node, [IndependentReq, number][]>();
+  private unused = new Map<Node, Unused[]>(); // of the forecasts of closed weeks
   private receiptsAt = new Map<Node, ScheduledReceipt[]>();
   private reservedAt = new Map<Node, [ScheduledReceipt, ScheduledReceipt["reservations"][number]][]>();
   private chunks = new Map<Peg, Chunk[]>();
@@ -330,7 +331,7 @@ class Planner {
       if (!this.targets.has(node)) this.targets.set(node, []);
       this.targets.get(node)!.push([t.date, t.qty]);
     }
-    this.indep = rates.independentDemand(ds);
+    this.indep = rates.independentDemand(ds, false, this.unused);
     this.inParts = limitedOrders(ds);
     for (const rc of ds.receipts) {
       const node = nodeKey(rc.location, rc.product);
@@ -560,7 +561,7 @@ class Planner {
     if (direct) { // made for each order that needs it, never from stock, lot-for-lot
       lp = st.lp = { ...lp, strategy: "MTO", safety_stock: { ...lp.safety_stock, method: "none", review_period_days: 0 } };
     }
-    if (lp.strategy === "ASSEMBLY") this.consumeByParents(st);
+    if (lp.strategy === "ASSEMBLY") this.consumeByParents(node, st);
     this.safetyStock(node, st);
     const mto = lp.strategy === "MTO";
     const onhand = this.isCustomer(node) || direct ? 0 : lp.on_hand;
@@ -719,7 +720,7 @@ class Planner {
       this.asking = priority;
       const first = this.orders.length;
       // assemble to order: what orders need is its own supply, which can be assembled now; the forecast's waits
-      const ordered = lp.strategy === "ATO" ? Math.min(below, qty, sum(reqs, (r) => (r.date === d && this.salesOrderOf(r) ? r.qty : 0))) : 0;
+      const ordered = this.toOrder(node, lp) ? Math.min(below, qty, sum(reqs, (r) => (r.date === d && this.ordered(r) ? r.qty : 0))) : 0;
       let got = 0;
       if (ordered > EPS) got = this.supply(node, st, ordered, need, { shortage: ordered, belowZero: ordered });
       if (qty - got > EPS) {
@@ -808,6 +809,21 @@ class Planner {
     return o ?? (rc ? { kind: rc.kind, qty: rc.qty, location: rc.location, need_date: rc.due_date } : null);
   }
 
+  /** Assembled to order here; a customer's place goes by the place that supplies it. */
+  private toOrder(node: Node, lp: LocationProduct): boolean {
+    return (this.isCustomer(node) ? this.ds.demandLp(node) : lp).strategy === "ATO";
+  }
+  /** Needed for a forecast alone: its own, or that of the customer a delivery that waits is for. */
+  private forForecast(r: Req): boolean {
+    return r.kind === "forecast" || (r.kind === "transfer" && this.orderById.get(r.parent_order ?? "")?.convertible === false);
+  }
+  /** Needed for customers' orders: one, or the several that go to a customer together. */
+  private ordered(r: Req): boolean {
+    if (this.salesOrderOf(r) !== null) return true;
+    const o = r.kind === "transfer" ? this.orderById.get(r.parent_order ?? "") : undefined;
+    return !!o && o.convertible && this.ds.locationType(o.location) === "customer";
+  }
+
   private salesOrderOf(r: Req): string | null {
     if (r.kind === "sales_order") return r.id.replace(/^D:/, "").split("~")[0];
     const o = this.orderById.get(r.parent_order ?? "");
@@ -821,14 +837,16 @@ class Planner {
     return found.size === 1 ? [...found][0] : null;
   }
 
-  /** ASSEMBLY: what the parents need uses up the assembly's forecast, so it is planned once. */
-  private consumeByParents(st: State): void {
+  /** ASSEMBLY: what the parents need uses up the assembly's forecast, so it is planned once; first what a week closed
+   *  within reach has left of its own, as customers' orders do. */
+  private consumeByParents(node: Node, st: State): void {
     const deps = st.reqs.filter((r) => r.kind === "dependent" && r.parent_order !== null && r.qty > EPS)
       .sort((a, b) => a.date - b.date || cmp(a.id, b.id));
     if (!deps.length || !st.forecasts.length) return;
     const byId = new Map(st.reqs.map((r) => [r.id, r]));
     const cap = new Map(st.forecasts.map(([fid, , , ids]) => [fid, sum(ids, (x) => byId.get(x)?.qty ?? 0)]));
-    const fcs = st.forecasts.map(([fid, first, days]) => [fid, first, days] as [string, Day, number])
+    const over = (this.unused.get(node) ?? []).map(([first, days, left], i): [string, Day, number] => (cap.set(`P:${i}`, left), [`P:${i}`, first, days]));
+    const fcs = [...over, ...st.forecasts.map(([fid, first, days]) => [fid, first, days] as [string, Day, number])]
       .sort((a, b) => a[1] - b[1] || cmp(a[0], b[0]));
     const took = consume(fcs, cap, deps.map((r) => [r.date, r.qty]), st.lp.consumption_backward_days, st.lp.consumption_forward_days);
     const gone = new Set<string>();
@@ -1758,7 +1776,8 @@ class Planner {
     const supplies = st.supplies.filter((s) => s.segment === null)
       .sort((a, b) => a.date - b.date || rank[a.kind] - rank[b.kind] || cmp(a.id, b.id));
     const ato = st.lp.strategy === "ATO";
-    const waits = (r: Req) => (ato && r.kind === "forecast" ? 1 : 0); // orders are served before the forecast of their day
+    const waiting = this.toOrder(node, st.lp);
+    const waits = (r: Req) => (waiting && this.forForecast(r) ? 1 : 0); // orders are served before the forecast of their day
     // a load or a run needs its goods in the morning, a customer can still have what is finished that day
     const morning = (r: Req) => (r.parent_order === null ? 1 : 0);
     const reqs = [...(st.netted ?? st.reqs)]
@@ -1816,12 +1835,13 @@ class Planner {
         if (so !== null) this.orderById.get(oid)!.sales_order = so;
       }
     }
-    // ATO: supply for forecast waits for an order; a planning material is never made or shipped itself
+    // ATO: supply for forecast alone waits for an order; a planning material is never made or shipped itself
     const variantBase = this.ds.variantsOf.has(nodeProd(node));
-    if (ato || variantBase) {
-      const forecast = new Set(st.reqs.filter((r) => r.kind === "forecast").map((r) => r.id));
+    if (waiting || variantBase) {
+      const forecast = new Set(st.reqs.filter((r) => this.forForecast(r)).map((r) => r.id));
+      const wanted = new Set(mine.filter((p) => !forecast.has(p.requirement_id)).map((p) => p.supply_id)); // a run of which an order needs a part can start
       for (const p of mine) {
-        if (p.supply_kind === "order" && (variantBase || forecast.has(p.requirement_id))) this.orderById.get(p.supply_id)!.convertible = false;
+        if (p.supply_kind === "order" && (variantBase || (forecast.has(p.requirement_id) && !wanted.has(p.supply_id)))) this.orderById.get(p.supply_id)!.convertible = false;
       }
     }
   }

@@ -16,7 +16,7 @@ export interface EditableFieldDef {
 export const QUICK_FIELDS: Partial<Record<CollectionKey, EditableFieldDef[]>> = {
   location_products: [
     { field: "on_hand", label: "On hand (units)", kind: "number" },
-    { field: "strategy", label: "Strategy", kind: "select", options: ["MTS", "MTS_CONSUME", "MTO", "ATO"] },
+    { field: "strategy", label: "Strategy", kind: "select", options: ["MTS", "MTS_CONSUME", "MTO", "ATO", "ASSEMBLY"] },
     { field: "unit_value", label: "Unit value", kind: "number" },
   ],
   products: [
