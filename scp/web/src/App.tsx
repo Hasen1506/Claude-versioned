@@ -4,7 +4,7 @@ import { api } from "./api/client";
 import { mayLeave } from "./lib/leaving";
 import { shelved, unshelve, type Shelved } from "./state/shelf";
 import { SapinaxisLogo } from "./components/SapinaxisLogo";
-import { Badge, FontSwitch, LookSwitch, ThemeSwitch, pickLook, readTheme, useKeepInView, useTheme } from "./components/ui";
+import { Badge, FontSwitch, LookSwitch, PageSkeleton, ThemeSwitch, pickLook, readTheme, useKeepInView, useTheme } from "./components/ui";
 import { setPlanYear } from "./lib/format";
 import { href, go, useRoute } from "./lib/router";
 import { useBackOffer } from "./lib/cameFrom";
@@ -292,7 +292,7 @@ export function App() {
         <SaveBanner />
         {ds && <ImpactStrip />}
         <PageErrorBoundary resetKey={route.join("/")}>
-        <Suspense fallback={<div className="content"><p className="muted" aria-live="polite">Opening the page…</p></div>}>
+        <Suspense fallback={<PageSkeleton />}>
         {page === "proof" ? <Proof route={route} />
           : page === "privacy" ? <Privacy />
           : page === "account" ? <Account route={route} />
@@ -940,7 +940,7 @@ function SectionTabs({ item, page }: { item: NavItem; page: string }) {
         return (
           <a key={t.id} href={href(t.id)} className={t.id === page ? "on" : ""} aria-current={t.id === page ? "page" : undefined}
             title={t.question} data-fresh={f}>
-            {t.label}{t.optional && <span className="opt">optional</span>}
+            {t.label}
             {t.id === "readiness" && errors > 0 && <Badge sev="error">{errors}</Badge>}
             {f === "stale" && !s.planning && <span className="rail-dot stale" title="Out of date: the data changed after this was calculated"><span className="sr">out of date</span></span>}
           </a>

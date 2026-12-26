@@ -423,9 +423,9 @@ function Products({ ds }: { ds: Dataset }) {
             <Field label="Counted in" hint={WHOLE.has(uom.trim().toUpperCase()) ? "planned in whole units" : "planned in fractions"}>
               <input className="input" value={uom} onChange={(e) => setUom(e.target.value)} style={{ width: 80 }} aria-label="Unit" list="units" />
               <datalist id="units">{["EA", "BOX", "CASE", "BAG", "DRUM", "KG", "L", "M", "TON"].map((u) => <option key={u} value={u} />)}</datalist></Field>
-            {(type === "FG" || type === "SFG") && <Field label={`Selling price (${cur})`} hint="optional; revenue and margin need it">
+            {(type === "FG" || type === "SFG") && <Field label={`Selling price (${cur})`} hint="optional, for margin">
               <input className="input" type="number" min={0} step="any" value={price} onChange={(e) => setPrice(e.target.value)} style={{ width: 100 }} aria-label="Selling price" /></Field>}
-            <Field label="Product group" hint="optional; rights and reports by group">
+            <Field label="Product group" hint="optional, for reports and rights">
               <input className="input" value={group} onChange={(e) => setGroup(e.target.value)} list="product-groups" style={{ width: 140 }} aria-label="Product group" />
               <datalist id="product-groups">{groups.map((g) => <option key={g} value={g} />)}</datalist></Field>
             <Field label="Keeps for (days)" hint="empty: does not spoil">
@@ -579,7 +579,7 @@ function PlaceCard({ ds, net, product, place, open, start }: { ds: Dataset; net:
     .filter(Boolean).join(" · ");
 
   return (
-    <Panel className={`wz-card ${supplied ? "" : "attn"}`} title={<button className="linkish wz-head" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
+    <Panel className="wz-card" title={<button className="linkish wz-head" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
       <b>{title}</b> {supplied ? <Badge sev="ok">supplied</Badge> : isCustomer ? <Badge sev="warning">needs a route in</Badge> : <Badge sev="error">not supplied yet</Badge>}
       {why && <span className="faint small">{why}</span>}</button>}>
       {expanded && <div className="stack">

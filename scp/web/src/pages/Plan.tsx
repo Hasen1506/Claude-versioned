@@ -6,7 +6,7 @@ import type { Dataset, Peg, PlanResult, PlannedOrder, Requirement } from "../api
 import { NewWeek } from "../components/NewWeek";
 import { BucketChart } from "../components/charts";
 import {
-  Badge, cols, Empty, Panel, Provenance, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, type Severity, PickRow } from "../components/ui";
+  Badge, cols, Empty, Panel, Provenance, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, type Severity, PickRow } from "../components/ui";
 import { Situations } from "../components/Situations";
 import { situations, codeLabel } from "../lib/situations";
 import { addDays, bucketWords, day, dayShort, money, ORDER_LABEL, pct, plural, qty, unitMoney } from "../lib/format";
@@ -41,9 +41,7 @@ export function Plan({ route }: { route: string[] }) {
         to make, buy and move costing {money(plan.kpis.total_cost, plan.currency)} over {plural(plan.buckets.length, "week")}.</>}
       right={<>
       {plan && <Provenance kind="solved" at={run.at} stale={stale} />}
-      <button type="button" className="btn primary" onClick={() => store.run("plan")} disabled={blocking || run.running} data-testid="run-mrp-live-btn">
-        {run.running ? "Calculating…" : plan ? "Recalculate" : "Calculate plan"}
-      </button></>} />
+      <RunButton running={run.running} has={!!plan} onClick={() => store.run("plan")} disabled={blocking} first="Calculate plan" testId="run-mrp-live-btn" /></>} />
   );
   const body = (children: React.ReactNode) => <div>{head}<div className="content">{children}</div></div>;
   if (run.error) return body(<div className="banner error" role="alert"><Badge sev="error">Plan failed</Badge>{run.error}</div>);
@@ -392,7 +390,7 @@ function CapacityView({ plan, res }: { plan: PlanResult; res?: string }) {
               return (
                 <PickRow key={x.resource} selected={x === r} onPick={() => go("plan", "capacity", x.resource)}>
                   <td>{nm.res(x.resource)}<div className="faint small">{nm.loc(x.location)}{x.finite ? "" : ", no limit set"}</div></td>
-                  <td className="num">{over ? <Badge sev="error">{pct(peak, 0)}</Badge> : ot ? <Badge sev="warning">{pct(peak, 0)}</Badge> : pct(peak, 0)}</td>
+                  <td className="num">{over ? <><b className="flag error">{pct(peak, 0)}</b><div className="flag error">over</div></> : ot ? <><b className="flag warning">{pct(peak, 0)}</b><div className="flag warning">overtime</div></> : pct(peak, 0)}</td>
                 </PickRow>
               );
             })}
@@ -446,9 +444,9 @@ function OrdersView({ plan, sel, view }: { plan: PlanResult; sel?: string; view:
   const LIMIT = 1000;
   return (
     <div className="split" style={cols(sel ? "minmax(0,1fr) 440px" : "minmax(0,1fr)")}>
-      <Panel flush title={<div className="row wrap" style={{ flex: 1 }}>
-        <input className="input" placeholder="Find a product, place or number…" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 260 }} aria-label="Search orders" />
-        <select className="select" value={kind} onChange={(e) => setKind(e.target.value)} style={{ width: 150 }} aria-label="Order kind">
+      <Panel flush title={<div className="row wrap list-tools">
+        <input className="input" placeholder="Find a product, place or number…" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: "1 1 170px", maxWidth: 260 }} aria-label="Search orders" />
+        <select className="select" value={kind} onChange={(e) => setKind(e.target.value)} style={{ width: 125 }} aria-label="Order kind">
           <option value="">All kinds</option><option value="make">Production</option><option value="buy">Purchase</option><option value="transfer">Transfer</option>
         </select>
         <label className="row small"><input type="checkbox" checked={week} onChange={(e) => go("plan", e.target.checked ? "week" : "orders")} /> starts this week</label>
@@ -475,21 +473,21 @@ function OrderTable({ plan, orders, sel, onSelect, compact }: {
   return (
     <table className="t nowrap">
       <thead><tr>
-        <th>Start</th><th>Available</th>{!compact && <th>Product</th>}<th className="num">Qty</th><th className="num">Late</th><th>Order</th>
+        {!compact && <th>Product</th>}<th className="num">Qty</th><th>Start</th><th>Available</th><th className="num">Late</th><th>Order</th>
         {!compact && <th>At</th>}<th>From</th><th className="num">Cost</th>
       </tr></thead>
       <tbody>
         {orders.map((o) => (
-          <PickRow key={o.id} selected={sel === o.id} onPick={() => onSelect(o.id)}>
-            <td className="small">{day(o.start_date)}{o.start_in_past && <> <Badge sev="warning">past</Badge></>}</td>
-            <td className="small" style={{ whiteSpace: "normal", minWidth: 130 }}>{day(o.available_date)}{(o.parts?.length ?? 0) > 1 && <div className="faint small">in {o.parts!.length} parts, the first on {day(o.parts![0].date)}</div>}{o.fence_shifted && <> <Badge sev="info">after the fixed period</Badge></>}
-              {o.capacity_shift_days !== 0 && <> <Badge sev={o.capacity_shift_days > 0 ? "warning" : "info"}>{o.capacity_shift_days > 0 ? `+${o.capacity_shift_days}` : o.capacity_shift_days} days to fit</Badge></>}
-              {Object.keys(o.step_resources ?? {}).length > 0 && <> <Badge sev="info">other machine</Badge></>}</td>
+          <PickRow key={o.id} cell={compact ? 1 : 0} selected={sel === o.id} onPick={() => onSelect(o.id)}>
             {!compact && <td><Prod id={o.product} /></td>}
             <td className="num">{qty(o.qty)}{o.start_qty > o.qty && <div className="faint small">{qty(o.start_qty)} started</div>}</td>
-            <td className="num">{o.delay_days === -1 ? <Badge sev="error">no date</Badge> : (o.delay_days ?? 0) > 0 ? <><Badge sev="warning">{o.delay_days} d</Badge>{partOnTime(o) && <div className="faint small">{qty(o.projected_on_time_qty ?? 0)} on time</div>}</> : "·"}</td>
+            <td className="small">{day(o.start_date)}{o.start_in_past && <> <span className="flag warning" title="To be on time it had to start before today">overdue</span></>}</td>
+            <td className="small" >{day(o.available_date)}{(o.parts?.length ?? 0) > 1 && <div className="faint small">first of {o.parts!.length} parts {day(o.parts![0].date)}</div>}{o.fence_shifted && <div className="faint small">after the fixed period</div>}
+              {o.capacity_shift_days !== 0 && <div className={o.capacity_shift_days > 0 ? "flag warning" : "faint small"}>{o.capacity_shift_days > 0 ? `+${o.capacity_shift_days}` : o.capacity_shift_days} days to fit</div>}
+              {Object.keys(o.step_resources ?? {}).length > 0 && <div className="faint small">on another machine</div>}</td>
+            <td className="num">{o.delay_days === -1 ? <span className="flag error">no date</span> : (o.delay_days ?? 0) > 0 ? <><span className="flag warning">{o.delay_days} d</span>{partOnTime(o) && <div className="faint small">{qty(o.projected_on_time_qty ?? 0)} on time</div>}</> : "·"}</td>
             <td><span className="mono">{o.id}</span> <span className="faint small">{ORDER_LABEL[o.kind]}</span>
-              {!o.convertible && <> <Badge>{bases.has(o.product) ? "Planning only" : "Made to order"}</Badge></>}</td>
+              {!o.convertible && <div className="faint small">{bases.has(o.product) ? "planning only" : "made to order"}</div>}</td>
             {!compact && <td><Loc id={o.location} /></td>}
             <td className="small">{o.origin ? <Loc id={o.origin} /> : "made here"}</td>
             <td className="num">{money(o.total_cost, plan.currency)}</td>

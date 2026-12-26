@@ -94,7 +94,6 @@ main :is(p, li, .reading, .banner, .sub, td .small) a:not(.btn, .tab, [class*="c
 @media (max-width: 700px) {
   .section-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 0 12px; }
   .section-tabs a { flex: none; }
-  .section-tabs .opt { display: none; }
 }
 .content:not(.stack) > .panel + :is(.panel, .row, .reading), .content:not(.stack) > .row + .panel { margin-top: 18px; }
 /* Five figures: one row, not four and one left over */

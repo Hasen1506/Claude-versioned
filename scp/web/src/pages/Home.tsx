@@ -4,7 +4,7 @@
 import { measured } from "../../../../server/engine/accuracy";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { localToday } from "../lib/today";
-import { Edits } from "../components/ui";
+import { SevIcon, Edits } from "../components/ui";
 import { api } from "../api/client";
 import type { Dataset, Kpi, PlannedOrder } from "../api/types";
 import { addDays, dayName, money, pct, plural, qty, unitMoney, wholeParts } from "../lib/format";
@@ -88,8 +88,8 @@ function Card({ q, attn, loading, children, links, wide, tall }: {
 }) {
   const place = useKeptHeight(q, loading);
   return (
-    <section {...place} className={`hcard ${attn ? "attn" : ""} ${wide ? "wide" : ""} ${tall ? "tall" : ""}`} aria-label={q} aria-busy={loading || undefined}>
-      <h2 className="q">{q}</h2>
+    <section {...place} className={`hcard ${wide ? "wide" : ""} ${tall ? "tall" : ""}`} aria-label={q} aria-busy={loading || undefined}>
+      <h2 className="q">{attn && <SevIcon sev="warning" />}{q}</h2>
       {loading ? <div className="skeleton" role="img" aria-label="Not calculated yet"><span /><span /><span /></div> : children}
       {!loading && links && links.length > 0 && (
         <div className="links">{links.map((l) => <a key={l.to + l.label} href={l.to}>{l.label}</a>)}</div>
@@ -399,7 +399,7 @@ export function Home({ ds }: { ds: Dataset }) {
       {locations.length > 0 && !settingUp && <StockAlert />}
 
       {locations.length === 0 ? (
-        <section className="hcard attn">
+        <section className="hcard">
           <h2 className="q">Your network is empty</h2>
           <p>Start with the places goods move between: plants, warehouses, suppliers and customers. Then add products,
             how each is made or bought, and the demand to plan for. A checklist here tells you what is still missing.</p>
@@ -408,7 +408,7 @@ export function Home({ ds }: { ds: Dataset }) {
         </section>
       ) : settingUp ? (
         <div className="stack">
-          <section className="hcard attn" aria-label="Finish setting up">
+          <section className="hcard" aria-label="Finish setting up">
             <h2 className="q">Finish setting up</h2>
             <p className="answer">{todo.length ? `${plural(todo.length, "thing")} to do before the plan means something.` : "Fix the data problems first."}</p>
             <Checklist items={s.validation?.setup ?? []} compact />
@@ -480,7 +480,7 @@ function StockAlert() {
   const neg = act.stock.filter((r) => r.negative_on).length;
   if (!off && !neg) return null;
   return (
-    <section className="hcard attn" aria-label="Stock needs attention" style={{ marginBottom: 16 }}>
+    <section className="hcard" aria-label="Stock needs attention" style={{ marginBottom: 16 }}>
       <h2 className="q">Is the stock the plan starts from right?</h2>
       <p className="answer"><em>Not quite.</em>
         {off > 0 && <> {plural(off, "place")} {off === 1 ? "has" : "have"} stock that the goods movements disagree with.</>}
