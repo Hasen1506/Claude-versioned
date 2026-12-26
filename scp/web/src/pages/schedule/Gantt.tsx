@@ -277,8 +277,9 @@ export function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, m
                 })}
                 {run.map(([a, b], segIdx) => {
                   const rw = Math.max(2.5, x(b) - x(a));
-                  const shortOrd = op.order.replace(/^MO-0*/, "#");
-                  const shortProd = nm.prod(op.product).split(/\s+/).slice(0, 2).join(" ");
+                  // the bar says what is made; its number is on the second line where there is room, and in the bar's title
+                  const name = nm.prod(op.product), room = Math.floor((rw - 10) / 7);
+                  const fit = (t: string) => t.length <= room ? t : room < 3 ? "" : `${t.slice(0, room - 1).trimEnd()}…`;
                   const lateTag = ord?.tardy ? `+${hours(ord.lateness_hours)}` : "";
                   return (
                     <g key={`r${a}`}>
@@ -296,26 +297,26 @@ export function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, m
                       {segIdx === 0 && rw >= 104 && (
                         <>
                           <text x={x(a) + 6} y={y + 18} style={{ fill: "var(--gantt-ink)", fontSize: 12, fontWeight: 700, pointerEvents: "none" }}>
-                            {shortOrd} · {shortProd.slice(0, Math.max(6, Math.floor((rw - 36) / 6.2)))}
+                            {fit(name)}
                           </text>
                           <text x={x(a) + 6} y={y + 31} style={{ fill: "var(--gantt-sub)", fontSize: 12, fontWeight: 600, pointerEvents: "none" }}>
-                            {qty(op.qty)}u · {hours(op.run_hours)}{lateTag ? ` · ${lateTag}` : ""}
+                            {fit(`${qty(op.qty)} · ${lateTag || hours(op.run_hours)} · ${op.order}`)}
                           </text>
                         </>
                       )}
                       {segIdx === 0 && rw >= 48 && rw < 104 && (
                         <>
                           <text x={x(a) + 5} y={y + 18} style={{ fill: "var(--gantt-ink)", fontSize: 12, fontWeight: 700, pointerEvents: "none" }}>
-                            {shortOrd} · {qty(op.qty)}u
+                            {fit(name)}
                           </text>
                           <text x={x(a) + 5} y={y + 30} style={{ fill: "var(--gantt-sub)", fontSize: 12, fontWeight: 600, pointerEvents: "none" }}>
-                            {lateTag || hours(op.run_hours)}
+                            {fit(`${qty(op.qty)}${lateTag ? ` · ${lateTag}` : ""}`)}
                           </text>
                         </>
                       )}
                       {segIdx === 0 && rw >= 18 && rw < 48 && (
                         <text x={x(a) + rw / 2} y={y + h / 2 + 3.5} textAnchor="middle" style={{ fill: "var(--gantt-ink)", fontSize: 12, fontWeight: 700, pointerEvents: "none" }}>
-                          {shortOrd}
+                          {qty(op.qty)}
                         </text>
                       )}
                     </g>

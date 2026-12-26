@@ -1,6 +1,6 @@
 /* The logo and the landing page. */
 /* ============================================================================
-   SAPINAXIS 67 Architectural Equilibrium Axis Logo (.sx-logo*) & Twin Switcher
+   SAPINAXIS 67 logo (.sx-logo*) & Twin Switcher
    ============================================================================ */
 .sx-logo {
   display: inline-flex;
@@ -14,19 +14,13 @@
   display: block;
   flex: none;
 }
-/* Default (Light / Mono): solid obsidian tile, crisp white axis, warm gold fulcrum */
+/* Default (Light / Mono): solid obsidian tile, crisp white mark */
 .sx-logo-tile {
   fill: #18181b;
   stroke: #18181b;
 }
 .sx-logo-fg {
   stroke: #ffffff;
-}
-.sx-logo-accent-line {
-  stroke: #a1a1aa;
-}
-.sx-logo-fulcrum {
-  fill: #facc15;
 }
 
 /* Classic (Yellow & Black): solid brushed gold tile with obsidian frame & strokes */
@@ -37,12 +31,6 @@
 :root[data-theme="classic"] .sx-logo-fg {
   stroke: #111111;
 }
-:root[data-theme="classic"] .sx-logo-accent-line {
-  stroke: #111111;
-}
-:root[data-theme="classic"] .sx-logo-fulcrum {
-  fill: #111111;
-}
 
 /* Noir (Gold & Black Night): brushed gold tile on obsidian */
 :root[data-theme="noir"] .sx-logo-tile {
@@ -52,26 +40,14 @@
 :root[data-theme="noir"] .sx-logo-fg {
   stroke: #0b0c0f;
 }
-:root[data-theme="noir"] .sx-logo-accent-line {
-  stroke: #0b0c0f;
-}
-:root[data-theme="noir"] .sx-logo-fulcrum {
-  fill: #0b0c0f;
-}
 
-/* Sepia (Warm Print): deep espresso ink tile with warm cream strokes & antique bronze fulcrum */
+/* Sepia (Warm Print): deep espresso ink tile with warm cream strokes */
 :root[data-theme="sepia"] .sx-logo-tile {
   fill: #262018;
   stroke: #262018;
 }
 :root[data-theme="sepia"] .sx-logo-fg {
   stroke: #fbf8f0;
-}
-:root[data-theme="sepia"] .sx-logo-accent-line {
-  stroke: #b9a990;
-}
-:root[data-theme="sepia"] .sx-logo-fulcrum {
-  fill: #d49c3d;
 }
 
 /* Always-dark footer lockup */
@@ -82,20 +58,10 @@
 .sx-logo-dark .sx-logo-fg {
   stroke: #111111;
 }
-.sx-logo-dark .sx-logo-accent-line {
-  stroke: #52525b;
-}
-.sx-logo-dark .sx-logo-fulcrum {
-  fill: #d4a438;
-}
 :root[data-theme="classic"] .sx-logo-dark .sx-logo-tile,
 :root[data-theme="noir"] .sx-logo-dark .sx-logo-tile {
   fill: #d4a438;
   stroke: #d4a438;
-}
-:root[data-theme="classic"] .sx-logo-dark .sx-logo-fulcrum,
-:root[data-theme="noir"] .sx-logo-dark .sx-logo-fulcrum {
-  fill: #0b0c0f;
 }
 
 .sx-logo-wordmark {

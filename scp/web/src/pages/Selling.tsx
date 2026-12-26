@@ -2,6 +2,7 @@
 // prices, scales and discounts; quotations; deliveries picked, packed, shipped and signed for; invoices with payment
 // terms and payments; returns and credit notes; and what each customer owes against their credit limit.
 import { useMemo, useState } from "react";
+import { useDraft, forgetDrafts } from "../lib/draft";
 import { api } from "../api/client";
 import type {
   Dataset, DeliveryView, DemandRecord, InvoiceView, OrderView, PromiseResult, SalesAction, SalesActionInput, SalesActionResponse, SalesView,
@@ -296,7 +297,7 @@ function LinesForm({ ds, customer, busy, submit, onSubmit, second }: {
   const products = useMemo(() => (ds.products ?? []).filter((p) => p.type === "FG" || p.type === "SFG" || p.price != null), [ds]);
   const start = ds.settings.planning_start;
   const blank = (): Line => ({ product: products[0]?.id ?? "", qty: 1, date: addDays(start, 7), price: null });
-  const [lines, setLines] = useState<Line[]>([blank()]);
+  const [lines, setLines] = useDraft<Line[]>(`selling.new.lines.${customer}`, () => [blank()], (ls) => ls.every((l) => products.some((p) => p.id === l.product)));
   const cur = ds.settings.currency ?? "INR";
   const set = (i: number, patch: Partial<Line>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   const ok = customer && lines.length > 0 && lines.every((l) => l.product && l.qty > 0 && l.date);
@@ -373,10 +374,10 @@ function LinesForm({ ds, customer, busy, submit, onSubmit, second }: {
 
 function NewOrder({ res, ds }: { res: SalesView; ds: Dataset }) {
   const places = useMemo(() => customersOf(ds), [ds]);
-  const [customer, setCustomer] = useState(places[0]?.id ?? "");
-  const [ref, setRef] = useState("");
-  const [together, setTogether] = useState(false);
-  const [terms, setTerms] = useState("");
+  const [customer, setCustomer] = useDraft("selling.new.customer", places[0]?.id ?? "", (c) => places.some((p) => p.id === c));
+  const [ref, setRef] = useDraft("selling.new.ref", "");
+  const [together, setTogether] = useDraft("selling.new.together", false);
+  const [terms, setTerms] = useDraft("selling.new.terms", "");
   const { busy, run, banners } = useAction();
   const credit = res.customers.find((c) => c.customer === customer);
   const blocked = (ds.customers ?? []).find((c) => c.customer === customer && c.blocked);
@@ -403,8 +404,8 @@ function NewOrder({ res, ds }: { res: SalesView; ds: Dataset }) {
       {credit?.credit_limit != null && <p className="small" role="status">Credit: owes {exactMoney(credit.exposure, res.currency)} of a {exactMoney(credit.credit_limit, res.currency)} limit
         ({exactMoney(credit.headroom ?? 0, res.currency)} left{credit.overdue > 0 ? `, ${exactMoney(credit.overdue, res.currency)} overdue` : ""}). An order beyond it is held until released.</p>}
       <LinesForm key={customer} ds={ds} customer={customer} busy={busy} submit="Take the order"
-        onSubmit={(lines) => run("create_order", payload(lines), () => setRef(""))}
-        second={{ label: "Make a quotation", onClick: (lines) => run("create_quotation", payload(lines)) }} />
+        onSubmit={(lines) => run("create_order", payload(lines), () => { setRef(""); forgetDrafts("selling.new"); })}
+        second={{ label: "Make a quotation", onClick: (lines) => run("create_quotation", payload(lines), () => forgetDrafts("selling.new")) }} />
       <p className="faint small">Prices come from the customer's price (and its quantity scale), else the product's, less their discounts; type a price
         to agree another. <b>Take the order</b> promises every line after the orders already promised. Supply that is only planned still has to be made firm on the plan. <b>Make a quotation</b> promises nothing; it holds for {ds.sales?.quotation_days ?? 30} days. <b>Check what can be promised</b> shows
         every line's date before you take it, each line after the orders already promised and the lines before it; nothing is kept.

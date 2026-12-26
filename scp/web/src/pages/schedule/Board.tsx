@@ -73,9 +73,8 @@ export function Board({ res, ds, sel, busy, onMove, onRule, ruleDelta, onClearRu
 
   return (
     <div className="stack">
-      <Kpis res={res} />
       <Panel flush title="Planning board" actions={
-        <div className="row wrap" style={{ gap: 8 }}>
+        <div className="row wrap board-tools" style={{ gap: 8 }}>
           <label className="row small muted" style={{ gap: 6 }}>First on each machine
             <select className="select" style={{ width: "auto" }} value={activeRule ?? ""} disabled={busy} data-testid="gantt-rule-switcher" aria-label="First on each machine"
               onChange={(e) => onRule(e.target.value)}>
@@ -181,6 +180,8 @@ export function Board({ res, ds, sel, busy, onMove, onRule, ruleDelta, onClearRu
       </Panel>
       {order ? <div data-detail><OrderDetail res={res} id={order.id} busy={busy} onMove={onMove} /></div>
         : <p className="faint small" style={{ margin: 0 }}>Drag a step to another time or to another machine that can do it. Choose a step to see the whole order, its changeovers and when its parts arrive.</p>}
+
+      <Kpis res={res} />
 
       {/* Machine load by day, and each order's finish against its due date */}
       <div className="ds-charts-grid" data-testid="ds-synchronized-charts">

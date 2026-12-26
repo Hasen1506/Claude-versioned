@@ -7,6 +7,7 @@ import { SapinaxisLogo } from "./components/SapinaxisLogo";
 import { Badge, FontSwitch, ThemeSwitch, readTheme, useKeepInView } from "./components/ui";
 import { setPlanYear } from "./lib/format";
 import { href, go, useRoute } from "./lib/router";
+import { useBackOffer } from "./lib/cameFrom";
 import { NAV, PAGES, navItemFor, type NavItem } from "./lib/nav";
 import { TWIN_CATALOG, TWIN_CATEGORIES } from "./lib/twins";
 import { cleanCompanyDisplayName } from "./lib/safeMath";
@@ -225,7 +226,7 @@ export function App() {
     };
     syncCanonical();
     if (!ds && (page === "home" || !page)) {
-      document.title = "SAPINAXIS 67 — Supply Chain Planning & Execution OS";
+      document.title = "SAPINAXIS 67: what to buy and make this week, and why";   // the same as index.html, for a search engine that runs the page
       return;
     }
     document.title = pageDocumentTitle(page, PAGES, ds?.settings.company_name);
@@ -297,6 +298,7 @@ export function App() {
       )}
       <main className="main" id="main-content" tabIndex={-1} ref={mainRef}>
         {item?.tabs && wsMode !== "msme" && wsMode !== "executive" && <SectionTabs item={item} page={page} />}
+        <CameBack />
         <SaveBanner />
         {ds && <ImpactStrip />}
         <PageErrorBoundary resetKey={route.join("/")}>
@@ -353,6 +355,15 @@ export function App() {
       <PrintPreviewHost />
     </div>
   );
+}
+
+/** After a link inside a page opened another page: the way back to what was being done. */
+function CameBack() {
+  const from = useBackOffer();
+  if (!from) return null;
+  const label = from.page === "home" ? "Home" : from.page === "start" ? "your files" : from.page === "account" ? "your account"
+    : PAGES.find((p) => p.id === from.page)?.label;
+  return <a className="cameback" href={from.hash} data-testid="back-to-page"><span aria-hidden>←</span> Back to {label ?? "where you were"}</a>;
 }
 
 class PageErrorBoundary extends Component<
@@ -667,6 +678,8 @@ function RailIcon({ id }: { id: string }) {
       return <svg {...props}><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg>;
     case "promise":
       return <svg {...props}><path d="M9 11l3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></svg>;
+    case "selling":
+      return <svg {...props}><path d="M5 3h14v18l-3-2-2 2-2-2-2 2-2-2-3 2z" /><path d="M9 8h6" /><path d="M9 12h6" /></svg>;
     case "buying":
       return <svg {...props}><circle cx="9" cy="20" r="1.5" /><circle cx="18" cy="20" r="1.5" /><path d="M2 3h3l2.4 12.2a2 2 0 0 0 2 1.6h9.4a2 2 0 0 0 2-1.6L22 7H6" /></svg>;
     case "execution":

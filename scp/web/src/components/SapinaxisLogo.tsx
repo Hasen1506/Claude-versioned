@@ -6,10 +6,8 @@ export interface SapinaxisLogoProps {
 }
 
 /**
- * SAPINAXIS 67 — Architectural Equilibrium Axis Mark.
- * Theme-adaptive solid geometric monogram symbolizing the central axis uniting
- * inbound supply, planning balance, and outbound execution — paired with a clean
- * typographic wordmark (no pill enclosures or mismatched neon gradients).
+ * The mark is Slope: a level line, a climb, a level line. It is the shape every plan draws (stock built up from one
+ * level to the next), holds at 16 px in one colour, and does not spell a letter, so it outlives a change of name.
  */
 export function SapinaxisLogo({
   variant = "lockup",
@@ -33,34 +31,8 @@ export function SapinaxisLogo({
         className="sx-logo-svg"
         aria-hidden="true"
       >
-        {/* Solid architectural monogram tile styled via theme tokens (.sx-logo-bg / .sx-logo-stroke) */}
-        <rect
-          x="1"
-          y="1"
-          width="34"
-          height="34"
-          rx="8"
-          className="sx-logo-tile"
-          strokeWidth="1.5"
-        />
-        {/* Primary supply-to-demand equilibrium axis (diagonal spine + balanced rails) */}
-        <path
-          d="M10.5 11.5H20.5L15.5 24.5H25.5"
-          className="sx-logo-fg"
-          strokeWidth="2.4"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        {/* Planning cross-axis connecting inbound & outbound balance points */}
-        <path
-          d="M10.5 24.5L25.5 11.5"
-          className="sx-logo-accent-line"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-          opacity="0.55"
-        />
-        {/* Central equilibrium fulcrum */}
-        <circle cx="18" cy="18" r="2.6" className="sx-logo-fulcrum" />
+        <rect x="1" y="1" width="34" height="34" rx="8" className="sx-logo-tile" strokeWidth="1.5" />
+        <path d="M6.5 25.2H13.4L22.6 10.8H29.5" className="sx-logo-fg" strokeWidth="4.6" />
       </svg>
 
       {variant === "lockup" && (

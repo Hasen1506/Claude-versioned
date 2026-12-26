@@ -43,7 +43,7 @@ export const NAV: NavGroup[] = [
       supply,
       { id: "schedule", label: "Shop-floor schedule", question: "In what order does each machine run its jobs, and which finish late?", run: "schedule", optional: true },
     ] },
-    { id: "cycle", label: "S&OP cycle", question: "Is this month's plan agreed: the data, the demand review, the supply review, pre-S&OP and the executive meeting, each signed off by its owner?" },
+    { id: "cycle", label: "Monthly review (S&OP)", question: "Is this month's plan agreed: the data, the demand review, the supply review, pre-S&OP and the executive meeting, each signed off by its owner?" },
     {
       id: "whatif",
       label: "What-if scenarios",

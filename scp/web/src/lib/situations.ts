@@ -2,7 +2,7 @@
 // can be done, in plain words and one date style. The engine's own messages stay available for analysts.
 import type { Dataset, PlanException, PlanResult } from "../api/types";
 import { addDays, firmCandidates } from "./firm";
-import { dayName, plural, qty } from "./format";
+import { dayName, plural, qty, wholeParts } from "./format";
 import { href } from "./router";
 
 export interface SituationItem { label: string; detail?: string; to?: string }
@@ -46,12 +46,13 @@ export function situations(plan: PlanResult, ds: Dataset): Situation[] {
     switch (code) {
       case "DEMAND_AT_RISK": {
         const early = l.map(earliestArrival).filter((x): x is string => !!x).sort()[0];
+        const whole = wholeParts(l.map((e) => e.qty ?? 0), sum(l));
         s = {
           title: `${n(sum(l))} units of demand will arrive late or short, from ${d(first(l))}`,
           why: early
             ? `Nothing started today can reach these customers before ${d(early)}, so demand due earlier needs stock that is already there or on its way.`
             : "Supply can't be planned in time for this demand with the current sources, lead times and capacity.",
-          items: l.map((e) => ({ label: `${n(e.qty)} ${where(e)}`, detail: e.date !== first(l) ? `from ${d(e.date)}` : undefined, to: node(e) })),
+          items: l.map((e, i) => ({ label: `${qty(whole[i])} ${where(e)}`, detail: e.date !== first(l) ? `from ${d(e.date)}` : undefined, to: node(e) })),
           actions: [{ label: "See what's promised to customers", to: href("promise") }],
         };
         break;

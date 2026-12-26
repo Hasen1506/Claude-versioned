@@ -1,6 +1,8 @@
 // Sign-in and the companies kept on the server (Phase I, Q14): sign in or make an account, open a company, keep the
 // company in this browser on the server, and (for an owner) say who may see and change it.
 import { useEffect, useRef, useState, type InputHTMLAttributes } from "react";
+import { cameFrom } from "../lib/cameFrom";
+import { useDraft, forgetDrafts } from "../lib/draft";
 import { api, ApiError, SSO_START } from "../api/client";
 import type { AuthConfig, CompanyMeta, DeletionPlan, Member, TwoStepKey, TwoStepState } from "../api/types";
 import { Badge, Empty, Panel, StageHeader } from "../components/ui";
@@ -309,10 +311,10 @@ export const policyHint = (config: AuthConfig | null) =>
 /** Sign in, or make an account. */
 export function SignIn({ config, onDone, hideGoogle = false, as = "" }: { config: AuthConfig | null; onDone?: () => void; hideGoogle?: boolean; as?: string }) {
   const canSignUp = !config || config.signup === "open" || config.first_account || config.signup === "invite";
-  const [mode, setMode] = useState<"in" | "up" | "forgot">(config?.first_account ? "up" : "in");
+  const [mode, setMode] = useDraft<"in" | "up" | "forgot">("account.mode", config?.first_account ? "up" : "in", (m) => m !== "up" || canSignUp);
   const [sent, setSent] = useState<string | null>(null);
-  const [email, setEmail] = useState(as);
-  const [name, setName] = useState("");
+  const [email, setEmail] = useDraft("account.email", as);
+  const [name, setName] = useDraft("account.name", "");
   const [password, setPassword] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -340,6 +342,7 @@ export function SignIn({ config, onDone, hideGoogle = false, as = "" }: { config
         setTicket(null);
         setCode("");
         store.signedIn({ user: s.user });
+        forgetDrafts("account.");
         onDone?.();
         return;
       }
@@ -347,6 +350,7 @@ export function SignIn({ config, onDone, hideGoogle = false, as = "" }: { config
       setPassword("");
       if (s.second_step) { setTicket(s.second_step); return; }
       store.signedIn({ user: s.user });
+      forgetDrafts("account.");
       onDone?.();
     } catch (x) {
       setErr(x instanceof Error ? x.message : String(x));
@@ -987,6 +991,12 @@ export function Account({ route = [] }: { route?: string[] }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
+  // Someone who came here in the middle of their work goes back to it once signed in; with nothing open, the companies show.
+  const back = () => {
+    const from = cameFrom();
+    if (store.get().dataset && !route[1] && from && !["account", "history"].includes(from.page) && from.hash.length > 2) window.location.hash = from.hash;
+  };
+
   const keepOnServer = async () => {
     if (!ds) return;
     setBusy(true);
@@ -1043,7 +1053,7 @@ export function Account({ route = [] }: { route?: string[] }) {
                 ? <>What you changed in <b>{company.name}</b> is still here, and is saved as soon as you are signed in.</> : "Nothing you did is lost."}
                 {" "}<button className="btn sm ghost" onClick={signOut}>Sign out instead</button></p>
                 : config?.require_signin && <p className="muted small">This server keeps companies only for signed-in people.</p>}
-              <SignIn config={config} hideGoogle as={session?.user.email} />
+              <SignIn config={config} hideGoogle as={session?.user.email} onDone={back} />
             </section>
             <section className="hcard">
               <h2 className="q">What an account gives you</h2>

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useDraft, forgetDrafts } from "../lib/draft";
 import { api } from "../api/client";
 import type { AtpNode, CtpStep, Dataset, DemandRecord, OrderPromise, PromiseResult, ScheduleLine, SubstituteOffer, WhyStep } from "../api/types";
 import { BucketChart } from "../components/charts";
@@ -569,10 +570,10 @@ function Simulate({ ds, onDone }: { ds: Dataset; onDone: (m: string) => void }) 
   const places = useMemo(() => orderPlaces(ds), [ds]);
   const products = useMemo(() => (ds.products ?? []).filter((p) => p.type === "FG" || p.type === "SFG"), [ds]);
   const start = ds.settings.planning_start;
-  const [order, setOrder] = useState<DemandRecord>({
+  const [order, setOrder] = useDraft<DemandRecord>("promise.new.order", {
     location: places[0]?.id ?? "", product: products[0]?.id ?? "",
     date: addDays(start, 7), qty: 100, kind: "sales_order", priority: 5, complete_delivery: false, price: null, customer_ref: "",
-  } as DemandRecord);
+  } as DemandRecord, (o) => places.some((p) => p.id === o.location) && products.some((p) => p.id === o.product));
   const [out, setOut] = useState<PromiseResult | null>(null);
   const [checked, setChecked] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -581,7 +582,7 @@ function Simulate({ ds, onDone }: { ds: Dataset; onDone: (m: string) => void }) 
   // ORDER-NEW-01/02: what is typed is kept as typed and checked here, never turned into another number (−50 into 50, an
   // empty priority into 0) nor sent for the engine to refuse; a quantity far above any order so far, or a date before
   // the plan starts, is taken only after a warning
-  const [raw, setRaw] = useState({ qty: String(order.qty), priority: String(order.priority) });
+  const [raw, setRaw] = useDraft("promise.new.raw", { qty: String(order.qty), priority: String(order.priority) });
   const problems = orderProblems(raw);
   const warnings = orderWarnings(ds, order, start);
   const key = JSON.stringify(order);
@@ -611,6 +612,7 @@ function Simulate({ ds, onDone }: { ds: Dataset; onDone: (m: string) => void }) 
     setErr(null);
     try {
       const r = await api.salesOrder(ds, "accept", { order });
+      forgetDrafts("promise.new");
       store.replace(r.dataset, ds);
       onDone(namesOf(r.dataset).text(r.report.message));
       go("promise", "orders", r.report.order);
