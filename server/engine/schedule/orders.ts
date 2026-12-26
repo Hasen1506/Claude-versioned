@@ -26,6 +26,7 @@ export interface SchedOrderSpec {
   qty: number;
   releaseHr: number;
   couldHr: number; // the first hour it may start on: before its release, when starting then saves a customer
+  early?: boolean; // it may start before its release: `releaseHr` is `couldHr`
   dueHr: number; // when the first of it is wanted
   whole: boolean; // comes in whole units only
   pool: Want[]; // everything wanted from this product's runs here, soonest first: the run that is done first serves it first
@@ -295,7 +296,9 @@ export function buildOrderSpecs(
             continue;
           }
           const hr = supply ? day(on!) * 24 + dayStart : 0;
-          part.comes.push([hr, qty, supply]);
+          const same = part.comes.find((c) => c[0] === hr && c[2] === supply);
+          if (same) same[1] += qty;
+          else part.comes.push([hr, qty, supply]);
         }
         // what goes off, what is bought or made for one order, and what a released run has set aside is no other run's to take
         const own = ord.firm || goesOff(r.product) || (cover.comes ?? []).some((c) => c.supply && (planned.get(c.supply)?.sales_order ?? firm.get(c.supply)?.sales_order));

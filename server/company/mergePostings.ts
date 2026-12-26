@@ -67,11 +67,16 @@ function counts(base: Doc, side: Doc): Count[] {
     .map((i) => ({ at: place(i), batch: i.batch ? String(i.batch) : null, what: `${String(i.product)} at ${String(i.location)}` }));
 }
 /** Why two people's counts can't both stand. A count says what is there, so it is never added to another: not to a second
- *  count of the same goods, one that is taken back, or postings on goods held for a count that was opened meanwhile. */
+ *  count of the same goods, one that is taken back, goods that came or went meanwhile, or postings on goods held for a count that was opened meanwhile. */
 function countedTwice(base: Doc, mine: Doc, theirs: Doc, who: string): string | null {
   const [m, t] = [counts(base, mine), counts(base, theirs)], meets = (a: Count) => (b: Count) => a.at === b.at && (!a.batch || !b.batch || a.batch === b.batch);
   const both = m.find((a) => t.some(meets(a)));
   if (both) return `${who} counted ${both.what} at the same time, so your count can't be added to theirs. Open the saved company, see what it says now, and count again if that is not what is there.`;
+  // what else was posted there: whether the count was before or after it, nobody can tell from the records
+  const other = (side: Doc): Count[] => added(base, side, "movements").filter((x) => x.type !== "adjustment" && signedQty(x as never)).map((x) => ({ at: place(x), batch: x.batch ? String(x.batch) : null, what: `${String(x.product)} at ${String(x.location)}` }));
+  const theirPosting = m.find((a) => other(theirs).some(meets(a))), theirCount = other(mine).find((a) => t.some(meets(a)));
+  if (theirPosting) return `${who} posted ${theirPosting.what} while you counted it, so your count can't be set against the new stock. Open the saved company, see what it says now, and count again if that is not what is there.`;
+  if (theirCount) return `${who} counted ${theirCount.what} while you posted it. Open the saved company, and post yours again if it was not done yet when the count was made.`;
   const undone = (side: Doc): Count[] => added(base, side, "movements").filter((x) => x.type === "adjustment" && x.reversal_of).map((x) => ({ at: place(x), batch: null, what: `${String(x.product)} at ${String(x.location)}` }));
   const back = m.find((a) => undone(theirs).some(meets(a))) ?? undone(mine).find((a) => t.some(meets(a)));
   if (back) return `One of you counted ${back.what} while the other took an earlier count of it back. Open the saved company, see what it says now, and count again if that is not what is there.`;

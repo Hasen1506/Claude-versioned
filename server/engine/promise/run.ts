@@ -72,7 +72,7 @@ function value(ds: Dataset, d: Order, r: OrderPromise): OrderPromise {
 }
 
 /** `last`: an order being changed, promised after the others. */
-function entry(ds: Dataset, P: Promiser, last: string | null = null): OrderPromise[] {
+function entry(ds: Dataset, P: Promiser, last: string | null = null, routes = true): OrderPromise[] {
   const kept = persisted(ds);
   const orders = salesOrders(ds);
   const out = new Map<string, OrderPromise>();
@@ -108,7 +108,24 @@ function entry(ds: Dataset, P: Promiser, last: string | null = null): OrderPromi
     }
   }
   for (const g of groups.values()) P.together(g);
-  return orders.map(([k]) => out.get(k)!);
+  const all = () => orders.map(([k]) => out.get(k)!);
+  if (!routes) return all();
+  // late with the plan as it is, in time by a route of its own: promised so if the plan with these promises in it keeps them
+  // (where the plan only asks for goods on their way to come sooner: they may not)
+  const asked = new Set(P.planned.plan.exceptions.filter((e) => e.code === "RESCHEDULE_IN").map((e) => e.product));
+  const tries = open.filter(([d]) => asked.has(d.product) && !(d.order && together.has(d.order)));
+  for (const left = new Set(tries.map(([, key]) => key)); left.size;) {
+    const undo = tries.flatMap(([d, key]) => { const back = left.has(key) ? P.route(d, out.get(key)!) : null; return back ? [{ key, back }] : []; });
+    if (!undo.length) break;
+    for (const { key } of undo) value(ds, open.find((o) => o[1] === key)![0], out.get(key)!);
+    const then = { ...ds, confirmations: confirmationsOf({ orders: all() }) } as Dataset, missed = broken(P.missed, then);
+    if (!missed.length) break;
+    for (const { back } of undo.reverse()) back();
+    const own = undo.filter(({ key }) => missed.some((m) => m.order === key));
+    left.clear();
+    if (own.length && own.length < undo.length) for (const { key } of undo) if (!own.some((o) => o.key === key)) left.add(key); // the others, once more
+  }
+  return all();
 }
 
 /** Promise an order's lines as one delivery (they were just taken line by line). */
@@ -407,7 +424,7 @@ function safe(ds: Dataset, P: Promiser, lines: Order[], keys: string[]): (S["Saf
 function broken(was: Map<string, number>, then: Dataset): PromiseResult["breaks"] {
   const [, P] = start(then, "entry");
   if (!P) return [];
-  const now = entry(then, P);
+  const now = entry(then, P, null, false);
   return now.flatMap((o) => {
     const late = (P.missed.get(o.order) ?? 0) - (was.get(o.order) ?? 0);
     return o.change === "kept" && late > EPS ? [{ order: o.order, location: o.location, product: o.product, qty: round6(late),
@@ -454,7 +471,7 @@ export function checkLines(ds: Dataset, lines: Raw[]): PromiseResult {
   return res;
 }
 
-export function confirmationsOf(res: PromiseResult): Confirmation[] {
+export function confirmationsOf(res: Pick<PromiseResult, "orders">): Confirmation[] {
   return res.orders.flatMap((o) => o.lines.map((x) => ({
     order: o.order, ship_from: x.ship_from, ship_date: x.ship_date, date: x.date, qty: x.qty, method: x.method,
     goods_issue: x.goods_issue,

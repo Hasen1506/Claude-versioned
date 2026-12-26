@@ -1,10 +1,9 @@
 // Times, colours and names the parts of the shop-floor schedule share.
 import type { ScheduleResult } from "../../api/types";
 
-type Seqs = Record<string, string[]>;
-
-/** The schedule on the page as the engine takes it back: every machine's sequence (realised order and machine). */
-export const sequences = (res: ScheduleResult): Seqs => Object.fromEntries(res.resources.map((r) => [r.id, r.sequence]));
+/** The schedule on the page as the engine takes it back: every machine's sequence (realised order and machine), what waits for a
+ *  time set by hand, and what the planner let start early, so that it comes out with the same dates. */
+export const shown = (res: ScheduleResult) => ({ sequence: Object.fromEntries(res.resources.map((r) => [r.id, r.sequence])), hold: res.holds, as_run: res.as_run });
 
 export const RULE_NAME: Record<string, string> = {
   edd: "Earliest due date", spt: "Shortest job first", slack: "Least slack", cr: "Critical ratio", campaign: "Campaigns",

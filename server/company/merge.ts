@@ -61,8 +61,9 @@ const POINTS_AT: Record<string, string[]> = {
 };
 const REVERSAL = /^(Reversal of )(.+)$/;
 
-function renumber(base: Doc, mine: Doc, theirs: Doc, report: MergeReport): Doc {
-  const moved = new Map<string, string>();   // "list\nold" → new; a batch number is its product's own: "batches\nproduct\nold"
+/** The new numbers given in a merge: "list\nold" → new; a batch number is its product's own: "batches\nproduct\nold". */
+export type NewNumbers = Map<string, string>;
+function renumber(base: Doc, mine: Doc, theirs: Doc, report: Pick<MergeReport, "renumbered">, moved: NewNumbers = new Map()): Doc {
   // orders before their lines, which are numbered after them
   const heads = ["purchase_orders", "sales_orders"].filter((n) => n in mine);
   for (const name of [...heads, ...Object.keys(mine).filter((n) => !heads.includes(n))]) {
@@ -89,6 +90,22 @@ function renumber(base: Doc, mine: Doc, theirs: Doc, report: MergeReport): Doc {
       if (name !== "movements") report.renumbered.push(`${id} → ${to}`);
     }
   }
+  return withNumbers(base, mine, moved);
+}
+
+/** What `sent` was merged as, and `mine`, which was made from `sent`, with the same new numbers. */
+export function asJoined(base: Doc, sent: Doc, mine: Doc, before: NewNumbers): { base: Doc; mine: Doc; moved: NewNumbers } {
+  const joined = withNumbers(base, sent, before), moved: NewNumbers = new Map(), own = renumber(sent, mine, joined, { renumbered: [] }, moved);
+  for (const [k, id] of before) moved.set(k, id);
+  return { base: joined, mine: withNumbers(base, own, before), moved };
+}
+/** Numbers that were given one after the other, as one step. */
+export function inTurn(first: NewNumbers, second: NewNumbers): NewNumbers {
+  return new Map([...second, ...[...first].map(([k, id]): [string, string] => [k, second.get(`${k.slice(0, k.lastIndexOf("\n"))}\n${id}`) ?? id])]);
+}
+
+/** `mine` with the new numbers, wherever what was added since `base` names them. */
+function withNumbers(base: Doc, mine: Doc, moved: NewNumbers): Doc {
   if (!moved.size) return mine;
   const at = (lists: string[], id: string) => lists.map((t) => moved.get(`${t}\n${id}`)).find(Boolean) ?? id;
   /** `was`: the record as it was before; what it pointed at then, it still points at. */
@@ -132,13 +149,14 @@ function onOneDay(docs: { base: Doc; mine: Doc; theirs: Doc }): { base: Doc; min
 const READ_ANEW: Record<string, string[]> = { accuracy: ["actual"], rolled_weeks: ["waiting"] };
 
 /** `who` saved first; the reasons name them. */
-export function merge(asBase: Doc, asMine: Doc, asTheirs: Doc, choose: Record<string, Side> = {}, preferMine = false, who = "Somebody else"): { merged: Doc; report: MergeReport } {
+export function merge(asBase: Doc, asMine: Doc, asTheirs: Doc, choose: Record<string, Side> = {}, preferMine = false, who = "Somebody else"): { merged: Doc; report: MergeReport; moved: NewNumbers } {
+  const moved: NewNumbers = new Map();
   const report: MergeReport = { mine: 0, theirs: 0, conflicts: [], renumbered: [], summary: "", clashes: [], left_out: [], also: [], cannot: null };
   const { base, mine: mineAsMade, theirs } = onOneDay({ base: asBase, mine: asMine, theirs: asTheirs });
   const once = orderedOnce(base, mineAsMade, theirs);
   report.left_out = once.left;
   report.also = once.also;
-  const mine = renumber(base, once.mine, theirs, report);
+  const mine = renumber(base, once.mine, theirs, report, moved);
   report.cannot = cantBoth(base, mine, theirs, who);
   const stock = addPostings(base, mine, theirs);
 
@@ -219,5 +237,5 @@ export function merge(asBase: Doc, asMine: Doc, asTheirs: Doc, choose: Record<st
     report.also.length && `both ordered, so check that you need both: ${report.also.join("; ")}`,
     report.renumbered.length && `renumbered ${report.renumbered.join(", ")}`,
   ].filter(Boolean).join("; ");
-  return { merged, report };
+  return { merged, report, moved };
 }

@@ -34,6 +34,23 @@ test("goods without an order change the stock, and can be taken back", async ({ 
   await expect.poll(() => onHand(page, "PLT-PUNE", "PK-CARTON-S")).toBe(before);
 });
 
+test("84: more than was ordered is received with the reason that was typed", async ({ page }) => {
+  // 20 nuts were ordered and 28 came: with a reason, all 28 are in stock
+  const line = (id: string, product: string) => ({ id: `${id}-10`, po: id, kind: "purchase", location: "P", product, qty: 20, ordered_qty: 20, due_date: "2026-12-23", source: null, price: 100 });
+  const order = (id: string) => ({ id, kind: "standard", supplier: "V", location: "P", order_date: "2026-12-21", currency: "INR", approved: true, approvals: [], sent_on: "2026-12-21" });
+  const ds = { schema_version: "1", settings: { company_name: "Six", currency: "INR", planning_start: "2026-12-21", horizon_days: 84, bucket: "week", default_calendar: "C" }, calendars: [{ id: "C", workdays: [0, 1, 2, 3, 4, 5, 6] }],
+    locations: [{ id: "P", name: "Works", type: "plant" }, { id: "V", name: "Vel Metals", type: "supplier" }], products: ["BELT", "NUT"].map((id) => ({ id, name: id, type: "FG", price: 90 })),
+    location_products: ["BELT", "NUT"].map((product) => ({ location: "P", product, on_hand: 0 })), purchase_orders: [order("PO-00001"), order("PO-00002")], receipts: [line("PO-00001", "BELT"), line("PO-00002", "NUT")], demand: [], history: [] };
+  await page.addInitScript((d) => { if (!localStorage.getItem("scp.dataset.v1")) localStorage.setItem("scp.dataset.v1", d); }, JSON.stringify(ds));
+  await page.goto("/#/execution/orders");
+  await settled(page);
+  await page.getByRole("row", { name: /PO-00002-10/ }).getByRole("button").last().click();
+  await page.getByLabel("Quantity for PO-00002-10").fill("28");
+  await page.getByLabel("Why keep the extra PO-00002-10").fill("Bala agreed to keep them");
+  await page.getByRole("button", { name: "Receive 28", exact: true }).click();
+  await expect.poll(() => onHand(page, "P", "NUT")).toBe(28);
+});
+
 test("a count sheet is opened, filled in and posted", async ({ page }) => {
   await openExample(page, "kitchenware_network", "execution/count");
   await page.getByLabel("Place to count").selectOption("DC-DELHI");

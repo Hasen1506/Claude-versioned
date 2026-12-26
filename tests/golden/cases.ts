@@ -12,11 +12,23 @@ export const caseNames = fs.readdirSync(new URL("cases", import.meta.url)).map((
 const example = (file: string) => { const d = read(`../../scp/examples/${file}.json`), ds = d.dataset ?? d; return { ...ds, settings: { ...ds.settings, planning_start: ds.settings?.planning_start ?? "2026-12-23" } }; };
 export const examples = (): [string, any][] => [...INDUSTRY_PACKS.map((p): [string, any] => [p.name, p.build()]),
   ...["chennai_port_pumps", "kitchenware_network", "single_product_plant"].map((f): [string, any] => [f, example(f)])];
-export const before = read("before.json") as Record<"named" | "random", Record<string, [plan: number, promises: number]>>;
+export const before = read("before.json") as Record<"named" | "random", Record<string, [plan: number, promises: number]>> & {
+  /** In the plan: units late, units times days of waiting, the longest wait. A "w" is a `workshop`, without those whose plan could not be done. */
+  waits: Record<string, [late: number, unitDays: number, longest: number]> };
+
+/** Two of the plans of before that could not be done. x117: the 60 CZ that are finished on 5 January went both with the transfer STO-1 and to SO-6.
+ *  m73: the parts of BY come on Thursday 7 January, three working days are Thursday, Friday and Monday, so 90 are ready on Tuesday 12, two
+ *  days from the depot; it said Sunday 10. */
+export const NOT_DOABLE = ["x117", "m73"];
 
 const isDemand = (r: any) => r.kind === "sales_order" || r.kind === "forecast";
 /** Units not there on the day asked for, over all customers. */
 export const lateInPlan = (ds: any): number => { const b = computePlanBundle(ds); return b.requirements.filter(isDemand).reduce((t, r) => t + b.reqCoverage.get(r.id)!.lateQty, 0); };
+/** The same, with the units times the days they wait, and the days the order that waits longest does. */
+export const waitsInPlan = (ds: any): [late: number, unitDays: number, longest: number] => {
+  const b = computePlanBundle(ds), all = b.requirements.filter(isDemand).map((r) => { const c = b.reqCoverage.get(r.id)!; return [c.lateQty, c.lateQty > 1e-6 ? (Date.parse(c.availDate) - Date.parse(r.date)) / 864e5 : 0]; });
+  return [all.reduce((t, [q]) => t + q, 0), all.reduce((t, [q, d]) => t + q * d, 0), Math.max(0, ...all.map((x) => x[1]))];
+};
 export const lateOnPromise = (ds: any): number => runEntry(ds).orders.reduce((t, o) => {
   const d = ds.demand.find((x: any) => x.id === o.order), by = d.date < ds.settings.planning_start ? ds.settings.planning_start : d.date;
   return t + d.qty - o.lines.filter((l) => l.date <= by).reduce((s, l) => s + l.qty, 0);

@@ -16,6 +16,7 @@ export function runSchedule(
   opts?: {
     sequence?: Record<string, string[]> | null;
     hold?: Record<string, number> | null;
+    asRun?: ScheduleResult["as_run"] | null;
     forceRule?: StartRule | null;
     forceImprove?: boolean | null;
     forceOptimize?: boolean | null;
@@ -32,6 +33,7 @@ function runScheduleUncached(
   opts?: {
     sequence?: Record<string, string[]> | null;
     hold?: Record<string, number> | null;
+    asRun?: ScheduleResult["as_run"] | null;
     forceRule?: StartRule | null;
     forceImprove?: boolean | null;
     forceOptimize?: boolean | null;
@@ -62,19 +64,11 @@ function runScheduleUncached(
   // Flatten optional manual sequence (resource -> [opKey...]) into order rank + pinned machine map
   let manualSeqOrder: Map<string, number> | null = null;
   let manualOpMachine: Map<string, string> | null = null;
-  if (opts?.sequence && Object.keys(opts.sequence).length > 0) {
-    manualSeqOrder = new Map();
-    manualOpMachine = new Map();
-    let rank = 0;
-    for (const [resId, opKeys] of Object.entries(opts.sequence)) {
-      for (const k of opKeys) {
-        manualOpMachine.set(k, resId);
-        const orderId = k.split(":")[0];
-        if (!manualSeqOrder.has(orderId)) {
-          manualSeqOrder.set(orderId, rank++);
-        }
-      }
-    }
+  const asRun = opts?.asRun ?? null, orderOf = (key: string) => key.slice(0, key.lastIndexOf(":"));
+  const lists = Object.entries(opts?.sequence ?? {}), inTurn = (ids: string[]) => new Map([...new Set(ids)].map((id, i) => [id, i]));
+  if (lists.length > 0) {
+    manualOpMachine = new Map(lists.flatMap(([resId, keys]) => keys.map((k): [string, string] => [k, resId])));
+    manualSeqOrder = inTurn(lists.flatMap(([, keys]) => keys.map(orderOf)));
   }
 
   const clocks = new Map<string, MachineClock>(), data = canonicalPlanInput(ds);
@@ -82,7 +76,7 @@ function runScheduleUncached(
     clocks.set(r.id, buildResourceClock(data, r, toDay(origin), horizonDays, dayStart));
   }
 
-  const { specs, beyondHorizon, withoutRouting } = buildOrderSpecs(
+  const { specs: asPlanned, beyondHorizon, withoutRouting } = buildOrderSpecs(
     ds,
     origin,
     dayStart,
@@ -92,9 +86,11 @@ function runScheduleUncached(
     clocks,
   );
 
+  const sooner = (x: SchedOrderSpec): SchedOrderSpec => ({ ...x, releaseHr: x.couldHr, early: true });
+  const specs = manualSeqOrder && asRun ? asPlanned.map((x) => (asRun.early.includes(x.id) ? sooner(x) : x)) : asPlanned;
+
   // Baseline evaluation using requested start rule (or manual sequence)
-  const baseOrder = orderByRule(specs, startRule, backwardBufferDays, manualSeqOrder);
-  const baseEvalNoOt = evaluateSequence(
+  const first = () => evaluateSequence(
     ds,
     baseOrder,
     clocks,
@@ -102,13 +98,31 @@ function runScheduleUncached(
     dayStart,
     minorFactor,
     weights,
-    false,
+    !!manualSeqOrder && !!asRun?.overtime,
     holds,
-    startRule === "backward",
+    manualSeqOrder && asRun ? asRun.backward : startRule === "backward",
     backwardBufferDays,
     undefined,
     manualOpMachine,
   );
+  // The schedule on the page is sent back as it was made: what started before its release may do so again, and the runs are
+  // placed in the same turn. Without this the same order of runs comes out with other dates.
+  if (manualSeqOrder && asRun) manualSeqOrder = inTurn([...asRun.order, ...manualSeqOrder.keys()]);
+  let baseOrder = orderByRule(specs, startRule, backwardBufferDays, manualSeqOrder), baseEvalNoOt = first();
+  const wanted = opts?.sequence ?? {};
+  if (manualSeqOrder && asRun && baseEvalNoOt.resources.some((r) => wanted[r.id] && r.sequence.join() !== wanted[r.id].join())) {
+    // somebody moved a step: next is always a run that is first on every machine it needs, else in the turn it had
+    const left = new Set([...baseEvalNoOt.orders.map((o) => o.id), ...manualSeqOrder.keys()]), turn: string[] = [];
+    while (left.size) {
+      const waiting = lists.map(([, keys]) => keys.map(orderOf).filter((id) => left.has(id))), heads = new Set(waiting.map((ids) => ids[0]));
+      const next = [...left].find((id) => waiting.every((ids) => ids[0] === id || !ids.includes(id))) ?? [...left].find((id) => heads.has(id))!;
+      turn.push(next);
+      left.delete(next);
+    }
+    manualSeqOrder = inTurn(turn);
+    baseOrder = orderByRule(specs, startRule, backwardBufferDays, manualSeqOrder);
+    baseEvalNoOt = first();
+  }
   const baselineCompMap = new Map(baseEvalNoOt.orders.map((o) => [o.id, o.completion]));
 
   let finalEval = baseEvalNoOt;
@@ -179,17 +193,17 @@ function runScheduleUncached(
     // An order dated just in time can find its machine in the middle of a long run. What is late like that, what is made for
     // it and, in a second try, what runs before it may start as soon as its parts are there.
     const known = new Map(specs.map((x) => [x.id, x])), late = new Set(finalEval.orders.filter((o) => o.tardy).map((o) => o.id));
-    const sooner = () => {
+    const pull = () => {
       for (const id of late) for (const st of known.get(id)?.steps ?? []) for (const p of st.parts) for (const m of p.made) late.add(m.id);
-      const pulled = specs.map((x) => (late.has(x.id) ? { ...x, releaseHr: x.couldHr } : x));
+      const pulled = specs.map((x) => (late.has(x.id) ? sooner(x) : x));
       candidates.push(evaluate(orderByRule(pulled, "edd", backwardBufferDays, null)), evaluate(orderByReadiness(pulled)));
     };
     if (late.size) {
-      sooner();
+      pull();
       const last = new Map<string, number>();
       for (const op of finalEval.ops) if (late.has(op.order)) last.set(op.resource, Math.max(last.get(op.resource) ?? 0, op.setup_start));
       for (const op of finalEval.ops) if (op.setup_start < (last.get(op.resource) ?? 0)) late.add(op.order);
-      sooner();
+      pull();
     }
     const least = (list: (typeof finalEval)[]) => list.reduce((best, e) => (e.kpis.objective < best.kpis.objective - 1e-6 ? e : best));
     if (dated.size) {
@@ -197,13 +211,20 @@ function runScheduleUncached(
       const asSent = evaluate([...baseOrder].sort((x, y) => added(x) - added(y) || between(x, y)));
       finalEval = least([asSent, ...candidates.filter((e) => sentLate(e) <= sentLate(asSent) && e.kpis.late_qty <= asSent.kpis.late_qty + 1e-6)]);
     } else finalEval = least(candidates);
+    // what is late even so may start as soon as its parts are there, in the turn it has: its machine can be free just before it
+    const { order, early } = finalEval.as_run, tardy = new Set(finalEval.orders.filter((o) => o.tardy).map((o) => o.id));
+    if (tardy.size) finalEval = least([finalEval, evaluate(order.map((id) => (early.includes(id) || tardy.has(id) ? sooner(known.get(id)!) : known.get(id)!)))]);
   }
 
   const objWithoutOt = finalEval.kpis.objective;
   let otUsed = false;
   let otHours: Record<string, number> = {};
   let otCost = 0;
-  if (allowOvertime) {
+  if (manualSeqOrder && asRun) {
+    otHours = finalEval.otHoursByRes;
+    otCost = finalEval.otCost;
+    otUsed = Object.keys(otHours).length > 0;
+  } else if (allowOvertime) {
     const otEval = evaluateSequence(
       ds,
       orderByRule(specs, startRule, backwardBufferDays, manualSeqOrder),
@@ -262,6 +283,7 @@ function runScheduleUncached(
     orders: finalEval.orders,
     resources: finalEval.resources,
     labour: finalEval.labour,
+    as_run: finalEval.as_run,
     baseline: baseEvalNoOt.kpis,
     kpis: finalEval.kpis,
     search: {
@@ -368,10 +390,11 @@ export function applySchedule(
   opts?: {
     sequence?: Record<string, string[]> | null;
     hold?: Record<string, number> | null;
+    asRun?: ScheduleResult["as_run"] | null;
     ids?: string[] | null;
   },
 ): S["ScheduleApplyResponse"] {
-  const sched = runSchedule(ds, { sequence: opts?.sequence, hold: opts?.hold });
+  const sched = runSchedule(ds, { sequence: opts?.sequence, hold: opts?.hold, asRun: opts?.asRun });
   if (!sched.ok) {
     return {
       dataset: null,

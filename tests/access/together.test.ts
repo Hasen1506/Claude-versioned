@@ -176,13 +176,46 @@ test("28: a count sheet posted by both is posted once, and one changed meanwhile
   await refused(waiting(), receive(1, 25), post("count_doc", { nodes: [{ location: "PLANT", product: "MOTOR" }] }), /Asha posted MOTOR at PLANT while you started to count it/);
 });
 
-test("28: counts of two shelves, and a count next to a delivery, are all kept", async () => {
+test("28: counts of two shelves are both kept", async () => {
   // motors 60 counted 50, blenders 20 counted 18
   const { now } = await kept(waiting(), count(50), post("count", { counts: [{ location: "PLANT", product: "BLENDER", qty: 18 }] }));
   assert.deepEqual([stock(now, "MOTOR").master_on_hand, stock(now, "BLENDER").master_on_hand], [50, 18]);
   assert.equal(new Set(now.inventory_docs!.map((d) => d.id)).size, 2);
-  // 10 fewer than the books said, and 25 came in: 60 - 10 + 25
-  assert.equal(stock((await kept(waiting(), receive(1, 25), count(50))).now, "MOTOR").master_on_hand, 75);
+});
+
+test("86: a count is never added on top of goods a colleague moved meanwhile, nor the other way round", async () => {
+  // 60 in the books. Asha takes 10 away, and Ravi, who still sees 60, counts the 50 that are left: 50 are there, not 40.
+  // Asha receives 20, and Ravi counts 80: 80 are there, not 100
+  const left = (ds: Dataset) => [stock(ds, "MOTOR").master_on_hand, stock(ds, "MOTOR").difference];
+  assert.deepEqual(left(await refused(waiting(), post("scrap", { location: "PLANT", product: "MOTOR", qty: 10, note: "broken" }), count(50), /Asha posted MOTOR at PLANT/)), [50, 0]);
+  assert.deepEqual(left(await refused(waiting(), receive(1, 20), count(80), /Asha posted MOTOR at PLANT while you counted it/)), [80, 0]);
+  assert.deepEqual(left(await refused(waiting(), count(80), receive(1, 20), /Asha counted MOTOR at PLANT while you posted it/)), [80, 0]);
+  // counted on a sheet that was open before
+  const sheet = post("count_doc", { nodes: [{ location: "PLANT", product: "MOTOR" }], block: false })(waiting()), id = sheet.inventory_docs![0].id;
+  const sheetPosted: Do = (d) => post("count_post", { doc: id })(post("count_enter", { doc: id, counts: [{ location: "PLANT", product: "MOTOR", qty: 80 }] })(d));
+  assert.deepEqual(left(await refused(sheet, receive(1, 20), sheetPosted, /Asha posted MOTOR at PLANT while you counted it/)), [80, 0]);
+});
+
+test("86: whatever two people post or count at the same moment, a count is what was counted", async () => {
+  // motors 60, blenders 20. A count on goods the other moved is refused and the first save stands; everything else adds up
+  let seed = 11;
+  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); };
+  const open: Record<string, number> = { MOTOR: 60, BLENDER: 20 };
+  const act = () => {
+    const product = rnd(2) ? "MOTOR" : "BLENDER", what = rnd(3), qty = 1 + rnd(9), at = { location: "PLANT", product };
+    const to = what === 0 ? open[product] + (rnd(2) ? qty : -qty) : what === 1 ? open[product] - qty : open[product] + qty;
+    return { product, count: what === 0, to, go: what === 0 ? post("count", { counts: [{ ...at, qty: to }] }) : post(what === 1 ? "scrap" : "goods_in", { ...at, qty, note: "test" }) };
+  };
+  let no = 0;
+  for (let n = 0; n < 40; n++) {
+    const [a, b] = [act(), act()], { answer, now } = await together(waiting(), a.go, b.go), clash = a.product === b.product && (a.count || b.count);
+    assert.equal(answer.status, clash ? 409 : 200, `pair ${n}: ${JSON.stringify(answer.body).slice(0, 200)}`);
+    if (clash) no++;
+    const want = { ...open, [a.product]: a.to };
+    if (!clash) want[b.product] += b.to - open[b.product];
+    assert.deepEqual([stock(now, "MOTOR").master_on_hand, stock(now, "BLENDER").master_on_hand], [want.MOTOR, want.BLENDER], `pair ${n}`);
+  }
+  assert.ok(no > 5);
 });
 
 test("two different orders that got the same number are both kept, each with its own lines", async () => {

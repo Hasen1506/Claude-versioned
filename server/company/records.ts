@@ -13,7 +13,7 @@ import { Refused } from "../refused.ts";
 import type { CompanyMeta, Dataset, User } from "../types.ts";
 import { applyPatch, type Patch } from "../../scp/web/src/lib/patch.ts";
 import type { ItemResult } from "./incoming.ts";
-import { merge, type MergeReport } from "./merge.ts";
+import { asJoined, inTurn, merge, type MergeReport, type NewNumbers } from "./merge.ts";
 import type { Mapping } from "./reading.ts";
 import { paymentProblem } from "../engine/buying.ts";
 import { keepPast } from "../engine/keepPast.ts";
@@ -320,7 +320,7 @@ export function commitCompanyDataset(c: Company, actor: Actor, dataset: Dataset,
   }
   write(next);              // the save counts from here
   Object.assign(c, next);
-  for (const rev of dropped) files.remove(`${dir(c.id)}/rev/${rev}.json.gz`);
+  for (const rev of dropped) for (const f of [`${dir(c.id)}/rev/${rev}.json.gz`, sentFile(c, rev)]) files.remove(f);
   for (const l of listeners) l(c, actor, changed.length ? summary : `waiting for approval: ${request!.summary}`);
   return {
     saved: changed.length > 0, own, held: request, dataset: request || stamps.length ? c.dataset : null,
@@ -356,12 +356,35 @@ const listeners: Listener[] = [];
 export const onCommit = (l: Listener) => { listeners.push(l); };
 
 // ---- merging, restoring, approving ------------------------------------------------------------------------------------
-export function mergeInto(c: Company, actor: Actor, mine: Dataset, base: Dataset, baseRevision: number,
+const sentFile = (c: Company, revision: number) => `${dir(c.id)}/rev/${revision}.sent.json.gz`;
+/** The save `mine` was really made from. When the answer to a save is lost, the browser sends the same work again on the
+ *  save before it. Its postings carry the marks the browser gave them, so the save that has them already is known: only
+ *  what was done since then is new. What was sent for a merge is kept beside it, as the save holds a colleague's work too. */
+function savedAlready(c: Company, mine: Dataset, base: Dataset, baseRevision: number): { mine: Dataset; base: Dataset; baseRevision: number; before: NewNumbers } {
+  const marks = (ds: Dataset) => new Set((ds.movements ?? []).map((m) => m.mark).filter(Boolean)), had = marks(base), own = [...marks(mine)].filter((k) => !had.has(k));
+  const there = (ds: Dataset) => { const all = marks(ds); return own.filter((k) => all.has(k)).length; }, now = own.length ? there(c.dataset) : 0;
+  if (!now) return { mine, base, baseRevision, before: new Map() };
+  const r = Object.keys(c.saves).map(Number).sort((a, b) => a - b).find((n) => n > baseRevision && there(datasetAt(c, n)) >= now)!;
+  const kept = files.read(sentFile(c, r));
+  if (kept) {
+    const { sent, moved } = JSON.parse(zlib.gunzipSync(kept).toString("utf-8")) as { sent: Doc; moved: [string, string][] };
+    const j = asJoined(base as unknown as Doc, sent, mine as unknown as Doc, new Map(moved));
+    return { mine: j.mine as unknown as Dataset, base: j.base as unknown as Dataset, baseRevision: r, before: j.moved };
+  }
+  for (let n = baseRevision + 1; n <= r; n++) if (c.saves[n]?.by_id !== c.saves[r].by_id) {
+    throw new Refused("A part of this was saved before.", 409, { revision: c.revision, updated_by: c.updated_by, updated_at: c.updated_at,
+      cannot: "Some of these postings were saved before, together with other changes, so they can't be joined a second time. Open the saved company, see what it holds, and enter what is missing." });
+  }
+  return { mine, base: datasetAt(c, r), baseRevision: r, before: new Map() };
+}
+
+export function mergeInto(c: Company, actor: Actor, asMine: Dataset, asBase: Dataset, asBaseRevision: number,
   o: { cleanOnly?: boolean; choose?: Record<string, "mine" | "theirs">; preview?: boolean }) {
+  const { mine, base, baseRevision, before } = savedAlready(c, asMine, asBase, asBaseRevision);
   const since = Object.entries(c.saves).filter(([r]) => Number(r) > baseRevision).map(([, s]) => s);
   const onlyMine = since.length === c.revision - baseRevision && since.every((s) => s.by_id === actor.id);
   const who = onlyMine ? "you" : c.updated_by;
-  const { merged, report } = merge(base as unknown as Doc, mine as unknown as Doc, c.dataset as unknown as Doc, o.choose, onlyMine, onlyMine ? "You, in another window," : who);
+  const { merged, report, moved } = merge(base as unknown as Doc, mine as unknown as Doc, c.dataset as unknown as Doc, o.choose, onlyMine, onlyMine ? "You, in another window," : who);
   if (report.cannot) throw new Refused(report.cannot, 409, { revision: c.revision, updated_by: who, updated_at: c.updated_at, cannot: report.cannot });
   if (o.cleanOnly && report.clashes.length && !onlyMine) {
     throw new Refused(`${who} saved this company after you opened it and changed ${report.clashes.length} of the same records.`, 409,
@@ -370,6 +393,8 @@ export function mergeInto(c: Company, actor: Actor, mine: Dataset, base: Dataset
   const dataset = merged as unknown as Dataset;
   if (o.preview) return { dataset, report, merged_with: who, saved: false, held: null as HeldRow | null };
   const r = commitCompanyDataset(c, actor, dataset, c.revision, { action: "merged", note: `merged with ${onlyMine ? "your own earlier save" : `${who}'s save`}` });
+  const had = new Set((base.movements ?? []).map((m) => m.mark));
+  if (r.saved && mine.movements?.some((m) => m.mark && !had.has(m.mark))) files.write(sentFile(c, c.revision), zlib.gzipSync(JSON.stringify({ sent: asMine, moved: [...inTurn(before, moved)] }), { level: 3 }));
   return { dataset: r.dataset ?? dataset, report, merged_with: who, saved: r.saved, held: r.held };
 }
 export type { MergeReport };

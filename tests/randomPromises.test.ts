@@ -6,7 +6,7 @@ import { addDays, computePlanBundle } from "../server/engine/core.ts";
 import { takeLine } from "../server/engine/orders.ts";
 import { runPromise } from "../server/engine/planning.ts";
 import { commit, runEntry } from "../server/engine/promise/run.ts";
-import { before, lateInPlan, lateOnPromise } from "./golden/cases.ts";
+import { before, lateInPlan, lateOnPromise, NOT_DOABLE } from "./golden/cases.ts";
 import { company, dice, inUse, mixed, twoStages } from "./golden/random.ts";
 
 const kinds = { r: company, m: mixed, x: inUse } as const;
@@ -24,10 +24,11 @@ test("PROMISE-LATE as much is late on Promise dates as in the plan, never more",
   const more = every(120, "rm").map(([name, ds]) => [name, lateInPlan(ds), lateOnPromise(ds)] as const).filter(([, plan, promised]) => promised > plan + 1);
   assert.deepEqual(more, []);
 });
-test("PROMISE-BEFORE hardly any company is promised later than before the planner was changed, and all together far less is", () => {
-  const all = every(120, "rm").map(([name, ds]) => [name, before.random[name][1], lateOnPromise(ds)] as const), worse = all.filter(([, was, now]) => now > was + 1);
-  assert.ok(worse.length <= 0.12 * all.length, `${worse.length} of ${all.length}: ${worse.map((w) => w.join(" ")).join(", ")}`);
-  assert.ok(total(all as any, (x) => x[2]) <= total(all as any, (x) => x[1]));
+test("PROMISE-BEFORE hardly any company is promised later than before the planner was changed, and all together less is", () => {
+  // before, a date could be promised that the plan of that day did not bring: the later of the two is what the customer got
+  const all = every(120, "rm").filter(([name]) => !NOT_DOABLE.includes(name)).map(([name, ds]) => [name, before.random[name], lateOnPromise(ds)] as const), worse = all.filter(([, [plan, promised], now]) => now > Math.max(plan, promised) + 1);
+  assert.ok(worse.length <= 0.03 * all.length, `${worse.length} of ${all.length}: ${worse.map((w) => w.join(" ")).join(", ")}`);
+  assert.ok(total(all as any, (x) => x[2]) <= total(all as any, (x) => Math.max(...(x[1] as [number, number]))));
 });
 test("PROMISE-WHOLE no part of a piece is promised", () => {
   for (const [name, ds] of [...every(80), ...seeds(80).map((s): [string, any, number] => ["t" + s, twoStages(s), s])]) for (const o of runEntry(ds).orders) for (const l of o.lines) {

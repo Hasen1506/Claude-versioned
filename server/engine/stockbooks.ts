@@ -97,8 +97,13 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
   /** What is owed for goods and not billed, order by order: each delivery at what it was booked at. A negative one is billed
    *  and not here: the bill came first, or the goods went back. The bill that comes next, or the goods, clear it at its own
    *  rate, so nothing is left over whatever the currency does in between. */
-  interface Open { doc: string; qty: number; value: number; plain: number }   // `plain`: at the order's price, without what a bill put on top
+  interface Open { doc: string; qty: number; value: number; plain: number; dear?: Dear }   // `plain`: at the order's price, without what a bill put on top; `dear`: what each bill put there, per unit
   interface Bill { qty: number; value: number; rate: number }
+  /** What each bill has in the stock over the order's price, for one unit. Goods that leave take their part along, and
+   *  goods that come later have none, so a bill that is cancelled takes back what is left of it and no more. */
+  type Dear = Map<string, number>;
+  const dear = new Map<Bucket, Dear>(), dearIn = new Map<string, Dear>(), cancelled = new Set<string>(), NONE: Dear = new Map();
+  const mixed = (a: Dear, n: number, b: Dear, m: number): Dear => (a.size || b.size ? new Map([...new Set([...a.keys(), ...b.keys()])].map((k) => [k, ((a.get(k) ?? 0) * n + (b.get(k) ?? 0) * m) / (n + m)])) : NONE);
   const accounts = new Map<string, { open: Open[]; bills: Bill[]; got: number; worth: number; came: Map<string, { qty: number; plain: number }> }>();
   const account = (order: string) => { let a = accounts.get(order); if (!a) accounts.set(order, a = { open: [], bills: [], got: 0, worth: 0, came: new Map() }); return a; };
   /** What a unit received on this order was booked at, on average, at the order's price. */
@@ -110,27 +115,28 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
     return { value, plain };
   };
   /** Clears up to `qty` of what is open on one side: the delivery of just that quantity, else the oldest first. */
-  const match = (order: string, side: 1 | -1, qty: number): { value: number; plain: number; missing: number } => {
+  const match = (order: string, side: 1 | -1, qty: number): { value: number; plain: number; missing: number; dear: Dear } => {
     const a = account(order), exact = a.open.find((o) => Math.abs(o.qty - side * qty) < 1e-6);
-    let left = qty, value = 0, plain = 0;
+    let left = qty, value = 0, plain = 0, more = NONE;
     for (const o of exact ? [exact] : a.open) {
       if (o.qty * side <= 0 || left <= 1e-9) continue;
       const q = Math.min(left, Math.abs(o.qty)), of = part(o, q);
+      more = mixed(more, qty - left, o.dear ?? NONE, q);
       left = r6(left - q); value = round(value + of.value); plain = round(plain + of.plain);
     }
     a.open = a.open.filter((o) => Math.abs(o.qty) > 1e-9);
-    return { value, plain, missing: left > 1e-9 ? left : 0 };
+    return { value, plain, missing: left > 1e-9 ? left : 0, dear: left > 1e-9 ? mixed(more, qty - left, NONE, left) : more };
   };
   /** Goods in, or goods sent back (a negative quantity): what that makes us owe. */
-  const come = (order: string, doc: string, qty: number, unit: number): number => {
+  const come = (order: string, doc: string, qty: number, unit: number): { owed: number; dear: Dear } => {
     const a = account(order), side = qty > 0 ? 1 : -1, hit = match(order, qty > 0 ? -1 : 1, Math.abs(qty)), rest = side * round(hit.missing * unit), owed = round(side * hit.value + rest);
     if (hit.missing > 0) a.open.push({ doc, qty: side * hit.missing, value: rest, plain: rest });
     if (qty > 0) { const plain = round(hit.plain + rest); a.got = r6(a.got + qty); a.worth = round(a.worth + plain); a.came.set(doc, { qty, plain }); }
-    return owed;
+    return { owed, dear: qty > 0 ? hit.dear : NONE };
   };
-  /** A delivery or a return taken back, or a part of what is left of it (`whole`), that was booked at `value`. What was billed of it is matched with
+  /** A delivery or a return taken back, or a part of what is left of it (`whole`), that was booked at `value`, `undone` of it from a bill cancelled since. What was billed of it is matched with
    *  what else came: the answer is what those goods were booked at less. */
-  const takeBack = (order: string, doc: string, qty: number, value: number, whole = Math.abs(qty)): number => {
+  const takeBack = (order: string, doc: string, qty: number, value: number, whole = Math.abs(qty), undone = 0): number => {
     const a = account(order), side = qty > 0 ? 1 : -1, n = Math.abs(qty), own = a.open.find((o) => o.doc === doc && Math.sign(o.qty) === side), came = a.came.get(doc);
     let gone = Math.abs(value);
     if (qty > 0) {
@@ -141,16 +147,20 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
     a.open = a.open.filter((o) => Math.abs(o.qty) > 1e-9);
     const used = r6(n - mine), worth = round(Math.abs(value) - off.value);
     if (used <= 1e-9) return 0;
-    const hit = match(order, side, used), again = round(worth * hit.missing / used);
-    if (hit.missing > 0) a.open.push({ doc: `${doc} taken back`, qty: -side * hit.missing, value: -side * again, plain: -side * round((gone - off.plain) * hit.missing / used) });
+    const hit = match(order, side, used), again = round((worth - undone) * hit.missing / used);
+    if (hit.missing > 0) a.open.push({ doc: `${doc} taken back`, qty: -side * hit.missing, value: -side * again, plain: -side * round((gone - off.plain) * hit.missing / used), dear: new Map([...(dearIn.get(doc) ?? [])].map(([k, x]) => [k, (x * n) / used])) });
     return round(side * (worth - again - hit.value));
   };
   const rebooked = (more: number) => (more ? [{ account: ACCOUNT.received, amount: -more }, { account: ACCOUNT.price, amount: more }] : []);
   const openFor = (order: string) => { const { open } = account(order); return { qty: r6(open.reduce((t, o) => t + o.qty, 0)), value: round(open.reduce((t, o) => t + o.value, 0)) }; };
 
   /** Books a posting: `amount` onto the stock, the other side on `rest`. A value left on no stock is a price difference. */
-  const book = (p: Omit<Posting, "price_before" | "price_after">, b: Bucket) => {
-    const before = b.price;
+  const book = (p: Omit<Posting, "price_before" | "price_after">, b: Bucket, along?: Dear) => {
+    const before = b.price, there = dear.get(b) ?? NONE, had = b.qty, own = along ?? (p.qty < 0 ? there : NONE);   // what leaves takes its part of every bill along
+    if (p.qty && b.control !== "standard") {
+      if (p.movement && own.size) dearIn.set(p.movement.id, own);
+      if (had + p.qty > 1e-9 && (there.size || own.size)) dear.set(b, mixed(there, had, own, p.qty));
+    }
     b.qty = Math.max(0, r6(b.qty + p.qty));
     if (b.control === "standard") b.value = round(b.value + p.amount);
     else {
@@ -176,12 +186,13 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
       const cent = round(-amount - rest.reduce((t, x) => t + x.amount, 0));
       if (cent && rest.length) rest[0].amount = round(rest[0].amount + cent);
       turned.set(first.doc, { qty: r6(before.qty + n), amount: round(before.amount + amount), rest: rest.map((x, k) => round(x.amount + before.rest[k])) });
-      const owed = rest.find((x) => x.account === ACCOUNT.received), more = owed && ref ? takeBack(ref, first.doc, Math.sign(first.qty) * n, -owed.amount, r6(whole - before.qty)) : 0;
+      const own = dearIn.get(first.doc) ?? NONE, undone = [...own].reduce((t, [k, x]) => t + (cancelled.has(k) ? x * n : 0), 0);   // a bill cancelled since is off these goods already
+      const owed = rest.find((x) => x.account === ACCOUNT.received), more = owed && ref ? takeBack(ref, first.doc, Math.sign(first.qty) * n, -owed.amount, r6(whole - before.qty), undone) : 0;
       const sent = shipped.get(first.doc), way = first.rest.find((x) => x.account === ACCOUNT.transit);
       if (way && ref) onTheWay(ref, Math.sign(first.qty) * n, Math.abs(way.amount / first.qty));
       if (sent) { totals.intercompany_sales -= n * sent.price; totals.intercompany_cost -= n * sent.cost; if (last) shipped.delete(first.doc); }
-      const back = b.control === "standard" ? round(qty * b.standard) : -amount, gone = round(-amount - back);   // the standard may have moved since
-      return book({ ...at, what: "reversal", reverses: first.doc, amount: back, rest: [...rest.map((x) => ({ ...x, amount: -x.amount })), { account: ACCOUNT.price, amount: gone }, ...rebooked(more)], why: first.why }, b);
+      const back = b.control === "standard" ? round(qty * b.standard) : round(-amount - Math.sign(qty) * undone), gone = round(-amount - back);   // the standard may have moved since
+      return book({ ...at, what: "reversal", reverses: first.doc, amount: back, rest: [...rest.map((x) => ({ ...x, amount: -x.amount })), { account: ACCOUNT.price, amount: gone }, ...rebooked(more)], why: first.why }, b, new Map([...own].filter(([k]) => !cancelled.has(k))));
     }
     const out = round(-Math.abs(qty) * b.price);
     if (m.type === "receipt" && ref && transit.has(ref)) {
@@ -194,15 +205,15 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
       const v = round(qty * (m.unit_cost || (b.control === "standard" ? b.standard : m.standard_price || b.standard)));
       return book({ ...at, what: "production receipt", amount: v, rest: [{ account: ACCOUNT.wip, amount: -v }] }, b);
     }
-    if (m.type === "receipt" && fromCustomer.has(m.id)) { const v = round(qty * b.price); return book({ ...at, what: "returned by a customer", amount: v, rest: [{ account: ACCOUNT.sold, amount: -v }] }, b); }
-    if (!ref && m.type === "receipt") { const v = round(qty * (b.control === "standard" ? b.standard : m.unit_cost || b.price)); return book({ ...at, what: "goods without an order", amount: v, rest: [{ account: ACCOUNT.own, amount: -v }] }, b); }
+    if (m.type === "receipt" && fromCustomer.has(m.id)) { const v = round(qty * b.price); return book({ ...at, what: "returned by a customer", amount: v, rest: [{ account: ACCOUNT.sold, amount: -v }] }, b, dear.get(b)); }
+    if (!ref && m.type === "receipt") { const v = round(qty * (b.control === "standard" ? b.standard : m.unit_cost || b.price)); return book({ ...at, what: "goods without an order", amount: v, rest: [{ account: ACCOUNT.own, amount: -v }] }, b, m.unit_cost ? undefined : dear.get(b)); }
     if (m.type === "receipt" || (m.type === "return" && ref && lines.has(ref))) {
       // bought goods in, or back to the supplier: owed at the order's price, in stock at the price the books hold
       // (what goes back goes back at what it came in at: the currency has no part in it)
       const l = ref ? lines.get(ref) : undefined, known = !l || rateKnown(ds, l.currency), paid = known && l && l.price && m.unit_cost === l.price ? 0 : m.unit_cost;   // the same figure in another currency: it was received before there was a rate
-      const unit = (qty < 0 && ref ? averageOf(ref) : null) ?? (known ? paid || (l?.price ? toCompanyCurrency(ds, l.price, l.currency) : 0) || b.price : paid === l!.price ? b.price : paid || b.price), owed = ref ? come(ref, m.id, qty, unit) : round(qty * unit), value = b.control === "standard" ? round(qty * b.standard) : qty > 0 ? owed : out;
+      const unit = (qty < 0 && ref ? averageOf(ref) : null) ?? (known ? paid || (l?.price ? toCompanyCurrency(ds, l.price, l.currency) : 0) || b.price : paid === l!.price ? b.price : paid || b.price), came = ref ? come(ref, m.id, qty, unit) : undefined, owed = came?.owed ?? round(qty * unit), value = b.control === "standard" ? round(qty * b.standard) : qty > 0 ? owed : out;
       return book({ ...at, what: qty > 0 ? "goods receipt" : "returned to supplier", amount: value, rest: [{ account: ACCOUNT.received, amount: -owed }, { account: ACCOUNT.price, amount: round(owed - value) }],
-        why: qty > 0 ? `Order price (${round(unit)}) against the standard (${round(b.standard)})` : `Sent back at the order's price (${round(unit)}), in stock at ${round(b.price)}` }, b);
+        why: qty > 0 ? `Order price (${round(unit)}) against the standard (${round(b.standard)})` : `Sent back at the order's price (${round(unit)}), in stock at ${round(b.price)}` }, b, qty > 0 ? came?.dear : undefined);
     }
     if (m.type === "transfer_out") {
       const to = (ds.receipts ?? []).find((r) => r.id === ref) ?? (ds.closed_orders ?? []).find((c) => c.id === ref), from = entityOfLocation(ds, m.location), dest = to ? entityOfLocation(ds, to.location) : from, cost = b.price;
@@ -214,13 +225,13 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
     }
     const [what, account] = m.type === "opening" ? ["opening", ACCOUNT.opening] : m.type === "issue" ? (ref ? ["issue", ACCOUNT.wip] : ["taken for own use", ACCOUNT.own]) : m.type === "sale" ? ["sale", ACCOUNT.sold] : m.type === "scrap" ? ["scrap", ACCOUNT.scrap] : m.type === "return" ? ["returned", ACCOUNT.price] : ["count difference", ACCOUNT.count];
     const v = qty > 0 ? round(qty * (b.control === "standard" ? b.standard : m.unit_cost || b.price)) : out;
-    book({ ...at, what, amount: v, rest: [{ account, amount: -v }] }, b);
+    book({ ...at, what, amount: v, rest: [{ account, amount: -v }] }, b, qty > 0 && !m.unit_cost ? dear.get(b) : undefined);
   };
 
   /** An invoice clears what is owed for the goods it bills, at what they were booked at; anything else on it changes what
    *  they cost. A credit memo takes a bill back: what the currency did since is an exchange gain or loss, never a change to
    *  the goods that were kept. */
-  const booked = new Map<string, { order: string; qty: number; clears: number; plain: number; missing: number; counts: boolean; sign: number; bill?: Bill; took: { bill: Bill; qty: number; value: number }[]; stock: number; here: number; posting: Posting }[]>();
+  const booked = new Map<string, { order: string; qty: number; clears: number; plain: number; missing: number; counts: boolean; sign: number; bill?: Bill; took: { bill: Bill; qty: number; value: number }[]; stock: number; posting: Posting }[]>();
   const invoice = (i: NonNullable<Dataset["supplier_invoices"]>[number]) => {
     const cur = i.currency || currency, sign = isCredit(i.kind) ? -1 : 1, counts = i.kind !== "subsequent_debit" && i.kind !== "subsequent_credit", worth = (i.lines ?? []).map((l) => l.qty * l.price), sum = worth.reduce((a, b) => a + b, 0);
     const rate = bookedRate(ds, { currency: cur, fx_rate: i.fx_rate });
@@ -235,7 +246,7 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
         // billed before they came: they come in at what the bill says, delivery included
         const first = l.qty > 1e-9 ? round((billed * hit.missing) / l.qty) : 0;
         clears = round(hit.value + first); moves = r6(l.qty - hit.missing);
-        if (hit.missing > 0) of.open.push({ doc: i.id, qty: -hit.missing, value: -first, plain: -ahead });
+        if (hit.missing > 0) of.open.push({ doc: i.id, qty: -hit.missing, value: -first, plain: -ahead, dear: new Map([[i.id, (first - ahead) / hit.missing]]) });
         of.bills.push(bill = { qty: l.qty, value: round(hit.value + ahead), rate });
         plain = round(hit.plain + ahead); missing = hit.missing;
       } else if (counts) {
@@ -253,39 +264,43 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
       }
       const diff = round(sign * (billed - clears) + exchange), place = line?.location ?? (ds.movements ?? []).find((m) => m.reference === l.order && m.product === l.product)?.location;
       const base = { date: bookedOn(i), doc: i.id, movement: null, location: place ?? "", product: l.product, reference: l.order, qty: 0, reverses: null, what: "invoice" }, sides = [{ account: ACCOUNT.received, amount: round(sign * clears) }, { account: ACCOUNT.exchange, amount: -exchange }].filter((r) => r.amount);
-      const keep = (here: number) => { const posting = postings.at(-1)!; booked.set(i.id, [...(booked.get(i.id) ?? []), { order: l.order, qty: l.qty, clears, plain, missing, counts, sign, bill, took, stock: posting.amount, here, posting }]); };
-      if (!place) { postings.push({ ...base, amount: 0, price_before: 0, price_after: 0, rest: [...sides, { account: ACCOUNT.price, amount: diff }] }); return keep(0); }
-      const b = bucket(place, l.product), here = Math.min(moves, b.qty), stock = b.control === "standard" || moves <= 1e-9 ? 0 : round((diff - other) * Math.min(1, b.qty / moves));
+      const keep = () => { const posting = postings.at(-1)!; booked.set(i.id, [...(booked.get(i.id) ?? []), { order: l.order, qty: l.qty, clears, plain, missing, counts, sign, bill, took, stock: posting.amount, posting }]); };
+      if (!place) { postings.push({ ...base, amount: 0, price_before: 0, price_after: 0, rest: [...sides, { account: ACCOUNT.price, amount: diff }] }); return keep(); }
+      const b = bucket(place, l.product), stock = b.control === "standard" || moves <= 1e-9 ? 0 : round((diff - other) * Math.min(1, b.qty / moves));
       book({ ...base, amount: stock, rest: [...sides, { account: ACCOUNT.price, amount: round(diff - stock) }],
         why: b.control === "standard" ? `Invoiced at ${round(l.qty ? billed / l.qty : 0)} against ${round(l.qty ? clears / l.qty : 0)} on the order` : "Invoiced at another price than the order; this part was no longer in stock" }, b);
-      keep(here);
+      const on = postings.at(-1)!.amount;
+      if (on && b.qty > 1e-9 && b.control !== "standard") { const d = new Map(dear.get(b)); dear.set(b, d.set(i.id, (d.get(i.id) ?? 0) + on / b.qty)); }
+      keep();
     });
   };
   /** A bill or a credit memo cancelled: it stays in the books on its own day, and is taken back on the day it was cancelled. What it cleared is open again. */
   const cancel = (i: NonNullable<Dataset["supplier_invoices"]>[number]) => () => {
     for (const l of [...(booked.get(i.id) ?? [])].reverse()) {
       const of = account(l.order), p = l.posting, side = l.sign as 1 | -1;
-      let more = 0, dearer = 0, later = 0;   // `dearer`: what goods that came after the bill cost over the order's price, which they go back to
+      let more = 0, dearer = 0;   // `dearer`: what goods that came after the bill cost over the order's price, which they go back to
       if (l.counts) {
         const own = l.missing > 1e-9 ? of.open.find((o) => o.doc === i.id && Math.sign(o.qty) === -side) : undefined, q = own ? Math.min(l.missing, Math.abs(own.qty)) : 0, off = own ? part(own, q) : { value: 0, plain: 0 };
         of.open = of.open.filter((o) => Math.abs(o.qty) > 1e-9);
         const left = r6(l.qty - q), plain = round(l.plain - off.plain), worth = side === 1 ? plain : round(l.clears - off.value), hit = match(l.order, side === 1 ? -1 : 1, left), again = left > 1e-9 ? round((worth * hit.missing) / left) : 0;
         if (hit.missing > 0) of.open.push({ doc: `${i.id} cancelled`, qty: side * hit.missing, value: side * again, plain: side * round((plain * hit.missing) / left) });
-        dearer = side === 1 ? round(l.clears - off.value - worth) : 0; later = r6(l.missing - q);
+        dearer = side === 1 ? round(l.clears - off.value - worth) : 0;
         more = round(-side * (worth - again - hit.value));
         if (l.bill) of.bills = of.bills.filter((b) => b !== l.bill);
         for (const t of [...l.took].reverse()) { t.bill.qty = r6(t.bill.qty + t.qty); t.bill.value = round(t.bill.value + t.value); if (!of.bills.includes(t.bill)) of.bills.push(t.bill); }
       }
       const at = { ...p, date: i.cancelled_on!, reverses: i.id, why: `${i.id} was cancelled` }, back = [...p.rest.map((r) => ({ ...r, amount: -r.amount })), { account: ACCOUNT.received, amount: dearer }];
       if (!p.location) { postings.push({ ...at, rest: [...back, { account: ACCOUNT.price, amount: -dearer }, ...rebooked(more)] }); continue; }
-      const b = bucket(p.location, p.product), share = (n: number) => (n > 1e-9 ? Math.min(1, b.qty / n) : 0), stock = round(-l.stock * share(l.here) - (b.control === "standard" ? 0 : dearer * share(later)));
+      const b = bucket(p.location, p.product), left = dear.get(b), stock = round(-(left?.get(i.id) ?? 0) * b.qty);   // what is left of it in the stock
       book({ ...at, amount: stock, rest: [...back, { account: ACCOUNT.price, amount: round(-l.stock - dearer - stock) }, ...rebooked(more)] }, b);
+      if (left) { const d = new Map(left); d.delete(i.id); dear.set(b, d); }
     }
+    cancelled.add(i.id);
   };
 
   /** Work and goods owed for that never came into stock: a job worker's charge adds to the run, a dispatch straight to the customer is sold. */
   const owe = (date: string, doc: string, order: string, on: string, l: { product: string; qty: number; unit: number }, side: string, what: string) => () => {
-    const owed = come(order, doc, l.qty, l.unit);
+    const { owed } = come(order, doc, l.qty, l.unit);
     postings.push({ date, doc, movement: null, location: "", product: l.product, reference: on, qty: l.qty, reverses: null, what, amount: 0, price_before: 0, price_after: 0, rest: [{ account: side, amount: owed }, { account: ACCOUNT.received, amount: -owed }] });
   };
   const undo = (date: string, doc: string) => () => {   // a posting without stock taken back, in the same accounts
@@ -333,16 +348,23 @@ export function stockLedger(ds: Dataset, books: "entity" | "group") {
 
   const direct = new Set([...challansOf(ds), ...thirdPartyOf(ds)].map((o) => o.id));   // what was done for these is no movement: it goes by date
   const bills = (ds.supplier_invoices ?? []).filter((i) => !i.cancelled || i.cancelled_on);
-  const events: { date: string; rank: number; at?: number; n?: number; run: () => void }[] = [...outside, ...revaluations, ...moves.map((m) => ({ ...place.get(m.id)!, rank: 0, run: () => move(m) })), ...bills.map((i, n) => {
+  interface Event { date: string; rank: number; at?: number; n: number; run: () => void }
+  const inTurn = (a: Event, b: Event) => a.date.localeCompare(b.date) || a.rank - b.rank || (a.at ?? -1) - (b.at ?? -1) || a.n - b.n;
+  const entries = bills.map((i, n): Event => {
     const run = () => invoice(i), after = i.booked_after ? place.get(i.booked_after) : i.booked_after === "" ? { date: "", at: -1 } : undefined;   // after what had been posted when it was entered
     if (!after) return { date: bookedOn(i), rank: 1, n, run };
     return { date: i.lines.some((l) => direct.has(l.order)) && bookedOn(i) > after.date ? bookedOn(i) : after.date, rank: 0, at: after.at + 0.4, n, run };
-  }), ...bills.filter((i) => i.cancelled).map((i) => {
-    const e = i.cancelled_entry, after = e?.movement ? place.get(e.movement) : e?.movement === "" ? { date: "", at: -1 } : undefined, run = cancel(i), on = i.cancelled_on!;
-    if (!e || !after) return { date: on, rank: 2, run };
+  });
+  const cancellations = bills.flatMap((i, k): Event[] => {
+    if (!i.cancelled) return [];
+    const e = i.cancelled_entry, after = e?.movement ? place.get(e.movement) : e?.movement === "" ? { date: "", at: -1 } : undefined, on = i.cancelled_on!, run = cancel(i);
+    if (!e || !after) return [{ date: on, rank: 2, n: k, run }];
     const n = bills.findIndex((x) => x.id === e.invoice) + 0.5 + (e.no ?? 0) * 1e-4;   // after the bills there were then, and what was cancelled before
-    return { date: i.lines.some((l) => direct.has(l.order)) && on > after.date ? on : after.date, rank: 0, at: after.at + 0.4, n, run };
-  })];
-  for (const e of events.map((x, n) => ({ ...x, n: x.n ?? n })).sort((a, b) => a.date.localeCompare(b.date) || a.rank - b.rank || (a.at ?? -1) - (b.at ?? -1) || a.n - b.n)) e.run();
+    const own: Event = { date: i.lines.some((l) => direct.has(l.order)) && on > after.date ? on : after.date, rank: 0, at: after.at + 0.4, n, run };
+    // a bill from before its place was kept stands on its day, which can be later than the last goods: it is in the books first
+    return [inTurn(own, entries[k]) < 0 ? { ...entries[k], n: Math.max(n, k + 0.5), run } : own];
+  });
+  const moved = moves.map((m, n): Event => ({ ...place.get(m.id)!, rank: 0, n, run: () => move(m) }));
+  for (const e of [...[...outside, ...revaluations].map((x, n): Event => ({ ...x, n })), ...moved, ...entries, ...cancellations].sort(inTurn)) e.run();
   return { control: fallback, opening, postings, stock: state, openFor, shipped, in_transit: round([...transit.values()].reduce((s, t) => s + t.qty * t.price, 0)), intercompany_sales: round(totals.intercompany_sales), intercompany_cost: round(totals.intercompany_cost) };
 }

@@ -6,7 +6,7 @@ import { Badge, Edits, Empty, Panel, Provenance, RunButton, SolverIO, StageHeade
 import { pct, plural, qty } from "../lib/format";
 import { go, href } from "../lib/router";
 import { isStale, store, useStore } from "../state/store";
-import { sequences, when, hours, RULE_NAME } from "./schedule/shared";
+import { shown, when, hours, RULE_NAME } from "./schedule/shared";
 import { SettingsView, Methods, SetupMatrix } from "./schedule/Settings";
 import { Board } from "./schedule/Board";
 import { Orders, Resources } from "./schedule/Orders";
@@ -34,7 +34,7 @@ export function Schedule({ route }: { route: string[] }) {
     setErr(null);
     try {
       // exactly the schedule on the page: the optimiser need not find the same one twice
-      const out = await api.applySchedule(ds, sequences(res), undefined, res.holds);
+      const out = await api.applySchedule(ds, shown(res));
       store.replace(out.dataset, ds);
       const made = out.report.applied.filter((a) => a.new).length;
       const moved = out.report.applied.filter((a) => !a.new && (a.due_date !== a.was_due || a.start_date !== a.was_start)).length;
@@ -103,7 +103,7 @@ export function Schedule({ route }: { route: string[] }) {
     setBusy(true);
     setErr(null);
     try {
-      const next = await api.schedule(ds, undefined, undefined, true);
+      const next = await api.schedule(ds, undefined, true);
       store.put("schedule", next, rev);
       setRuleDelta({
         rule: "optimize",
@@ -122,7 +122,7 @@ export function Schedule({ route }: { route: string[] }) {
   /** Re-time the schedule with an operation dragged to a new machine, sequence slot, and/or target clock hour. */
   const move = async (key: string, to: string, before: string | null, holdHour?: number | null) => {
     if (!res) return;
-    const all = sequences(res);
+    const all = { ...shown(res).sequence };
     const from = res.resources.find((r) => r.sequence.includes(key))?.id;
     for (const r of Object.keys(all)) all[r] = all[r].filter((k) => k !== key);
     const seq = all[to] ?? [];
@@ -142,7 +142,7 @@ export function Schedule({ route }: { route: string[] }) {
     setBusy(true);
     setErr(null);
     try {
-      const next = await api.schedule(ds, all, nextHolds);
+      const next = await api.schedule(ds, { ...shown(res), sequence: all, hold: nextHolds });
       setUndoStack((prev) => [...prev.slice(-14), res]);
       store.put("schedule", next, rev);
       setRuleDelta(null);

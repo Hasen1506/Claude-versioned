@@ -243,6 +243,8 @@ const post = <T>(path: string, ds: Dataset) => send<T>(path, ds, false, (d) => d
 const planPost = <T>(path: string, ds: Dataset) => send<T>(path, ds, true, (d) => d);
 
 /** An engine answer that changed the company: the company whole, or what changed when it was sent by reference. */
+/** A schedule as the page shows it: the runs on each machine, the not-before times (clock hours), and how it was made. */
+export type ShownSchedule = Omit<S["ScheduleRequest"], "dataset">;
 type Changed<T> = Omit<T, "dataset" | "patch"> & { dataset: Dataset };
 type ChangeAnswer = { dataset?: Dataset | null; patch?: Record<string, unknown> | null };
 /** The reason in an answer that changed nothing, wherever that answer keeps it. */
@@ -250,17 +252,24 @@ function whyNot(out: unknown): string {
   const o = out as { message?: string; report?: { message?: string; skipped?: Record<string, string> }; result?: { issues?: { severity?: string; message?: string }[] } };
   return o.message || o.report?.message || Object.values(o.report?.skipped ?? {})[0] || o.result?.issues?.find((i) => i.severity === "error")?.message || "The server did not say why.";
 }
+/** Every new posting gets a mark of its own here, where it is made. Sent twice it is still one posting, and two people who
+ *  post the same make two. */
+function marked(before: Dataset, after: Dataset): Dataset {
+  const had = new Set((before.movements ?? []).map((m) => m.id)), fresh = (m: { id: string; mark?: string | null }) => !m.mark && !had.has(m.id);
+  if (!after.movements?.some(fresh)) return after;
+  return { ...after, movements: after.movements.map((m) => (fresh(m) ? { ...m, mark: crypto.randomUUID() } : m)) };
+}
 export function changed<T extends ChangeAnswer>(before: Dataset, out: T): Changed<T> {
   const v = planningViewOf(before);
   const { patch, dataset, ...rest } = out;
   if (patch) {
     const p = patch as unknown as Patch;
     // the records set aside stay in the working copy, except in a list the answer sends whole
-    return { ...rest, dataset: v.restore(applyPatch(before, p), Object.keys(p.set ?? {})) } as Changed<T>;
+    return { ...rest, dataset: marked(before, v.restore(applyPatch(before, p), Object.keys(p.set ?? {}))) } as Changed<T>;
   }
   // no company in the answer: the server refused. Taking it as the new company would wipe the one on screen.
   if (!dataset) throw new Error(`Nothing was changed. ${whyNot(out)}`);
-  return { ...rest, dataset: v.restore(dataset) } as Changed<T>;
+  return { ...rest, dataset: marked(before, v.restore(dataset)) } as Changed<T>;
 }
 
 /** POST `{ dataset, ...extra }` for a change, and put the set-aside records back into the dataset that comes back. */
@@ -337,20 +346,17 @@ export const api = {
     withDataset<PromiseResult>("/api/promise/check", dataset, { lines }).then(done("check")),
   promiseCommit: (dataset: Dataset, mode: "entry" | "bop") =>
     write<PromiseCommitResponse>("/api/promise/commit", dataset, { mode }),
-  /** Detailed schedule; `sequence` (resource → operation keys) fixes the order on those resources and puts a step
-   *  listed on an alternative machine there; `hold` = not-before times (clock hours) per order. */
-  schedule: (dataset: Dataset, sequence?: Record<string, string[]>, hold?: Record<string, number>, optimize?: boolean) =>
+  /** Detailed schedule; `shown` works out again the one on the page, with what the planner moved in it. */
+  schedule: (dataset: Dataset, shown?: ShownSchedule, optimize?: boolean) =>
     withDataset<ScheduleResult>("/api/schedule", dataset, {
-      sequence: sequence ?? null,
-      hold: hold ?? null,
+      ...(shown ?? {}),
       ...(optimize !== undefined ? { optimize } : {}),
     }),
   /** The plan run again many times on data changed by chance. */
   riskSimulate: (dataset: Dataset, config: Partial<RiskConfig> = {}) => withDataset<RiskResult>("/api/risk/simulate", dataset, { config }),
-  /** Fix the schedule's dates on its orders (planned ones become dated production orders); `ids` = only these.
-   *  Send the shown schedule's sequences and holds: the optimiser may not give the same answer twice. */
-  applySchedule: (dataset: Dataset, sequence?: Record<string, string[]>, ids?: string[], hold?: Record<string, number>) =>
-    write<ScheduleApplyResponse>("/api/schedule/apply", dataset, { sequence: sequence ?? null, ids: ids ?? null, hold: hold ?? null }),
+  /** Fix the schedule's dates on its orders (planned ones become dated production orders); exactly
+   *  as shown on the page: the optimiser may not give the same answer twice. */
+  applySchedule: (dataset: Dataset, shown: ShownSchedule) => write<ScheduleApplyResponse>("/api/schedule/apply", dataset, { ...shown }),
   /** The scheduling heuristics and profiles (what each does, when to use it). */
   scheduleCatalogue: () => call<ScheduleCatalogue>("/api/schedule/catalogue"),
   /** Every start rule, the local search and the optimiser on the same orders and weights. */
@@ -365,13 +371,7 @@ export const api = {
     write<RollResponse>("/api/actuals/roll", dataset, { as_of: asOf }),
   /** Post what happened: ship a transfer, receive an order (a production order issues its parts), or count stock. */
   postActual: (dataset: Dataset, action: PostAction, extra: PostExtra = {}) =>
-    write<PoActionResponse>("/api/actuals/post", dataset, { action, order: extra.order ?? null, qty: extra.qty ?? null,
-      date: extra.date ?? null, final: extra.final ?? false, usage: extra.usage ?? null, counts: extra.counts ?? null, note: extra.note ?? "",
-      ship_from: extra.ship_from ?? null, batch: extra.batch ?? null, expires_on: extra.expires_on ?? null,
-      supplier_batch: extra.supplier_batch ?? null, serials: extra.serials ?? null, stock_type: extra.stock_type ?? null,
-      to_type: extra.to_type ?? null, location: extra.location ?? null, product: extra.product ?? null, movement: extra.movement ?? null,
-      doc: extra.doc ?? null, nodes: extra.nodes ?? null, block: extra.block ?? true,
-      book_basis: extra.book_basis ?? "frozen", uncounted_zero: extra.uncounted_zero ?? false }),
+    write<PoActionResponse>("/api/actuals/post", dataset, { action, final: false, note: "", block: true, book_basis: "frozen", uncounted_zero: false, ...extra }),
   /** Take a checked customer order (with its promise), change one (promised again), cancel what is still open, or ship
    *  part of one as a substitute product. */
   salesOrder: (dataset: Dataset, action: "accept" | "change" | "cancel" | "substitute",

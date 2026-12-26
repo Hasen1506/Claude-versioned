@@ -18,7 +18,8 @@ export const PACK = ["packsize", "unitsperpack", "unitspercase", "unitsperbox", 
 /** When a customer wants it, or a supplier delivers it. The day it was ordered is another date and never stands in. */
 export const DUE = ["requesteddate", "deliverydate", "deliverby", "deliverbydate", "deliveryby", "duedate", "due", "requireddate", "requiredby", "requiredon", "needby", "needbydate", "wantedby", "wantedon", "expecteddate", "expecteddelivery", "expecteddeliverydate", "promiseddate", "promisedate", "committeddate", "commitmentdate", "confirmeddate", "arrivaldate", "eta", "etd", "shipdate", "shipby", "dispatchdate", "dispatchby"];
 export const ORDERED = ["orderdate", "sodate", "podate", "ordered", "orderedon", "dateoforder", "createdon", "documentdate", "docdate", "bookingdate"];
-export const PERIOD = ["month", "monthof", "week", "weekof", "period"];
+export const PERIOD = [...["month", "week", "period"].flatMap((p) => ["", "of", "start", "starting", "startdate", "startingdate", "beginning", "commencing", "from", "date", "end", "ending", "enddate", "endingdate"].map((w) => p + w)),
+  "wc", "forecastdate", "startdate", "startingdate"];
 /** How many the quantities of a parts list are for. */
 export const OUTPUT = ["makes", "batchsize", "batchqty", "batchquantity", "outputqty", "output", "baseqty", "basequantity", "standardbatch", "batchoutput", "yieldqty", "parentqty", "fgqty"];
 
