@@ -50,13 +50,13 @@ const fixed = () => {
 };
 const least = (n: number, f: () => number) => Math.min(...Array.from({ length: n }, f));
 
-const quick = (name: string, was: number, times: number, company: () => any) => test(name, () => {
+const quick = (name: string, was: number, times: number, company: () => any, warm = times) => test(name, () => {
   const plan = () => {
     const ds = company();
     ds.products[0].price += (turn += 1); // another company each time: a plan kept from the time before would take no time
     return cost(() => { assert.ok(computePlanBundle(ds).plan.orders.length > 0); assert.ok(runSchedule(ds).orders.length > 0); });
   };
-  least(times, plan); least(2, () => cost(fixed)); // (the first ten rounds or so are slower: Node is still compiling the planner)
+  least(warm, plan); least(2, () => cost(fixed)); // (the first ten rounds or so are slower: Node is still compiling the planner)
   // turn about, and the middle one of each: whatever else the computer does meets both
   const both = Array.from({ length: times }, () => [plan(), cost(fixed)]), middle = (k: number) => both.map((x) => x[k]).sort((a, b) => a - b)[times >> 1], ms = middle(0), unit = middle(1), took = ms / unit;
   console.log(`${name}: ${took.toFixed(2)} (${Math.round(ms)} ms, unit ${unit.toFixed(1)} ms)`);
@@ -66,4 +66,5 @@ const quick = (name: string, was: number, times: number, company: () => any) => 
 quick("SPEED-1000 a thousand orders short of machine hours and parts, plan and Schedule", 8.2, 5, () => shortOfHours(1000));
 // 0.4 until 26 December 2026, when it had been 0.49 to 0.62 on GitHub for a while and 0.5 to 0.65 here: the planner does more than when it was first measured.
 quick("SPEED-LEVELS sixty orders over four levels of parts, plan and Schedule", 0.55, 11, () => manyLevels(60));
-quick("SPEED-LEVELS-300 three hundred orders over four levels of parts, plan and Schedule", 1.6, 11, () => manyLevels(300));
+// (run by itself, this one gets quicker for about 30 rounds)
+quick("SPEED-LEVELS-300 three hundred orders over four levels of parts, plan and Schedule", 1.6, 11, () => manyLevels(300), 45);
