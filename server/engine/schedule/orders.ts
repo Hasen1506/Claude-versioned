@@ -11,8 +11,8 @@ import { NoWorkingTime, toDay, toIso, type Day } from "../plan/time.ts";
 import type { Dataset } from "../../types.ts";
 
 /** What a customer waits for from an order, straight from it or through what is made and shipped with it: how much of the
- *  order it takes, the hour it has to be off the line by, and which `units` of whose demand (`leaf`) it is. */
-export interface Want { byHr: number; qty: number; priority: number; leaf: string; units: number }
+ *  order it takes, the hour it has to be off the line by, and which `units` of whose demand (`leaf`, for the customer's line `of`) it is; `late`: how much of that line is late in the plan. */
+export interface Want { byHr: number; qty: number; priority: number; leaf: string; units: number; of: string; late: number }
 
 /** A part a step uses: how much of it, what of that comes at which hour, and what it takes from the runs of this schedule:
  *  the units after the first `from` a run makes, which are for others the plan serves first. Runs with the same `pool` may
@@ -140,7 +140,7 @@ export function buildOrderSpecs(
       const r = reqById.get(p.requirement_id);
       if (!r) continue;
       if (r.kind === "forecast" || r.kind === "sales_order") {
-        out.push({ on: toDay(r.date), allDay: true, past: r.past_due, qty: p.qty, priority: r.priority, leaf: `${id}\u0001${r.id}`, units: p.qty });
+        out.push({ on: toDay(r.date), allDay: true, past: r.past_due, qty: p.qty, priority: r.priority, leaf: `${id}\u0001${r.id}`, units: p.qty, of: r.id, late: reqCoverage.get(r.id)?.lateQty ?? 0 });
       } else if (r.parent_order && !seen.has(r.id)) {
         seen.add(r.id);
         out.push(...shareOf(r, id));

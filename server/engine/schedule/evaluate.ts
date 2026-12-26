@@ -128,6 +128,7 @@ export function evaluateSequence(
   let makespan = 0;
 
   const lateLeaves = new Map<string, number>(); // the units of each customer's demand that some order here makes late
+  const lineOf = new Map<string, Want>();
   type Run = { spec: SchedOrderSpec; row: ScheduleResult["orders"][number]; done: number; ready: (at: number) => number };
   const runs = new Map<Want[], Run[]>();
   const specById = new Map(orderedSpecs.map((s) => [s.id, s]));
@@ -422,15 +423,16 @@ export function evaluateSequence(
     // a recipe with a lead time of its own is not ready before that, however short its steps are
     if (spec.after) orderCursor = spec.after(orderCursor);
     const leadHr = spec.readyFrom ? spec.readyFrom(ops[ops.length - spec.steps.length]?.setup_start ?? earliestStart) : 0;
-    const byLead = leadHr > orderCursor + 1e-6; // a lead time in days ends on the morning of a day, not with the night before
-    orderCursor = Math.max(orderCursor, leadHr);
+    const idle = asPlanned && !spec.steps.length && spec.placed?.out ? spec.placed : null; // on no machine: the days the plan has for it
+    const byLead = !!idle || leadHr > orderCursor + 1e-6; // a lead time in days ends on the morning of a day, not with the night before
+    orderCursor = idle ? diffDays(origin, idle.due) * 24 + spec.dayStart : Math.max(orderCursor, leadHr);
     const own = lastRun as { rId: string; from: number; end: number; inOneGo: boolean } | null;
     const units = (x: number) => (spec.whole ? Math.floor(x + 1e-6) : x);
     // A run hands over what it finishes, so a long one can serve the first customers in time and be late for the rest;
     // without its parts nothing of it is on time.
-    const ready = (at: number) => (spec.missingParts.length || !own ? 0
+    const ready = (at: number) => (spec.missingParts.length ? 0
       : at >= orderCursor - 1e-6 ? Infinity
-      : own.inOneGo || spec.readyFrom ? 0
+      : !own || own.inOneGo || spec.readyFrom ? 0
       : units(spec.qty * shareDone(clocks.get(own.rId), own.from, own.end, at, allowOvertime)));
     const needHr = Math.min(Infinity, ...partsFrom.map((p) => p.needHr)), heldForParts = Math.max(0, Math.round((partsReady - (partsFrom.length ? needHr : partsReady)) * 100) / 100);
     if (heldForParts > 0.1 || spec.missingParts.length > 0) waitingForParts += 1;
@@ -443,7 +445,7 @@ export function evaluateSequence(
       product: spec.product,
       group: spec.group,
       qty: spec.qty,
-      release: Math.round(spec.releaseHr * 100) / 100,
+      release: idle ? diffDays(origin, idle.start) * 24 + spec.dayStart : Math.round(spec.releaseHr * 100) / 100,
       due: 0,
       completion: Math.round(orderCursor * 100) / 100,
       lateness_hours: 0,
@@ -492,12 +494,29 @@ export function evaluateSequence(
     made.sort((a, b) => Number(a.spec.missingParts.length > 0) - Number(b.spec.missingParts.length > 0) || a.done - b.done);
     const late = new Map<string, number>(), usual = made.reduce((t, m) => t + m.spec.qty, 0) / made.length;
     let i = 0, used = 0; // the next want, and how much of it the runs before served
-    for (const { spec, row, done, ready } of made) {
-      let taken = 0, lateQty = 0, first: number | null = null, lateFrom: number | null = null;
-      while (i < pool.length && taken < spec.qty - 1e-9) {
+    const parts = made.map(({ spec, ready }) => { // what each run gives to whom, and how much of it too late
+      const out: { w: Want; short: number }[] = [];
+      for (let taken = 0; i < pool.length && taken < spec.qty - 1e-9;) {
         const w = pool[i], qty = Math.min(w.qty - used, spec.qty - taken);
+        out.push({ w, short: Math.min(qty, Math.max(0, taken + qty - ready(w.byHr))) });
+        taken += qty;
+        used += qty;
+        if (used >= w.qty - 1e-9) (i++, (used = 0));
+      }
+      return out;
+    });
+    if (asPlanned) { // the plan as it stands: nobody is late here who is in time there. What a customer has too late is what comes last
+      const planLate = new Map<string, number>();
+      for (const x of parts.flat().reverse()) if (x.short > 1e-6) {
+        const units = (x.w.units * x.short) / x.w.qty, left = planLate.get(x.w.of) ?? x.w.late;
+        if (units > left) x.short *= left / units;
+        planLate.set(x.w.of, Math.max(0, left - units));
+      }
+    }
+    for (const [n, { spec, row, done }] of made.entries()) {
+      let lateQty = 0, first: number | null = null, lateFrom: number | null = null;
+      for (const { w, short } of parts[n]) {
         first ??= w.byHr;
-        const short = Math.min(qty, Math.max(0, taken + qty - ready(w.byHr)));
         if (short > 1e-6) {
           lateQty += short;
           lateFrom ??= w.byHr;
@@ -507,10 +526,8 @@ export function evaluateSequence(
           const by = Math.max(0, done - w.byHr);
           weighedTardiness += ((((72 + by * (1 + by / 84)) * (10 - Math.min(9, Math.max(1, w.priority)))) / 5) * short) / usual;
           late.set(w.leaf, (late.get(w.leaf) ?? 0) + (w.units * short) / w.qty);
+          lineOf.set(w.leaf, w);
         }
-        taken += qty;
-        used += qty;
-        if (used >= w.qty - 1e-9) (i++, (used = 0));
       }
       if (first === null && done > spec.dueHr + 0.1) lateFrom = spec.dueHr; // for stock: late against its date
       const due = lateFrom ?? first ?? spec.dueHr, tard = lateFrom === null ? 0 : Math.max(0, done - lateFrom);
@@ -525,6 +542,10 @@ export function evaluateSequence(
     }
     for (const [leaf, q] of late) lateLeaves.set(leaf, Math.max(lateLeaves.get(leaf) ?? 0, q));
   }
+  // units late, line by line: what two runs one after the other are late for is late once
+  const lines = new Map<string, number>();
+  for (const [leaf, q] of lateLeaves) lines.set(lineOf.get(leaf)!.of, (lines.get(lineOf.get(leaf)!.of) ?? 0) + q);
+  if (asPlanned) for (const { of, late } of lineOf.values()) lines.set(of, Math.min(lines.get(of)!, late));
   const tardy = new Set(ordersOut.filter((o) => o.tardy).map((o) => o.id));
   for (const op of ops) op.late = tardy.has(op.order);
 
@@ -562,7 +583,7 @@ export function evaluateSequence(
     orders: ordersOut.length,
     operations: ops.length,
     late_orders: lateOrders,
-    late_qty: Math.round([...lateLeaves.values()].reduce((s, q) => s + q, 0) * 1e6) / 1e6,
+    late_qty: Math.round([...lines.values()].reduce((s, q) => s + q, 0) * 1e6) / 1e6,
     waiting_for_parts: waitingForParts,
     tardiness_hours: Math.round(totalTardiness * 100) / 100,
     earliness_hours: Math.round(totalEarliness * 100) / 100,

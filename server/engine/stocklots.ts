@@ -76,8 +76,8 @@ export function lotsAt(ds: Dataset, location: string, product: string, on: strin
   return lots.sort(firstOut);
 }
 
-/** The order stock is used in: what has no batch (it was there before batches were kept), then the first to expire. */
-const firstOut = (a: StockLot, b: StockLot) => +!!a.batch - +!!b.batch || (a.expires_on ?? "9999").localeCompare(b.expires_on ?? "9999") || (a.batch ?? "").localeCompare(b.batch ?? "") || KINDS.indexOf(a.stock_type) - KINDS.indexOf(b.stock_type);
+/** The order stock is used in, the same as the plan counts on: the first to expire first, then what has no date, and last what has no batch. */
+const firstOut = (a: StockLot, b: StockLot) => (a.expires_on ?? "9999").localeCompare(b.expires_on ?? "9999") || +!a.batch - +!b.batch || (a.batch ?? "").localeCompare(b.batch ?? "") || KINDS.indexOf(a.stock_type) - KINDS.indexOf(b.stock_type);
 
 /** What stands at a place: all of it, what waits for inspection, is blocked or has expired, and what is ready to use or sell. */
 export function readyStock(ds: Dataset, location: string, product: string, balances?: Balances) {

@@ -5,7 +5,7 @@
 // window: the replenishment lead time when confirmation beyond it is unconditional, else the whole horizon.
 //
 // Supply that expires can't be summed like that: what is not taken by its last day is gone. For a place with such supply
-// the days are played through instead. What has no expiry date leaves first, then what expires first, as goods issues do.
+// the days are played through instead. What expires first leaves first, and what has no expiry date last, as goods issues do.
 
 export const EPS = 1e-6;
 
@@ -94,7 +94,7 @@ export class AtpSeries {
   /** The days played through with `extra` more taken on day `on` that must be good `keep` days longer: what is there less what is
    *  owed after each event day, what has expired unused so far, and the most that is owed on a day from `on` up to `until`. */
   private play(events: number[], on = -1, extra = 0, until = this.days, keep = 0): { net: number[]; gone: number[]; owed: number } {
-    let pool: { last: number; qty: number; first: boolean }[] = [];
+    let pool: { last: number; qty: number }[] = [];
     let wasted = 0, owed = 0;
     const backlog = new Map<number, number>(), kinds = [...new Set([0, keep, ...this.longer.keys()])].sort((a, b) => b - a);
     const net: number[] = [], gone: number[] = [];
@@ -103,10 +103,10 @@ export class AtpSeries {
     for (const d of events) {
       for (const p of pool) if (p.last < d) wasted += p.qty;
       pool = pool.filter((p) => p.last >= d);
-      if (keeps[d] > EPS) pool.push({ last: Infinity, qty: keeps[d], first: d === 0 });
-      for (const l of this.lots) if (l.day === d) (l.last >= d ? pool.push({ last: l.last, qty: l.qty, first: false }) : (wasted += l.qty));
-      if (this.outflow[d] < 0) pool.push({ last: Infinity, qty: -this.outflow[d], first: false });
-      pool.sort((a, b) => +b.first - +a.first || a.last - b.last);
+      if (keeps[d] > EPS) pool.push({ last: Infinity, qty: keeps[d] });
+      for (const l of this.lots) if (l.day === d) (l.last >= d ? pool.push({ last: l.last, qty: l.qty }) : (wasted += l.qty));
+      if (this.outflow[d] < 0) pool.push({ last: Infinity, qty: -this.outflow[d] });
+      pool.sort((a, b) => a.last - b.last);
       let short = 0;
       for (const k of kinds) { // what has to last longest first: it has the least to choose from
         const longer = k > 0 ? this.longer.get(k)?.[d] ?? 0 : Math.max(0, this.outflow[d]) - [...this.longer.values()].reduce((s, v) => s + Math.max(0, v[d]), 0);
