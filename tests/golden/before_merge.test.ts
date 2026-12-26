@@ -1,6 +1,9 @@
 // The last list before the merge, 124 to 129: the plan's own orders made firm, what waits beside free goods, what doesn't keep, and what a cancelled bill leaves
 // behind. Every expected value is worked out by hand in the comment above it. 4 January 2027 is a Monday, the first day of the plan.
-import { T, base, buy, lp } from "./fixtures.ts";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { T, base, buy, lp, res } from "./fixtures.ts";
+import { dice } from "./random.ts";
 import { answers, examples, lateInPlan, saved } from "./cases.ts";
 import { purchasingAction } from "../../server/engine/buying.ts";
 import { buildAccountingView } from "../../server/engine/commercial.ts";
@@ -74,4 +77,23 @@ T("LAST-129-BACK a return taken back after its bill was cancelled leaves all of 
   const back = supplier(billed, { action: "return_goods", date: day, lines: [{ id: "PO1", qty: 4 }], stock_type: "unrestricted", replace: false, note: "wrong size" });
   const off = supplier(back, { action: "cancel_invoice", po: billed.supplier_invoices[0].id, date: day });
   return inBooks(post(off, { action: "reverse", movement: back.movements.at(-1).id, date: day }));
+});
+
+// ---- Four levels below three finished products, five items a level, each item made from three of the next, on one machine. Nothing is in stock. Every product needs all five
+// bought items in the end, and the last of them takes 18 days: Fri 22 Jan. Then a working day for each of C, B, A and the product: ready on Thu 28 Jan. The 60 orders are for
+// 1,074 in all, and those wanted before the 28th are for 945: they are late, whatever is done. A plan for 60 orders is there in a moment, not after more than a minute.
+test("LAST-DEEP a recipe of many levels with late parts is planned in seconds, with no more late than has to be", () => {
+  const d = dice(1), day = (n: number) => new Date(Date.parse("2027-01-04") + n * 864e5).toISOString().slice(0, 10), levels = ["A", "B", "C", "D"], five = [0, 1, 2, 3, 4], made = ["X0", "X1", "X2"];
+  const make = (product: string, below: string, i: number) => ({ id: `M-${product}`, location: "P", product, fixed_lead_time_days: 1, operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.01 }], components: [0, 1, 2].map((k) => ({ product: `${below}${(i + k) % 5}`, qty: 1 })) });
+  const items = levels.flatMap((l) => five.map((i) => `${l}${i}`));
+  const ds = base({ settings: { horizon_days: 84 }, products: [...made.map((id) => ({ id, type: "FG", price: 1000 })), ...items.map((id) => ({ id, type: id[0] === "D" ? "RM" : "SFG", price: 10 }))],
+    location_products: [...made, ...items].map((product) => lp({ product })), resources: [res()],
+    production_sources: [...made.map((p, i) => make(p, "A", i)), ...levels.slice(0, -1).flatMap((l, n) => five.map((i) => make(`${l}${i}`, levels[n + 1], i)))],
+    purchasing_sources: five.map((i) => buy({ id: `B-D${i}`, product: `D${i}`, lead_time_days: 14 + i })),
+    demand: Array.from({ length: 60 }, (_, i) => ({ id: `SO${i}`, kind: "sales_order", location: "P", product: made[i % 3], qty: d.int(10, 25), date: day(d.int(0, 27)) })) });
+  const wanted = (before: string) => ds.demand.filter((x: any) => x.date < before).reduce((t: number, x: any) => t + x.qty, 0);
+  assert.deepEqual([wanted("2027-01-28"), wanted("2028-01-01")], [945, 1074]);
+  const from = performance.now(), late = lateInPlan(ds), took = performance.now() - from;
+  assert.equal(Math.round(late), 945);
+  assert.ok(took < 10_000, `planned in ${Math.round(took)} ms`);
 });

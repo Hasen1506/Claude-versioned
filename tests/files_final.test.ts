@@ -269,3 +269,22 @@ test("133: goods delivered here and not billed stay to be billed when a file say
   assert.deepEqual([b.receipts, line?.received, line?.open], [[], 60, 0]);
   assert.deepEqual(buildAccountingView(b as never).checks.filter((c) => !c.ok), []);
 });
+
+// ---- the last three before the merge ---------------------------------------------------------------------------------------
+// "Carton for 12 bottles" reads like a recipe's title, but a stock list has no recipes: all three rows are stock.
+test("a product named like a recipe's title keeps its row in a stock list", () => {
+  const files = { "places.csv": "Place,Type\nFactory,plant", "stock.csv": "Item Name,Stock,Unit\nBottle,500,Nos\nCarton for 12 bottles,900,Nos\nCap,700,Nos" }, r = read(files, DEC23);
+  const name = new Map(r.dataset.products!.map((p) => [p.id, p.name || p.id]));
+  assert.deepEqual(r.dataset.location_products!.map((x) => [name.get(x.product), x.on_hand]), [["Bottle", 500], ["Carton for 12 bottles", 900], ["Cap", 700]]);
+  assert.deepEqual(r.files.flatMap((f) => f.skipped), []);
+});
+// 100 are wanted and 100 are on order. The supplier has the order, the advance or the goods made, or has sent the invoice: the 100 are still to come and
+// nothing is bought. Once they are received, or the order is completed, they are in the stock of 0 and gone: 100 are bought.
+test("a purchase order the supplier has received, been paid for or made is still to come", () => {
+  const f = SETS["order-received"], orders = "Order No,Customer,Item Code,Order Qty,Due Date\nSO1,ABC Traders,FAN,100,20/01/2027";
+  const by = (state: string) => { const ds = read({ ...f, "sales_orders.csv": orders, "open_po.csv": `PO No,Vendor,Item Code,Order Qty,Delivery Date,Status\nPO1,Kovai Motors,FAN,100,08/01/2027,${state}` }, DEC23).dataset; return [(ds.receipts ?? []).map((r) => r.qty), planned(ds, "buy")]; };
+  for (const state of ["PO Received", "Order Received", "Production completed", "Advance received", "Invoice received", "order  received"]) assert.deepEqual(by(state), [[100], []], state);
+  for (const state of ["Received", "Goods received", "Completed", "PO received - goods received", "Closed", "Cancelled"]) assert.deepEqual(by(state), [[], [["FAN", 100]]], state);
+  const ds = read({ ...f, "sales_orders.csv": orders }, DEC23).dataset, up = upload(ds, "receipts", "id,kind,location,product,Order Qty,due_date,Status\nX1,purchase,Factory,FAN,30,20/01/2027,PO Received");
+  assert.deepEqual([up.missing, up.problems, ds.receipts!.find((r) => r.id === "X1")?.qty], [[], [], 30]);
+});

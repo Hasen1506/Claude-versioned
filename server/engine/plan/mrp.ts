@@ -2573,12 +2573,22 @@ class Planner {
     const cal = locationCalendar(this.ds, o.location);
     return cal.addWorkdays(on, Math.max(0, cal.workdaysBetween(o.available_date, by)));
   }
+  /** Equal pieces as one, or they multiply with every level of a recipe. Copies: the pieces themselves don't change. */
+  private together(pieces: Piece[]): Piece[] {
+    if (pieces.length <= 100) return pieces;   // few enough: goods are handed out piece by piece, and small plans stay as they are
+    const out = new Map<string, Piece>();
+    for (const p of pieces) {
+      const key = [p.on, p.by, p.wanted, p.priority, p.kept, p.ordered, p.until, p.end].join("|"), same = out.get(key);
+      if (same) same.need += p.need; else out.set(key, { ...p });
+    }
+    return [...out.values()];
+  }
   /** A requirement in pieces: the day the customer at the end of the chain wants each, with that customer's priority, and
    *  the day it is needed here. One load or run covers a week of a customer's forecast, and what is wanted on Friday must
    *  not take what another customer wants on Monday. Work for stock comes after all customers. */
   private piecesOf(r: Req): Piece[] {
     if (r.parent_order === null) return this.promisedOf(r);
-    const o = this.orderById.get(r.parent_order), parent = this.parentOf(r), used = this.usedOn(r), served = this.serves.get(r.parent_order) ?? [];
+    const o = this.orderById.get(r.parent_order), parent = this.parentOf(r), used = this.usedOn(r), served = this.together(this.serves.get(r.parent_order) ?? []);
     const size = Math.max(parent?.qty ?? 0, sum(served, (p) => p.need));
     const wants = served.length ? [...served].sort((a, b) => a.wanted - b.wanted || a.priority - b.priority || a.on - b.on).map((p) => ({ ...p, need: (p.need / size) * r.qty })) : [];
     const rest = r.qty - sum(wants, (p) => p.need);
