@@ -1,0 +1,77 @@
+// The last list before the merge, 124 to 129: the plan's own orders made firm, what waits beside free goods, what doesn't keep, and what a cancelled bill leaves
+// behind. Every expected value is worked out by hand in the comment above it. 4 January 2027 is a Monday, the first day of the plan.
+import { T, base, buy, lp } from "./fixtures.ts";
+import { answers, examples, lateInPlan, saved } from "./cases.ts";
+import { purchasingAction } from "../../server/engine/buying.ts";
+import { buildAccountingView } from "../../server/engine/commercial.ts";
+import { computePlanBundle } from "../../server/engine/core.ts";
+import { postActual } from "../../server/engine/execution.ts";
+import { firmOrders } from "../../server/engine/orders.ts";
+
+const press = (ds: any, days = 9999): any => firmOrders(ds, { within_days: days, plan_sha256: computePlanBundle(ds).plan.firming_sha256 }).dataset!; // "Make orders firm", nothing changed
+const partsLate = (ds: any) => computePlanBundle(ds).plan.exceptions.filter((e) => e.code === "FIRM_PARTS_LATE").map((e) => `${e.product}: ${e.message.split(": ")[1].split(". ")[0]}`);
+const bought = (ds: any) => computePlanBundle(ds).plan.orders.filter((o) => o.kind === "buy").reduce((t, o) => t + o.qty, 0);
+
+// ---- 124: 70 motors are in stock: 70 fans, ready for the customer on Fri 8 Jan. The 60 pumps are only for the reserve, their motors take 14 days and come on
+// Mon 18 Jan. All of it made firm changes nothing for the customer. Only the pumps are without their motors, and that is said.
+T("LAST-124 all orders made firm as planned: the customer still has the fans on the day", [{ "SO-1": [70, "2027-01-08"] }, { "SO-1": [70, "2027-01-08"] }, ["PUMP: 60.0 of MOTOR it needs come only on 2027-01-18"]],
+  () => { const ds = saved("all-made-firm"), firm = press(ds); return [answers(ds), answers(firm), partsLate(firm)]; });
+// The line makes 80 a day. Of G 60 are wanted on the 5th, 6th and 7th, made the day before each. That leaves 20 a day for B on the 4th, 5th and 6th: with a day on the
+// road they are at the depot in time for the 7th, 8th and 9th, as planned and made firm.
+const onTime = { G0: [60, "2027-01-05"], G1: [60, "2027-01-06"], G2: [60, "2027-01-07"], B0: [20, "2027-01-07"], B1: [20, "2027-01-08"], B2: [20, "2027-01-09"] };
+T("LAST-124-LINE a run spread over the free hours hands over each day's work when it is made firm too", [onTime, onTime], () => { const ds = saved("firm-as-planned"); return [answers(ds), answers(press(ds))]; });
+// 100 a day from Mon 28 Dec, 200 parts in stock, 100 more on Tue 29 Dec. Wednesday's 100 have theirs: 300 on Wed 30 Dec, and no part comes late.
+T("LAST-124-PART parts for the last day may come on the second", [{ SO1: [300, "2026-12-30"] }, { SO1: [300, "2026-12-30"] }, []], () => { const ds = saved("part-arrives-mid-run"), firm = press(ds); return [answers(ds), answers(firm), partsLate(firm)]; });
+// The examples of the list. Nothing is late in their plans, so nothing may be when they are made firm as they stand: all of it, or the first two weeks.
+for (const name of ["cpg_fresh_dairy", "auto_tier1_ev", "apparel_omnichannel"]) T(`LAST-124 ${name}: made firm as planned nobody waits`, [0, 0, 0], () => {
+  const ds = examples().find(([n]) => n === name)![1];
+  return [ds, press(ds), press(ds, 14)].map((d) => Math.round(lateInPlan(d)));
+});
+
+// ---- 125: 100 fans come on Thu 7 Jan and 50 are kept in reserve. 60 go out on Wed 13 Jan, on time, and leave 40; SO-2 takes 10 in February. To have the 50 again
+// 20 have to be made, of 20 motors.
+T("LAST-125 what is there goes to a customer before it fills the reserve", [{ "SO-1": [60, "2027-01-13"], "SO-2": [10, "2027-02-13"] }, 20], () => { const ds = saved("n1-below-safety-stock-made-here"); return [answers(ds), bought(ds)]; });
+
+// ---- 126: 100 fruit come on Mon 18 Jan and keep for 30 days, to 17 Feb. SO-0 wants 10 yogurts on 7 Jan: they are made on the 18th. The 80 of 12 Feb are made while
+// the fruit is good. 90 of the 100 are used, nothing is bought.
+T("LAST-126 what doesn't keep is good from the day it comes, not the day it is wished for", [{ "SO-0": [0, "2027-01-18"], "SO-1": [80, "2027-02-12"] }, 0], () => { const ds = saved("n2-shelf-life-from-wished-day"); return [answers(ds), bought(ds)]; });
+// The firm transfer brings 80 to the depot on Wed 6 Jan: 50 for SO-1 on the 18th and 30 for the reserve. Fans keep for 27 days, so they are good on the 18th.
+// The 80 forecast at the store on the 25th are made for it: there is time and 1,000 motors.
+T("LAST-126-FIRM a transfer made firm as planned leaves its customer on time", { "SO-1": [50, "2027-01-18"], "FC-1": [80, "2027-01-25"] }, () => answers(saved("n5-after-firm")));
+
+// ---- 127: SO-1 wants 50 on Fri 8 Jan, 100 come on Tue 12 Jan. A new run has to be of 200 and its motors take 28 days, to 1 Feb. So SO-1 has 50 of the
+// 100 on the 12th; the other 50 and the run are there for the 100 of 5 Feb.
+T("LAST-127 a new run is no reason to wait when its parts come after the goods on their way", { "SO-1": [0, "2027-01-12"], "SO-2": [100, "2027-02-05"] }, () => answers(saved("n4-minimum-lot-open-order")));
+
+// The books: in stock (1400), received and not billed (2110, owed is negative) and price differences (5220).
+const inBooks = (ds: any) => { const v = buildAccountingView(ds); return [v.checks.filter((c) => !c.ok).map((c) => c.what), ...["1400", "2110", "5220"].map((a) => Math.round((v.balances.find((b) => b.account === a)?.balance ?? 0) * 100) / 100)]; };
+const supplier = (ds: any, r: object) => { const x = purchasingAction(ds, r as never); if (!x.report.ok) throw new Error(x.report.message); return x.dataset as any; };
+const post = (ds: any, r: object) => { const x = postActual(ds, r as never); if (!x.report.ok) throw new Error(x.report.message); return x.dataset as any; };
+
+// ---- 128: kept by the app as it was before. 20 at 100 come on 4 Nov and are billed on the 5th without the delivery. On the 6th the bill is cancelled and entered again with 400
+// of delivery: the 20 have cost 2,400, all of it still in stock, nothing is left to bill and nothing is a price difference. Opened, and nothing posted.
+T("LAST-128 a bill cancelled and entered again on one day, before the update: the stock is worth what it was", [[], 2400, 0, 0], () => inBooks(saved("bill-again-same-day")));
+// 20 of 40 at 100 come on Mon 4 Jan, and are billed at 100 on Wed the 6th: 2,000, kept as it was before the update. Then the other 20 are billed at 120, ahead of the goods. That
+// bill is for the 20 that are not here: what is here stays at 2,000, and 2,400 is billed for goods still to come.
+T("LAST-128-NEXT a new bill comes after those that were there", [[], 2000, 2400, 0], () => {
+  const ds0 = base({ location_products: [lp({ unit_cost: 100 })], purchasing_sources: [buy({ price: 100 })], receipts: [{ id: "PO1", kind: "purchase", source: "PU", location: "P", product: "FG", qty: 40, due_date: "2027-01-08", price: 100 }] });
+  const bill = (ds: any, date: string, price: number) => supplier(ds, { action: "enter_invoice", date, tax: 0, lines: [{ id: "PO1", qty: 20, price }] });
+  const one = bill(post(ds0, { action: "receive", order: "PO1", qty: 20, date: "2027-01-04" }), "2027-01-06", 100);
+  delete one.supplier_invoices[0].booked_after;
+  return inBooks(bill(one, "2027-01-06", 120));
+});
+
+// ---- 129: 20 at 100 are billed at 200 by mistake, and moved to the depot at 200. The bill is cancelled: the 20 at the depot cost 2,000, and 2,000 is received and not billed. The
+// 2,000 too much were never owed: no price difference is left.
+const cancelled = (name: string) => inBooks(supplier(saved(name), { action: "cancel_invoice", po: "SI-00001", date: "2026-11-09" }));
+T("LAST-129 a wrong bill cancelled takes its price off goods that have moved on", [[], 2000, -2000, 0], () => cancelled("wrong-bill-goods-moved"));
+// 20 at 100 billed; the right bill, with 400 of delivery, is entered before the first is cancelled. What is left is one bill of 2,400 for 20 that are here.
+T("LAST-129-RIGHT the right bill entered first counts once the wrong one is cancelled", [[], 2400, 0, 0], () => cancelled("right-bill-before-cancelling"));
+// 10 come at 100 and are billed at 200. 4 go back to the supplier, the bill is cancelled, and the return is taken back: 10 are here at 100, and all 1,000 still to be billed.
+T("LAST-129-BACK a return taken back after its bill was cancelled leaves all of it to be billed", [[], 1000, -1000, 0], () => {
+  const day = "2027-01-04", ds0 = base({ location_products: [lp({ unit_cost: 100 })], purchasing_sources: [buy({ price: 100 })], receipts: [{ id: "PO1", kind: "purchase", source: "PU", location: "P", product: "FG", qty: 10, due_date: day, price: 100 }] });
+  const billed = supplier(post(ds0, { action: "receive", order: "PO1", qty: 10, date: day }), { action: "enter_invoice", date: day, tax: 0, lines: [{ id: "PO1", qty: 10, price: 200 }] });
+  const back = supplier(billed, { action: "return_goods", date: day, lines: [{ id: "PO1", qty: 4 }], stock_type: "unrestricted", replace: false, note: "wrong size" });
+  const off = supplier(back, { action: "cancel_invoice", po: billed.supplier_invoices[0].id, date: day });
+  return inBooks(post(off, { action: "reverse", movement: back.movements.at(-1).id, date: day }));
+});

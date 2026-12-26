@@ -20,15 +20,17 @@ export const DUE = ["requesteddate", "deliverydate", "deliverby", "deliverbydate
 export const ORDERED = ["orderdate", "sodate", "podate", "ordered", "orderedon", "dateoforder", "createdon", "documentdate", "docdate", "bookingdate"];
 export const PERIOD = [...["month", "week", "period"].flatMap((p) => ["", "of", "start", "starting", "startdate", "startingdate", "beginning", "commencing", "from", "date", "end", "ending", "enddate", "endingdate"].map((w) => p + w)),
   "wc", "forecastdate", "startdate", "startingdate"];
-/** What has already come of an order, or gone of a customer's: the quantity beside it is what was ordered. */
-export const DONE_QTY = ["receivedqty", "qtyreceived", "received", "receivedquantity", "grnqty", "grqty", "grn", "goodsreceived", "inwardqty", "deliveredqty", "qtydelivered", "delivered", "deliveredquantity", "dispatchedqty", "despatchedqty", "shippedqty", "qtyshipped", "suppliedqty"];
+/** What has already come of an order: the quantity beside it is what was ordered. */
+export const COME_QTY = ["receivedqty", "qtyreceived", "received", "receivedquantity", "grnqty", "grqty", "grn", "goodsreceived", "inwardqty", "deliveredqty", "qtydelivered", "delivered", "deliveredquantity", "suppliedqty"];
+/** And of a customer's order what has gone. What a supplier has shipped is still to come. */
+export const DONE_QTY = [...COME_QTY, "dispatchedqty", "despatchedqty", "shippedqty", "qtyshipped"];
 export const STATE = ["status", "orderstatus", "postatus", "sostatus", "linestatus", "deliverystatus"];
 /** What is left of an order's quantity: that itself, or what was ordered less what has come. */
 export const stillOpen = (qtyHeading: string, qty: number, done: number) => (/open|pending|balance|outstanding|remaining/.test(plain(qtyHeading)) ? qty : Math.max(0, +(qty - done).toFixed(6)));
-/** Does a status say nothing more is to come? What a supplier has shipped still is. */
+/** Does a status say nothing more is to come? What a supplier has shipped still is, and a customer's order that is received or made has yet to go. */
 export const isOver = (status: string, purchase: boolean) => {
   const t = status.toLowerCase();
-  return !/part|open|pending|await|progress|\bnot\b|\bun|\bto be\b/.test(t) && (/\b(closed|cancel+ed|completed?|received|delivered|rejected|void)\b/.test(t) || (!purchase && /\b(dispatched|despatched|shipped|invoiced|billed)\b/.test(t)));
+  return !/part|open|pending|await|progress|\bnot\b|\bun|\bto be\b/.test(t) && (purchase ? /\b(closed|cancel+ed|completed?|received|delivered|rejected|void)\b/ : /\b(closed|cancel+ed|delivered|dispatched|despatched|shipped|invoiced|billed)\b/).test(t);
 };
 
 const DAY = 864e5, dayText = (ms: number) => new Date(ms).toISOString().slice(0, 10);

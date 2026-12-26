@@ -134,6 +134,14 @@ export function situations(plan: PlanResult, ds: Dataset): Situation[] {
           actions: [{ label: "See incoming orders", to: href("data", "receipts") }],
         };
         break;
+      case "FIRM_PARTS_LATE":
+        s = {
+          title: `${plural(l.length, "firm run")} whose parts come too late`,
+          why: "The parts of these runs are not there in time for their dates. The plan leaves their dates as they are and still counts on them, so what depends on them may be later than it says. Bring the parts in sooner, or give the run a later date.",
+          items: l.map((e) => ({ label: `${e.order_id}: ${n(e.qty)} ${where(e)}`, detail: e.message.split(": ")[1].split(". ")[0], to: node(e) })),
+          actions: [{ label: "See incoming orders", to: href("data", "receipts") }],
+        };
+        break;
       case "SCHEDULE_LATE":
         s = {
           title: `${plural(l.length, "production order")} the shop floor schedule finishes late`,
@@ -340,7 +348,7 @@ const CODE_LABEL: Record<string, string> = {
   RESCHEDULE_IN: "Incoming order needed sooner", RESCHEDULE_OUT: "Incoming order could come later", RECEIPT_NOT_NEEDED: "Incoming order not needed", NO_VALID_SOURCE: "No way to supply", BELOW_SAFETY_STOCK: "Below safety stock",
   EXCESS_STOCK: "Above maximum stock", SHELF_LIFE_RISK: "May expire", CAPACITY_OVERLOAD: "Over capacity",
   CAPACITY_OVERTIME: "Overtime needed", CAPACITY_DAY_OVERLOAD: "Over capacity on a day", SUPPLIER_CAPACITY: "Supplier over capacity", LANE_CAPACITY: "Lane over capacity",
-  EOQ_FALLBACK: "No economic lot size", STOCKOUT: "Stock runs out", SCHEDULE_LATE: "Scheduled to finish late",
+  EOQ_FALLBACK: "No economic lot size", STOCKOUT: "Stock runs out", SCHEDULE_LATE: "Scheduled to finish late", FIRM_PARTS_LATE: "Parts come too late",
   CAPACITY_EARLIER: "Started earlier to fit", CAPACITY_LATE: "Only fits later", ALTERNATIVE_MACHINE: "On an alternative machine",
   PO_CONFIRMED_LATE: "Supplier confirmed late", PO_CONFIRMED_SHORT: "Supplier confirmed less", PO_NOT_CONFIRMED: "Not confirmed by the supplier",
   RECEIPT_OVERDUE: "Order overdue", STOCK_EXPIRES: "Stock expires unused", LOT_EXPIRES: "Lot larger than its shelf life",

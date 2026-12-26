@@ -50,5 +50,31 @@
   "bom": "Product,Batch qty,Component,Qty\nPUMP,100,BODY,100\nPUMP,,BOLT,800",
   "stock": "Item,Location,Stock\nPUMP,Factory,0\nBODY,Factory,0\nBOLT,Factory,0",
   "orders": "Customer,Item,Qty,Due date\nShop,PUMP,100,2027-01-20"
+ },
+ "order-received": {
+  "places.csv": "Place,Type\nFactory,plant\nABC Traders,customer\nKovai Motors,supplier",
+  "products.csv": "Item Code,Item Name,Unit\nFAN,Fan,Nos",
+  "routes.csv": "From,To,Transit Days\nFactory,ABC Traders,1",
+  "sales_orders.csv": "Order No,Customer,Item Code,Order Qty,Due Date,Status\nSO1,ABC Traders,FAN,100,20/01/2027,Order Received\nSO2,ABC Traders,FAN,50,22/01/2027,Confirmed",
+  "stock.csv": "Item Code,Location,Stock\nFAN,Factory,0",
+  "suppliers.csv": "Item Code,Supplier,Price,Lead time days\nFAN,Kovai Motors,1200,7"
+ },
+ "shipped-by-supplier": {
+  "open_po.csv": "PO No,Vendor,Item Code,Order Qty,Shipped Qty,Delivery Date\nPO1,Kovai Motors,FAN,500,300,08/01/2027",
+  "places.csv": "Place,Type\nFactory,plant\nABC Traders,customer\nKovai Motors,supplier",
+  "products.csv": "Item Code,Item Name,Unit\nFAN,Fan,Nos",
+  "routes.csv": "From,To,Transit Days\nFactory,ABC Traders,1",
+  "sales_orders.csv": "Order No,Customer,Item Code,Order Qty,Due Date\nSO1,ABC Traders,FAN,500,20/01/2027",
+  "stock.csv": "Item Code,Location,Stock\nFAN,Factory,0",
+  "suppliers.csv": "Item Code,Supplier,Price,Lead time days\nFAN,Kovai Motors,1200,7"
+ },
+ "panel-for-2-motors": {
+  "BOM Control panel for 2 nos motor.csv": "Product,Component,Qty\nPANEL,MCB,3\nPANEL,CONT,2",
+  "places.csv": "Place,Type\nFactory,plant\nABC Traders,customer\nKovai Motors,supplier",
+  "products.csv": "Item Code,Item Name,Unit\nPANEL,Control panel for 2 nos motor,Nos\nMCB,MCB 16A,Nos\nCONT,Contactor 9A,Nos",
+  "routes.csv": "From,To,Transit Days\nFactory,ABC Traders,1",
+  "sales_orders.csv": "Order No,Customer,Item Code,Order Qty,Due Date\nSO1,ABC Traders,PANEL,100,20/01/2027",
+  "stock.csv": "Item Code,Location,Stock\nMCB,Factory,0\nCONT,Factory,0",
+  "suppliers.csv": "Item Code,Supplier,Price,Lead time days\nMCB,Kovai Motors,150,5\nCONT,Kovai Motors,600,5"
  }
 }

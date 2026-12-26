@@ -11,16 +11,19 @@ import { firmOrders } from "../../server/engine/orders.ts";
 import { buildSalesView, salesAction } from "../../server/engine/selling.ts";
 import { lenient, validateDataset } from "../../server/engine/validate.ts";
 
-// ---- 90: the 100 motors come on Mon 18 Jan. The firm run takes 2 working days and was to start on Tue 5 Jan: it starts on the 18th, is done on Wed
-// 20 Jan, and the customer, a day away, has the fans on the 21st. All 100 late for 8 Jan.
-T("WRONG-90 a firm run waits for its parts", { SO1: [0, "2027-01-21"] }, () => answers(saved("firm-run-part-late")));
-T("WRONG-90-PROMISE on Promise dates too", { SO1: [["2027-01-21", 100]] }, () => promises(saved("firm-run-part-late")));
-// 60 of them were drawn from stock already: those 60 fans are made on the days planned, and are there on the 8th. 40 motors are still to come.
-T("WRONG-90-DRAWN what it has drawn already it can use", { SO1: [60, "2027-01-21"] }, () => {
+// ---- 90: the 100 motors come on Mon 18 Jan, and the firm run was to start with them on Tue 5 Jan. A firm run keeps its date: the plan counts on it for
+// the 7th, and the customer, a day away, for the 8th. But it warns that all 100 motors are late, and when they come.
+const partsLate = (ds: any) => computePlanBundle(ds).plan.exceptions.filter((e) => e.code === "FIRM_PARTS_LATE").map((e) => [e.order_id, e.severity, e.message.split(". ")[0]]);
+T("WRONG-90 a firm run whose parts come late is warned about, and keeps its date", [{ SO1: [100, "2027-01-08"] }, [["WO-1", "warning", "WO-1: 100.0 of MOTOR it needs come only on 2027-01-18"]]],
+  () => { const ds = saved("firm-run-part-late"); return [answers(ds), partsLate(ds)]; });
+// 60 of them were drawn from stock already: 40 are still to come.
+T("WRONG-90-DRAWN what it has drawn already is not late", [["WO-1", "warning", "WO-1: 40.0 of MOTOR it needs come only on 2027-01-18"]], () => {
   const ds = saved("firm-run-part-late");
   ds.receipts[0].qty = ds.receipts[0].ordered_qty = ds.receipts[1].reservations[0].qty = 40;
-  return answers(ds);
+  return partsLate(ds);
 });
+// All of them there on the morning it starts: nothing to warn about.
+T("WRONG-90-THERE and nothing is said when they are there", [], () => { const ds = saved("firm-run-part-late"); ds.receipts[0].confirmed_date = "2027-01-05"; return partsLate(ds); });
 
 // ---- 92: SO-2 wants 100. Promised, and saved: 20 from the depot and 80 from the factory, both leaving on Tue 5 Jan. SO-1 has the other 80 of the depot.
 const list = (ds: any) => buildSalesView(ds).to_deliver.map((t) => [t.order, t.ship_from, t.qty, t.available, t.ship_date]);

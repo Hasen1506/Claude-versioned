@@ -8,10 +8,12 @@ import { salesOrder } from "../../server/engine/orders.ts";
 import { answers, before, examples, lateInPlan, lateOnPromise, promises, saved } from "./cases.ts";
 import { T, base, buy, dem, lp, res, route } from "./fixtures.ts";
 
-// ---- 33: 80 in stock, 50 of them on their way out to the depot: 30 are free. The firm run of 60 needs 60 motors, and there are none before
-// the firm motors of Thu 14 Jan: it starts a day's work then and is done on the 15th. SO-1005 was promised 70 for the 12th: 30 come in time and 40
-// of the run on the 16th, a day on the road. Nothing more can be made, so the forecast, which nobody was promised, gets what is left.
-T("MORE-33 a promise saved before a transfer was made firm is still planned", [30, "2027-01-16"], () => answers(saved("crash-small"))["SO-1005/10"]);
+// ---- 33: 80 in stock, 50 of them on their way out to the depot: 30 are free. The firm run of 60 is due on Tue 5 Jan, which makes 90. SO-1005 was promised
+// 70 for the 12th, a day on the road, and has them. (That run has no motors before the 14th. A firm run keeps its date, WRONG-90; the plan says so.)
+T("MORE-33 a promise saved before a transfer was made firm is still planned", [[70, "2027-01-12"], true], () => {
+  const ds = saved("crash-small");
+  return [answers(ds)["SO-1005/10"], computePlanBundle(ds).plan.exceptions.some((e) => e.code === "FIRM_PARTS_LATE" && e.order_id === "WO-0002")];
+});
 
 // ---- 34: 100 F a day, each of one S. 450 S are there, W makes 100 a day from Monday. F uses 100 S a day, so the first 50 made on
 // Monday are wanted on Friday: the run can start on Monday and all 500 are ready on Friday.
