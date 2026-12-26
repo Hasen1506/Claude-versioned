@@ -14,6 +14,7 @@ import { agreedPrice, asSent, billable, blockedReason, cannotRelease, invoicedOn
   replacementsDue, same, supplierInvoiceTotals, supplierTerms, validOn, vendorOf, type Closed, type PurchaseLine, type PurchaseOrder, type Receipt, type Source, type SupplierInvoice } from "./purchases.ts";
 import { challansOf, thirdPartyOf } from "./outsideRecords.ts";
 import { bookedOn } from "./stockbooks.ts";
+import { settleRework } from "./rework.ts";
 import { dayNow, pieceFields, readyStock, record, takeOut, type TakeOptions } from "./stocklots.ts";
 import { count, currencyOf, EPS, isDay, money, nameOf, no, numbered, r6, says, sum, today } from "./say.ts";
 import { suggested } from "./suggestions.ts";
@@ -487,7 +488,8 @@ function cancelInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   if (inv.cancelled) no(`${inv.id} is cancelled already.`);
   if (standingPayments(inv).length) no(`${inv.id} has a payment on it. Reverse the payment first.`);
   if (day < inv.date) no(`${inv.id} is dated ${inv.date}: it can't be cancelled before that.`);
-  Object.assign(inv, { cancelled: true, cancelled_on: day });
+  const all = ds.supplier_invoices ?? [], when = whenBooked(ds, { ...inv, date: day }), on = when.booked_on ?? day;   // in the books on its own day, and taken back today
+  Object.assign(inv, { cancelled: true, cancelled_on: on, cancelled_entry: { movement: when.booked_after ?? "", invoice: all.at(-1)!.id, no: 1 + all.filter((i) => i.cancelled).length } });
   if (inv.kind === "invoice") {
     const { net } = invoicedOn(ds);
     for (const l of inv.lines) {
@@ -497,7 +499,7 @@ function cancelInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   }
   const ret = (ds.supplier_returns ?? []).find((r) => r.credit_memo === inv.id);
   if (ret) ret.credit_memo = null;
-  return { id: inv.id, doc: inv.id, message: `${inv.id} is cancelled${inv.kind === "invoice" ? ", and its lines can be invoiced again" : ""}.` };
+  return { id: inv.id, doc: inv.id, message: `${inv.id} is cancelled${inv.kind === "invoice" ? ", and its lines can be invoiced again" : ""}.${on === day ? "" : ` It is in the books on ${on}: goods of a later day were booked already.`}` };
 }
 
 // ------------------------------------------------------------------------------------------------ goods sent back
@@ -514,7 +516,7 @@ export function sendBack(ds: Dataset, line: { order: string; qty: number; batch?
   const l = purchaseLines(ds).get(line.order) ?? no(`${line.order || "A line with no number"} is not a purchase order line.`), q = r6(numberOf(line.qty, `${line.order}: the quantity`));
   if (q <= 0) no(`${l.id}: the quantity sent back must be more than 0.`);
   if (q > l.received + EPS) no(`${l.id}: ${l.received} were received, so ${q} can't go back.`);
-  const cost = l.price === null ? null : r6(toCompanyCurrency(ds, l.price, l.currency));
+  const cost = l.price === null || !rateKnown(ds, l.currency) ? null : r6(toCompanyCurrency(ds, l.price, l.currency));
   const pieces = takeOut(ds, l.location, l.product, q, { from: [o.stock_type], batch: line.batch || null, expired: true, on: o.day, order: l.id, ...o.take });
   const movements = pieces.map((p) => record(ds, { type: "return", date: o.day, location: l.location, product: l.product, qty: p.qty, ...(cost ? { unit_cost: cost } : {}), reference: l.id, counterparty: l.supplier, ...pieceFields(p), stock_type: o.stock_type, note: o.reason }));
   // goods that came on top of the order go back first: the order itself then counts for no less
@@ -589,7 +591,8 @@ export function purchasingAction(ds: Dataset, req: BuyingRequest): S["PoActionRe
   try {
     const step = (Object.hasOwn(ACTIONS, req.action ?? "") && ACTIONS[req.action!]) || no(`This server cannot do '${req.action}' yet. Nothing was changed.`), next = structuredClone(ds);
     const done = step(next, req, dayOr(req.date, today(ds)));
-    return answer(done.dataset ?? next, done);
+    const rework = settleRework(ds, done.dataset ?? next);
+    return answer(done.dataset ?? next, rework.length ? { ...done, message: `${done.message} ${rework.join(" ")}` } : done);
   } catch (e) {
     if (!(e instanceof Refused)) throw e;
     return answer(null, { message: e.message });

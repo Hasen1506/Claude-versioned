@@ -129,10 +129,13 @@ T("MORE-44-JUST what is good on the day it comes is", { buy: 0, S1: [0, "2026-12
 // ---- No case and no example has more late than before the planner was changed. `right` are those where the answer of before was
 // wrong, worked out by hand at the test named.
 const right: Record<string, string> = { "early-order": "MORE-39-EARLY", "expired-supplier": "MORE-39-BUY", "past-order": "MORE-42" };
+// Kitchenware: the online shop's sales limit is 1,500 until 1 Nov, 900 of it are ordered for 9 Oct, so of the 800 for 20 Oct only 600 may go. The
+// other 200 are late, which was not counted before.
+const held: Record<string, number> = { kitchenware_network: 200 };
 test("MORE-BEFORE no case and no example is later in the plan than it was", () => {
   const all = [...Object.keys(before.named).filter((n) => !examples().some(([e]) => e === n)).map((n): [string, any] => [n, saved(n)]), ...examples()];
   assert.equal(all.length, 28);
-  const worse = all.filter(([n]) => !right[n]).map(([n, ds]) => [n, before.named[n][0], lateInPlan(ds)] as const).filter(([, was, now]) => now > was + 1); // whole units: a part of one rounds up
+  const worse = all.filter(([n]) => !right[n]).map(([n, ds]) => [n, before.named[n][0] + (held[n] ?? 0), lateInPlan(ds)] as const).filter(([, was, now]) => now > was + 1); // whole units: a part of one rounds up
   assert.deepEqual(worse, []);
 });
 test("MORE-BEFORE-PROMISE nor on Promise dates", () => {

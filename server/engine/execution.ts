@@ -6,11 +6,13 @@ import { attachQmLotInPlace, getQualityLots } from "./quality.ts";
 import { sellingPriceOf } from "./core.ts";
 import { signedQty } from "./stockbooks.ts";
 import { undoReturn } from "./buying.ts";
-import { cameIn, deliveryLimits, receivedCost, supplierOf } from "./purchases.ts";
+import { cameIn, deliveryLimits, purchaseLines, rateKnown, receivedCost, supplierOf } from "./purchases.ts";
 import { Refused } from "../refused.ts";
 import type { Dataset, S } from "../types.ts";
 import { partsList } from "./firm.ts";
+import { transitWholeDays } from "./plan/leadtime.ts";
 import { countDocument, countStock } from "./counting.ts";
+import { settleRework } from "./rework.ts";
 import { changeKind, lotsAt, pieceFields, PostingRefused, putIn, r3, readyStock, receivedBatch, record, recordKind, serialsIn, serialsOut, takeOut, type Kind, type Piece, type TakeOptions } from "./stocklots.ts";
 
 export { PostingRefused };
@@ -42,14 +44,26 @@ export function shipsFrom(ds: Dataset, d: { id?: string | null; location: string
     ?? (stocks(d.location) ? d.location : null);
 }
 
-/** Days on the road between two places, the quickest way there. */
-const daysThere = (ds: Dataset, from: string, to: string): number => {
-  const days = (ds.lanes ?? []).find((l) => l.origin === from && l.destination === to)?.modes?.map((m) => m.transit_days ?? 0) ?? [];
-  return days.length ? Math.ceil(Math.min(...days)) : 0;
+/** Days on the road between two places for a product, the way the plan and the promise go: the route's usual one. */
+const daysThere = (ds: Dataset, from: string, to: string, product: string): number => {
+  const routes = (ds.lanes ?? []).filter((l) => l.origin === from && l.destination === to && l.modes?.length && (!l.products?.length || l.products.includes(product))).sort((a, b) => (a.priority ?? 1) - (b.priority ?? 1)), modes = routes[0]?.modes;
+  return transitWholeDays((modes?.find((m) => m.default) ?? modes?.[0])?.transit_days ?? 0);
 };
 
 /** Movements that were taken back, by their id. */
 export const reversedMoves = (ds: Dataset): Set<string> => new Set((ds.movements ?? []).flatMap((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1] ?? []));
+
+/** When the goods of each customer order got there, first to last: the day the customer signed, else the day they left and the usual days on the road. */
+export function arrivals(ds: Dataset): Map<string, { on: string; qty: number }[]> {
+  const back = reversedMoves(ds), signed = new Map((ds.deliveries ?? []).flatMap((d) => (d.pod_on ? (d.movements ?? []).map((m) => [m, d.pod_on!] as const) : []))), out = new Map<string, { on: string; qty: number }[]>();
+  for (const m of ds.movements ?? []) {
+    if (m.type !== "sale" || !m.reference || m.reversal_of || back.has(m.id)) continue;
+    const on = signed.get(m.id) ?? (m.counterparty ? addDays(m.date, daysThere(ds, m.location, m.counterparty, m.product)) : m.date);
+    out.set(m.reference, [...(out.get(m.reference) ?? []), { on, qty: m.qty }]);
+  }
+  for (const all of out.values()) all.sort((a, b) => a.on.localeCompare(b.on));
+  return out;
+}
 
 /** Units of an order moved so far in one direction, reversals taken off. */
 export function movedOn(ds: Dataset, order: string, type: Moves[number]["type"], location: string, product: string): number {
@@ -174,6 +188,8 @@ function post(
     let note = "";
     const kept = limits && limits.extra > 1e-6 ? [req.note, `${limits.extra} more than ordered${req.over_reason?.trim() ? `: ${req.over_reason.trim()}` : ""}`].filter(Boolean).join(". ") : null;
     if (kept) note += ` ${limits!.extra} more than ordered came in and count on the supplier's invoice.`;
+    const abroad = bought ? purchaseLines(next).get(rec.id)?.currency : undefined;
+    if (abroad && !rateKnown(next, abroad)) note += ` No exchange rate is set for ${abroad}: the goods have no value in the books until one is entered (Setup, company).`;
     const from = rec.kind === "transfer" ? transferOrigin(next, rec) : null;
     if (from) {
       const missing = r3(movedOn(next, rec.id, "receipt", rec.location, rec.product) + rQty - movedOn(next, rec.id, "transfer_out", from, rec.product));
@@ -341,7 +357,7 @@ function post(
     const back = reversedMoves(next);
     const earlier = r3((next.movements ?? []).filter((m) => m.type === "sale" && m.reference === dem.id && m.product === dem.product && !back.has(m.id)).reduce((t, m) => t + m.qty, 0));
     dem.price ??= sellingPriceOf(next, dem.location, dem.product);   // billed at the price of the day it left
-    out("sale", shipFrom, dem.product, shipQty, { reference: dem.id, counterparty: dem.location, note: `Delivered to ${dem.location}` }, { batch: req.batch, until: addDays(postDate, daysThere(next, shipFrom, dem.location)) });
+    out("sale", shipFrom, dem.product, shipQty, { reference: dem.id, counterparty: dem.location, note: `Delivered to ${dem.location}` }, { batch: req.batch, until: addDays(postDate, daysThere(next, shipFrom, dem.location, dem.product)) });
 
     // Log into closed-loop demand history immediately
     if (!next.history) next.history = [];
@@ -419,7 +435,7 @@ function post(
     const sQty = r3(req.qty != null ? Number(req.qty) : left);
     if (!Number.isFinite(sQty) || sQty <= 0) return refuse("Enter how many are shipped, above zero.");
     if (sQty > left + 1e-6) return refuse(`Only ${left} on ${rec.id} are still to ship.`);
-    out("transfer_out", fromLoc, rec.product, sQty, { reference: rec.id }, { batch: req.batch, until: addDays(postDate, daysThere(next, fromLoc, rec.location)) });
+    out("transfer_out", fromLoc, rec.product, sQty, { reference: rec.id }, { batch: req.batch, until: addDays(postDate, daysThere(next, fromLoc, rec.location, rec.product)) });
     drawReservation(rec, fromLoc, rec.product, sQty);
     return done(`Dispatched ${sQty} of ${rec.product} from ${fromLoc}.`, { id: rec.id });
   }
@@ -671,7 +687,7 @@ function reopen(ds: Dataset, m: Moves[number]): void {
   else if (!sale && m.type !== "receipt") drawReservation(order, m.location, m.product, -m.qty);
   if (sale) {
     const ship_date = m.date;
-    ds.confirmations = [...(ds.confirmations ?? []), { order: m.reference, ship_from: m.location, ship_date, date: addDays(ship_date, daysThere(ds, m.location, (order as { location: string }).location)), qty: m.qty, method: "atp", goods_issue: ship_date }];
+    ds.confirmations = [...(ds.confirmations ?? []), { order: m.reference, ship_from: m.location, ship_date, date: addDays(ship_date, daysThere(ds, m.location, (order as { location: string }).location, m.product)), qty: m.qty, method: "atp", goods_issue: ship_date }];
     const row = (ds.history ?? []).filter((h) => h.from_journal && h.location === (order as { location: string }).location && h.product === m.product && h.date === m.date && h.qty + 1e-6 >= m.qty).pop();
     if (row && row.qty <= m.qty + 1e-6) ds.history!.splice(ds.history!.indexOf(row), 1);
     else if (row) row.qty = r3(row.qty - m.qty);
@@ -681,7 +697,9 @@ function reopen(ds: Dataset, m: Moves[number]): void {
 /** Post what happened in the warehouse or on the line. What cannot be true (more taken than is there) is refused whole. */
 export function postActual(ds: Dataset, req: Parameters<typeof post>[1], own: Internal = {}): S["PoActionResponse"] {
   try {
-    return post(ds, req, own);
+    const r = post(ds, req, own), rework = r.dataset ? settleRework(ds, r.dataset) : [];
+    if (rework.length) r.report.message += ` ${rework.join(" ")}`;
+    return r;
   } catch (e) {
     if (!(e instanceof Refused)) throw e;
     return { dataset: null, patch: null, report: { ok: false, message: e.message, movements: [], doc: null, id: req.order ?? null, sent: [], short_orders: [] } };

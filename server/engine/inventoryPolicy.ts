@@ -2,7 +2,7 @@
 // ABC-XYZ class, its rule, its service target, the safety stock it holds and the service it achieved. The numbers come
 // from the functions the plan uses, so the table never shows a safety stock the plan does not hold.
 import { Refused } from "../refused.ts";
-import { netQty } from "./capital.ts";
+import { arrivals } from "./execution.ts";
 import { memoizeEngine } from "./cache.ts";
 import { rollUp } from "./plan/costing.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
@@ -56,14 +56,9 @@ function view(raw: Dataset): PolicyView {
   const sales = (raw.closed_orders ?? []).filter((c) => c.kind === "sales" && c.counterparty && c.closed_on >= since && c.closed_on <= asOf
     && !(c.cancelled && c.delivered_qty <= EPS));
   const tolerance = raw.execution?.delivery_tolerance ?? 0;
-  const onTime = (c: Closed) => (c.cancelled || c.delivered_qty >= c.ordered_qty * (1 - tolerance) - EPS) && !!c.last_delivery && c.last_delivery <= c.due_date;
-  const due = new Map(sales.map((c) => [c.id, c.due_date]));
-  const inTime = new Map<string, number>();
-  for (const m of raw.movements ?? []) {
-    const d = m.type === "sale" && m.reference ? due.get(m.reference) : undefined;
-    if (d) inTime.set(m.reference!, (inTime.get(m.reference!) ?? 0) + (m.date <= d ? netQty(m) : 0));
-  }
-  const unitsInTime = (c: Closed) => Math.min(c.ordered_qty, inTime.get(c.id) ?? (c.last_delivery && c.last_delivery <= c.due_date ? c.delivered_qty : 0));
+  const came = arrivals(raw), lastOf = (c: Closed): string | null => came.get(c.id)?.at(-1)?.on ?? c.last_delivery ?? null;
+  const onTime = (c: Closed) => (c.cancelled || c.delivered_qty >= c.ordered_qty * (1 - tolerance) - EPS) && lastOf(c) !== null && lastOf(c)! <= c.due_date;
+  const unitsInTime = (c: Closed) => Math.min(c.ordered_qty, came.get(c.id)?.reduce((t, x) => t + (x.on <= c.due_date ? x.qty : 0), 0) ?? (c.last_delivery && c.last_delivery <= c.due_date ? c.delivered_qty : 0));
   const shipped = new Map<Node, Closed[]>();
   for (const c of sales) {
     const n = nodeKey(c.counterparty!, c.product);

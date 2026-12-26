@@ -48,6 +48,7 @@ export const RULE_TABLE: Record<string, [Severity, string]> = {
   STOCK_NOT_SYNCED: ["warning", "On-hand differs from the goods-movement journal"],
   NEGATIVE_STOCK: ["warning", "The movement journal takes stock below zero"],
   STOCK_EXPIRED: ["warning", "Stock in batches past their expiry date"],
+  REWORK_BATCH: ["warning", "Rework orders that do not say which batch is reworked"],
   BATCH_UNKNOWN: ["warning", "Goods movement in a batch with no batch record"],
   WH_MISFIT: ["warning", "Warehouse records that do not fit together (bins, storage types, rules, tasks)"],
   TM_MISFIT: ["warning", "Transport records that do not fit together (carriers, rates, freight orders)"],

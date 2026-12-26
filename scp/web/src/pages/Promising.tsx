@@ -5,8 +5,9 @@ import { BucketChart } from "../components/charts";
 import {
   Badge, CardTable, cols, Edits, Empty, Panel, Provenance, Reading, RunButton, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, type Severity, useTooltip, PickRow } from "../components/ui";
 import { Kept } from "../components/SaveStatus";
-import { addDays, day, money, pct, plural, qty, unitMoney } from "../lib/format";
+import { addDays, day, humanize, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { Loc, Prod, namesOf, useNames } from "../lib/names";
+import { takenBack } from "../lib/movements";
 import { checkBlocked, orderProblems, orderWarnings } from "../lib/orderchecks";
 import { highEnd, safeWords } from "../lib/safe";
 import { Breaks } from "../components/Breaks";
@@ -263,7 +264,7 @@ function OrderCard({ o, currency, actions, embedded = false }: { o: OrderPromise
           sub={o.price === null || o.price === undefined ? `no selling price · priority ${o.priority}` : `${unitMoney(o.price, currency)} a unit · priority ${o.priority}`} />
         {o.allocation_capped > 0 && <StatTile label="Held back by allocation" value={qty(o.allocation_capped)} sub="on the requested date" />}
       </div>
-      {o.reason && <div className="banner warning"><Badge sev="warning">Why not</Badge>{o.reason}</div>}
+      {o.reason && <div className="banner warning"><Badge sev="warning">Why not</Badge>{humanize(o.reason)}</div>}
       {o.at_risk && <div className="banner error"><Badge sev="error">At risk</Badge>There is no longer enough for what was promised: share out the scarce stock to promise it again.</div>}
       {!actions && o.substitutes.map((x) => <div key={x.product} className="banner info" role="note" aria-label="Substitute">
         <Badge sev="info">Substitute</Badge><Offer o={o} x={x} currency={currency} /> Take the order, then ship it as the substitute from the order.</div>)}
@@ -462,7 +463,7 @@ function OrderActions({ o, ds, currency, onDone }: { o: OrderPromise; ds: Datase
   const [mode, setMode] = useState<null | "change" | "deliver" | "cancel">(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const done = (ds.movements ?? []).filter((m) => m.type === "sale" && m.reference === o.order).reduce((a, m) => a + m.qty, 0);
+  const back = takenBack(ds.movements ?? undefined), done = (ds.movements ?? []).filter((m) => m.type === "sale" && m.reference === o.order && !back.has(m.id)).reduce((a, m) => a + m.qty, 0);
   const ordered = rec ? rec.ordered_qty ?? rec.qty : o.qty;
   const open = Math.max(0, ordered - done);
   const list = listPrice(ds, o.location, o.product);

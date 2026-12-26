@@ -5,7 +5,7 @@ import { grAfter, grBefore, schedule as leadSchedule, scheduleMake } from "../pl
 import { nodeKey } from "../plan/model.ts";
 import type { SupplyOption } from "../plan/network.ts";
 import { entering, needs } from "../plan/structure.ts";
-import { type MachineClock, partsStart } from "./clock.ts";
+import { type MachineClock, dayTurn, partsStart } from "./clock.ts";
 import { NoWorkingTime, toDay, toIso, type Day } from "../plan/time.ts";
 import type { Dataset } from "../../types.ts";
 
@@ -68,7 +68,7 @@ export function buildOrderSpecs(
   const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
   const psById = new Map((ds.production_sources ?? []).map((p) => [p.id, p]));
   const reqById = new Map(requirements.map((r) => [r.id, r]));
-  const day = (iso: string) => Math.max(0, diffDays(origin, iso));
+  const day = (iso: string) => Math.max(0, diffDays(origin, iso)), turn = dayTurn(clocks.values(), dayStart);
 
   // Who waits for each order, and by when: the plan's own links, followed to the customers. A customer at the plant has
   // the whole of the day asked for; a run or a shipment that draws on the order starts in the morning, in time to be there.
@@ -146,7 +146,7 @@ export function buildOrderSpecs(
   };
   const wantsOf = (id: string, location: string, product: string): Want[] => waitsOf(id).map(({ on, allDay, past, ...w }) => {
     const off = grBefore(data, location, product, on); // off the line in time to be received and checked
-    return { ...w, byHr: past ? 0 : Math.max(0, off - toDay(origin)) * 24 + (allDay && off === on ? 24 : dayStart) };
+    return { ...w, byHr: past ? 0 : Math.max(0, off - toDay(origin)) * 24 + (allDay && off === on ? 24 + turn : dayStart) };
   });
   // What each order draws, with the stock, purchase or order the plan sets aside for it, so nothing is counted on twice.
   const partsOf = new Map<string, typeof requirements>();
@@ -270,7 +270,7 @@ export function buildOrderSpecs(
     const reserved = planned.get(ord.id)?.sales_order ?? firm.get(ord.id)?.sales_order ?? "", pooled = [ord.location, ord.product, reserved].join("\u0001");
     const pool = pools.get(pooled) ?? pools.set(pooled, []).get(pooled)!;
     pool.push(...wants);
-    const dueHr = wants[0]?.byHr ?? day(ord.needDate) * 24 + 24;
+    const dueHr = wants[0]?.byHr ?? day(ord.needDate) * 24 + 24 + turn;
 
     // Parts: each is there when the supply the plan gives it to this order arrives. The step that uses it waits.
     const missingParts: string[] = [];
@@ -309,7 +309,7 @@ export function buildOrderSpecs(
     const totalWorkHours = steps.reduce((s, st) => s + st.setupHours + st.runHours, 0);
     const known = new Map<number, number>();
     const readyFrom = source && source.fixed_lead_time_workdays !== null ? (startHr: number) => {
-      const on = Math.floor(startHr / 24);
+      const on = Math.max(0, Math.floor((startHr - turn) / 24));
       if (!known.has(on)) {
         let end = startHr;
         try {

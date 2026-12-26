@@ -3,10 +3,11 @@ import { memoizeEngine } from "./cache.ts";
 import { freeNumber, reservationsOf } from "./firm.ts";
 import { suggested } from "./suggestions.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
+import { toDay } from "./plan/time.ts";
 import { needs } from "./plan/structure.ts";
 import type { Dataset, S, ScheduleComparison, ScheduleResult } from "../types.ts";
 import { type StartRule, orderByReadiness, orderByRule, runMetaheuristicOptimize, runLocalSearch } from "./schedule/improve.ts";
-import { type MachineClock, buildResourceClock } from "./schedule/clock.ts";
+import { type MachineClock, buildResourceClock, dayTurn } from "./schedule/clock.ts";
 import { buildOrderSpecs, type SchedOrderSpec } from "./schedule/orders.ts";
 import { evaluateSequence } from "./schedule/evaluate.ts";
 
@@ -76,9 +77,9 @@ function runScheduleUncached(
     }
   }
 
-  const clocks = new Map<string, MachineClock>();
+  const clocks = new Map<string, MachineClock>(), data = canonicalPlanInput(ds);
   for (const r of ds.resources ?? []) {
-    clocks.set(r.id, buildResourceClock(ds, r, origin, horizonDays, dayStart));
+    clocks.set(r.id, buildResourceClock(data, r, toDay(origin), horizonDays, dayStart));
   }
 
   const { specs, beyondHorizon, withoutRouting } = buildOrderSpecs(
@@ -393,13 +394,14 @@ export function applySchedule(
   const applied: S["AppliedOrder"][] = [];
   const skipped: Record<string, string> = {};
   const { plan, requirements } = computePlanBundle(ds), planned = new Map(plan.orders.map((o) => [o.id, o])), from = suggested(plan.orders);
-  const data = canonicalPlanInput(ds);
+  const data = canonicalPlanInput(ds), dayStart = ds.scheduling?.day_start_hour ?? 6;
+  const turn = dayTurn((ds.resources ?? []).map((r) => buildResourceClock(data, r, toDay(origin), 14, dayStart)), dayStart), dayOf = (hr: number) => Math.max(0, Math.floor((hr - turn) / 24));
 
   for (const ord of sched.orders) {
     if (idFilter && !idFilter.has(ord.id)) continue;
     const orderOps = opsByOrder.get(ord.id) ?? [];
     const firstStartHr = orderOps.length > 0 ? Math.min(...orderOps.map((o) => o.setup_start)) : ord.release;
-    const newStartDate = addDays(origin, Math.floor(firstStartHr / 24));
+    const newStartDate = addDays(origin, dayOf(firstStartHr));
     const newDueDate = ord.finish_date ?? ord.mrp_due_date;
 
     const existing = next.receipts.find((r) => r.id === ord.id), proposal = planned.get(ord.id);
@@ -410,7 +412,7 @@ export function applySchedule(
     const step = new Map((source ? needs(data, source) : []).map((n) => [n.product, n.operation]));
     const drawnOn = (product: string) => {
       const at = orderOps.filter((o) => o.seq === step.get(product)).map((o) => o.setup_start);
-      return addDays(origin, Math.floor((at.length ? Math.min(...at) : firstStartHr) / 24));
+      return addDays(origin, dayOf(at.length ? Math.min(...at) : firstStartHr));
     };
     const step_resources = Object.fromEntries(orderOps.filter((o) => source?.operations.some((s) => s.seq === o.seq && s.resource !== o.resource)).map((o) => [o.seq, o.resource]));
     if (existing) {

@@ -121,9 +121,15 @@ export function buildAccountingView(ds: Dataset, from?: string, to?: string): Ac
     addVoucher(p.date, type, p.doc, text, [...(p.amount ? [both("1400", p.amount, at)] : []), ...p.rest.map((r) => both(r.account, r.amount, r.account === ACCOUNT.wip ? { ...at, production_order: p.reference ?? "" } : at))]);
   }
 
+  /** A cancelled document stays in the books of its own day, and the voucher just made for it is turned round on the day it was cancelled. */
+  const takeBack = (date: string, type: string, doc: string) => {
+    const was = vouchers.at(-1);
+    if (was?.document === doc) addVoucher(date, type, `${doc}-CANCELLED`, `${doc} cancelled`, was.lines.map((l) => ({ ...l, debit: l.credit, credit: l.debit })));
+  };
+
   // 2. Customer Invoices & Payments -> AR / Revenue / Tax / Bank
   for (const inv of ds.invoices ?? []) {
-    if (inv.cancelled) continue;
+    if (inv.cancelled && !inv.cancelled_on) continue;
     const { net, tax, total } = invoiceTotals(inv, currency);
     if (total > 0.005) {
       if (inv.kind === "credit_note") {
@@ -139,6 +145,7 @@ export function buildAccountingView(ds: Dataset, from?: string, to?: string): Ac
           ...(tax > 0 ? [makeLine("2200", 0, tax, { party: inv.customer })] : []),
         ]);
       }
+      if (inv.cancelled) takeBack(inv.cancelled_on!, inv.kind === "credit_note" ? "sales_invoice" : "credit_note", inv.id);
     }
     const paidAs = paymentNumbers(inv.id, inv.payments ?? []);
     for (const [n, p] of (inv.payments ?? []).entries()) {
@@ -161,11 +168,12 @@ export function buildAccountingView(ds: Dataset, from?: string, to?: string): Ac
 
   // 3. Supplier invoices and payments: what was owed for the goods becomes a payable, with the tax to claim back
   for (const si of ds.supplier_invoices ?? []) {
-    if (si.cancelled) continue;
+    if (si.cancelled && !si.cancelled_on) continue;
     const cur = si.currency || currency, credit = isCredit(si.kind), sign = credit ? -1 : 1, rate = bookedRate(ds, { currency: cur, fx_rate: si.fx_rate }), own = (n: number) => round2(n * rate), party = { party: si.supplier };
-    const goods = ledger.postings.filter((p) => !p.movement && p.doc === si.id).flatMap((p) => [...(p.amount ? [both("1400", p.amount, { ...party, location: p.location, product: p.product })] : []), ...p.rest.map((r) => both(r.account, r.amount, { ...party, location: p.location, product: p.product }))]);
-    const tax = sign * own(si.tax ?? 0), owed = round2(goods.reduce((s, l) => s + l.debit - l.credit, 0) + tax);
+    const goodsOf = (back: boolean) => ledger.postings.filter((p) => !p.movement && p.doc === si.id && !!p.reverses === back).flatMap((p) => [...(p.amount ? [both("1400", p.amount, { ...party, location: p.location, product: p.product })] : []), ...p.rest.map((r) => both(r.account, r.amount, { ...party, location: p.location, product: p.product }))]);
+    const goods = goodsOf(false), tax = sign * own(si.tax ?? 0), owed = round2(goods.reduce((s, l) => s + l.debit - l.credit, 0) + tax);
     addVoucher(bookedOn(si), credit ? "supplier_credit" : "supplier_invoice", si.id, `${si.kind === "invoice" ? "Supplier invoice" : credit ? "Supplier credit" : "Supplier debit"} ${si.id} (${si.supplier})${bookedOn(si) === si.date ? "" : `, dated ${si.date}`}`, [...goods, both("1250", tax, party), both("2100", -owed, party)]);
+    if (si.cancelled) addVoucher(si.cancelled_on!, credit ? "supplier_invoice" : "supplier_credit", `${si.id}-CANCELLED`, `${si.id} cancelled (${si.supplier})`, [...goodsOf(true), both("1250", -tax, party), both("2100", owed, party)]);
     const paidAs = paymentNumbers(si.id, si.payments ?? []);
     for (const [n, p] of (si.payments ?? []).entries()) {   // a refund, or a payment taken back, is the same turned round
       const owed = sign * own(p.amount), off = sign * own(p.discount ?? 0), cash = p.fx_rate ? sign * round2(p.amount * bookedRate(ds, { currency: cur, fx_rate: p.fx_rate })) : owed;
@@ -336,7 +344,7 @@ export function exportAccountingTallyXml(ds: Dataset, start?: string, end?: stri
   /** The tax on a sale by the ledgers a GST return is made from. */
   const linesOf = (v: S["Voucher"]): { ledger: string; debit: number; credit: number }[] => v.lines.flatMap((l) => {
     if (isParty(l)) return [{ ledger: nameOf(l.party.trim()), debit: l.debit, credit: l.credit }];
-    const inv = l.account === "2200" ? invoices.get(v.document) : undefined, split = inv && (inv.tax_split || (/^\d\d$/.test(supplyPlace(us.tax_id, us.region)) ? splitBetween(us, places.get(inv.customer)) : null));
+    const inv = l.account === "2200" ? invoices.get(v.document.replace(/-CANCELLED$/, "")) : undefined, split = inv && (inv.tax_split || (/^\d\d$/.test(supplyPlace(us.tax_id, us.region)) ? splitBetween(us, places.get(inv.customer)) : null));
     if (!inv || !split) return [{ ledger: accName(l.account), debit: l.debit, credit: l.credit }];
     const by = new Map<string, number>();
     for (const p of invoiceTotals({ ...inv, tax_split: split }, currency).parts) by.set(p.name, round2((by.get(p.name) ?? 0) + p.amount));
@@ -416,12 +424,15 @@ export function exportGstr1Csv(ds: Dataset, start?: string, end?: string): S["Ac
   const rows = [
     "gstin,customer_name,invoice_no,invoice_date,invoice_type,place_of_supply,tax_split,taxable_value,cgst,sgst,igst,invoice_total,status",
   ];
-  // a cancelled invoice was never a supply: it must not be reported as one
-  const invs = (ds.invoices ?? []).filter((inv) => !inv.cancelled && (!start || inv.date >= start) && (!end || inv.date <= end));
-  for (const inv of invs) {
+  // cancelled in the period it was made in, it was never a supply; cancelled after it, it stays there and is taken back in the period of the cancelling
+  const within = (day: string) => (!start || day >= start) && (!end || day <= end), rowsOf = (ds.invoices ?? []).flatMap((inv) => {
+    const made = within(inv.date), undone = inv.cancelled && (!inv.cancelled_on || within(inv.cancelled_on));
+    return made === !!undone ? [] : [{ inv, undone: !!undone }];
+  }).filter(({ inv }) => !inv.cancelled || inv.cancelled_on);
+  for (const { inv, undone } of rowsOf) {
     const loc = locMap.get(inv.customer);
     const split = inv.tax_split || splitBetween(us, loc);
-    const sign = inv.kind === "credit_note" ? -1 : 1;
+    const sign = (inv.kind === "credit_note") !== undone ? -1 : 1;
     const t = invoiceTotals({ ...inv, tax_split: split }, ds.settings?.currency ?? "INR"), of = (name: string) => round2(t.parts.filter((x) => x.name === name).reduce((a, x) => a + x.amount, 0));
     const taxable = t.net, cgst = of("CGST"), sgst = of("SGST"), igst = of("IGST"), total = t.total;
     const viewRow = sv.invoices.find((x) => x.id === inv.id);
@@ -430,8 +441,8 @@ export function exportGstr1Csv(ds: Dataset, start?: string, end?: string): S["Ac
         csvText(loc?.tax_id || ""),
         csvText(loc?.name || inv.customer),
         csvText(inv.id),
-        inv.date,
-        inv.kind === "credit_note" ? "CDNR" : loc?.tax_id ? "B2B" : "B2C",
+        undone ? inv.cancelled_on : inv.date,
+        undone || inv.kind === "credit_note" ? "CDNR" : loc?.tax_id ? "B2B" : "B2C",
         csvText(loc?.region || (/^\d\d/.test(loc?.tax_id ?? "") ? loc!.tax_id!.slice(0, 2) : "")),   // unknown stays blank: never our own by guess
         split === "cgst_sgst" ? "Intra-state (CGST+SGST)" : "Inter-state (IGST)",
         (sign * taxable).toFixed(2),

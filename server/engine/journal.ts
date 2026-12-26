@@ -28,13 +28,15 @@ export interface Balance {
 /** Per place and product with movements. Days are compared at their end: a receipt keyed in after the issue of the same day is no dip. */
 export function balances(ds: Pick<Dataset, "movements" | "location_products">): Map<string, Balance> {
   const by = new Map<string, Movement[]>(), have = new Map((ds.location_products ?? []).map((x) => [stockKey(x.location, x.product), x.on_hand ?? 0])), out = new Map<string, Balance>();
+  const was = new Map((ds.movements ?? []).map((m) => [`Reversal of ${m.id}`, m.type]));   // a movement taken back counts against its own kind
   for (const m of ds.movements ?? []) { const k = stockKey(m.location, m.product), all = by.get(k); if (all) all.push(m); else by.set(k, [m]); }
   for (const [k, moves] of by) {
     const by_type: Record<string, number> = {}, days = new Map<string, number>();
     let net = 0, opened = false;
     for (const m of moves) {
       const q = signedQty(m);
-      by_type[m.type] = r3((by_type[m.type] ?? 0) + (m.type === "status" ? 0 : q));
+      const type = was.get(m.note ?? "") ?? m.type;
+      by_type[type] = r3((by_type[type] ?? 0) + (m.type === "status" ? 0 : q));
       days.set(m.date, (days.get(m.date) ?? 0) + q);
       net += q;
       opened ||= m.type === "opening";

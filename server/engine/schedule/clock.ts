@@ -1,89 +1,74 @@
 // The working hours of each machine, and moving through them.
-import { addDays, isWorkday, weekdayMon0 } from "../core.ts";
 import { overtimeExtra } from "../plan/costing.ts";
+import { resourceCalendar } from "../plan/leadtime.ts";
+import type { Data } from "../plan/model.ts";
+import { dayCapacity } from "../plan/time.ts";
 import type { Dataset } from "../../types.ts";
 
 interface ShiftWindow {
   start: number; // hours from origin 00:00
   end: number;
   overtimeEnd: number;
+  rate: number; // work done in an hour: the machine's efficiency that day
 }
 
 export interface MachineClock {
   resourceId: string;
   units: number;
-  efficiency: number;
   finite: boolean;
   windows: ShiftWindow[];
+  /** The clock of one of its units: some have days when fewer of them run. */
+  unit: (n: number) => MachineClock;
   otRate: number;
   availableRegularHours: number;
+  /** The hour the period those hours are counted over ends: the last shift that begins in it. */
+  periodEnd: number;
 }
 
+/** A machine's hours as the plan counts them: its shifts, its calendar and its changes of capacity, day by day. The hours
+ *  after midnight of a shift that began the day before belong to that day. */
 export function buildResourceClock(
-  ds: Dataset,
+  data: Data,
   res: NonNullable<Dataset["resources"]>[number],
-  origin: string,
+  origin: number,
   horizonDays: number,
   dayStartHour: number,
 ): MachineClock {
-  const units = Math.max(1, Math.round(res.units ?? 1));
-  const eff = Math.max(0.1, res.efficiency ?? 1);
-  const finite = res.finite !== false;
-  const otRate = overtimeExtra(res);
-  const otPerDay = Math.max(0, res.overtime_hours_per_day ?? 0);
+  const r = data.resourceById.get(res.id)!, cal = resourceCalendar(data, res.id);
   const totalDays = horizonDays + 60; // extra buffer so late jobs always complete cleanly
-  const windows: ShiftWindow[] = [];
-  let availReg = 0;
-
-  const shiftWeekdays = res.shifts?.[0]?.weekdays ?? null;
-  const calId = res.calendar ?? null;
-
+  const windows: (ShiftWindow & { units: number })[] = [];
+  let availReg = 0, periodEnd = horizonDays * 24, units = Math.max(1, Math.round(r.units));
   for (let d = 0; d < totalDays; d++) {
-    const iso = addDays(origin, d);
-    // Determine effective units / shifts for this date via capacity_changes
-    let dayUnits = units;
-    let dayShiftsPerDay = res.shifts_per_day ?? 1;
-    let dayEff = eff;
-    for (const ch of res.capacity_changes ?? []) {
-      if (iso >= ch.valid_from && (!ch.valid_to || iso <= ch.valid_to)) {
-        if (ch.units != null) dayUnits = ch.units;
-        if (ch.shifts_per_day != null) dayShiftsPerDay = ch.shifts_per_day;
-        if (ch.efficiency != null) dayEff = Math.max(0.1, ch.efficiency);
-      }
-    }
-    if (dayUnits <= 0) continue;
-
-    // Check calendar / weekdays
-    const dow = weekdayMon0(iso);
-    let working = true;
-    if (shiftWeekdays && shiftWeekdays.length > 0) {
-      working = shiftWeekdays.includes(dow);
-    } else {
-      working = isWorkday(ds, calId, iso);
-    }
-    if (!working) continue;
-
-    const baseHrsPerUnit = Math.min(24, Math.max(1, (res.hours_per_shift ?? 8) * Math.max(1, dayShiftsPerDay)));
-    const wStart = d * 24 + dayStartHour;
-    const wEnd = Math.min((d + 1) * 24, wStart + baseHrsPerUnit);
-    const wOtEnd = Math.min((d + 1) * 24, wEnd + otPerDay);
-    if (wEnd > wStart) {
-      windows.push({ start: wStart, end: wEnd, overtimeEnd: wOtEnd });
-      if (d < horizonDays) {
-        availReg += (wEnd - wStart) * dayUnits * dayEff;
-      }
-    }
+    const day = dayCapacity(r, cal, origin + d, dayStartHour), next = dayCapacity(r, cal, origin + d + 1, dayStartHour).windows[0]?.[0] ?? 24;
+    if (d < horizonDays) availReg += day.productiveHours;
+    units = Math.max(units, Math.round(day.units));
+    day.windows.forEach(([a, b], n) => {
+      const start = d * 24 + a, end = d * 24 + b, before = windows.at(-1), from = before ? Math.max(start, before.end) : start;
+      if (before && before.overtimeEnd > from) before.overtimeEnd = Math.max(before.end, from);
+      if (end <= from + 1e-9) return;
+      const last = n === day.windows.length - 1;
+      windows.push({ start: from, end, overtimeEnd: last ? Math.max(end, Math.min((d + 1) * 24 + next, end + Math.max(0, r.overtime_hours_per_day))) : end, rate: Math.max(0.1, day.efficiency), units: Math.round(day.units) });
+      if (d < horizonDays) periodEnd = Math.max(periodEnd, windows.at(-1)!.overtimeEnd);
+    });
   }
-
-  return {
-    resourceId: res.id,
-    units,
-    efficiency: eff,
-    finite,
-    windows,
-    otRate,
-    availableRegularHours: Math.round(availReg * 100) / 100,
+  const own = new Map<number, MachineClock>(), all = windows.every((w) => w.units >= units);
+  const clock: MachineClock = {
+    resourceId: res.id, units, finite: res.finite !== false, windows, otRate: overtimeExtra(res), availableRegularHours: Math.round(availReg * 100) / 100, periodEnd,
+    unit: (n) => {
+      if (all) return clock;
+      if (!own.has(n)) own.set(n, { ...clock, windows: windows.filter((w) => w.units > n) });
+      return own.get(n)!;
+    },
   };
+  return clock;
+}
+
+/** When a working day turns into the next: at the start of the first shift, so that what a night shift finishes is still of
+ *  the day it began on. */
+export function dayTurn(clocks: Iterable<MachineClock>, dayStartHour: number): number {
+  let turn = dayStartHour, night = false;
+  for (const c of clocks) for (const w of c.windows.slice(0, 14)) { turn = Math.min(turn, w.start % 24); if (Math.floor((w.end - 1e-6) / 24) > Math.floor(w.start / 24)) night = true; }
+  return night ? turn : 0;
 }
 
 /** The share of a run from `from` to `end` that is done by `at`: the working time up to then, out of all of it. */
@@ -91,7 +76,7 @@ export function shareDone(clock: MachineClock | undefined, from: number, end: nu
   if (at >= end - 1e-6) return 1;
   if (at <= from) return 0;
   if (!clock || !clock.finite || !clock.windows.length) return (at - from) / (end - from);
-  const worked = (until: number) => clock.windows.reduce((s, w) => s + Math.max(0, Math.min(until, overtime ? w.overtimeEnd : w.end) - Math.max(from, w.start)), 0);
+  const worked = (until: number) => clock.windows.reduce((s, w) => s + w.rate * Math.max(0, Math.min(until, overtime ? w.overtimeEnd : w.end) - Math.max(from, w.start)), 0);
   const all = worked(end);
   return all > 1e-9 ? worked(at) / all : 0;
 }
@@ -99,13 +84,13 @@ export function shareDone(clock: MachineClock | undefined, from: number, end: nu
 /** The latest hour a run can start and still have no more than `workHours` of it done by `by`. */
 export function backOnClock(clock: MachineClock | undefined, by: number, workHours: number, overtime: boolean): number {
   if (!clock || !clock.finite || !clock.windows.length) return by - workHours;
-  let left = workHours / Math.max(0.1, clock.efficiency);
+  let left = workHours;
   if (left <= 1e-9) return by;
   for (let i = clock.windows.length - 1; i >= 0; i--) {
     const w = clock.windows[i], end = Math.min(by, overtime ? w.overtimeEnd : w.end);
     if (end <= w.start) continue;
-    if (left <= end - w.start + 1e-9) return end - left;
-    left -= end - w.start;
+    if (left <= (end - w.start) * w.rate + 1e-9) return end - left / w.rate;
+    left -= (end - w.start) * w.rate;
   }
   return -Infinity;
 }
@@ -142,8 +127,7 @@ export function advanceOnClock(
     const startHr = Math.max(0, earliestHr);
     return { startHr, endHr: startHr + workHours, overtimeUsed: 0 };
   }
-  const effWork = workHours / Math.max(0.1, clock.efficiency);
-  if (effWork <= 1e-9) {
+  if (workHours <= 1e-9) {
     // Snap to next working window start if currently outside shift
     for (const w of clock.windows) {
       const capEnd = allowOvertime ? w.overtimeEnd : w.end;
@@ -155,7 +139,7 @@ export function advanceOnClock(
     return { startHr: earliestHr, endHr: earliestHr, overtimeUsed: 0 };
   }
 
-  let rem = effWork;
+  let rem = workHours;
   let actualStart: number | null = null;
   let endHr = earliestHr;
   let otUsed = 0;
@@ -169,24 +153,24 @@ export function advanceOnClock(
     if (actualStart === null) actualStart = segStart;
 
     const regAvail = Math.max(0, w.end - segStart);
-    if (rem <= regAvail + 1e-9) {
-      endHr = segStart + rem;
+    if (rem <= regAvail * w.rate + 1e-9) {
+      endHr = segStart + rem / w.rate;
       rem = 0;
       break;
     }
-    rem -= regAvail;
+    rem -= regAvail * w.rate;
     endHr = w.end;
 
     if (allowOvertime && w.overtimeEnd > w.end + 1e-9) {
       const otStart = Math.max(segStart, w.end);
       const otAvail = Math.max(0, w.overtimeEnd - otStart);
-      if (rem <= otAvail + 1e-9) {
-        otUsed += rem;
-        endHr = otStart + rem;
+      if (rem <= otAvail * w.rate + 1e-9) {
+        otUsed += rem / w.rate;
+        endHr = otStart + rem / w.rate;
         rem = 0;
         break;
       }
-      rem -= otAvail;
+      rem -= otAvail * w.rate;
       otUsed += otAvail;
       endHr = w.overtimeEnd;
     }

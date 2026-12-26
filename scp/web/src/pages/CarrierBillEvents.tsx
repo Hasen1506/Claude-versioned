@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Dataset, PayablesView, TransportActionResponse } from "../api/types";
 import { Edits } from "../components/ui";
+import { takenBack } from "../lib/movements";
 import { day, exactMoney } from "../lib/format";
 import { useSettlement, type CarrierEventInput } from "../state/settlement";
 import { store } from "../state/store";
@@ -33,7 +34,7 @@ export function CarrierBillEvents({ bill, ds, currency }: { bill: Bill; ds: Data
   const reversed = new Set(history.flatMap((event) => event.kind === "landed_cost" && event.reverses ? [event.reverses] : []));
   const allocated = history.flatMap((event, index) => event.kind === "landed_cost" && !event.reverses && !reversed.has(index + 1)
     ? [{ index: index + 1, receipt: event.receipt }] : []);
-  const receipts = (ds.movements ?? []).filter((movement) => movement.type === "receipt" && !movement.reversal_of
+  const gone = takenBack(ds.movements ?? undefined), receipts = (ds.movements ?? []).filter((movement) => movement.type === "receipt" && !movement.reversal_of && !gone.has(movement.id)
     && movement.reference && order?.purchases?.includes(movement.reference) && movement.location === order.ship_to
     && !allocated.some((item) => item.receipt === movement.id));
   const matches = new Map<string, Extract<Bill["events"][number], { kind: "match_bank" }>>();

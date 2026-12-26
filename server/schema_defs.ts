@@ -531,6 +531,7 @@ export const DATASET_SCHEMA_DEFS: Record<string, Record<string, unknown>> = {
       date: { type: "string", format: "date", title: "Invoice date", description: "The date printed on it." },
       booked_on: { anyOf: [{ type: "string", format: "date" }, { type: "null" }], title: "In the books on", description: "Where it is later than the invoice date: goods of a later day were booked before it was entered, and those vouchers stay as they are." },
       booked_after: { anyOf: [{ type: "string" }, { type: "null" }], title: "Entered after posting", description: "The last stock posting there was when it was entered." },
+      cancelled_entry: { anyOf: [{ type: "object" }, { type: "null" }], title: "Cancelled after", description: "The last stock posting, the last supplier invoice and the number of cancelled ones there were when it was cancelled." },
       due_date: { type: "string", format: "date", title: "Due date", description: "When it is to be paid." },
       lines: { type: "array", items: { $ref: "#/$defs/SupplierInvoiceLine" }, default: [], title: "Lines", description: "The order lines billed." },
       delivery_costs: { type: "number", "x-unit": "money", minimum: 0, default: 0, title: "Delivery costs", description: "Freight and other costs billed on top of the lines." },

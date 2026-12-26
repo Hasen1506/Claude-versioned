@@ -25,7 +25,7 @@ export function when(origin: string, h: number): string {
 export function hours(h: number): string {
   const a = Math.abs(h);
   const s = a >= 48 ? `${(a / 24).toFixed(1)} d` : `${a.toFixed(a < 10 ? 1 : 0)} h`;
-  return h < 0 ? `−${s}` : s;
+  return h < 0 && parseFloat(s) > 0 ? `−${s}` : s;   // nothing is not less than nothing
 }
 
 /** Setup groups get categorical hues in a fixed (alphabetical) order, so colour follows the group. */

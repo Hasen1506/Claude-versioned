@@ -3,7 +3,8 @@
 import { measured } from "./accuracy.ts";
 import crypto from "node:crypto";
 import { addDays, carryingRate, computePlanBundle, diffDays, toCompanyCurrency, validateDataset } from "./core.ts";
-import { BUCKETS, capitalAt, CREDIT, netQty, stockOnStart, TREND_WEEKS, type Capital } from "./capital.ts";
+import { BUCKETS, capitalAt, CREDIT, stockOnStart, TREND_WEEKS, type Capital } from "./capital.ts";
+import { arrivals } from "./execution.ts";
 import { stillToCome } from "./purchases.ts";
 import { buildSalesView } from "./selling.ts";
 import { costToServe } from "./ledger.ts";
@@ -803,7 +804,10 @@ function measures(ds: Dataset, items: WorkItem[], previous?: PreviousPlan): Kpi[
 
   const tolerance = ds.execution?.delivery_tolerance ?? 0;
   const inFull = (c: Closed) => c.cancelled || c.delivered_qty >= c.ordered_qty * (1 - tolerance) - EPS;
-  const by = (c: Closed, day: string | null | undefined) => !!c.last_delivery && !!day && c.last_delivery <= day;
+  const came = arrivals(ds), last = (c: Closed) => came.get(c.id)?.at(-1)?.on ?? c.last_delivery;
+  const by = (c: Closed, day: string | null | undefined) => !!last(c) && !!day && last(c)! <= day;
+  /** In one go: null when neither the journal nor the order says how often something came. */
+  const atOnce = (c: Closed) => { const all = came.get(c.id); return all ? all[0].on === all.at(-1)!.on : c.first_delivery ? c.first_delivery === c.last_delivery : null; };
   const pass = (ok: (c: Closed) => boolean) => (c: Closed): [number, number] => [ok(c) ? 1 : 0, 1];
   /** Late orders that have not closed are in no delivery measure, so say how many there are. */
   const lateOpen = (confirmed: boolean) => {
@@ -833,25 +837,20 @@ function measures(ds: Dataset, items: WorkItem[], previous?: PreviousPlan): Kpi[
     ...shareOf(sales, (c) => c.location, pass((c) => inFull(c) && by(c, c.due_date))), breakdown_by: "customer", note: join(noSales, lateOpen(false)) });
   add({ id: "perfect_order", name: "Perfect order", unit: "ratio", direction: "up",
     definition: "Delivered by the requested date, the whole quantity, in one delivery", source: log,
-    ...shareOf(sales, (c) => c.location, pass((c) => by(c, c.due_date) && c.delivered_qty >= c.ordered_qty - EPS && c.first_delivery === c.last_delivery)),
+    ...shareOf(sales, (c) => c.location, (c) => (atOnce(c) === null && c.delivered_qty > EPS ? [0, 0] : [by(c, c.due_date) && c.delivered_qty >= c.ordered_qty - EPS && atOnce(c) ? 1 : 0, 1])),
     breakdown_by: "customer", note: join(noSales, "Damage, paperwork and invoicing errors are not recorded here, so this is the delivery part only.") });
 
   const kept = sales.filter((c) => !c.cancelled);
-  const due = new Map(kept.map((c) => [c.id, c.due_date]));
-  const shippedByDue = new Map<string, number>();
-  for (const m of ds.movements ?? []) {
-    const d = m.type === "sale" ? due.get(m.reference ?? "") : undefined;
-    if (d) shippedByDue.set(m.reference!, (shippedByDue.get(m.reference!) ?? 0) + (m.date <= d ? netQty(m) : 0));
-  }
+  const inTime = (c: Closed) => came.get(c.id)?.reduce((t, x) => t + (x.on <= c.due_date ? x.qty : 0), 0);
   add({ id: "fill_rate", name: "Fill rate (units)", unit: "ratio", direction: "up",
     definition: "Units delivered by the requested date ÷ units ordered, over orders closed in the window",
     source: "Closed orders, with the deliveries in the journal for an order that was partly late",
-    ...shareOf(kept, (c) => c.location, (c) => [Math.min(c.ordered_qty, shippedByDue.get(c.id) ?? (by(c, c.due_date) ? c.delivered_qty : 0)), c.ordered_qty]),
+    ...shareOf(kept, (c) => c.location, (c) => [Math.min(c.ordered_qty, inTime(c) ?? (by(c, c.due_date) ? c.delivered_qty : 0)), c.ordered_qty]),
     breakdown_by: "customer", note: noSales });
   const placed = new Map((ds.sales_orders ?? []).map((o) => [o.id, o.order_date]));
   const cycle = kept.flatMap((c) => {
     const on = placed.get(String(c.source_order?.order ?? ""));
-    return on && c.last_delivery ? [{ customer: c.location, days: diffDays(on, c.last_delivery) }] : [];
+    return on && last(c) ? [{ customer: c.location, days: diffDays(on, last(c)!) }] : [];
   });
   add({ id: "order_cycle_time", name: "Order to delivery time", unit: "days", direction: "down",
     definition: "Days from the order date to the last delivery, averaged over the order lines closed in the window",

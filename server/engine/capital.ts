@@ -1,6 +1,7 @@
 // Working capital from dated records: stock, goods sold, receivables and payables as they stood at the start of a day.
 // Each measure needs MIN_DAYS of records; with less it has no value. Nothing here is estimated from payment terms.
 import { addDays, bookedRate, diffDays } from "./core.ts";
+import { reversedMoves } from "./execution.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
 import { nodeKey, nodeProd } from "./plan/model.ts";
 import type { Dataset } from "../types.ts";
@@ -86,7 +87,7 @@ export function capitalAt(ds: Dataset, unitValue: Map<string, number>, onHand: M
     if (m.date >= asOf && m.date < start) stock.set(k, stock.get(k)! - signed(m));
   }
 
-  const sold = (ds.movements ?? []).filter((m) => m.type === "sale" && m.date < asOf);
+  const back = reversedMoves(ds), sold = (ds.movements ?? []).filter((m) => m.type === "sale" && m.date < asOf && !back.has(m.id));
   const cogsDays = span(earliest(sold.map((m) => m.date)));
   const stockByType = new Map<string, Pair>();
   let cogs = 0, sales = 0, unvalued = 0;
