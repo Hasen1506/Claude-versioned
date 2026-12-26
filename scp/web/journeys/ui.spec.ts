@@ -80,7 +80,7 @@ test("the shop-floor board shows a team of operators as one row, not one per per
   await expect(page.getByText("shared team")).toHaveCount(1);
 });
 
-for (const theme of ["mono", "classic", "sepia", "noir"]) {
+for (const theme of ["mono", "classic", "sepia", "noir", "water"]) {
   test(`every page meets WCAG AA in the ${theme} theme, as far as a machine can tell`, async ({ page }) => {
     test.setTimeout(240_000);
     await page.addInitScript((t) => localStorage.setItem("scp.theme", t), theme);

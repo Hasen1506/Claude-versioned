@@ -4,7 +4,7 @@ import { api } from "./api/client";
 import { mayLeave } from "./lib/leaving";
 import { shelved, unshelve, type Shelved } from "./state/shelf";
 import { SapinaxisLogo } from "./components/SapinaxisLogo";
-import { Badge, FontSwitch, ThemeSwitch, readTheme, useKeepInView } from "./components/ui";
+import { Badge, FontSwitch, LookSwitch, ThemeSwitch, pickLook, readTheme, useKeepInView, useTheme } from "./components/ui";
 import { setPlanYear } from "./lib/format";
 import { href, go, useRoute } from "./lib/router";
 import { useBackOffer } from "./lib/cameFrom";
@@ -445,6 +445,7 @@ function PlanButton() {
 function AppearanceMenu({ page }: { page: string }) {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useWorkspaceMode();
+  const water = useTheme() === "water";
   const hasData = useStore((s) => !!s.dataset);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -460,9 +461,9 @@ function AppearanceMenu({ page }: { page: string }) {
       <button
         type="button"
         className="btn ghost sm"
-        aria-label="Style: colours and font"
+        aria-label="Style: look, colours and font"
         aria-expanded={open}
-        title="Switch color theme (Light, Yellow & Black, Noir, Sepia) and font (Modern Jakarta vs Classic Inter)"
+        title="Look, colour theme and font"
         data-testid="appearance-btn"
         onClick={() => setOpen((o) => !o)}
         style={{ gap: 6, height: 32, padding: "0 10px" }}
@@ -477,13 +478,19 @@ function AppearanceMenu({ page }: { page: string }) {
       {open && (
         <div className="menu appearance-pop" role="dialog" aria-label="Appearance settings" data-testid="appearance-popover">
           <div className="app-pop-group">
-            <div className="app-pop-label">Color Theme</div>
-            <ThemeSwitch />
+            <div className="app-pop-label">Look</div>
+            <LookSwitch />
           </div>
-          <div className="app-pop-group">
-            <div className="app-pop-label">Font &amp; Scale</div>
-            <FontSwitch />
-          </div>
+          {!water && <>
+            <div className="app-pop-group">
+              <div className="app-pop-label">Color Theme</div>
+              <ThemeSwitch />
+            </div>
+            <div className="app-pop-group">
+              <div className="app-pop-label">Font &amp; Scale</div>
+              <FontSwitch />
+            </div>
+          </>}
           {hasData && (
             <div className="app-pop-group">
               <div className="app-pop-label">View</div>
@@ -725,6 +732,7 @@ function TopBar({
   const company = useStore((s) => s.company);
   const session = useStore((s) => s.session);
 
+  const water = useTheme() === "water";
   const [themeNow, setThemeNow] = useState(() => readTheme());
   useEffect(() => {
     const syncTheme = () => setThemeNow(readTheme());
@@ -807,6 +815,7 @@ function TopBar({
           <a role="menuitem" data-close href={href("proof")}>Proof: check the numbers</a>
           <hr />
         </>}
+        <button role="menuitem" data-close className="phone-only" onClick={() => pickLook(!water)}>{water ? "Use the current look" : "Use the Water look"}</button>
         <a role="menuitem" data-close href={href("account")}>{session ? `${session.user.name}: account and companies` : "Sign in"}</a>
         {ds && <>
           <hr />

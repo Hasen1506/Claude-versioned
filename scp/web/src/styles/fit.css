@@ -234,3 +234,6 @@
     flex-wrap: wrap;
   }
 }
+
+/* The Style button gives way on a small screen; the look is then changed from the "More" menu. */
+@media (min-width: 769px) { .menu .phone-only { display: none; } }

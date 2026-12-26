@@ -1,0 +1,84 @@
+/* WATER: the new look. The same pages and the same controls as every other theme; only colour, type, corners and the
+   selected states differ, so nothing on a page has to be written twice. It is on when <html data-theme="water">.
+   The rules here name shapes, never pages: a page that needs its own rule for Water is a sign the shape is wrong.
+   Text keeps 4.5:1 on every surface; coral is only ever "late", amber only "needs a look". */
+:root[data-theme="water"] {
+  color-scheme: light;
+  --display: "Onest Variable", "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font: "Onest Variable", "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --radius: 22px; --radius-sm: 13px; --radius-xs: 9px;
+  --bg: #d8e6e2; --rail-bg: #d8e6e2; --surface: #fbfdfc; --surface-2: #f0f6f4; --surface-3: #e1ece8;
+  --border: rgba(14, 47, 51, 0.12); --border-strong: rgba(14, 47, 51, 0.48); --ink: #0e2f33;
+  --text: #0e2f33; --text-2: #3a565a; --text-3: #4a6669;
+  --hl: #ffd9cd; --on-hl: #0e2f33; --ink-accent: #9fd8cb;
+  --accent: #0f5c63; --accent-soft: #dcefeb; --accent-text: #0b5a62;
+  --series-1: #0f6d75; --series-2: #e0603f; --series-3: #4f9d8b; --series-4: #c98a1b;
+  --series-5: #7a6fb8; --series-6: #2f7fb0; --series-7: #8a5a3c;
+  --gantt-1: #a9d9d0; --gantt-2: #f4d9b0; --gantt-3: #bcd9ef; --gantt-4: #d5e6a8;
+  --gantt-5: #dccff0; --gantt-6: #8fc7c9; --gantt-7: #efcdbb;
+  --gantt-ink: #0e2f33; --gantt-sub: #27474b;
+  --grid: #e1ece8;
+  --good: #2c8a5e; --good-text: #1d6b47; --good-soft: #e0f2e8;
+  --warning: #d08a1a; --warning-text: #855200; --warning-soft: #fdf1d9; --serious: #c46a14;
+  --critical: #d8452a; --critical-text: #b03017; --critical-soft: #fdeae5;
+  --shadow: none; --shadow-pop: 0 18px 44px rgba(14, 47, 51, 0.2);
+}
+:root[data-theme="water"] body { font-size: 14.5px; }
+:root[data-theme="water"] :is(h1, h2, h3) { letter-spacing: -0.03em; }
+:root[data-theme="water"] h1, :root[data-theme="water"] .stage-head .title { font-size: 30px; font-weight: 720; }
+/* figures in the same face as the words, lined up; codes keep the fixed-width face */
+:root[data-theme="water"] :is(.num, .sched-kpi-val, .count, .hcard dd) { font-family: var(--font); font-variant-numeric: tabular-nums; }
+
+/* the frame: page and menu are one water; the page you are on is a dark pill */
+:root[data-theme="water"] .topbar { background: var(--bg); border-bottom: 0; }
+:root[data-theme="water"] .rail { border-right: 0; }
+:root[data-theme="water"] .rail-item { border-radius: 99px; }
+:root[data-theme="water"] .rail-item:hover { background: rgba(14, 47, 51, 0.07); }
+:root[data-theme="water"] .rail-item.active { background: var(--ink); color: #fff; border-color: var(--ink); box-shadow: none; }
+:root[data-theme="water"] .rail-item.active .rail-icon { color: var(--ink-accent); }
+:root[data-theme="water"] .section-tabs { background: transparent; border-bottom: 0; }
+:root[data-theme="water"] .section-tabs a { border: 0; border-radius: 99px; padding: 8px 13px; }
+:root[data-theme="water"] .section-tabs a.on { background: var(--surface); }
+:root[data-theme="water"] .tabs { border-bottom: 0; gap: 4px; }
+:root[data-theme="water"] .tab { border: 0; border-radius: 99px; padding: 8px 14px; }
+:root[data-theme="water"] .tab.active { background: var(--accent); color: #fff; }
+:root[data-theme="water"] .tab.active .count { color: #cfe9e4; }
+
+/* cards: no outline and no coloured edge; the tinted page around them is the outline */
+:root[data-theme="water"] :is(.panel, .hcard, .stat-tile, .kpi-card, .status, .sched-kpi-bar, .setup-card, .needs) { border-color: transparent; box-shadow: none; border-radius: var(--radius); }
+:root[data-theme="water"] .hcard.attn { border-color: transparent; }
+:root[data-theme="water"] .kpi-card { padding: 14px 18px; border: 0; }
+:root[data-theme="water"] .kpi-card.on { box-shadow: 0 0 0 2px var(--accent); }
+:root[data-theme="water"] .sched-kpi-bar { overflow: hidden; background: var(--surface); }
+:root[data-theme="water"] .status.ok { background: transparent; padding-left: 0; }
+:root[data-theme="water"] .banner { border-width: 1px; border-radius: var(--radius-sm); }
+:root[data-theme="water"] .cameback { background: transparent; border: 0; }
+:root[data-theme="water"] .hcard em { background: none; color: var(--critical-text); padding: 0; }
+
+:root[data-theme="water"] .needs { overflow: hidden; }
+:root[data-theme="water"] :is(.situation.error, .wz-card.attn, .setup-card:hover) { box-shadow: none; }
+:root[data-theme="water"] .wz-card.attn { border-color: transparent; }
+
+/* controls: pills; the one main action is filled */
+:root[data-theme="water"] .btn { border-radius: 99px; box-shadow: none; }
+:root[data-theme="water"] .btn:not(.primary, .accent, .ghost, .danger) { border-color: rgba(14, 47, 51, 0.3); }
+:root[data-theme="water"] .btn:is(.primary, .accent) { background: var(--accent); color: #fff; border-color: var(--accent); }
+:root[data-theme="water"] .btn:is(.primary, .accent):hover:not(:disabled) { background: #0b484e; color: #fff; border-color: #0b484e; }
+:root[data-theme="water"] :is(.seg, .seg button, .topbar-search, .twin-switcher-btn) { border-radius: 99px; }
+:root[data-theme="water"] .seg button.on { background: var(--ink); color: #fff; box-shadow: none; }
+:root[data-theme="water"] .save-chip { border-radius: 99px; padding: 3px 11px; }
+:root[data-theme="water"] .rail-hidden-toggle button { border-radius: 99px; }
+:root[data-theme="water"] :is(.input, .select) { border-radius: var(--radius-sm); }
+
+/* dense tables: lines go, spacing and weight stay; a normal row is quiet and a late one is not */
+:root[data-theme="water"] table.t thead th { background: var(--surface-2); }
+:root[data-theme="water"] .badge { border-color: transparent; }
+
+:root[data-theme="water"] .sx-logo-tile { fill: #0f5c63; stroke: #0f5c63; }
+:root[data-theme="water"] .sx-logo-num { color: #0b5a62; }
+
+@media (max-width: 720px) {
+  :root[data-theme="water"] { --radius: 18px; }
+  :root[data-theme="water"] h1, :root[data-theme="water"] .stage-head .title { font-size: 25px; }
+  :root[data-theme="water"] .rail { background: var(--surface); }
+}
