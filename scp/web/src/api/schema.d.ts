@@ -5358,6 +5358,8 @@ export interface components {
       "reference": string;
       "date": string;
       "due_date": string;
+      "booked_on"?: (string | null);
+      "booked_after"?: (string | null);
       "discount_date"?: (string | null);
       "discount": number;
       "currency"?: (string | null);

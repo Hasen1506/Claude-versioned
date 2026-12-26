@@ -1,0 +1,220 @@
+// What goes into the books and into cash by week, worked by hand; then the same rules over random companies.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { runFinance } from "../../server/engine/analytics.ts";
+import { purchasingAction } from "../../server/engine/buying.ts";
+import { buildAccountingView, exportAccountingTallyXml } from "../../server/engine/commercial.ts";
+import { runPlan } from "../../server/engine/core.ts";
+import { postActual } from "../../server/engine/execution.ts";
+import { outsideAction } from "../../server/engine/outside.ts";
+import { salesAction } from "../../server/engine/selling.ts";
+import { base, buy, dem, lp } from "./fixtures.ts";
+import { dice } from "./random.ts";
+
+const START = "2027-01-04";
+const near = (a: number | null | undefined, b: number, what = "") => assert.ok(a != null && Math.abs(a - b) <= 0.005, `${what} ${a} is not ${b}`);
+const must = (ds: any, action: string, r: object): any => { const x = postActual(ds, { action, date: START, ...r } as never); assert.ok(x.report.ok, x.report.message); return x.dataset; };
+const supplier = (ds: any, action: string, r: object): any => { const x = purchasingAction(ds, { action, date: START, ...r } as never); assert.ok(x.report.ok, x.report.message); return x.dataset; };
+const bill = (ds: any, date: string, qty: number, price: number, r: object = {}) => supplier(ds, "enter_invoice", { date, tax: 0, lines: [{ id: "PO1", qty, price }], ...r });
+const goBack = (ds: any, qty: number, replace: boolean, r: object = {}) => supplier(ds, "return_goods", { lines: [{ id: "PO1", qty }], stock_type: "unrestricted", replace, note: "cracked", ...r });
+const at = (ds: any, day: string) => ({ ...ds, settings: { ...ds.settings, planning_start: day } });
+const books = (ds: any) => { const v = buildAccountingView(ds); assert.deepEqual(v.checks.filter((c) => !c.ok), []); return v; };
+const on = (ds: any, account: string) => books(ds).balances.find((b) => b.account === account)?.balance ?? 0;
+const cash = (ds: any) => { const by: Record<string, number> = {}; for (const w of runFinance(ds).cash!.weeks) for (const [k, x] of Object.entries(w.by)) by[k] = Math.round((by[k] ?? 0) * 100 + (x as number) * 100) / 100; return by; };
+const spent = (ds: any) => -Object.entries(cash(ds)).filter(([k]) => k !== "invoices" && k !== "to_bill" && k !== "orders" && k !== "sales").reduce((t, [, x]) => t + x, 0);
+/** One order of castings at 100, of a supplier paid at once, with `stock` in the plant at 100 already. */
+const castings = (stock = 0, qty = 20, o: any = {}): any => base({
+  products: [{ id: "FG", name: "Casting", type: "FG", price: 300, standard_cost: 100 }, { id: "RM", type: "RM", price: 10 }],
+  location_products: [lp({ on_hand: stock, unit_cost: 100 })], purchasing_sources: [buy({ price: 100 })], vendors: [{ supplier: "SUP", payment_terms_days: 0 }],
+  receipts: [{ id: "PO1", kind: "purchase", source: "PU", location: "P", product: "FG", qty, due_date: "2027-01-08", price: 100 }], ...o,
+});
+
+test("BOOKS-52 a dearer bill, or its delivery cost, goes into stock although it came before the goods", () => {
+  // 100 in stock at 100 = 10,000. 20 come on 7 January, billed on the 4th. At 100 each with 400 for delivery they cost 2,400: 12,400.
+  // At 120 each they cost 2,400 as well. Nothing is a price difference, and nothing waits for a bill.
+  for (const [price, extra] of [[100, { delivery_costs: 400 }], [120, {}]] as const) {
+    const ds = must(bill(castings(100), "2027-01-04", 20, price, extra), "receive", { order: "PO1", qty: 20, date: "2027-01-07" });
+    near(on(ds, "1400"), 12400, "stock"); near(on(ds, "5220"), 0, "differences"); near(on(ds, "2110"), 0, "not billed"); near(-on(ds, "2100"), 2400, "owed");
+    // The other way round it is the same.
+    near(on(bill(must(castings(100), "receive", { order: "PO1", qty: 20, date: "2027-01-04" }), "2027-01-07", 20, price, extra), "1400"), 12400);
+  }
+  // In two lots of 8 and 12: 8 x 120 = 960 after the first, all 2,400 after the second.
+  const half = must(bill(castings(100), "2027-01-04", 20, 120), "receive", { order: "PO1", qty: 8, date: "2027-01-05" });
+  near(on(half, "1400"), 10960);
+  near(on(must(half, "receive", { order: "PO1", qty: 12, date: "2027-01-07" }), "1400"), 12400);
+});
+
+test("BOOKS-53 a bill entered late, with an earlier date, leaves the vouchers already posted alone", () => {
+  // 20 at $10 come on 5 January at 84 rupees: 16,800. 5 are sold on the 6th: 4,200. On the 11th the bill of the 4th is entered at 86:
+  // 17,200, so 400 more, 300 of it on the 15 in stock and 100 on the 5 sold. January 5 and 6 stay at 16,800 and 4,200.
+  const ds0 = castings(0, 20, { locations: [{ id: "P", type: "plant" }, { id: "SUP", type: "supplier" }, { id: "C", type: "customer" }], purchasing_sources: [buy({ price: 10, currency: "USD" })], demand: [dem(5, "2027-01-08", { id: "SO1", location: "C" })], lanes: [{ id: "PC", origin: "P", destination: "C", modes: [{ mode: "road", transit_days: 1 }] }] });
+  ds0.settings.fx_rates = { USD: 84 }; Object.assign(ds0.receipts[0], { price: 10, currency: "USD" });
+  const got = must(ds0, "receive", { order: "PO1", qty: 20, date: "2027-01-05" }), sold = must(got, "deliver", { order: "SO1", ship_from: "P", qty: 5, date: "2027-01-06" });
+  const sums = (ds: any) => books(ds).vouchers.filter((v) => v.type === "goods_receipt" || v.type === "cogs").map((v) => [v.date, v.lines.reduce((t, l) => t + l.debit, 0)]);
+  assert.deepEqual(sums(sold), [["2027-01-05", 16800], ["2027-01-06", 4200]]);
+  const late = bill(at(sold, "2027-01-11"), "2027-01-04", 20, 10, { fx_rate: 86 }), v = books(late).vouchers.find((x) => x.type === "supplier_invoice")!;
+  assert.deepEqual(sums(late), [["2027-01-05", 16800], ["2027-01-06", 4200]]);
+  assert.ok(v.date > "2027-01-05", `booked on ${v.date}, among what was posted before`);
+  assert.equal(late.supplier_invoices[0].date, "2027-01-04", "its own date is what was printed on it");
+  near(-on(late, "2100"), 17200); near(on(late, "1400"), 12900, "15 at 860"); near(on(late, "2110"), 0);
+});
+
+test("BOOKS-54 what replaces goods sent back is not paid for a second time", () => {
+  // 20 at 100 came, 5 went back to be replaced. The bill is for 20: 2,000, now or once the 5 are here. Credited instead: 15, 1,500.
+  const got = must(castings(), "receive", { order: "PO1", qty: 20 }), back = (replace: boolean) => goBack(got, 5, replace);
+  near(spent(got), 2000);
+  near(spent(back(true)), 2000);
+  near(spent(must(back(true), "receive", { order: "PO1", qty: 5 })), 2000);
+  near(spent(back(false)), 1500);
+  // 12 of 20 came and 5 of those went back to be replaced: still 20 to pay.
+  near(spent(goBack(must(castings(), "receive", { order: "PO1", qty: 12 }), 5, true)), 2000);
+});
+
+test("BOOKS-55 an order confirmed for less is paid for what was confirmed, however much of it is here", () => {
+  // 20 ordered at 100, 8 confirmed: 800. With 5 received, 500 waits for the bill and 3 are to come: 800 still.
+  const ds = castings(); ds.receipts[0].confirmed_qty = 8;
+  near(spent(ds), 800);
+  near(spent(must(ds, "receive", { order: "PO1", qty: 5 })), 800);
+  near(spent(must(must(ds, "receive", { order: "PO1", qty: 5 }), "receive", { order: "PO1", qty: 3 })), 800);
+});
+
+test("BOOKS-56 a job worker's charge stays in cash by week when a new week starts", () => {
+  // 20 pieces at 50 = 1,000, before the parts go, after, and in the week after; and once the goods are back the bill is still to come.
+  const ds = base({ products: [{ id: "FG", type: "FG", price: 100 }, { id: "RM", type: "RM", price: 10 }], location_products: [lp(), lp({ product: "RM", on_hand: 40, unit_cost: 10 })], vendors: [{ supplier: "SUP", payment_terms_days: 0 }],
+    production_sources: [{ id: "MK", location: "P", product: "FG", components: [{ product: "RM", qty: 2 }], operations: [{ seq: 10, subcontract: { supplier: "SUP", workdays: 3, cost_per_unit: 50 } }] }],
+    receipts: [{ id: "PR1", kind: "production", source: "MK", location: "P", product: "FG", qty: 20, start_date: START, due_date: "2027-01-13" }] });
+  near(spent(ds), 1000, "before");
+  const sent = outsideAction(ds, "send_parts", { production_order: "PR1", date: START }).dataset as any;
+  near(spent(sent), 1000, "parts sent");
+  near(spent(at(sent, "2027-01-11")), 1000, "the week after");
+  const some = outsideAction(at(sent, "2027-01-11"), "back_processed", { id: sent.challans[0].id, qty: 8, date: "2027-01-11" }).dataset as any;
+  near(spent(some), 1000, "8 back: 400 to bill, 600 to come");
+});
+
+test("BOOKS-57 the dispatch of a transfer that has arrived can't be taken back before the receipt", () => {
+  // 100 at the plant, 20 sent and received at the depot. Taken back at the plant as well they would be 120 in all.
+  const ds = castings(100, 20, { lanes: [{ id: "PD", origin: "P", destination: "DC", modes: [{ mode: "road", transit_days: 2 }] }], receipts: [{ id: "TR1", kind: "transfer", source: "PD", location: "DC", product: "FG", qty: 20, start_date: START, due_date: "2027-01-06" }] });
+  const sent = must(ds, "ship", { order: "TR1", qty: 20 }), here = must(sent, "receive", { order: "TR1", qty: 20, date: "2027-01-06" });
+  const move = (d: any, type: string) => d.movements.find((m: any) => m.type === type).id, stock = (d: any) => ["P", "DC"].map((l) => d.location_products.find((x: any) => x.location === l && x.product === "FG")?.on_hand ?? 0);
+  const no = postActual(here, { action: "reverse", movement: move(here, "transfer_out"), date: "2027-01-06" } as never);
+  assert.equal(no.report.ok, false); assert.match(no.report.message, /Reverse the receipt there first/);
+  const undone = must(here, "reverse", { movement: move(here, "receipt"), date: "2027-01-06" });
+  assert.deepEqual(stock(undone), [80, 0]); near(on(undone, "1410"), 2000, "on the way");
+  const all = must(undone, "reverse", { movement: move(here, "transfer_out"), date: "2027-01-06" });
+  assert.deepEqual(stock(all), [100, 0]); near(on(all, "1410"), 0); near(on(all, "1400"), 10000);
+});
+
+test("BOOKS-57b nor can a delivery whose goods the customer sent back be taken back whole", () => {
+  // 100 at the plant, 20 delivered, 5 sent back: 85 here. The delivery taken back as well would make 105.
+  const ds = castings(100, 20, { demand: [dem(20, "2027-01-08", { id: "SO1", location: "C" })], lanes: [{ id: "PC", origin: "P", destination: "C", modes: [{ mode: "road", transit_days: 1 }] }] });
+  const sell = (d: any, action: string, r: object): any => { const x = salesAction(d, { action, date: START, ...r } as never); assert.ok(x.report.ok, x.report.message); return x.dataset; };
+  const sent = must(ds, "deliver", { order: "SO1", ship_from: "P", qty: 20 }), back = sell(sell(sent, "create_return", { customer: "C", product: "FG", qty: 5, order: "SO1" }), "receive_return", { id: "RET-00001" });
+  const sale = sent.movements.find((m: any) => m.type === "sale").id, x = postActual(back, { action: "reverse", movement: sale, date: START } as never);
+  assert.equal(x.report.ok, false); assert.match(x.report.message, /came back from the customer already/);
+  const none = must(must(back, "reverse", { movement: back.returns[0].movements[0] }), "reverse", { movement: sale });
+  assert.equal(none.location_products.find((l: any) => l.location === "P" && l.product === "FG").on_hand, 100);
+});
+
+test("BOOKS-55b goods sent back for credit don't bring the rest of the supplier's promise back", () => {
+  // 20 ordered, 14 confirmed, 14 received, 9 sent back for good: nothing more comes, so the plan has the 5 that are here and buys the
+  // other 15 of the 20 wanted. 14 were 1,400; less the 9: 500 to pay for them and 1,500 for the new ones.
+  const ds = castings(0, 20, { demand: [dem(20, "2027-01-25", { id: "SO1" })] }); ds.receipts[0].confirmed_qty = 14;
+  const back = goBack(must(ds, "receive", { order: "PO1", qty: 14 }), 9, false), bought = runPlan(back).orders.filter((o) => o.kind === "buy").reduce((t, o) => t + o.qty, 0);
+  assert.equal(bought, 15);
+  near(spent(back), 2000);
+});
+
+test("BOOKS-58 a receipt that is part free, part blocked is taken back once", () => {
+  // 20 at 100 came: stock 2,000, not billed 2,000. 8 are blocked. The receipt taken back: nothing in stock, nothing to bill.
+  const got = must(castings(), "receive", { order: "PO1", qty: 20 }), held = must(got, "move", { location: "P", product: "FG", qty: 8, to_type: "blocked" });
+  const back = must(held, "reverse", { movement: got.movements.find((m: any) => m.type === "receipt").id });
+  near(on(back, "1400"), 0, "stock"); near(on(back, "2110"), 0, "not billed"); near(on(back, "5220"), 0, "differences");
+});
+
+test("BOOKS-59 two payments of one bill have two numbers, in the books and in Tally", () => {
+  // Two receipts without a reference on INV-1, and two payments of one bank reference on PI-1: four vouchers, four numbers.
+  const inv = { id: "INV-1", kind: "invoice", customer: "C", date: START, due_date: START, tax_rate: 0, lines: [{ product: "FG", qty: 10, price: 100 }], payments: [{ date: "2027-01-05", amount: 400 }, { date: "2027-01-06", amount: 600 }] };
+  const ds = bill(must(castings(), "receive", { order: "PO1", qty: 20 }), START, 20, 100);
+  Object.assign(ds, { invoices: [inv] }); ds.supplier_invoices[0].payments = [{ date: "2027-01-05", amount: 500, reference: "UTR7" }, { date: "2027-01-06", amount: 500, reference: "utr7 " }];
+  const paid = books(ds).vouchers.filter((v) => v.type.endsWith("_payment"));
+  assert.equal(paid.length, 4);
+  assert.equal(new Set(paid.map((v) => v.document.toUpperCase().trim())).size, 4, paid.map((v) => v.document).join(", "));
+  assert.ok(paid.every((v) => !/:\s*$/.test(v.document)), "a number that ends in nothing");
+  const numbers = [...exportAccountingTallyXml(ds).text.matchAll(/<VOUCHERNUMBER>([^<]*)</g)].map((m) => m[1].toUpperCase());
+  assert.equal(new Set(numbers).size, numbers.length);
+});
+
+test("BOOKS-RANDOM over random orders the books agree, no voucher changes afterwards, and what is still to pay is what is left of the orders", () => {
+  for (let seed = 1; seed <= 150; seed++) {
+    const pick = ((d) => (n: number) => d.int(0, n - 1))(dice(seed)), qty = 10 + pick(40), price = 100, foreign = seed % 3 === 0, stock = pick(3) * 50;
+    let ds = castings(stock, qty), day = START, wanted = qty, billed = 0, owed = 0, paidIn = 0, back = 0, worth = stock * 100, plain = true;
+    if (foreign) { ds.settings.fx_rates = { USD: 80 }; ds.purchasing_sources[0] = buy({ price: 1.25, currency: "USD" }); Object.assign(ds.receipts[0], { price: 1.25 }); }
+    if (seed % 5 === 0) ds.receipts[0].confirmed_qty = wanted = 1 + pick(qty);
+    const say: string[] = [], seen = new Map<string, string>(), money = foreign ? 80 : 1;
+    const open = () => ds.receipts.find((r: any) => r.id === "PO1")?.qty ?? 0, here = () => ds.location_products.find((l: any) => l.location === "P" && l.product === "FG")?.on_hand ?? 0;
+    let last = START;
+    for (let k = 0; k < 9; k++) {
+      day = new Date(Date.parse(last) + pick(3) * 864e5).toISOString().slice(0, 10);
+      ds = at(ds, last = day);
+      if (pick(3) === 0) day = new Date(Date.parse(day) - pick(3) * 864e5).toISOString().slice(0, 10);   // entered a day or two late
+      const what = pick(8);
+      if (what <= 1 && open() > 0 && wanted > paidIn) { const n = Math.min(open(), wanted - paidIn, 1 + pick(qty)); ds = must(ds, "receive", { order: "PO1", qty: n, date: day }); paidIn += n; say.push(`${day} receive ${n}`); }
+      else if (what <= 3 && billed < wanted && back === 0) {   // before the goods or after them, dated today or earlier, dearer or not
+        const n = 1 + pick(wanted - billed), dear = [100, 120, 95][pick(3)], extra = pick(2) * 40, rate = foreign ? 80 + pick(2) * 4 : 1, dated = new Date(Date.parse(day) - pick(4) * 864e5).toISOString().slice(0, 10);
+        ds = bill(ds, dated, n, dear / 100 * (foreign ? 1.25 : 100), { delivery_costs: extra / money, ...(foreign ? { fx_rate: rate } : {}) });
+        const total = Math.round(100 * (n * dear + extra) / money) / 100 * money;   // the bill is rounded in its own currency
+        billed += n; owed += total; worth += total / money * rate; say.push(`${day} bill of ${dated} for ${n} at ${dear} and ${extra}${foreign ? ` at a rate of ${rate}` : ""}`);
+      }
+      else if (what === 4 && paidIn > 0 && back === 0 && here() > 0) { const n = Math.min(here(), paidIn, 1 + pick(9)); try { ds = goBack(ds, n, pick(2) === 0 && !(seed % 5 === 0), { date: day }); } catch { continue; } back = n; if (!ds.supplier_returns[0].replace) { wanted -= n; paidIn -= n; } else paidIn -= n; plain = false; say.push(`${day} send back ${n}${ds.supplier_returns[0].replace ? " to be replaced" : ""}`); }
+      else if (what === 5 && here() > 1) { try { ds = must(ds, "move", { location: "P", product: "FG", qty: 1 + pick(here() - 1), to_type: "blocked" }); say.push(`${day} block some`); } catch { continue; } }
+      else if (what === 6 && back === 0) {
+        const undone = new Set(ds.movements?.map((m: any) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1])), m = (ds.movements ?? []).find((x: any) => x.type === "receipt" && !undone.has(x.id) && !/^Reversal/.test(x.note ?? ""));
+        if (m) { ds = must(ds, "reverse", { movement: m.id, date: day }); paidIn -= m.qty; plain = false; say.push(`${day} reverse ${m.id} of ${m.qty}`); }
+      }
+      else if (what === 7) { const inv = (ds.supplier_invoices ?? []).find((i: any) => !(i.payments ?? []).length); if (inv) { const part = Math.round(25 * (inv.lines.reduce((t: number, l: any) => t + l.qty * l.price, 0) + inv.delivery_costs)) / 100; inv.blocks = []; inv.payments = [{ date: day, amount: part, reference: "UTR1" }, { date: day, amount: part, reference: "UTR1" }]; owed -= 2 * part * money; say.push(`${day} pay half`); } }
+      const about = `company ${seed}: ${say.join("; ")}`, v = buildAccountingView(ds);
+      assert.deepEqual(v.checks.filter((c) => !c.ok).map((c) => `${c.what} ${c.why}`), [], about);
+      const now = new Map(v.vouchers.filter((x) => x.type !== "opening").map((x) => [`${x.type} ${x.document}`, JSON.stringify([x.date, x.lines.map((l) => [l.account, l.debit, l.credit])])]));
+      assert.equal(now.size, v.vouchers.filter((x) => x.type !== "opening").length, `two vouchers of one number. ${about}`);
+      for (const [n, was] of seen) assert.equal(now.get(n), was, `${n} changed. ${about}`);
+      for (const [n, x] of now) seen.set(n, x);
+    }
+    const about = `company ${seed}: ${say.join("; ")}`;
+    // still to pay: the bills' open amounts, and what is ordered, or confirmed, and not billed, at the order's price
+    near(spent({ ...ds, settings: { ...ds.settings, planning_start: START } }), owed + (wanted - billed) * price, `to pay, ${about}`);
+    // all of it here and nothing gone again: the stock is worth what was paid for it, whichever came first
+    if (plain && paidIn >= billed) near(on(ds, "1400"), worth + (paidIn - billed) * price, `stock, ${about}`);
+  }
+});
+
+test("BOOKS-57-RANDOM goods sent between places are never more or fewer than they were, however the steps are taken back", () => {
+  for (let seed = 1; seed <= 150; seed++) {
+    const pick = ((d) => (n: number) => d.int(0, n - 1))(dice(seed)), qty = 5 + pick(40), say: string[] = [];
+    let ds = castings(100, qty, { lanes: [{ id: "PD", origin: "P", destination: "DC", modes: [{ mode: "road", transit_days: 2 }] }], receipts: [{ id: "TR1", kind: "transfer", source: "PD", location: "DC", product: "FG", qty, start_date: START, due_date: "2027-01-06" }] });
+    for (let k = 0; k < 9; k++) {
+      const undone = new Set((ds.movements ?? []).map((m: any) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1])), left = (ds.movements ?? []).filter((m: any) => !undone.has(m.id) && !/^Reversal/.test(m.note ?? "")), what = pick(4), one = left[pick(Math.max(1, left.length))];
+      const x = what < 2 ? postActual(ds, { action: what ? "ship" : "receive", order: "TR1", qty: 1 + pick(qty), date: START } as never) : one ? postActual(ds, { action: "reverse", movement: one.id, date: START } as never) : null;
+      if (!x?.report.ok) continue;   // refused: nothing may have changed
+      ds = x.dataset; say.push(what < 2 ? `${what ? "ship" : "receive"}` : `reverse ${one.id} ${one.type}`);
+      const here = ds.location_products.filter((l: any) => l.product === "FG").reduce((t: number, l: any) => t + l.on_hand, 0), way = on(ds, "1410");
+      assert.ok(way >= -0.005, `on the way ${way}, company ${seed}: ${say.join("; ")}`);
+      near(here * 100 + way, 10000, `company ${seed}: ${say.join("; ")}`);
+    }
+  }
+});
+
+test("BOOKS-56-RANDOM what a run costs in all stays the same as parts go out, goods come back and weeks begin", () => {
+  for (let seed = 1; seed <= 80; seed++) {
+    const pick = ((d) => (n: number) => d.int(0, n - 1))(dice(seed)), qty = 5 + pick(40), charge = 10 + pick(90), say: string[] = [];
+    let ds = base({ settings: { horizon_days: 42 }, vendors: [{ supplier: "SUP", payment_terms_days: pick(8) }], location_products: [lp(), lp({ product: "RM", on_hand: 200, unit_cost: 10 })],
+      production_sources: [{ id: "MK", location: "P", product: "FG", components: [{ product: "RM", qty: 2 }], operations: [{ seq: 10, subcontract: { supplier: "SUP", workdays: 3, cost_per_unit: charge } }] }],
+      receipts: [{ id: "PR1", kind: "production", source: "MK", location: "P", product: "FG", qty, start_date: START, due_date: "2027-01-13" }] }), left = qty, day = START;
+    for (let k = 0; k < 7; k++) {
+      const what = pick(3), jw = ds.challans?.find((c: any) => !c.closed_on);
+      if (what === 0) { day = new Date(Date.parse(day) + (1 + pick(4)) * 864e5).toISOString().slice(0, 10); ds = at(ds, day); say.push(`to ${day}`); }
+      else if (!jw && left > 0) { ds = outsideAction(ds, "send_parts", { production_order: "PR1", date: day }).dataset; say.push("send"); }
+      else if (jw && left > 0) { const n = 1 + pick(left); ds = outsideAction(ds, "back_processed", { id: jw.id, qty: n, date: day }).dataset; left -= n; say.push(`${n} back`); }
+      near(spent(ds), qty * charge, `company ${seed}, ${qty} at ${charge}: ${say.join("; ")}`);
+    }
+  }
+});

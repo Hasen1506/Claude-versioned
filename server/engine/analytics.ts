@@ -13,7 +13,7 @@ import {
 } from "./core.ts";
 import { runForecast, runInventory, runPromise, runSchedule, runSop } from "./planning.ts";
 import { buildAccountingView } from "./commercial.ts";
-import { buildSalesView } from "./selling.ts";
+import { buildSalesView, invoiceTotals } from "./selling.ts";
 import { memoizeEngine } from "./cache.ts";
 import { runIntercompanyEngine } from "./intercompany.ts";
 import { outsideView } from "./outside.ts";
@@ -42,17 +42,19 @@ import type {
   ValuationView,
   WarehouseView,
   WhatIfResult,
+  S,
 } from "../types.ts";
 import { unitValueOf } from "./unitvalue.ts";
 import { transferOrigin } from "./execution.ts";
 import { toInvoice } from "./buying.ts";
-import { thirdPartyOf, toDispatch } from "./outsideRecords.ts";
-import { orderCost } from "./plan/costing.ts";
+import { replacementsDue, stillToCome, supplierInvoiceTotals } from "./purchases.ts";
+import { challansOf, thirdPartyOf, toDispatch } from "./outsideRecords.ts";
+import { orderCost, outsideCharge } from "./plan/costing.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
 import { scheduleMake, scheduleTransfer } from "./plan/leadtime.ts";
 import { toIso } from "./plan/time.ts";
 import { chipLabel } from "./changeLabel.ts";
-import { money, nameOf, no, r6 } from "./say.ts";
+import { currencyOf, money, nameOf, no, r6 } from "./say.ts";
 
 // ---------------------------------------------------------------------------
 // Finance & Cost-to-Serve
@@ -283,13 +285,7 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
   // Inflows: unpaid customer invoices
   for (const inv of ds.invoices ?? []) {
     if (inv.cancelled) continue;
-    const invTotal = (inv.lines ?? []).reduce((s, ln) => {
-      const sub = (ln.qty ?? 0) * (ln.price ?? 0);
-      const rate = ln.tax_rate ?? inv.tax_rate ?? 0;
-      return s + sub * (1 + rate);
-    }, 0);
-    const paid = (inv.payments ?? []).reduce((s, p) => s + (p.amount ?? 0) + (p.discount ?? 0), 0);
-    const left = Math.max(0, invTotal - paid);
+    const left = invoiceTotals(inv, currencyOf(ds)).open;
     if (left > 1e-6) {
       const sign = inv.kind === "credit_note" ? -1 : 1;
       addCashFlow("invoices", inv.due_date, sign * left, false);
@@ -315,10 +311,7 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
   // Outflows: unpaid supplier invoices
   for (const si of ds.supplier_invoices ?? []) {
     if (si.cancelled) continue;
-    const siSub = (si.lines ?? []).reduce((s, ln) => s + (ln.qty ?? 0) * (ln.price ?? 0), 0);
-    const siTotal = siSub + (si.delivery_costs ?? 0) + (si.tax ?? 0);
-    const paid = (si.payments ?? []).reduce((s, p) => s + (p.amount ?? 0) + (p.discount ?? 0), 0);
-    const left = Math.max(0, siTotal - paid);
+    const left = supplierInvoiceTotals(si, currencyOf(ds)).open;
     if (left > 1e-6) {
       const amt = toCompanyCurrency(ds, left, si.currency);
       const isCredit = si.kind === "credit_memo" || si.kind === "subsequent_credit";
@@ -339,9 +332,18 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
   }
   // Outflows: firm orders cost what they cost as planned ones, so making an order firm never moves the cash. One that
   // started before the plan's first day has been paid for.
-  const data = canonicalPlanInput(ds);
+  const data = canonicalPlanInput(ds), replaced = replacementsDue(ds);
+  // a run is paid for as it starts, but its job worker on their bill, once the work is back
+  const runCosts = (start: string, due: string, source: string, qty: number, total: number, sent?: S["JobWorkChallan"]) => {
+    const o = outsideCharge(data, source, qty), charge = sent ? sent.charge * qty : o?.amount, who = sent?.job_worker ?? o?.supplier;
+    if (start >= cashStart) addCashFlow("production", start, total - (o?.amount ?? 0), true);
+    if (who && charge) addCashFlow("production", addDays(due > cashStart ? due : cashStart, vendorTermsDays(who)), charge, true);
+  };
   for (const rec of data.receipts) {
-    const raw = (ds.receipts ?? []).find((r) => r.id === rec.id), qty = rec.confirmed_qty ?? rec.qty, about = { product: rec.product, qty, on: rec.start_date ?? rec.due_date };
+    const raw = (ds.receipts ?? []).find((r) => r.id === rec.id);
+    // what comes in the place of goods sent back was billed with them
+    const free = rec.kind === "purchase" && replaced.size ? (ds.supplier_returns ?? []).reduce((t, r) => t + (r.order === rec.id ? replaced.get(r.id) ?? 0 : 0), 0) : 0;
+    const qty = rec.kind === "purchase" ? Math.max(0, stillToCome(raw!) - free) : rec.qty, about = { product: rec.product, qty, on: rec.start_date ?? rec.due_date };
     if (qty <= 0) continue;
     const spend = (o: Parameters<typeof orderCost>[1]) => Object.values(orderCost(data, o).costs).reduce((a, b) => a + b, 0);
     if (rec.kind === "purchase") {
@@ -355,8 +357,9 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
     const lane = rec.kind === "transfer" ? data.laneById.get(rec.source ?? "") ?? data.lanes.find((l) => l.destination === rec.location && l.origin === transferOrigin(ds, raw!)) : null;
     if (!make && !lane) continue;
     const start = rec.start_date ?? (make ? scheduleMake(data, make, qty, { available: rec.due_date }) : scheduleTransfer(data, lane!.id, rec.product, { available: rec.due_date })).start_date;
-    if (toIso(start) < cashStart) continue;
-    addCashFlow(make ? "production" : "transfers", toIso(start), spend({ ...about, kind: make ? "make" : "transfer", source: (make ?? lane)!.id, steps: rec.step_resources }), true);
+    const cost = spend({ ...about, kind: make ? "make" : "transfer", source: (make ?? lane)!.id, steps: rec.step_resources });
+    if (make) runCosts(toIso(start), toIso(rec.due_date), make.id, qty, cost, challansOf(ds).filter((c) => c.order === rec.id && !c.cancelled && !c.closed_on && c.charge > 0).at(-1));
+    else if (toIso(start) >= cashStart) addCashFlow("transfers", toIso(start), cost, true);
   }
   // Outflows: planned orders (buy lagged by supplier terms; make & transfer on start_date)
   for (const o of plan.orders) {
@@ -365,7 +368,7 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
       const payDate = addDays(o.due_date, vendorTermsDays(o.origin ?? ""));
       addCashFlow("planned_buying", payDate, o.total_cost, true);
     } else if (o.kind === "make") {
-      addCashFlow("production", o.start_date, o.total_cost, true);
+      runCosts(o.start_date, o.due_date, o.source_id, o.qty, o.total_cost);
     } else {
       addCashFlow("transfers", o.start_date, o.total_cost, true);
     }

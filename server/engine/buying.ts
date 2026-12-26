@@ -12,7 +12,9 @@ import { scheduleBuy } from "./plan/leadtime.ts";
 import { toDay, toIso } from "./plan/time.ts";
 import { agreedPrice, asSent, billable, blockedReason, cannotRelease, invoicedOn, isCredit, levelsFor, levelsMissing, lotOf, minimumOf, orderOf, orderValue, packOf, invoiceLines, purchaseLines, rateKnown,
   replacementsDue, same, supplierInvoiceTotals, supplierTerms, validOn, vendorOf, type Closed, type PurchaseLine, type PurchaseOrder, type Receipt, type Source, type SupplierInvoice } from "./purchases.ts";
-import { pieceFields, readyStock, record, takeOut, type TakeOptions } from "./stocklots.ts";
+import { challansOf, thirdPartyOf } from "./outsideRecords.ts";
+import { bookedOn } from "./stockbooks.ts";
+import { dayNow, pieceFields, readyStock, record, takeOut, type TakeOptions } from "./stocklots.ts";
 import { count, currencyOf, EPS, isDay, money, nameOf, no, numbered, r6, says, sum, today } from "./say.ts";
 import { suggested } from "./suggestions.ts";
 
@@ -351,6 +353,16 @@ export function toInvoice(ds: Dataset, lines = invoiceLines(ds)): S["ToInvoice"]
 const PREFIX = { invoice: "SI", credit_memo: "CM", subsequent_debit: "SD", subsequent_credit: "SC" } as const;
 const KIND = { invoice: "Invoice", credit_memo: "Credit memo", subsequent_debit: "Subsequent debit", subsequent_credit: "Subsequent credit" } as const;
 
+/** Vouchers posted before a bill was entered stay as they are: one with an earlier date than theirs is booked after them. */
+function whenBooked(ds: Dataset, inv: SupplierInvoice): Pick<SupplierInvoice, "booked_on" | "booked_after"> {
+  const orders = new Set(inv.lines.map((l) => l.order)), products = new Set(inv.lines.map((l) => l.product)), moves = ds.movements ?? [];
+  const posted = [...moves.filter((m) => (m.reference && orders.has(m.reference)) || products.has(m.product)).map((m) => m.date),
+    ...challansOf(ds).filter((c) => orders.has(c.id)).flatMap((c) => c.returns!.map((r) => r.date)), ...thirdPartyOf(ds).filter((o) => orders.has(o.id)).flatMap((o) => o.shipments!.map((s) => s.date)),
+    ...(ds.supplier_invoices ?? []).filter((i) => !i.cancelled && i.lines.some((l) => orders.has(l.order) || products.has(l.product))).map(bookedOn)];
+  const last = posted.reduce((a, b) => (b > a ? b : a), ""), start = ds.settings.planning_start ?? "", today = start < dayNow(ds) ? start : dayNow(ds);
+  return { booked_after: moves.at(-1)?.id ?? "", ...(last > inv.date ? { booked_on: last > today ? last : today } : {}) };
+}
+
 function enterInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   const ret = req.return_id ? (ds.supplier_returns ?? []).find((r) => r.id === req.return_id) ?? no(`There is no return ${req.return_id}.`) : null;
   const kind = ret ? "credit_memo" : req.kind ?? "invoice", known = invoiceLines(ds), { net, price: last } = invoicedOn(ds), waiting = new Map(toInvoice(ds, known).map((w) => [w.order, w]));
@@ -388,6 +400,7 @@ function enterInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   const terms = supplierTerms(ds, supplier), credit = isCredit(kind), id = numbered((ds.supplier_invoices ?? []).map((i) => i.id), PREFIX[kind]);
   const inv: SupplierInvoice = { id, kind, supplier, reference, date: day, due_date: credit ? day : addDays(day, terms.net), discount_date: !credit && terms.discount > 0 ? addDays(day, terms.discountDays) : null, discount: credit ? 0 : terms.discount, currency, ...booked,
     lines: lines.map((x) => x.line), delivery_costs: freight, tax, blocks: [], released_by: "", released_on: null, entered_by: (req.by ?? "").trim(), payments: [], return_id: ret?.id ?? null, cancelled: false, note: req.note ?? "" };
+  Object.assign(inv, whenBooked(ds, inv));
   inv.blocks = invoiceBlocks(ds, inv, known);
   (ds.supplier_invoices ??= []).push(inv);
   if (ret) ret.credit_memo = id;
@@ -488,6 +501,13 @@ function cancelInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
 }
 
 // ------------------------------------------------------------------------------------------------ goods sent back
+/** The supplier's promise is for the whole order: goods of it that went back for good, the first to come, are no part of it. */
+function promiseLess(r: Receipt, qty: number): void {
+  if (r.confirmed_qty != null) r.confirmed_qty = Math.max(0, r6(r.confirmed_qty - qty));
+  let left = qty;
+  if (r.confirmations?.length) r.confirmations = r.confirmations.map((c, i) => { const n = left < 0 ? (i ? 0 : left) : Math.min(left, c.qty); left = r6(left - n); return { ...c, qty: r6(c.qty - n) }; });
+}
+
 /** Goods sent back to the supplier: out of stock, and either replaced (the order is open for them again) or credited
  *  (the order counts for less, and a credit memo is expected). Changes `ds` itself. */
 export function sendBack(ds: Dataset, line: { order: string; qty: number; batch?: string | null }, o: { day: string; reason: string; replace: boolean; stock_type: S["StockType"]; take?: TakeOptions }): { ids: string[]; movements: string[] } {
@@ -507,7 +527,7 @@ export function sendBack(ds: Dataset, line: { order: string; qty: number; batch?
     return id;
   });
   if (l.rec && o.replace) Object.assign(l.rec, { ordered_qty: l.ordered, qty: r6(l.rec.qty + q) });
-  else if (l.rec) l.rec.ordered_qty = r6(l.ordered - q);
+  else if (l.rec) { l.rec.ordered_qty = r6(l.ordered - q); promiseLess(l.rec, q); }
   else if (l.done && o.replace) {
     ds.closed_orders = ds.closed_orders!.filter((c) => c !== l.done);
     const was = (l.done.source_order ?? {}) as Partial<Receipt>;
@@ -530,7 +550,7 @@ export function undoReturn(ds: Dataset, movement: string, day: string): void {
   const l = purchaseLines(ds).get(r.order);
   if (r.replace && ((replacementsDue(ds).get(r.id) ?? 0) < r.qty - EPS || (l && l.open < r.qty - EPS))) no(`${r.id} is replaced already, so it can't be undone.`);
   if (l?.rec && r.replace) { l.rec.ordered_qty = l.ordered; l.rec.qty = r6(l.rec.qty - r.qty); if (l.rec.qty <= EPS) closeLine(ds, l.rec, day); }
-  else if (l?.rec) l.rec.ordered_qty = r6(l.ordered + r.qty);
+  else if (l?.rec) { l.rec.ordered_qty = r6(l.ordered + r.qty); promiseLess(l.rec, -r.qty); }
   else if (l?.done && !r.replace) {
     const more = r6(r.qty - (r.extra ?? 0));
     Object.assign(l.done, { ordered_qty: r6(l.done.ordered_qty + more), delivered_qty: r6(l.done.delivered_qty + r.qty) });

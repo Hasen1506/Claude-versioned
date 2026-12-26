@@ -4,6 +4,7 @@ import { measured } from "./accuracy.ts";
 import crypto from "node:crypto";
 import { addDays, carryingRate, computePlanBundle, diffDays, toCompanyCurrency, validateDataset } from "./core.ts";
 import { BUCKETS, capitalAt, CREDIT, netQty, stockOnStart, TREND_WEEKS, type Capital } from "./capital.ts";
+import { stillToCome } from "./purchases.ts";
 import { buildSalesView } from "./selling.ts";
 import { costToServe } from "./ledger.ts";
 import { runPromise, runPurchasing } from "./planning.ts";
@@ -504,7 +505,7 @@ function addUp(items: WorkItem[]): number {
 // ---- fixes ----------------------------------------------------------------------------------------------------------
 class NoFix extends Error {}
 const expected = (r: Receipt) => r.confirmed_date ?? r.due_date;
-const expectedQty = (r: Receipt) => r.confirmed_qty ?? r.qty;
+const expectedQty = stillToCome;
 
 /** The latest delivery date that has the goods checked in and usable on `need`, never before the planning start. */
 function dueFor(ds: Dataset, r: Receipt, need: string): string {
