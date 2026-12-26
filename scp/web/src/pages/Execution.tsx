@@ -93,10 +93,10 @@ function Nav({ view, res, ds }: { view: View; res: ActualsView | null; ds: Datas
       { id: "count", label: "Count stock" },
       ...(ds.batches?.length || view === "batches" ? [{ id: "batches" as View, label: "Batches and expiry", count: ds.batches?.length }] : []),
       { id: "orders", label: "Goods in & out", count: res?.open_orders.length },
-      { id: "journal", label: "Movement journal", count: ds.movements?.length ?? 0 },
+      { id: "journal", label: "Movement journal", more: true, count: ds.movements?.length ?? 0 },
       { id: "roll", label: "Start a new week" },
-      { id: "accuracy", label: "Forecast accuracy", count: res?.accuracy.series.length },
-      { id: "yield", label: "Parts used", count: res?.yields?.filter((y) => y.change).length || undefined },
+      { id: "accuracy", label: "Forecast accuracy", more: true, count: res?.accuracy.series.length },
+      { id: "yield", label: "Parts used", more: true, count: res?.yields?.filter((y) => y.change).length || undefined },
     ]} />
   );
 }

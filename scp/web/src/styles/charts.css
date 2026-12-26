@@ -26,7 +26,7 @@
 .chart .band { opacity: 0.16; }
 .chart .today { stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 3 3; }
 .chart .event-span { fill: var(--hl); opacity: 0.22; }
-.legend { display: flex; gap: 14px; flex-wrap: wrap; font: 12px var(--mono); color: var(--text-2); }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font: 12px var(--font); color: var(--text-2); }
 .legend .key { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 6px; }
 .legend .key.box { height: 10px; width: 10px; }
 .legend .key.dot { height: 10px; width: 10px; border-radius: 50%; }
@@ -35,7 +35,7 @@
 
 .empty { padding: 48px 24px; text-align: center; color: var(--text-2); }
 .empty h2 { color: var(--text); margin-bottom: 6px; }
-.banner { display: flex; align-items: center; gap: 10px; padding: 9px 12px; margin-bottom: 14px; font-size: 13px; border: var(--rule) solid; border-left-width: 6px; flex-wrap: wrap; }
+.banner { display: flex; align-items: center; gap: 10px; padding: 9px 12px; margin-bottom: 14px; font-size: 13px; border: var(--rule) solid; flex-wrap: wrap; }
 .banner.warning { background: var(--warning-soft); color: var(--warning-text); border-color: var(--warning); }
 .banner.error { background: var(--critical-soft); color: var(--critical-text); border-color: var(--critical); }
 .field-error { color: var(--critical-text); }
@@ -83,7 +83,7 @@
 /* ---- detailed-scheduling planning board ---- */
 .gantt { display: flex; border-top: 1px solid var(--border); }
 .gantt-labels { flex: none; border-right: 1px solid var(--border); background: var(--surface); }
-.gantt-lane-label { display: flex; align-items: center; gap: 4px; padding: 0 10px; font: 12px var(--mono); white-space: nowrap; overflow: hidden; }
+.gantt-lane-label { display: flex; align-items: center; gap: 4px; padding: 0 10px; font: 12px var(--font); white-space: nowrap; overflow: hidden; }
 .gantt-lane-label.first { border-top: 1.5px solid var(--ink); }
 .gantt-labels > .gantt-lane-label:nth-child(2) { border-top: 0; }
 .gantt-scroll { overflow-x: auto; flex: 1; min-width: 0; }

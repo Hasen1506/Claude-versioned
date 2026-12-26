@@ -12,9 +12,6 @@
   font-size: 12px;
   gap: 4px;
 }
-.section-tabs .opt {
-  font-size: 12px;
-}
 
 /* 3. MD04 left column & ledger table: generous first column + tabular nowrap */
 .md04-table td:first-child,

@@ -85,15 +85,15 @@ export function Board({ res, ds, sel, busy, onMove, onRule, ruleDelta, onClearRu
             title="Tries many orders of the jobs and keeps the one with the least lateness and changeover time, weighed as in the settings">
             {busy ? "Working…" : "Improve"}
           </button>
-          <div className="row" style={{ gap: 4 }}>
-            {ZOOMS.map(([l, z]) => <button key={l} className={`btn sm ${zoom === z ? "primary" : ""}`} onClick={() => setZoom(z)}>{l}</button>)}
+          <div className="seg" role="group" aria-label="Time shown">
+            {ZOOMS.map(([l, z]) => <button key={l} type="button" className={zoom === z ? "on" : ""} aria-pressed={zoom === z} onClick={() => setZoom(z)}>{l}</button>)}
           </div>
         </div>}>
         <div className="gantt-toolbar" data-testid="gantt-toolbar">
           <div className="row wrap" style={{ gap: 6 }}>
             <button
               type="button"
-              className={`btn sm ${lateOnly ? "primary" : ""}`}
+              className="btn sm toggle" aria-pressed={lateOnly}
               onClick={() => setLateOnly((v) => !v)}
               data-testid="filter-late-only"
             >
@@ -101,24 +101,24 @@ export function Board({ res, ds, sel, busy, onMove, onRule, ruleDelta, onClearRu
             </button>
             <button
               type="button"
-              className={`btn sm ${bottleneckOnly ? "primary" : ""}`}
+              className="btn sm toggle" aria-pressed={bottleneckOnly}
               onClick={() => setBottleneckOnly((v) => !v)}
               data-testid="filter-bottlenecks"
             >
               Bottlenecks ({filtered.bottleneckResourceIds.size})
             </button>
+            {(ppdsOnly || (ppdsOrderIds.size > 0 && ppdsOrderIds.size < res.orders.length)) && <button
+            type="button"
+            className="btn sm toggle" aria-pressed={ppdsOnly}
+            onClick={() => setPpdsOnly((v) => !v)}
+            data-testid="filter-ppds-only"
+            title="Only products marked for detailed scheduling"
+          >
+            Marked for scheduling ({ppdsOrderIds.size})
+          </button>}
             <button
               type="button"
-              className={`btn sm ${ppdsOnly ? "primary" : ""}`}
-              onClick={() => setPpdsOnly((v) => !v)}
-              data-testid="filter-ppds-only"
-              title="Only products marked for detailed scheduling"
-            >
-              Marked for scheduling ({ppdsOrderIds.size})
-            </button>
-            <button
-              type="button"
-              className={`btn sm ${showLinks ? "primary" : ""}`}
+              className="btn sm toggle" aria-pressed={showLinks}
               onClick={() => setShowLinks((v) => !v)}
               data-testid="toggle-routing-links"
               title="Draw lines between the steps of one production order"
@@ -168,13 +168,14 @@ export function Board({ res, ds, sel, busy, onMove, onRule, ruleDelta, onClearRu
           matchingOrders={filtered.matchingOrderIds}
           routingLinks={showLinks || !!order ? filtered.routingLinks : []}
           filterActive={lateOnly || !!query}
+          frozenDays={ds.scheduling?.frozen_days ?? 0}
         />
         <div className="legend" style={{ padding: "8px 12px" }}>
           {Object.entries(colors).map(([g, c]) => <span key={g}><span className="key box" style={{ background: c }} />{nm.any(g)}</span>)}
           <span><span className="key box gantt-setup-key" />changeover</span>
           <span><span className="key box gantt-off-key" />off shift</span>
           <span><span className="key box" style={{ background: "transparent", outline: "2px solid var(--critical)" }} />late order</span>
-          {showLinks && <span><span className="key box" style={{ background: "var(--ink)", height: 2 }} />routing step link</span>}
+          {showLinks && <span><span className="key box" style={{ background: "var(--ink)", height: 2 }} />link between steps</span>}
           {res.orders.some((o) => o.frozen) && <span><span className="key box" style={{ background: "transparent", outline: "2px dashed var(--ink)" }} />frozen (stays put)</span>}
         </div>
       </Panel>

@@ -21,4 +21,5 @@
 @import "./styles/fit.css";   /* What keeps wide tables, tabs, dialogs and print inside the page */
 @import "./styles/dialogs.css";   /* Home focus, clickable figures and the forecast release dialog */
 @import "./styles/access.css";   /* Focus, touch sizes, high contrast, tables that become cards */
+@import "./styles/desk.css";    /* The working pages: figure strips, tabs, rows that open */
 @import "./styles/water.css";   /* The Water look: a switch over the same pages */

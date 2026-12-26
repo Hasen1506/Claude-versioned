@@ -1,0 +1,91 @@
+/* The working pages: what a planner looks at all day. */
+
+/* A page's figures stand in one strip, read left to right, not in a row of cards. */
+.grid-auto:has(> .tile, > .stat-tile-link):not(:has(> button)) {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0; overflow: clip;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.grid-auto:not(:has(> button)) > .tile, .grid-auto:not(:has(> button)) > .stat-tile-link { border: 0; border-radius: 0; box-shadow: 1px 0 0 var(--border), 0 1px 0 var(--border); }
+.grid-auto:not(:has(> button)) > :is(.tile, .stat-tile-link) .value { font-size: 20px; margin: 0; }
+.grid-auto:not(:has(> button)) .tile { gap: 2px; padding: 11px 16px 12px; background: transparent; }
+.grid-auto:not(:has(> button)) .stat-tile-link .tile { border: 0; border-radius: 0; box-shadow: none; }
+.grid-auto:not(:has(> button)) .stat-tile-link:hover .tile { background: var(--surface-2); }
+.grid-auto:not(:has(> button)) .tile .sub { margin: 0; font-size: 12px; }
+.grid-auto:not(:has(> button)) .tile.hl .value { color: var(--warning-text); }
+.grid-auto:not(:has(> button)) .tile.hl .label { color: var(--text-2); font-weight: 500; }
+
+/* Status inside a table: a coloured word. A framed badge is kept for what stops the work. */
+.flag { font-size: 12px; font-weight: 600; white-space: nowrap; }
+.flag.warning { color: var(--warning-text); }
+.flag.error { color: var(--critical-text); }
+
+/* Start the work higher on the page. */
+.stage-head { padding: 16px 28px 10px; }
+.stage-head-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 20px; align-items: center; }
+.stage-head-top > :is(.stage-head-answer, .kicker) { grid-row: 2; grid-column: 1 / -1; margin: 0; max-width: 100ch; text-wrap: pretty; }
+.stage-head-top > .stage-head-actions { grid-row: 1; grid-column: 2; justify-content: flex-end; }
+.stage-head + .content { padding-top: 10px; }
+.run-again { font-weight: 500; }
+.run-mark { display: none; }
+
+.kpi-card, .sched-kpi-bar { border-radius: var(--radius); overflow: clip; }
+.list-tools { flex: 1 1 0; min-width: min(100%, 420px); }
+.nowrap { white-space: nowrap; }
+
+/* A switch that is on is tinted; the dark button is kept for the page's one main action. */
+.btn.toggle[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); box-shadow: none; }
+.gantt-fence { fill: var(--accent-text); font: 600 12px var(--font); paint-order: stroke; stroke: var(--surface); stroke-width: 4px; }
+
+/* Everything to buy is ticked at first, so it is the line left out that looks different. */
+table.t tr.left-out > td:not(:first-child) { opacity: 0.55; }
+
+/* Tabs used now and then wait under More. */
+.tabs-row { display: flex; align-items: flex-end; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+.tabs-row .tabs { border-bottom: 0; margin-bottom: 0; min-width: 0; }
+.tabs-row .menu-wrap { flex: none; }
+.tabs-row .menu .count { float: right; margin-left: 16px; color: var(--text-3); font: 500 12px var(--mono); }
+
+/* A row that opens something says so before it is pressed. */
+table.t tr.clickable > td:last-child { position: relative; padding-right: 26px; }
+table.t:has(tr.clickable) > thead th:last-child { padding-right: 26px; }
+table.t tr.clickable > td:last-child::after {
+  content: ""; position: absolute; right: 12px; top: 50%; width: 6px; height: 6px; margin-top: -4px;
+  border: solid var(--text-3); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); transition: transform 120ms ease;
+}
+table.t tr.clickable:hover > td:last-child::after, table.t tr.clickable.selected > td:last-child::after { border-color: var(--text); transform: translateX(2px) rotate(45deg); }
+
+/* The quantity is the question: press it to see why. */
+.why-qty { all: unset; cursor: pointer; font-weight: 700; white-space: nowrap; border-radius: 3px; }
+.why-qty::after { content: "why?"; margin-left: 6px; font: 500 12px var(--font); color: var(--accent-text); }
+.why-qty:hover::after, .why-qty[aria-expanded="true"]::after { text-decoration: underline; }
+.why-qty:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (min-width: 1200px) { .buy-what { min-width: 200px; } .buy-what ~ [data-label="Supplier"] { min-width: 150px; } }
+
+/* A page that takes a moment to open shows its shape. */
+.skel { padding: 18px 28px; opacity: 0; animation: skel-in 160ms ease 300ms forwards; }
+.skel i { display: block; background: var(--surface-3); border-radius: var(--radius-xs); animation: shimmer 1.2s ease-in-out infinite alternate; }
+.skel-title { width: 180px; height: 24px; }
+.skel-line { width: min(560px, 80%); height: 14px; margin-top: 12px; }
+.skel-strip { height: 66px; margin-top: 26px; }
+.skel-rows { margin-top: 18px; display: grid; gap: 9px; }
+.skel-rows i { height: 26px; }
+@keyframes skel-in { to { opacity: 1; } }
+
+@media (max-width: 768px) {
+  .stage-head { padding: 12px 16px 8px; }
+  .stage-head-top { grid-template-columns: minmax(0, 1fr); }
+  .stage-head-top > .stage-head-actions { grid-row: 3; grid-column: 1; justify-content: flex-start; gap: 0 12px; }
+  .run-mark { display: inline; font-size: 17px; }
+  .run-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .stage-head-actions .run-again { min-width: 40px; padding-inline: 8px; }
+  .stage-head-actions .stage-how-toggle { padding-inline: 0; }
+  .skel { padding: 14px 16px; }
+  .buy-what, .t.nowrap tr.clickable > td:first-child { white-space: normal; }
+  .t.nowrap tr.clickable > td:first-child { min-width: 132px; }
+  .grid-auto:has(> .tile, > .stat-tile-link):not(:has(> button)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid-auto:not(:has(> button)) .tile { padding: 9px 12px; }
+}
+@media (prefers-reduced-motion: reduce) { .skel i { animation: none; } table.t tr.clickable > td:last-child::after { transition: none; } }
+.hcard .q .sev-icon { margin-right: 7px; vertical-align: -2px; }
+@media (min-width: 1180px) { .grid-auto:has(> :is(.tile, .stat-tile-link):nth-child(6):last-child):not(:has(> button)) { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+.grid-auto .stat-tile-link, .grid-auto .stat-tile-link * { text-decoration: none; }

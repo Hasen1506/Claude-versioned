@@ -16,13 +16,10 @@ tr.total td { font-weight: 800; border-top: 1.5px solid var(--ink); }
 
 /* control tower (P10): KPI cards graded by a status rail (with an icon + label badge, never colour alone) */
 .kpi-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; margin-bottom: 6px; }
-.kpi-card { display: grid; gap: 6px; text-align: left; padding: 10px 12px 10px 16px; background: var(--surface); color: var(--text);
-  border: 1px solid var(--border); border-left: 5px solid var(--text-3); cursor: pointer; font: inherit; }
+.kpi-card { display: grid; gap: 6px; text-align: left; padding: 10px 14px; background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); cursor: pointer; font: inherit; }
 .kpi-card:hover { background: var(--surface-2); }
 .kpi-card.on { box-shadow: inset 0 -3px 0 var(--ink); }
-.kpi-card.good { border-left-color: var(--good); }
-.kpi-card.warning { border-left-color: var(--warning); }
-.kpi-card.critical { border-left-color: var(--critical); }
 .kpi-card .kpi-name { font: 600 13px var(--font); color: var(--text-2); }
 .kpi-card .kpi-value { font: 700 24px/1.05 var(--display); letter-spacing: -0.5px; font-variant-numeric: tabular-nums; }
 .kpi-card .kpi-foot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font: 12px var(--font); }
@@ -53,7 +50,7 @@ ul.ticks li .sev-icon { margin-top: 1px; }
 .proof-step.bad { border-color: var(--critical); }
 .proof-step .stepno { font: 900 12px var(--display); background: var(--hl); color: var(--on-hl); border: var(--rule) solid var(--ink); width: 24px; height: 24px; display: grid; place-items: center; flex: none; }
 .proof-step .call { font-size: 12px; color: var(--text-3); }
-.proof-step .narr { margin: 0; padding: 9px 12px; font-size: 13px; line-height: 1.45; border-bottom: 1px solid var(--border); border-left: 4px solid var(--hl); background: var(--surface-2); }
+.proof-step .narr { margin: 0; padding: 9px 12px; font-size: 13px; line-height: 1.45; border-bottom: 1px solid var(--border); background: var(--surface-2); }
 table.checks td.ic { width: 22px; padding-right: 0; }
 table.checks .lbl { font-weight: 600; }
 table.checks .why { font: 12px/1.45 var(--mono); color: var(--text-3); margin-top: 3px; max-width: 640px; }
@@ -65,12 +62,11 @@ table.checks tr.fail td { background: var(--critical-soft) !important; }
 button.linkish { border: 0; background: none; padding: 0; color: var(--accent-text); font: inherit; cursor: pointer; text-decoration: underline; }
 
 /* ---- "needs you": situations in plain words (supply plan) ---- */
-.needs { background: var(--surface); border: 1.5px solid var(--ink); }
+.needs { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
 .needs-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; padding: 10px 16px; border-bottom: 1px solid var(--border); }
 .needs-head h2 { font: 700 16px var(--font); text-transform: none; letter-spacing: 0; }
 .situation { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
 .situation:last-child { border-bottom: 0; }
-.situation.error { box-shadow: inset 4px 0 0 var(--hl); }
 .situation .sit-icon { padding-top: 2px; }
 .situation h3 { font: 700 16px/1.35 var(--font); text-transform: none; letter-spacing: 0; }
 .situation p { margin: 3px 0 0; font-size: 14px; line-height: 1.5; max-width: 85ch; }
@@ -101,18 +97,18 @@ details.fold:not([open]) > summary { border-bottom: 0; }
 /* ---- guided setup ---- */
 .setup-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .setup-card { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--border); color: var(--text); text-decoration: none; }
-.setup-card:hover { border-color: var(--ink); box-shadow: inset 4px 0 0 var(--hl); }
+.setup-card:hover { border-color: var(--ink); }
 .setup-card b { font-size: 16px; }
 .setup-card span { font-size: 13px; color: var(--text-2); line-height: 1.45; }
-.qrow { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; margin: 4px 0 10px; }
+.qrow { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px 12px; margin: 4px 0 10px; }
 .qf { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.qf-l { font: 600 12px var(--font); color: var(--text-2); }
+.qf-l { font: 600 12px/16px var(--font); color: var(--text-2); }
 .qf-h { font-size: 12px; color: var(--text-3); max-width: 200px; }
 .qf .select { max-width: 320px; }
-.company-form .qrow { align-items: flex-start; }
+/* a button beside labelled fields stands level with the fields, not with their labels */
+.qrow:has(> .qf) > .btn { margin-top: 19px; }
 .company-form .qf-h { max-width: 62ch; }
 .company-form > .qf { align-self: flex-start; }
-.wz-card.attn { border: var(--rule) solid var(--ink); box-shadow: inset 5px 0 0 var(--hl); }
 button.linkish.wz-head { text-decoration: none; color: var(--text); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; text-align: left; font-size: 14px; }
 .wz-opts { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .wz-opts li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }
