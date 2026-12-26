@@ -82,21 +82,69 @@ export function useKeepInView(bar: RefObject<HTMLElement>, chosen: string, value
   }, [bar, chosen, value]);
 }
 
+/** `more` marks the tabs used now and then: they wait under "More", and the open one of them stands in the row. */
 export function Tabs<T extends string>({ tabs, value, onChange }: {
-  tabs: { id: T; label: string; count?: number }[]; value: T; onChange: (v: T) => void;
+  tabs: { id: T; label: string; count?: number; more?: boolean }[]; value: T; onChange: (v: T) => void;
 }) {
   const bar = useRef<HTMLDivElement>(null);
   useKeepInView(bar, "[aria-selected=true]", value);
-  return (
+  const later = tabs.filter((t) => t.more && t.id !== value);
+  const row = (
     <div ref={bar} className="tabs" role="tablist">
-      {tabs.map((t) => (
+      {tabs.filter((t) => !t.more || t.id === value).map((t) => (
         // a page's settings tab sits apart at the end, so the tabs for the work itself read first
         <button key={t.id} role="tab" aria-selected={t.id === value} className={`tab ${t.id === value ? "active" : ""} ${t.id === "settings" ? "aside" : ""}`}
           onClick={() => onChange(t.id)}>
           {t.label}
-          {t.count !== undefined && <span className="count">{t.count}</span>}
+          {!!t.count && <span className="count">{t.count}</span>}
         </button>
       ))}
+    </div>
+  );
+  if (!later.length) return row;
+  return (
+    <div className="tabs-row">
+      {row}
+      <MenuButton label="More" name="More tabs" className="tab">
+        {later.map((t) => <button key={t.id} type="button" role="menuitem" data-close onClick={() => onChange(t.id)}>
+          {t.label}{t.count ? <span className="count">{t.count}</span> : null}</button>)}
+      </MenuButton>
+    </div>
+  );
+}
+
+/** A button that opens a short list of choices. Escape, a click outside or a choice closes it. */
+export function MenuButton({ label, name = label, className = "btn", children }: { label: string; name?: string; className?: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const off = (e: Event) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: globalThis.KeyboardEvent) => { if (e.key === "Escape") { setOpen(false); button.current?.focus(); } };
+    document.addEventListener("mousedown", off);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
+  }, [open]);
+  return (
+    <div className="menu-wrap" ref={ref}>
+      <button ref={button} type="button" className={className} aria-label={name} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>{label} <span aria-hidden>▾</span></button>
+      {open && <div className="menu" role="menu" aria-label={name} onClick={(e) => { if ((e.target as HTMLElement).closest("[data-close]")) setOpen(false); }}>{children}</div>}
+    </div>
+  );
+}
+
+/** The shape of a page while it opens: heading, answer, figures and rows. It shows only after a moment, so a page
+ *  that opens at once never flashes it. */
+export function PageSkeleton() {
+  return (
+    <div className="skel" role="status">
+      <span className="sr">Opening the page…</span>
+      <div aria-hidden>
+        <i className="skel-title" /><i className="skel-line" />
+        <i className="skel-strip" />
+        <div className="skel-rows">{Array.from({ length: 8 }, (_, i) => <i key={i} />)}</div>
+      </div>
     </div>
   );
 }
@@ -188,10 +236,8 @@ export function StageHeader({ title, kicker, answer, how, howLabel = "How this i
   return (
     <header className="stage-head">
       <div className="stage-head-top">
-        <div className="stage-head-titles">
-          <h1 className="title">{title}</h1>
-          {answer ? <div className="stage-head-answer">{answer}</div> : kicker && <div className="kicker">{kicker}</div>}
-        </div>
+        <h1 className="title">{title}</h1>
+        {answer ? <div className="stage-head-answer">{answer}</div> : kicker && <div className="kicker">{kicker}</div>}
         {(right || howBtn) && (
           <div className="stage-head-actions row wrap">
             {howBtn}
@@ -222,11 +268,14 @@ export function PickRow({ onPick, selected, cell = 0, children }: { onPick: () =
 }
 
 /** Recalculate one page's result. "Plan everything" in the top bar does every page; this is for one. */
-export function RunButton({ running, has, onClick, disabled }: { running: boolean; has: boolean; onClick: () => void; disabled?: boolean }) {
+export function RunButton({ running, has, onClick, disabled, first = "Calculate", testId }: {
+  running: boolean; has: boolean; onClick: () => void; disabled?: boolean; first?: string; testId?: string;
+}) {
+  // once a page has its figures this is the lesser button: an out-of-date page says so and offers it in full
   return (
-    <button className="btn" onClick={onClick} disabled={running || disabled}
+    <button type="button" className={has ? "btn ghost run-again" : "btn primary"} onClick={onClick} data-testid={testId} disabled={running || disabled}
       title="Recalculate this page from the current data. Plan everything, top right, recalculates every page.">
-      {running ? "Calculating…" : has ? "Recalculate" : "Calculate"}
+      {running ? "Calculating…" : has ? <><span className="run-mark" aria-hidden>↻</span><span className="run-word">Recalculate</span></> : first}
     </button>
   );
 }
@@ -318,18 +367,21 @@ export function SolverIO({ answers, from, feeds }: { answers: ReactNode; from: R
   );
 }
 
-export type Theme = "system" | "mono" | "classic" | "noir" | "sepia";
-const THEME_KEY = "scp.theme";
+/** Water is the second look. The others are the colour themes of the current look, which it leaves as they are. */
+export type Theme = "system" | "mono" | "classic" | "noir" | "sepia" | "water";
+const THEME_KEY = "scp.theme", BEFORE_WATER_KEY = "scp.theme.before-water";
+const THEMES: Theme[] = ["system", "mono", "classic", "noir", "sepia", "water"];
+const isTheme = (t: string | null): t is Theme => THEMES.includes(t as Theme);
 const themeListeners = new Set<(t: Theme) => void>();
 
 export function readTheme(): Theme {
   try {
     if (typeof document !== "undefined") {
       const attr = document.documentElement.getAttribute("data-theme");
-      if (attr === "mono" || attr === "classic" || attr === "noir" || attr === "sepia") return attr;
+      if (isTheme(attr)) return attr;
     }
     const t = localStorage.getItem(THEME_KEY);
-    if (t === "mono" || t === "classic" || t === "noir" || t === "sepia" || t === "system") return t;
+    if (isTheme(t)) return t;
   } catch {
     /* storage unavailable */
   }
@@ -337,6 +389,7 @@ export function readTheme(): Theme {
 }
 
 export function applyTheme(t: Theme) {
+  if (t === "water") void import("../lib/waterFont").catch(() => undefined);   // without it the page keeps the font it has
   if (t === "system") document.documentElement.removeAttribute("data-theme");
   else document.documentElement.setAttribute("data-theme", t);
   try {
@@ -347,15 +400,44 @@ export function applyTheme(t: Theme) {
   themeListeners.forEach((fn) => fn(t));
 }
 
-/** Light / Yellow & Black / Noir / Sepia / Auto theme switch. */
-export function ThemeSwitch() {
+/** The theme in use, wherever it was changed. */
+export function useTheme(): Theme {
   const [t, setT] = useState<Theme>(readTheme);
   useEffect(() => {
-    const onChange = (next: Theme) => setT(next);
-    themeListeners.add(onChange);
+    themeListeners.add(setT);
     setT(readTheme());
-    return () => { themeListeners.delete(onChange); };
+    return () => { themeListeners.delete(setT); };
   }, []);
+  return t;
+}
+
+/** The current look or Water, on the same pages. Going back finds the colour theme that was on before. */
+export function pickLook(water: boolean) {
+  const now = readTheme();
+  if (water === (now === "water")) return;
+  let before: string | null = null;
+  try {
+    if (water) localStorage.setItem(BEFORE_WATER_KEY, now);
+    else before = localStorage.getItem(BEFORE_WATER_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+  applyTheme(water ? "water" : isTheme(before) && before !== "water" ? before : "mono");
+}
+
+export function LookSwitch() {
+  const water = useTheme() === "water";
+  return (
+    <div className="seg" role="group" aria-label="Look" data-testid="look-switch">
+      <button type="button" className={water ? "" : "on"} aria-pressed={!water} onClick={() => pickLook(false)}>Current</button>
+      <button type="button" className={water ? "on" : ""} aria-pressed={water} onClick={() => pickLook(true)}>Water</button>
+    </div>
+  );
+}
+
+/** Light / Yellow & Black / Noir / Sepia / Auto theme switch. */
+export function ThemeSwitch() {
+  const t = useTheme();
   const opts: [Theme, string, string][] = [
     ["mono", "Light", "Airy modern light"],
     ["classic", "Yellow & Black", "Original bold black & yellow editorial theme"],

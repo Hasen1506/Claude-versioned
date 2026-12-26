@@ -165,7 +165,9 @@ test("a sign-in that ends in mid-edit is made again from the page, and the chang
   await expect(page.getByLabel(/^E-?mail/i)).toHaveValue(asha.email);
   await page.getByLabel(/^Password/).fill(PASSWORD);
   await page.locator("form").getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.getByText("Signed in as Asha")).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`${STOCK.replace(/^.*#/, "#")}$`));   // back on the page they were changing
+  await expect(onHand(page)).toHaveValue("77");
+  await expect(banner(page)).toHaveCount(0);
   await expect.poll(async () => stock((await now(asha, id)).dataset, "MOTOR"), { timeout: 15_000 }).toBe(77);
 });
 
@@ -276,7 +278,7 @@ test("29: somebody else signing in over a sign-in that ended doesn't get the ope
   await page.getByRole("button", { name: "Sign out", exact: true }).first().click();
   await signsIn(page, asha, "Asha");
   await page.goto("/#/");
-  await page.getByRole("button", { name: "Open the example" }).click();
+  await page.getByRole("button", { name: "Open an example plan" }).first().click();
   await (await ourStock(page)).click();
   await page.goto(STOCK);
   await expect(onHand(page)).toHaveValue("77");

@@ -1,7 +1,7 @@
 // Machine load: what the demand asks of each machine week by week before the plan, and what the plan runs on it day by
 // day. The daily load is the plan's own, as the Schedule placed it; the day's capacity is the same arithmetic as
 // Machines & shifts and the engine.
-import { useMemo, useState } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import { api } from "../api/client";
 import type { Dataset, PlannedOrder, PlanResult, Resource, ResourcePlan } from "../api/types";
 import { BucketChart } from "../components/charts";
@@ -61,8 +61,8 @@ function CapacityPage({ ds, sel }: { ds: Dataset; sel?: string }) {
 
   const head = (
     <StageHeader title="Machine load" kicker="Before the plan: in which weeks a machine is asked for more hours than it has. After it: what runs on each day."
-      how={<>First the open demand is counted against each machine's hours, week by week, so you see where hours are missing before you plan. Then the plan fits its runs into those hours, and each day below shows them.
-        An hour is a productive one: shifts × machines × efficiency, with any capacity change that day.</>}
+      how={<>The plan always keeps to the hours of machines, crews and tools. A crew's hours are counted by the day: two runs of one day may need the same people at the same time. First the open demand is counted against each machine's hours, week by week, so you see where hours are missing before you plan. Then the plan fits its runs into those hours, and each day below shows them.
+        An hour is a productive one: shifts × machines × efficiency, with any capacity change that day. The plan always keeps to them. A crew's hours are counted by the day: two runs of one day may need the same people at the same time.</>}
       answer={plan?.ok ? (worst.length
         ? <>{plural(worst.length, "machine or crew", "machines or crews")} {worst.length === 1 ? "has" : "have"} more work than hours on {plural(overDays, "day")};
           the worst is {worst[0].r.name || worst[0].r.id} at {pct(util(worst[0].peak!), 0)} on {day(worst[0].peak!.date)}. Choose a red day to see which runs.</>
@@ -70,11 +70,8 @@ function CapacityPage({ ds, sel }: { ds: Dataset; sel?: string }) {
       right={<>{plan && <Provenance kind="solved" at={run.at} stale={stale} />}
         <RunButton running={run.running} has={!!plan} onClick={() => store.run("plan")} disabled={blocking} /></>} />
   );
-  // who had it on, or off, has to know that it decides something else now
-  const limits = <p className="small muted" style={{ margin: 0 }} data-testid="machine-limits-note">The plan always keeps to the hours of machines, crews and tools. The setting &quot;Plan within machine capacity&quot; no longer counts for that: it is now &quot;Keep to the weekly limits of suppliers and lanes&quot;, and here it is {ds.settings.capacity_constrained ? "on" : "off"}.{" "}
-    A crew&apos;s hours are counted by the day, not by the hour: two runs of one day may need the same people at the same time.</p>;
   if (!plan) {
-    return <div>{head}<div className="content stack">{limits}<WeekLoadPanel ds={ds} /><Panel><Empty title={blocking ? "Fix the data check first" : "No supply plan yet"}>
+    return <div>{head}<div className="content stack"><WeekLoadPanel ds={ds} /><Panel><Empty title={blocking ? "Fix the data check first" : "No supply plan yet"}>
       {blocking ? <a className="btn" href={href("readiness")}>Open the data check</a>
         : <button className="btn" onClick={() => store.run("plan")} disabled={run.running}>Calculate the supply plan</button>}
     </Empty></Panel></div></div>;
@@ -85,7 +82,6 @@ function CapacityPage({ ds, sel }: { ds: Dataset; sel?: string }) {
   }
   return (
     <div>{head}<div className="content stack">
-      {limits}
       <WeekLoadPanel ds={ds} />
       {loads.length === 0 ? <Panel><Empty title="No machines or crews">Add resources and routings to see their load.</Empty></Panel> : <>
         <div className="row wrap" role="tablist" aria-label="Machines and crews">
@@ -265,7 +261,7 @@ function MachineView({ ds, m, plan, stale }: { ds: Dataset; m: MachineLoad; plan
                       if (id && !past) pickMove(id, d.from);
                     }}
                     disabled={false}
-                    style={{ opacity: past ? 0.45 : 1 }}
+                    style={{ opacity: past ? 0.45 : 1, "--full": `${Math.min(100, Math.round(u * 100))}%` } as CSSProperties}
                   >
                     <span className="cap-day-dow">{d.dow}</span>
                     <span className="cap-day-dom mono">{d.from.slice(5)}</span>

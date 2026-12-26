@@ -28,9 +28,9 @@ export function ImpactStrip() {
   return (
     <aside className="impact-strip" aria-label="Impact of latest change" data-testid="impact-strip">
       <div className="impact-head">
-        <span className="impact-kicker">Plan delta</span>
+        <span className="impact-kicker">After your change</span>
         <span className="impact-trigger" title={impact.triggerLabel}>{impact.triggerLabel}</span>
-        <span className="faint small">vs prior run · {impact.at}</span>
+        <span className="faint small">against the plan before · {impact.at}</span>
       </div>
       <div className="impact-cells">
         {visible.map((m) => (
@@ -41,8 +41,8 @@ export function ImpactStrip() {
             title={`${m.label}: ${fmtVal(m, m.before, impact.currency)} → ${fmtVal(m, m.after, impact.currency)} (click to inspect)`}
           >
             <span className="impact-label">{m.label}</span>
-            <span className="impact-val mono">{fmtVal(m, m.after, impact.currency)}</span>
-            <span className="impact-delta mono">{fmtDelta(m, impact.currency)}</span>
+            <span className="impact-val">{fmtVal(m, m.after, impact.currency)}</span>
+            <span className="impact-delta">{fmtDelta(m, impact.currency)}</span>
           </a>
         ))}
       </div>

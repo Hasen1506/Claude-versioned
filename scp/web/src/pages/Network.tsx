@@ -1,68 +1,15 @@
 import { useMemo, useState } from "react";
 import type { Dataset, NetEdge, NetLocation, NetworkView, PlanResult } from "../api/types";
-import { Badge, Empty, Panel, StageHeader, cols, useTooltip } from "../components/ui";
-import { TYPE_LABEL, plural, qty } from "../lib/format";
+import { Badge, Empty, Panel, StageHeader, useTooltip } from "../components/ui";
+import { TYPE_LABEL, modeWord, money, plural, qty } from "../lib/format";
 import { useNames } from "../lib/names";
+import { flowKey, flowsOf, oneLineEach, placeWords, type Flow } from "../lib/flows";
 import { go, href } from "../lib/router";
 import { useStore, NO_ISSUES } from "../state/store";
+import { FlowMap, TYPE_COLOR, layout } from "./network/FlowMap";
+import { Place, PlaceTip } from "./network/Place";
 
-const TYPE_COLOR: Record<string, string> = {
-  supplier: "var(--series-2)", plant: "var(--series-1)", dc: "var(--series-3)", warehouse: "var(--series-3)",
-  store: "var(--series-7)", customer: "var(--series-4)",
-};
 const TYPE_GLYPH: Record<string, string> = { supplier: "S", plant: "P", dc: "D", warehouse: "W", store: "R", customer: "C" };
-const NODE_W = 220;
-const NODE_H = 52;
-const ROW = 68;
-
-interface Placed { loc: NetLocation; x: number; y: number; colIdx: number }
-
-/** Column layout with compacted non-empty echelons and two barycenter sweeps to reduce edge crossings. */
-function layout(net: NetworkView): { placed: Map<string, Placed>; width: number; height: number; colLabels: { x: number; label: string }[] } {
-  const rawCols = Math.max(0, ...net.locations.map((l) => l.layer)) + 1;
-  const rawByCol: NetLocation[][] = Array.from({ length: rawCols }, () => []);
-  const order = ["supplier", "plant", "warehouse", "dc", "store", "customer"];
-  net.locations.forEach((l) => rawByCol[l.layer].push(l));
-
-  // Compact out empty echelon columns so there is never an awkward blank column gap
-  const byCol = rawByCol.filter((c) => c.length > 0);
-  const cols = byCol.length;
-
-  byCol.forEach((c) => c.sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type) || a.region.localeCompare(b.region) || a.id.localeCompare(b.id)));
-  const pos = new Map<string, number>();
-  const assign = () => byCol.forEach((c) => c.forEach((l, i) => pos.set(l.id, i)));
-  assign();
-  const nbrs = new Map<string, string[]>();
-  for (const e of net.edges) {
-    nbrs.set(e.origin, [...(nbrs.get(e.origin) ?? []), e.destination]);
-    nbrs.set(e.destination, [...(nbrs.get(e.destination) ?? []), e.origin]);
-  }
-  for (let sweep = 0; sweep < 4; sweep++) {
-    const cs = sweep % 2 === 0 ? byCol.map((_, i) => i) : byCol.map((_, i) => cols - 1 - i);
-    for (const ci of cs) {
-      const bc = (l: NetLocation) => {
-        const ns = (nbrs.get(l.id) ?? []).filter((n) => pos.has(n));
-        return ns.length ? ns.reduce((s, n) => s + pos.get(n)!, 0) / ns.length : pos.get(l.id)!;
-      };
-      byCol[ci].sort((a, b) => bc(a) - bc(b));
-      assign();
-    }
-  }
-  const maxRows = Math.max(1, ...byCol.map((c) => c.length));
-  const colGap = cols > 1 ? Math.max(280, (1160 - NODE_W) / (cols - 1)) : 280;
-  const width = Math.max(400, (cols - 1) * colGap + NODE_W + 48);
-  const height = maxRows * ROW + 64;
-  const placed = new Map<string, Placed>();
-  const colLabels: { x: number; label: string }[] = [];
-  byCol.forEach((c, ci) => {
-    const x = 24 + ci * colGap;
-    colLabels.push({ x, label: colName(c.map((l) => l.type)) });
-    const offset = ((maxRows - c.length) * ROW) / 2;
-    c.forEach((loc, i) => placed.set(loc.id, { loc, x, y: 44 + offset + i * ROW, colIdx: ci }));
-  });
-  return { placed, width, height, colLabels };
-}
-
 function bomClosure(ds: Dataset, roots: string[]): Set<string> {
   const out = new Set(roots);
   const stack = [...roots];
@@ -75,15 +22,10 @@ function bomClosure(ds: Dataset, roots: string[]): Set<string> {
   return out;
 }
 
-function health(ds: Dataset, issues: { object_type: string; object_id: string; severity: string }[],
-  plan: PlanResult | null): Map<string, { errors: number; warnings: number }> {
-  const out = new Map<string, { errors: number; warnings: number }>();
-  const bump = (loc: string, sev: string) => {
-    const h = out.get(loc) ?? { errors: 0, warnings: 0 };
-    if (sev === "error") h.errors++;
-    else if (sev === "warning") h.warnings++;
-    out.set(loc, h);
-  };
+/** What is wrong at each place, in the plan's and the data check's own words. */
+function problemsOf(ds: Dataset, issues: { object_type: string; object_id: string; severity: string; message: string }[], plan: PlanResult | null): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const add = (loc: string, message: string) => { const l = out.get(loc) ?? []; if (!l.includes(message)) out.set(loc, [...l, message]); };
   const locOfObject = (t: string, id: string): string | null => {
     if (t === "location") return id;
     if (t === "location_product") return id.split("/")[0];
@@ -96,11 +38,11 @@ function health(ds: Dataset, issues: { object_type: string; object_id: string; s
   };
   for (const i of issues) {
     const l = locOfObject(i.object_type, i.object_id);
-    if (l) bump(l, i.severity);
+    if (l && i.severity === "error") add(l, i.message);
   }
   for (const e of plan?.exceptions ?? []) {
     const l = e.location ?? (e.resource ? ds.resources?.find((r) => r.id === e.resource)?.location : null);
-    if (l) bump(l, e.severity);
+    if (l && e.severity === "error") add(l, e.message);
   }
   return out;
 }
@@ -134,7 +76,8 @@ function computeBlastRadius(edges: NetEdge[], root: string): { upstream: Set<str
 export function Network({ route }: { route: string[] }) {
   const nm = useNames();
   const ds = useStore((s) => s.dataset);
-  const net = useStore((s) => s.network);
+  const whole = useStore((s) => s.network);
+  const net = useMemo(() => (whole ? { ...whole, edges: oneLineEach(whole.edges) } : null), [whole]);
   const issues = useStore((s) => s.validation?.issues ?? NO_ISSUES);
   const plan = useStore((s) => s.runs.plan.data);
   const [product, setProduct] = useState("");
@@ -149,23 +92,10 @@ export function Network({ route }: { route: string[] }) {
   const lay = useMemo(() => (net ? layout(net) : null), [net]);
   const focus = useMemo(() => (ds && product ? (withBom ? bomClosure(ds, [product]) : new Set([product])) : null),
     [ds, product, withBom]);
-  const hp = useMemo(() => (net && ds ? health(ds, issues, plan) : new Map()), [net, ds, issues, plan]);
+  const hp = useMemo(() => (net && ds ? problemsOf(ds, issues, plan) : new Map<string, string[]>()), [net, ds, issues, plan]);
 
-  // Planned flow volume per edge (origin -> destination)
-  const edgeVolume = useMemo(() => {
-    const m = new Map<string, number>();
-    if (!plan?.ok) return m;
-    for (const o of plan.orders ?? []) {
-      const from = o.origin;
-      const to = o.location;
-      if (from && to && from !== to) {
-        const k = `${from}|${to}`;
-        m.set(k, (m.get(k) ?? 0) + (o.qty ?? 0));
-      }
-    }
-    return m;
-  }, [plan]);
-  const maxEdgeVol = useMemo(() => Math.max(1, ...edgeVolume.values()), [edgeVolume]);
+  const flows = useMemo(() => flowsOf(plan, focus), [plan, focus]);
+  const words = useMemo(() => placeWords(plan, net?.locations ?? [], focus), [plan, net, focus]);
 
   // Peak machine utilization per plant location
   const peakUtilByLoc = useMemo(() => {
@@ -224,43 +154,42 @@ export function Network({ route }: { route: string[] }) {
             <option value="">All products</option>
             {products.map((p) => <option key={p} value={p}>{nm.prod(p)}</option>)}
           </select>
-          <label className="row small"><input type="checkbox" checked={withBom} onChange={(e) => setWithBom(e.target.checked)} /> With its parts</label>
-          <label className="row small"><input type="checkbox" checked={animateFlows} onChange={(e) => setAnimateFlows(e.target.checked)} /> Moving lines</label>
-          {selected && (
-            <label className="row small"><input type="checkbox" checked={blastMode} onChange={(e) => setBlastMode(e.target.checked)} /> Only what it touches</label>
-          )}
-          {!geo && (
-            <div className="row" role="group" aria-label="Zoom">
-              <button type="button" className="btn sm" onClick={() => setZoom((z) => Math.max(0.65, Math.round((z - 0.15) * 100) / 100))} aria-label="Zoom out">−</button>
-              <button type="button" className="btn sm" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
-              <button type="button" className="btn sm" onClick={() => setZoom((z) => Math.min(1.6, Math.round((z + 0.15) * 100) / 100))} aria-label="Zoom in">+</button>
-            </div>
-          )}
-          <div className="row" role="group" aria-label="View">
-            <button className={`btn sm ${!geo ? "primary" : ""}`} onClick={() => setGeo(false)}>Flow</button>
-            <button className={`btn sm ${geo ? "primary" : ""}`} onClick={() => setGeo(true)} disabled={!geoOk}
-              title={geoOk ? "" : "Add latitude/longitude to locations"}>Geography</button>
+          <div className="seg" role="group" aria-label="View">
+            <button type="button" className={geo ? "" : "on"} aria-pressed={!geo} onClick={() => setGeo(false)}>Flow</button>
+            <button type="button" className={geo ? "on" : ""} aria-pressed={geo} onClick={() => setGeo(true)} disabled={!geoOk}
+              title={geoOk ? undefined : "Add latitude and longitude to at least two places first"}>Geography</button>
           </div>
       </>} />
       <div className="content">
       {net.cycles.length > 0 && <div className="banner error"><Badge sev="error">Circular sourcing</Badge>{plural(net.cycles.length, "loop")} of places that supply each other. <a href={href("readiness")}>See the data check</a>.</div>}
       {blast && selected && (
-        <div className="banner info" style={{ marginBottom: 10 }}>
+        <div className="banner info">
           <span><b>{nm.loc(selected)}</b> is supplied by {plural(blast.upstream.size - 1, "place")}, and {plural(blast.downstream.size - 1, "place")} {blast.downstream.size === 2 ? "depends" : "depend"} on it.</span>
           <span className="spacer" />
           <a className="btn sm" href={href("network")}>Clear selection</a>
         </div>
       )}
-      <div className="split" style={cols(selected ? "minmax(0,1fr) 380px" : "minmax(0,1fr)")}>
+      <div className="stack">
         <Panel flush>
-          <div className="legend" style={{ padding: "10px 14px 0" }}>
-            {Object.entries(TYPE_LABEL).filter(([t]) => net.locations.some((l) => l.type === t)).map(([t, label]) => (
-              <span key={t}><span className="key box" style={{ background: TYPE_COLOR[t] }} />{label}</span>
-            ))}
-            <span><span className="key" style={{ background: "var(--text-3)" }} />Transport lane</span>
-            <span><span className="key" style={{ background: "var(--series-2)" }} />Purchasing</span>
-            <span><span className="key box" style={{ background: "var(--critical)" }} />Bottleneck (&ge;90% load)</span>
+          <div className="row wrap net-tools">
+            <span className="small muted">{geo ? "Places by where they are." : flows.size
+              ? <>The wider the line, the more {product ? "of it " : ""}the plan moves along it, by value, over {plural(plan!.buckets.length, "week")}.</> : "Plan everything to see how much moves along each line."}</span>
+            <span className="spacer" />
+            {product && <label className="row small"><input type="checkbox" checked={withBom} onChange={(e) => setWithBom(e.target.checked)} /> With its parts</label>}
+            {selected && <label className="row small"><input type="checkbox" checked={blastMode} onChange={(e) => setBlastMode(e.target.checked)} /> Only what it touches</label>}
+            {!geo && <>
+              {flows.size > 0 && <label className="row small"><input type="checkbox" checked={animateFlows} onChange={(e) => setAnimateFlows(e.target.checked)} /> Moving lines</label>}
+              <div className="row net-zoom" role="group" aria-label="Zoom">
+                <button type="button" className="btn sm" onClick={() => setZoom((z) => Math.max(0.65, Math.round((z - 0.15) * 100) / 100))} aria-label="Zoom out">−</button>
+                <button type="button" className="btn sm" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
+                <button type="button" className="btn sm" onClick={() => setZoom((z) => Math.min(1.6, Math.round((z + 0.15) * 100) / 100))} aria-label="Zoom in">+</button>
+              </div></>}
           </div>
+          {geo && <div className="legend" style={{ padding: "8px 16px 0" }}>
+            {Object.entries(TYPE_LABEL).filter(([k]) => net.locations.some((l) => l.type === k)).map(([k, label]) => (
+              <span key={k}><span className="key box" style={{ background: TYPE_COLOR[k] }} />{label}</span>
+            ))}
+          </div>}
           <div className="net" style={{ overflowX: "auto" }}>
             {geo ? (
               <GeoMap
@@ -268,98 +197,20 @@ export function Network({ route }: { route: string[] }) {
                 selected={selected}
                 active={active}
                 edgeActive={edgeActive}
-                edgeVolume={edgeVolume}
+                flows={flows}
+                currency={plan?.currency ?? "INR"}
                 peakUtilByLoc={peakUtilByLoc}
                 tip={tip}
               />
             ) : (
-              <svg
-                viewBox={`0 0 ${lay.width} ${lay.height}`}
-                style={{ width: `${Math.round(zoom * 100)}%`, minWidth: selected ? undefined : lay.width * 0.78 * zoom }}
-                role="img"
-                aria-label="Network flow map"
-                data-testid="network-flow-svg"
-              >
-                {lay.colLabels.map((c, ci) => (
-                  <text key={ci} className="col-label" x={c.x} y={24}>{c.label}</text>
-                ))}
-                {net.edges.map((e) => {
-                  const a = lay.placed.get(e.origin);
-                  const b = lay.placed.get(e.destination);
-                  if (!a || !b) return null;
-                  const x1 = a.x + NODE_W, y1 = a.y + NODE_H / 2, x2 = b.x, y2 = b.y + NODE_H / 2;
-                  const back = x2 <= x1;
-                  const d = back
-                    ? `M${a.x + NODE_W / 2},${a.y + NODE_H} C${a.x + NODE_W / 2},${a.y + NODE_H + 40} ${b.x + NODE_W / 2},${b.y + NODE_H + 40} ${b.x + NODE_W / 2},${b.y + NODE_H}`
-                    : `M${x1},${y1} C${(x1 + x2) / 2},${y1} ${(x1 + x2) / 2},${y2} ${x2},${y2}`;
-                  const on = edgeActive(e);
-                  const hot = selected && (e.origin === selected || e.destination === selected);
-                  const vol = edgeVolume.get(`${e.origin}|${e.destination}`) ?? 0;
-                  const strokeW = vol > 0 ? 1.8 + 2.8 * Math.sqrt(vol / maxEdgeVol) : 1.5;
-                  return (
-                    <g key={`${e.kind}-${e.origin}-${e.destination}`}>
-                      <path
-                        className={`edge ${e.kind} ${on ? "" : "dim"} ${hot ? "hot" : ""}`}
-                        d={d}
-                        style={{ strokeWidth: strokeW }}
-                      />
-                      {animateFlows && on && (vol > 0 || !plan?.ok) && (
-                        <path
-                          className={`edge-flow-pulse ${e.kind}`}
-                          d={d}
-                          style={{ strokeWidth: Math.max(1.5, strokeW * 0.65) }}
-                        />
-                      )}
-                      <path className="edge-hit" d={d} onMouseMove={(ev) => tip.show(ev, <EdgeTip e={e} vol={vol} />)} onMouseLeave={tip.hide} />
-                    </g>
-                  );
-                })}
-                {[...lay.placed.values()].map(({ loc, x, y }) => {
-                  const h = hp.get(loc.id);
-                  const pk = peakUtilByLoc.get(loc.id) ?? 0;
-                  const isHotPlant = pk >= 0.9;
-                  const hasAlert = Boolean(h && (h.errors > 0 || h.warnings > 0));
-                  const isUpstream = blast && loc.id !== selected && blast.upstream.has(loc.id);
-                  const isDownstream = blast && loc.id !== selected && blast.downstream.has(loc.id);
-                  const titleChars = hasAlert ? 17 : 21;
-                  const subChars = isHotPlant ? 15 : 21;
-                  return (
-                    <g key={loc.id} className={`node ${selected === loc.id ? "sel" : ""} ${active(loc) ? "" : "dim"} ${isHotPlant ? "bottleneck" : ""}`}
-                      transform={`translate(${x},${y})`} style={{ cursor: "pointer" }}
-                      onClick={() => go("network", loc.id)} onMouseMove={(ev) => tip.show(ev, <NodeTip loc={loc} peakUtil={pk} />)}
-                      onMouseLeave={tip.hide}>
-                      <rect width={NODE_W} height={NODE_H} rx={4} />
-                      <circle cx={21} cy={NODE_H / 2} r={11.5} fill={TYPE_COLOR[loc.type]} />
-                      <text x={21} y={NODE_H / 2 + 4} textAnchor="middle" style={{ fill: "#fff", fontSize: 12, fontWeight: 700 }}>{TYPE_GLYPH[loc.type]}</text>
-                      <text x={40} y={21}>{trunc(loc.name || loc.id, titleChars)}</text>
-                      <text className="sub" x={40} y={37}>
-                        {isUpstream ? "↑ " : isDownstream ? "↓ " : ""}
-                        {trunc(loc.name && loc.name !== loc.id ? loc.id : TYPE_LABEL[loc.type], subChars)}
-                      </text>
-                      {hasAlert && h && (
-                        <g transform={`translate(${NODE_W - 34}, 6)`}>
-                          <rect x={0} y={0} width={28} height={16} rx={3} style={{ fill: h.errors ? "var(--critical)" : "var(--warning)", stroke: "none" }} />
-                          <text x={14} y={11.5} textAnchor="middle" style={{ fill: h.errors ? "#fff" : "#111", fontSize: 12, fontWeight: 700 }}>
-                            {h.errors ? `!${h.errors}` : `▲${h.warnings}`}
-                          </text>
-                        </g>
-                      )}
-                      {isHotPlant && (
-                        <g transform={`translate(${NODE_W - 46}, ${NODE_H - 20})`}>
-                          <rect x={0} y={0} width={40} height={15} rx={3} style={{ fill: "var(--critical)", stroke: "none" }} />
-                          <text x={20} y={11} textAnchor="middle" style={{ fill: "#fff", fontSize: 12, fontWeight: 700 }}>
-                            {Math.round(pk * 100)}%
-                          </text>
-                        </g>
-                      )}
-                    </g>
-                  );
-                })}
-              </svg>
+              <FlowMap net={net} lay={lay} selected={selected} active={active} edgeActive={edgeActive} flows={flows} words={words} problems={hp}
+                currency={plan?.currency ?? ds.settings.currency ?? "INR"} moving={animateFlows} zoom={zoom} tip={tip}
+                edgeTip={(e) => <EdgeTip e={e} flow={flows.get(flowKey(e.origin, e.destination))} currency={plan?.currency ?? "INR"} />}
+                nodeTip={(l) => <PlaceTip loc={l} load={peakUtilByLoc.get(l.id) ?? 0} />} />
             )}
           </div>
         </Panel>
-        {selected && <LocationPanel id={selected} ds={ds} net={net} plan={plan} />}
+        {selected && <Place id={selected} ds={ds} net={net} plan={plan} problems={hp.get(selected) ?? []} />}
       </div>
       {tip.node}
       </div>
@@ -367,33 +218,18 @@ export function Network({ route }: { route: string[] }) {
   );
 }
 
-function colName(types: string[]): string {
-  const t = [...new Set(types)];
-  if (t.length === 1) return `${TYPE_LABEL[t[0]]}s`;
-  return t.map((x) => TYPE_LABEL[x]).join(" / ");
-}
-
-const trunc = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
-
-function EdgeTip({ e, vol = 0 }: { e: NetEdge; vol?: number }) {
+function EdgeTip({ e, flow, currency }: { e: NetEdge; flow?: Flow; currency: string }) {
+  const nm = useNames();
+  const top = [...(flow?.lines ?? [])].sort((a, b) => b.qty - a.qty);
   return (
     <div>
-      <div style={{ fontWeight: 600 }}>{e.origin} → {e.destination}</div>
-      <div className="muted">{e.kind === "lane" ? `Lane ${e.ids.join(", ")}` : `Purchasing ${e.ids.join(", ")}`}</div>
-      {e.modes.length > 0 && <div>Modes: {e.modes.join(", ")}{e.transit_days !== null && ` · ${e.transit_days} d transit`}</div>}
-      {vol > 0 && <div><b>Planned to move:</b> {qty(Math.round(vol))} units</div>}
-      <div>Products: {e.products ? e.products.join(", ") : "all"}</div>
-    </div>
-  );
-}
-
-function NodeTip({ loc, peakUtil = 0 }: { loc: NetLocation; peakUtil?: number }) {
-  return (
-    <div>
-      <div style={{ fontWeight: 600 }}>{loc.name}</div>
-      <div className="muted">{TYPE_LABEL[loc.type]}{loc.region && ` · ${loc.region}`}</div>
-      <div>{loc.products.length} product(s){loc.resources.length > 0 && ` · ${loc.resources.length} resource(s)`}</div>
-      {peakUtil > 0 && <div><b>Busiest machine at its fullest:</b> {Math.round(peakUtil * 100)}%</div>}
+      <div style={{ fontWeight: 600 }}>{nm.loc(e.origin)} → {nm.loc(e.destination)}</div>
+      <div className="muted">{e.kind === "purchase" ? "Bought" : "Moved"}{e.modes.length > 0 && `, ${e.modes.map(modeWord).join(", ").toLowerCase()}`}{e.transit_days !== null && `, ${plural(e.transit_days, "day")} on the way`}</div>
+      {flow ? <>
+        <div><b>{plural(flow.orders, "planned order")}</b>{flow.value > 0 && <>, worth {money(flow.value, currency)}{flow.unpriced && " without the goods that have no price"}</>}</div>
+        {top.slice(0, 4).map((l) => <div key={l.product}>{qty(l.qty)} {nm.prod(l.product)}</div>)}
+        {top.length > 4 && <div className="muted">and {plural(top.length - 4, "more product")}</div>}
+      </> : <div>Nothing planned along it.</div>}
     </div>
   );
 }
@@ -449,12 +285,13 @@ function detectDenseHub(pts: NetLocation[]): NetLocation[] | null {
   return null;
 }
 
-function GeoMap({ net, selected, active, edgeActive, edgeVolume, peakUtilByLoc, tip }: {
+function GeoMap({ net, selected, active, edgeActive, flows, currency, peakUtilByLoc, tip }: {
   net: NetworkView;
   selected?: string;
   active: (l: NetLocation) => boolean;
   edgeActive: (e: NetEdge) => boolean;
-  edgeVolume: Map<string, number>;
+  flows: Map<string, Flow>;
+  currency: string;
   peakUtilByLoc: Map<string, number>;
   tip: ReturnType<typeof useTooltip>;
 }) {
@@ -776,11 +613,10 @@ function GeoMap({ net, selected, active, edgeActive, edgeVolume, peakUtilByLoc, 
             const cx = mx - (dy / Math.max(1, dist)) * curve;
             const cy = my + (dx / Math.max(1, dist)) * curve;
             const d = dist > 45 ? `M${x1},${y1} Q${cx},${cy} ${x2},${y2}` : `M${x1},${y1} L${x2},${y2}`;
-            const vol = edgeVolume.get(`${e.origin}|${e.destination}`) ?? 0;
             return (
               <g key={`${e.kind}-${e.origin}-${e.destination}`}>
                 <path className={`edge ${e.kind} ${edgeActive(e) ? "" : "dim"}`} d={d} fill="none" />
-                <path className="edge-hit" d={d} fill="none" onMouseMove={(ev) => tip.show(ev, <EdgeTip e={e} vol={vol} />)} onMouseLeave={tip.hide} />
+                <path className="edge-hit" d={d} fill="none" onMouseMove={(ev) => tip.show(ev, <EdgeTip e={e} flow={flows.get(flowKey(e.origin, e.destination))} currency={currency} />)} onMouseLeave={tip.hide} />
               </g>
             );
           })}
@@ -837,7 +673,7 @@ function GeoMap({ net, selected, active, edgeActive, edgeVolume, peakUtilByLoc, 
                 className={`node ${active(l) ? "" : "dim"}`}
                 style={{ cursor: "pointer" }}
                 onClick={() => go("network", l.id)}
-                onMouseMove={(ev) => tip.show(ev, <NodeTip loc={l} peakUtil={pk} />)}
+                onMouseMove={(ev) => tip.show(ev, <PlaceTip loc={l} load={pk} />)}
                 onMouseLeave={tip.hide}
               >
                 {isSel && <circle cx={b.node.vx} cy={b.node.vy} r={16} fill={TYPE_COLOR[l.type]} opacity={0.2} />}
@@ -871,75 +707,6 @@ function GeoMap({ net, selected, active, edgeActive, edgeVolume, peakUtilByLoc, 
           })}
         </g>
       </svg>
-    </div>
-  );
-}
-
-function LocationPanel({ id, ds, net, plan }: { id: string; ds: Dataset; net: NetworkView; plan: PlanResult | null }) {
-  const loc = net.locations.find((l) => l.id === id);
-  const raw = ds.locations?.find((l) => l.id === id);
-  if (!loc || !raw) return <Panel><div className="faint">Location {id} not found.</div></Panel>;
-  const nodes = net.nodes.filter((n) => n.location === id);
-  const inbound = net.edges.filter((e) => e.destination === id);
-  const outbound = net.edges.filter((e) => e.origin === id);
-  const planned = new Set((plan?.nodes ?? []).filter((n) => n.location === id).map((n) => n.product));
-  return (
-    <Panel title={<div className="context-bar"><span>{TYPE_LABEL[loc.type]}</span><span>›</span><b>{loc.id}</b></div>}
-      actions={<><a className="btn sm" href={href("data", "locations", id)}>Edit</a><a className="btn ghost sm" href={href("network")}>Close</a></>}>
-      <div className="stack">
-        <div>
-          <div style={{ fontWeight: 600 }}>{loc.name}</div>
-          <div className="muted small">{loc.region || "—"}{raw.calendar && ` · calendar ${raw.calendar}`}
-            {raw.storage_capacity_m3 != null && ` · ${raw.storage_capacity_m3} m³ storage`}</div>
-        </div>
-        {loc.resources.length > 0 && (
-          <div>
-            <h3 style={{ marginBottom: 4 }}>Resources</h3>
-            <div className="chips">{loc.resources.map((r) => <a key={r} className="chip" href={href("data", "resources", r)}>{r}</a>)}</div>
-          </div>
-        )}
-        <div>
-          <h3 style={{ marginBottom: 4 }}>{loc.type === "supplier" ? "Sells" : "Products planned here"}</h3>
-          {loc.type === "supplier" ? (
-            <div className="chips">{loc.products.map((p) => <span key={p} className="chip">{p}</span>)}</div>
-          ) : nodes.length ? (
-            <table className="t">
-              <thead><tr><th>Product</th><th>Supplied by</th><th className="num">LLC</th></tr></thead>
-              <tbody>
-                {nodes.sort((a, b) => (a.llc ?? 99) - (b.llc ?? 99) || a.product.localeCompare(b.product)).map((n) => (
-                  <tr key={n.product}>
-                    <td>{planned.has(n.product) ? <a href={href("plan", "node", id, n.product)}>{n.product}</a> : n.product}</td>
-                    <td className="small">{n.options.length ? n.options.map((o) => `${o.kind} ${o.source_id}`).join(", ") : <Badge sev="error">no source</Badge>}</td>
-                    <td className="num">{n.llc ?? "∞"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : <div className="faint small">Nothing is planned at this location yet.</div>}
-        </div>
-        <EdgeList title="Inbound" edges={inbound} other={(e) => e.origin} />
-        <EdgeList title="Outbound" edges={outbound} other={(e) => e.destination} />
-      </div>
-    </Panel>
-  );
-}
-
-function EdgeList({ title, edges, other }: { title: string; edges: NetEdge[]; other: (e: NetEdge) => string }) {
-  if (!edges.length) return null;
-  return (
-    <div>
-      <h3 style={{ marginBottom: 4 }}>{title}</h3>
-      <table className="t">
-        <tbody>
-          {edges.map((e) => (
-            <tr key={`${e.kind}-${e.origin}-${e.destination}`}>
-              <td><a href={href("network", other(e))}>{other(e)}</a></td>
-              <td className="small muted">{e.kind === "lane" ? `${e.modes.join("/")} · ${e.transit_days ?? "?"} d` : "purchase"}</td>
-              <td className="small">{e.products ? e.products.join(", ") : "all products"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
     </div>
   );
 }

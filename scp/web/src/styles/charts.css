@@ -1,19 +1,31 @@
 /* Maps, charts and the planning board. */
 /* ---- network map ---- */
-.net svg { display: block; width: 100%; height: auto; }
-.net .node rect { fill: var(--surface); stroke: var(--ink); stroke-width: 1.5; }
-.net .node.sel rect { stroke: var(--ink); stroke-width: 3; fill: var(--hl); }
-.net .node.sel text { fill: var(--on-hl); }
+.net svg { display: block; width: 100%; height: auto; margin: 0 auto; }
+.net-tools { gap: 6px 16px; padding: 10px 16px 0; }
+.place { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 18px 36px; align-items: start; }
+.place h3 { margin: 0 0 6px; }
+.place table + h3 { margin-top: 18px; }
+.place-wide { grid-column: 1 / -1; }
+.place ul.plain { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.net-zoom { gap: 4px; }
+.net .node, .net .node:hover { cursor: pointer; text-decoration: none; }
+.net .node .shape { fill: var(--surface); stroke: var(--border-strong); stroke-width: 1; }
+.net .node:hover .shape { stroke: var(--text-2); }
+.net .node:focus-visible { outline: none; }
+.net .node:focus-visible .shape { stroke: var(--text); stroke-width: 2.5; }
+.net .node.sel .shape { stroke: var(--text); stroke-width: 2.5; }
 .net .node.dim { opacity: 0.25; }
-.net .node text { fill: var(--text); font: 700 12px var(--display); }
-.net .node text.sub { fill: var(--text-2); font: 12px var(--mono); }
-.net .edge { fill: none; stroke-width: 1.5; }
-.net .edge.lane { stroke: var(--text-3); }
-.net .edge.purchase { stroke: var(--series-2); }
-.net .edge.dim { opacity: 0.12; }
-.net .edge.hot { stroke-width: 3; }
+.net .node text { fill: var(--text); font: 600 13px var(--font); }
+.net .node text.sub { fill: var(--text-2); font: 400 12px var(--font); font-variant-numeric: tabular-nums; }
+.net .node text.sub.bad { fill: var(--critical-text); font-weight: 600; }
+.net .node-icon { fill: none; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.net .node-load { fill: var(--text-3); }
+.net .node-load.bad { fill: var(--critical); }
+.net .edge { fill: none; stroke: color-mix(in srgb, var(--text-3) 42%, var(--surface)); stroke-width: 1.5; }
+.net .edge.dim { opacity: 0.15; }
 .net .edge-hit { fill: none; stroke: transparent; stroke-width: 12; cursor: pointer; }
-.net .col-label { fill: var(--text-3); font: 700 12px var(--mono); text-transform: uppercase; letter-spacing: 0.12em; }
+.net .edge-word { fill: var(--text-2); font: 600 11.5px var(--font); font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--surface); stroke-width: 3px; pointer-events: none; }
+.net .col-label { fill: var(--text-2); font: 600 13px var(--font); }
 .tooltip {
   position: fixed; z-index: 50; pointer-events: none; background: var(--surface); border: var(--rule) solid var(--ink);
   padding: 8px 10px; box-shadow: var(--shadow); font-size: 12px; max-width: 320px;
@@ -26,7 +38,7 @@
 .chart .band { opacity: 0.16; }
 .chart .today { stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 3 3; }
 .chart .event-span { fill: var(--hl); opacity: 0.22; }
-.legend { display: flex; gap: 14px; flex-wrap: wrap; font: 12px var(--mono); color: var(--text-2); }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font: 12px var(--font); color: var(--text-2); }
 .legend .key { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 6px; }
 .legend .key.box { height: 10px; width: 10px; }
 .legend .key.dot { height: 10px; width: 10px; border-radius: 50%; }
@@ -35,7 +47,7 @@
 
 .empty { padding: 48px 24px; text-align: center; color: var(--text-2); }
 .empty h2 { color: var(--text); margin-bottom: 6px; }
-.banner { display: flex; align-items: center; gap: 10px; padding: 9px 12px; margin-bottom: 14px; font-size: 13px; border: var(--rule) solid; border-left-width: 6px; flex-wrap: wrap; }
+.banner { display: flex; align-items: center; gap: 10px; padding: 9px 12px; margin-bottom: 14px; font-size: 13px; border: var(--rule) solid; flex-wrap: wrap; }
 .banner.warning { background: var(--warning-soft); color: var(--warning-text); border-color: var(--warning); }
 .banner.error { background: var(--critical-soft); color: var(--critical-text); border-color: var(--critical); }
 .field-error { color: var(--critical-text); }
@@ -83,7 +95,7 @@
 /* ---- detailed-scheduling planning board ---- */
 .gantt { display: flex; border-top: 1px solid var(--border); }
 .gantt-labels { flex: none; border-right: 1px solid var(--border); background: var(--surface); }
-.gantt-lane-label { display: flex; align-items: center; gap: 4px; padding: 0 10px; font: 12px var(--mono); white-space: nowrap; overflow: hidden; }
+.gantt-lane-label { display: flex; align-items: center; gap: 4px; padding: 0 10px; font: 12px var(--font); white-space: nowrap; overflow: hidden; }
 .gantt-lane-label.first { border-top: 1.5px solid var(--ink); }
 .gantt-labels > .gantt-lane-label:nth-child(2) { border-top: 0; }
 .gantt-scroll { overflow-x: auto; flex: 1; min-width: 0; }

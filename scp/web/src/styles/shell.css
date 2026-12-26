@@ -77,7 +77,6 @@
 .section-tabs a { display: flex; align-items: center; gap: 5px; padding: 9px 10px 8px; color: var(--text-2); font-size: 13px; font-weight: 500; border-bottom: 2px solid transparent; white-space: nowrap; transition: color 140ms ease; }
 .section-tabs a:hover { color: var(--text); text-decoration: none; }
 .section-tabs a.on { color: var(--text); font-weight: 600; border-bottom-color: var(--ink); }
-.section-tabs .opt { font: 500 12px var(--font); color: var(--text-3); }
 
 /* ---- home ---- */
 .home { max-width: 1120px; display: flex; flex-direction: column; gap: 16px; padding-bottom: 20px; }
@@ -102,7 +101,6 @@
 .hgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .hgrid .hcard.wide { grid-column: 1 / -1; }
 .hcard { background: var(--surface); border: 1px solid var(--border); padding: 16px 18px 14px; display: flex; flex-direction: column; gap: 9px; min-width: 0; }
-.hcard.attn { border: var(--rule) solid var(--ink); box-shadow: inset 5px 0 0 var(--hl); padding-left: 21px; }
 .hcard .q { font: 600 13px var(--font); color: var(--text-3); }
 .hcard p { margin: 0; font-size: 14px; line-height: 1.5; }
 .hcard .answer { font-size: 20px; line-height: 1.25; font-weight: 700; letter-spacing: -0.01em; color: var(--text); }
@@ -122,7 +120,7 @@ ul.meters .sq { width: 9px; height: 9px; }
 .sq.warning { background: var(--warning); }
 dl.kv { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; margin: 0; font-size: 14px; }
 dl.kv dt { color: var(--text-2); }
-dl.kv dd { margin: 0; text-align: right; font-family: var(--mono); font-weight: 700; font-variant-numeric: tabular-nums; }
+dl.kv dd { margin: 0; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
 /* Work waiting, by job (Home, Money): the job on the left, its items as links on the right */
 dl.work { display: grid; gap: 10px; margin: 0; font-size: 14px; }
 .work-job { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 4px 12px; align-items: baseline; }
@@ -205,3 +203,29 @@ abbr.term { text-decoration: underline dotted; text-underline-offset: 3px; curso
 .section-band .step { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 7px; width: 26px; height: 26px; display: grid; place-items: center; flex: none; }
 .section-band .title { font: 700 16px var(--font); }
 .section-band .rule { flex: 1; height: 1px; background: var(--border); margin-left: 4px; min-width: 20px; }
+
+/* Home: the week's work by name, one list for each thing to do */
+.todo-week { display: grid; gap: 12px; }
+.todo-week h3 { margin: 0 0 4px; font: 700 15px var(--font); color: var(--text); }
+.todo-week h3 .small { font-weight: 500; margin-left: 4px; }
+.todo-week ul.plain { padding: 0; list-style: none; gap: 4px; }
+.todo-week li { display: grid; grid-template-columns: 5.5ch minmax(0, 1fr) auto; gap: 10px; align-items: baseline; }
+.todo-week li b.num { text-align: right; font-variant-numeric: tabular-nums; }
+.todo-week li.faint { display: block; padding-left: calc(5.5ch + 10px); }
+
+/* The way back after a link inside a page opened another one */
+.cameback { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 20px; font: 600 14px var(--font); color: var(--text); background: var(--surface-2); border-bottom: 1px solid var(--border); text-decoration: none; }
+.cameback:hover { text-decoration: underline; }
+@media (max-width: 720px) { .cameback { min-height: 44px; padding: 0 14px; } }
+
+.kpi-waiting summary { cursor: pointer; font-weight: 600; min-height: 32px; }
+.kpi-waiting ul { margin-top: 6px; }
+
+/* Phone: the board's tools take two rows and its filters one that slides sideways, so the board itself is in reach */
+@media (max-width: 720px) {
+  .board-tools { align-items: flex-end; width: 100%; }
+  .board-tools > label { flex: 1 1 180px; flex-direction: column; align-items: stretch; }
+  .board-tools > label > .select { width: 100% !important; }
+  .gantt-toolbar > .row:first-child { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+  .gantt-toolbar > .row:first-child > * { flex: none; }
+}

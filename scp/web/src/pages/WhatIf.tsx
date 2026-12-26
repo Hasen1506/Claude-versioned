@@ -1,5 +1,6 @@
 // What-if: up to three changes next to today's plan. Every scenario is planned again on a copy; the company's data stay.
 import { useEffect, useMemo, useState } from "react";
+import { useDraft } from "../lib/draft";
 import { chipLabel } from "../../../../server/engine/changeLabel";
 import { api } from "../api/client";
 import type { CaseInfo, Dataset, VersionMeta, WhatIfChip, WhatIfResult, WhatIfScenarioOut } from "../api/types";
@@ -52,8 +53,8 @@ export function WhatIf() {
   const names = useNames();
   const plan = useStore((s) => s.runs.plan.data);
   const presets = useMemo(() => starts(ds, (id) => Math.max(0, ...(plan?.resources.find((r) => r.resource === id)?.buckets.map((b) => b.utilization) ?? []))), [ds, plan]);
-  const [scen, setScen] = useState<Scenario[]>([{ label: TODAY, chips: [] }, { label: "Scenario 1", chips: [] }]);
-  const [active, setActive] = useState(1);
+  const [scen, setScen] = useDraft<Scenario[]>("whatif.scenarios", [{ label: TODAY, chips: [] }, { label: "Scenario 1", chips: [] }]);
+  const [active, setActive] = useDraft("whatif.active", 1);
   const [res, setRes] = useState<WhatIfResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

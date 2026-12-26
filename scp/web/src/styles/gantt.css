@@ -9,9 +9,7 @@
   border-bottom: 1px solid var(--border);
   font-size: 12px;
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-3);
+  color: var(--text-2);
   background: var(--surface-2);
 }
 .gantt-lane-info {
@@ -43,13 +41,11 @@
   fill: var(--text-3);
   font-family: var(--font);
   font-size: 12px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-weight: 600;
 }
 .gantt-date-lbl {
   fill: var(--text-2);
-  font-family: var(--mono);
+  font-family: var(--font);
   font-size: 12px;
   font-weight: 600;
 }

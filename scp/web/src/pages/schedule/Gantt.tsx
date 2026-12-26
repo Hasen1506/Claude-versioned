@@ -1,7 +1,7 @@
 // The Gantt chart, where operations are dragged.
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ScheduledOp, ScheduleResource, ScheduleResult } from "../../api/types";
-import { Badge, useTooltip } from "../../components/ui";
+import { Badge, useTheme, useTooltip } from "../../components/ui";
 import { plural, qty } from "../../lib/format";
 import type { RoutingLink } from "../../lib/impact";
 import { useNames } from "../../lib/names";
@@ -28,7 +28,13 @@ function segments(a: number, b: number, windows: number[][]): [number, number][]
 
 type Drag = { op: ScheduledOp; lane: number; px: number; py: number; dx: number; dy: number; moved: boolean };
 
-export function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, matchingOrders, routingLinks, filterActive }: {
+/** The water in a run's vessel (the Water look): two slow swells across the bar, down to its rounded corners. */
+function wave(x: number, y: number, w: number, h: number) {
+  const r = Math.min(9, w / 2 - 1), top = y + h * 0.56, s = Math.min(3, w / 20);
+  return `M${x + 1} ${top}q${w / 4} ${-s * 2} ${w / 2 - 1} 0t${w / 2 - 1} 0V${y + h - r}q0 ${r - 1} ${-r + 1} ${r - 1}H${x + r}q${-r + 1} 0 ${-r + 1} ${-r + 1}Z`;
+}
+
+export function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, matchingOrders, routingLinks, filterActive, frozenDays }: {
   res: ScheduleResult;
   pxh: number;
   sel: string | null;
@@ -39,7 +45,10 @@ export function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, m
   matchingOrders: Set<string>;
   routingLinks: RoutingLink[];
   filterActive: boolean;
+  /** Days from the start inside which released runs keep their place (scheduling settings). */
+  frozenDays: number;
 }) {
+  const water = useTheme() === "water";
   const tip = useTooltip();
   const nm = useNames();
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -163,6 +172,12 @@ export function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, m
               {l.first && i > 0 && <line x1={0} x2={W} y1={TOP + i * RH} y2={TOP + i * RH} stroke="var(--border-strong)" strokeWidth={1.5} />}
             </g>
           ))}
+          {/* the fence: released runs that start before it stay where they are */}
+          {frozenDays > 0 && frozenDays * 24 < span && <g pointerEvents="none">
+            <rect x={0} y={TOP} width={x(frozenDays * 24)} height={H - TOP} fill="var(--accent)" opacity={0.06} />
+            <line x1={x(frozenDays * 24)} x2={x(frozenDays * 24)} y1={TOP - 6} y2={H} stroke="var(--accent)" strokeWidth={2} />
+            <text x={x(frozenDays * 24) - 5} y={H - 4} textAnchor="end" className="gantt-fence">Released runs stay put until {clockDay(clock(origin, frozenDays * 24))}</text>
+          </g>}
           {selOrder && <>
             {selOrder.parts_ready > selOrder.release + 1e-6 && <>
               <line x1={x(selOrder.parts_ready)} x2={x(selOrder.parts_ready)} y1={TOP} y2={H} stroke="var(--warning)" strokeDasharray="2 3" strokeWidth={2} />
@@ -277,8 +292,9 @@ export function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, m
                 })}
                 {run.map(([a, b], segIdx) => {
                   const rw = Math.max(2.5, x(b) - x(a));
-                  const shortOrd = op.order.replace(/^MO-0*/, "#");
-                  const shortProd = nm.prod(op.product).split(/\s+/).slice(0, 2).join(" ");
+                  // the bar says what is made; its number is on the second line where there is room, and in the bar's title
+                  const name = nm.prod(op.product), room = Math.floor((rw - 10) / 7);
+                  const fit = (t: string) => t.length <= room ? t : room < 3 ? "" : `${t.slice(0, room - 1).trimEnd()}…`;
                   const lateTag = ord?.tardy ? `+${hours(ord.lateness_hours)}` : "";
                   return (
                     <g key={`r${a}`}>
@@ -293,29 +309,35 @@ export function Gantt({ res, pxh, sel, colors, busy, onMove, visibleResources, m
                         strokeWidth={op.late || locked ? 2 : 1}
                         strokeDasharray={locked && !op.late ? "3 2" : undefined}
                       />
+                      {water && rw >= 18 && <path className="gantt-wave" d={wave(x(a), y + 4, rw, h - 8)} aria-hidden />}
+                      {segIdx > 0 && rw >= 48 && (
+                        <text x={x(a) + 6} y={y + h / 2 + 4} style={{ fill: "var(--gantt-sub)", fontSize: 12, fontWeight: 500, pointerEvents: "none" }}>
+                          {fit(name)}
+                        </text>
+                      )}
                       {segIdx === 0 && rw >= 104 && (
                         <>
                           <text x={x(a) + 6} y={y + 18} style={{ fill: "var(--gantt-ink)", fontSize: 12, fontWeight: 700, pointerEvents: "none" }}>
-                            {shortOrd} · {shortProd.slice(0, Math.max(6, Math.floor((rw - 36) / 6.2)))}
+                            {fit(name)}
                           </text>
                           <text x={x(a) + 6} y={y + 31} style={{ fill: "var(--gantt-sub)", fontSize: 12, fontWeight: 600, pointerEvents: "none" }}>
-                            {qty(op.qty)}u · {hours(op.run_hours)}{lateTag ? ` · ${lateTag}` : ""}
+                            {fit(`${qty(op.qty)} · ${lateTag || hours(op.run_hours)} · ${op.order}`)}
                           </text>
                         </>
                       )}
                       {segIdx === 0 && rw >= 48 && rw < 104 && (
                         <>
                           <text x={x(a) + 5} y={y + 18} style={{ fill: "var(--gantt-ink)", fontSize: 12, fontWeight: 700, pointerEvents: "none" }}>
-                            {shortOrd} · {qty(op.qty)}u
+                            {fit(name)}
                           </text>
                           <text x={x(a) + 5} y={y + 30} style={{ fill: "var(--gantt-sub)", fontSize: 12, fontWeight: 600, pointerEvents: "none" }}>
-                            {lateTag || hours(op.run_hours)}
+                            {fit(`${qty(op.qty)}${lateTag ? ` · ${lateTag}` : ""}`)}
                           </text>
                         </>
                       )}
                       {segIdx === 0 && rw >= 18 && rw < 48 && (
                         <text x={x(a) + rw / 2} y={y + h / 2 + 3.5} textAnchor="middle" style={{ fill: "var(--gantt-ink)", fontSize: 12, fontWeight: 700, pointerEvents: "none" }}>
-                          {shortOrd}
+                          {qty(op.qty)}
                         </text>
                       )}
                     </g>

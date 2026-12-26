@@ -4,18 +4,23 @@ import { api } from "./api/client";
 import { mayLeave } from "./lib/leaving";
 import { shelved, unshelve, type Shelved } from "./state/shelf";
 import { SapinaxisLogo } from "./components/SapinaxisLogo";
-import { Badge, FontSwitch, ThemeSwitch, readTheme, useKeepInView } from "./components/ui";
+import { Badge, FontSwitch, LookSwitch, PageSkeleton, ThemeSwitch, pickLook, readTheme, useKeepInView, useTheme } from "./components/ui";
 import { setPlanYear } from "./lib/format";
 import { href, go, useRoute } from "./lib/router";
+import { useBackOffer } from "./lib/cameFrom";
 import { NAV, PAGES, navItemFor, type NavItem } from "./lib/nav";
 import { TWIN_CATALOG, TWIN_CATEGORIES } from "./lib/twins";
 import { cleanCompanyDisplayName } from "./lib/safeMath";
 import { Home, markVisited } from "./pages/Home";
 import { LandingPage } from "./pages/LandingPage";
 import { Privacy } from "./pages/Privacy";
-import { Account } from "./pages/Account";
+import { Account, signOut } from "./pages/Account";
+import { SignInPage, signInCovers } from "./pages/SignInPage";
 import { SaveBanner, SaveChip } from "./components/SaveStatus";
 import { ImpactStrip } from "./components/ImpactStrip";
+import { KeysHelp, RowsSwitch } from "./components/KeysHelp";
+import { LessonStrip, startLesson } from "./components/LessonStrip";
+import { installKeys } from "./lib/keys";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialogHost } from "./components/ConfirmDialog";
 import { PrintPreviewHost } from "./components/PrintPreviewModal";
@@ -119,6 +124,10 @@ export function App() {
   }, [supplier, isAutostart]);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [wsMode] = useWorkspaceMode();
+  const [keysOpen, setKeysOpen] = useState(false);
+  useEffect(() => (supplier ? undefined : installKeys({
+    help: () => setKeysOpen(true), search: () => { setNavOpen(false); setCmdOpen(true); }, plan: () => { if (store.get().dataset) void store.planAll(); },
+  })), [supplier]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
@@ -141,6 +150,7 @@ export function App() {
   const page = route[0] === "sop" && route[1] === "cycle" ? "cycle" : route[0] || "home";
   const companyId = useStore((s) => s.company?.id);
   const signedIn = useStore((s) => !!s.session);
+  const signedOut = useStore((s) => !s.session || !!s.session.ended);
   useEffect(() => { if (ds) markVisited(page); }, [page, ds]);
   useEffect(() => {
     if (supplier || !companyId || !signedIn) collab.disconnect();
@@ -202,30 +212,10 @@ export function App() {
     toHeading();
     return stop;
   }, [page, Boolean(ds)]);
-  // Sync browser tab title, canonical URL, and og:url for SEO and multi-tab clarity
+  // the browser tab names the page and the company
   useEffect(() => {
-    const syncCanonical = () => {
-      try {
-        const canonicalHref = `${window.location.origin}${window.location.pathname}`;
-        let link = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
-        if (!link) {
-          link = document.createElement("link");
-          link.rel = "canonical";
-          document.head.appendChild(link);
-        }
-        link.href = canonicalHref;
-        let ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
-        if (!ogUrl) {
-          ogUrl = document.createElement("meta");
-          ogUrl.setAttribute("property", "og:url");
-          document.head.appendChild(ogUrl);
-        }
-        ogUrl.content = canonicalHref;
-      } catch { /* ignore */ }
-    };
-    syncCanonical();
     if (!ds && (page === "home" || !page)) {
-      document.title = "SAPINAXIS 67 — Supply Chain Planning & Execution OS";
+      document.title = "SAPINAXIS 67: supply chain planning from Excel, with the reason for every number";   // the same as index.html, for a search engine that runs the page
       return;
     }
     document.title = pageDocumentTitle(page, PAGES, ds?.settings.company_name);
@@ -251,6 +241,14 @@ export function App() {
       </>
     );
   }
+  if (signInCovers(route, signedOut)) {
+    return (
+      <>
+        <SignInPage route={route} onSignOut={() => void signOut()} />
+        <ConfirmDialogHost />
+      </>
+    );
+  }
   return (
     <div className={`app ${navOpen ? "nav-open" : ""} ${railCollapsed ? "rail-collapsed" : ""}`}>
       <a className="skip-link" href="#main-content" onClick={(e) => { e.preventDefault(); mainRef.current?.focus(); }}>Skip to main content</a>
@@ -266,10 +264,11 @@ export function App() {
           setNavOpen(false);
           setCmdOpen(true);
         }}
+        onKeys={() => setKeysOpen(true)}
         page={page}
-        
       />
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
+      {keysOpen && <KeysHelp onClose={() => setKeysOpen(false)} />}
       {navOpen && <div className="nav-scrim" onClick={() => setNavOpen(false)} aria-hidden />}
       {ds ? (
         <Rail
@@ -297,10 +296,12 @@ export function App() {
       )}
       <main className="main" id="main-content" tabIndex={-1} ref={mainRef}>
         {item?.tabs && wsMode !== "msme" && wsMode !== "executive" && <SectionTabs item={item} page={page} />}
+        <CameBack />
         <SaveBanner />
+        {ds && <LessonStrip page={page} />}
         {ds && <ImpactStrip />}
         <PageErrorBoundary resetKey={route.join("/")}>
-        <Suspense fallback={<div className="content"><p className="muted" aria-live="polite">Opening the page…</p></div>}>
+        <Suspense fallback={<PageSkeleton />}>
         {page === "proof" ? <Proof route={route} />
           : page === "privacy" ? <Privacy />
           : page === "account" ? <Account route={route} />
@@ -353,6 +354,15 @@ export function App() {
       <PrintPreviewHost />
     </div>
   );
+}
+
+/** After a link inside a page opened another page: the way back to what was being done. */
+function CameBack() {
+  const from = useBackOffer();
+  if (!from) return null;
+  const label = from.page === "home" ? "Home" : from.page === "start" ? "your files" : from.page === "account" ? "your account"
+    : PAGES.find((p) => p.id === from.page)?.label;
+  return <a className="cameback" href={from.hash} data-testid="back-to-page"><span aria-hidden>←</span> Back to {label ?? "where you were"}</a>;
 }
 
 class PageErrorBoundary extends Component<
@@ -434,6 +444,7 @@ function PlanButton() {
 function AppearanceMenu({ page }: { page: string }) {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useWorkspaceMode();
+  const water = useTheme() === "water";
   const hasData = useStore((s) => !!s.dataset);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -449,9 +460,9 @@ function AppearanceMenu({ page }: { page: string }) {
       <button
         type="button"
         className="btn ghost sm"
-        aria-label="Style: colours and font"
+        aria-label="Style: look, colours and font"
         aria-expanded={open}
-        title="Switch color theme (Light, Yellow & Black, Noir, Sepia) and font (Modern Jakarta vs Classic Inter)"
+        title="Look, colour theme and font"
         data-testid="appearance-btn"
         onClick={() => setOpen((o) => !o)}
         style={{ gap: 6, height: 32, padding: "0 10px" }}
@@ -466,13 +477,25 @@ function AppearanceMenu({ page }: { page: string }) {
       {open && (
         <div className="menu appearance-pop" role="dialog" aria-label="Appearance settings" data-testid="appearance-popover">
           <div className="app-pop-group">
-            <div className="app-pop-label">Color Theme</div>
-            <ThemeSwitch />
+            <div className="app-pop-label">Look</div>
+            <LookSwitch />
           </div>
-          <div className="app-pop-group">
-            <div className="app-pop-label">Font &amp; Scale</div>
-            <FontSwitch />
-          </div>
+          {!water && <>
+            <div className="app-pop-group">
+              <div className="app-pop-label">Color Theme</div>
+              <ThemeSwitch />
+            </div>
+            <div className="app-pop-group">
+              <div className="app-pop-label">Font &amp; Scale</div>
+              <FontSwitch />
+            </div>
+          </>}
+          {hasData && (
+            <div className="app-pop-group">
+              <div className="app-pop-label">Rows</div>
+              <RowsSwitch />
+            </div>
+          )}
           {hasData && (
             <div className="app-pop-group">
               <div className="app-pop-label">View</div>
@@ -667,6 +690,8 @@ function RailIcon({ id }: { id: string }) {
       return <svg {...props}><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /></svg>;
     case "promise":
       return <svg {...props}><path d="M9 11l3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></svg>;
+    case "selling":
+      return <svg {...props}><path d="M5 3h14v18l-3-2-2 2-2-2-2 2-2-2-3 2z" /><path d="M9 8h6" /><path d="M9 12h6" /></svg>;
     case "buying":
       return <svg {...props}><circle cx="9" cy="20" r="1.5" /><circle cx="18" cy="20" r="1.5" /><path d="M2 3h3l2.4 12.2a2 2 0 0 0 2 1.6h9.4a2 2 0 0 0 2-1.6L22 7H6" /></svg>;
     case "execution":
@@ -690,6 +715,7 @@ function TopBar({
   railCollapsed,
   onToggleRail,
   onOpenCmd,
+  onKeys,
   page,
 }: {
   navOpen: boolean;
@@ -697,6 +723,7 @@ function TopBar({
   railCollapsed: boolean;
   onToggleRail: () => void;
   onOpenCmd: () => void;
+  onKeys: () => void;
   page: string;
 }) {
   const ds = useStore((s) => s.dataset);
@@ -712,6 +739,7 @@ function TopBar({
   const company = useStore((s) => s.company);
   const session = useStore((s) => s.session);
 
+  const water = useTheme() === "water";
   const [themeNow, setThemeNow] = useState(() => readTheme());
   useEffect(() => {
     const syncTheme = () => setThemeNow(readTheme());
@@ -792,8 +820,11 @@ function TopBar({
           {company && <a role="menuitem" data-close href={href("history")}>History: who changed what</a>}
           {company?.live && <a role="menuitem" data-close href={href("connections")}>Connections: ERP, imports, e-mail</a>}
           <a role="menuitem" data-close href={href("proof")}>Proof: check the numbers</a>
+          <button role="menuitem" data-close onClick={() => void startLesson()}>Learn by doing one week</button>
+          <button role="menuitem" data-close onClick={onKeys}>Keyboard</button>
           <hr />
         </>}
+        <button role="menuitem" data-close className="phone-only" onClick={() => pickLook(!water)}>{water ? "Use the current look" : "Use the Water look"}</button>
         <a role="menuitem" data-close href={href("account")}>{session ? `${session.user.name}: account and companies` : "Sign in"}</a>
         {ds && <>
           <hr />
@@ -928,7 +959,7 @@ function SectionTabs({ item, page }: { item: NavItem; page: string }) {
         return (
           <a key={t.id} href={href(t.id)} className={t.id === page ? "on" : ""} aria-current={t.id === page ? "page" : undefined}
             title={t.question} data-fresh={f}>
-            {t.label}{t.optional && <span className="opt">optional</span>}
+            {t.label}
             {t.id === "readiness" && errors > 0 && <Badge sev="error">{errors}</Badge>}
             {f === "stale" && !s.planning && <span className="rail-dot stale" title="Out of date: the data changed after this was calculated"><span className="sr">out of date</span></span>}
           </a>

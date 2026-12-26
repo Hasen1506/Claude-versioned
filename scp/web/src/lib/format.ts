@@ -125,3 +125,19 @@ export function bucketWords(b: { start: string; end: string; label?: string }): 
   if (days >= 28 && days <= 31 && b.start.endsWith("-01")) return new Date(b.start + "T00:00:00").toLocaleDateString("en-GB", { month: "long" });
   return `the ${days} days from ${day(b.start)}`;
 }
+
+/** Whole numbers that add up to the rounded total: rounding each part by itself can say 183 under a heading of 182. */
+export function wholeParts(parts: number[], total: number): number[] {
+  const out = parts.map(Math.floor);
+  const order = parts.map((p, i) => [p - out[i], i] as const).sort((a, b) => b[0] - a[0]);
+  let left = Math.round(total) - out.reduce((a, b) => a + b, 0);
+  for (const [, i] of order) if (left > 0) { out[i] += 1; left -= 1; }
+  return out;
+}
+
+/** How goods travel, in words. */
+export const MODES: { mode: string; label: string }[] = [
+  { mode: "truck_ftl", label: "Truck (full load)" }, { mode: "truck_ltl", label: "Truck (part load)" }, { mode: "reefer", label: "Refrigerated truck" }, { mode: "rail", label: "Rail" },
+  { mode: "sea", label: "Sea" }, { mode: "air", label: "Air" }, { mode: "courier", label: "Courier" },
+];
+export const modeWord = (mode: string) => MODES.find((m) => m.mode === mode)?.label ?? mode.replace(/_/g, " ");

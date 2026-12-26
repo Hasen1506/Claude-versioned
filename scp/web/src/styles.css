@@ -14,10 +14,13 @@
 @import "./styles/billing.css";   /* Billing, set-up wizard, quality and variants */
 @import "./styles/spacing.css";   /* Room between things */
 @import "./styles/help.css";   /* Appearance, safety stock methods, field help, impact bar, passwords and what-if */
-@import "./styles/landing.css";   /* The logo and the landing page */
+@import "./styles/landing.css";   /* The logo and the company switcher */
+@import "./styles/front.css";   /* The pages before the app: landing and sign-in */
 @import "./styles/material.css";   /* Safety stock working, and the stock and requirements page */
 @import "./styles/gantt.css";   /* The Gantt chart and the load charts beside it */
 @import "./styles/workbench.css";   /* Master data completeness and hierarchies */
 @import "./styles/fit.css";   /* What keeps wide tables, tabs, dialogs and print inside the page */
 @import "./styles/dialogs.css";   /* Home focus, clickable figures and the forecast release dialog */
 @import "./styles/access.css";   /* Focus, touch sizes, high contrast, tables that become cards */
+@import "./styles/desk.css";    /* The working pages: figure strips, tabs, rows that open */
+@import "./styles/water.css";   /* The Water look: a switch over the same pages */

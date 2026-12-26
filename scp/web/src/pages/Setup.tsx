@@ -6,13 +6,14 @@
 //                                    (made here from these parts on this line / bought from / shipped from)
 // Every form writes ordinary master-data records, so Master data stays the place for bulk edits and depth.
 import { useEffect, useMemo, useState, type InputHTMLAttributes, type ReactNode } from "react";
+import { useDraft } from "../lib/draft";
 import { api } from "../api/client";
 import type { Dataset, LocationProduct, NetworkView, ProductionSource, ValidationResult } from "../api/types";
 import { Checklist } from "../components/Checklist";
 import { Kept } from "../components/SaveStatus";
 import { Badge, Edits, Panel, StageHeader } from "../components/ui";
 import { confirmAction } from "../components/ConfirmDialog";
-import { day, TYPE_LABEL } from "../lib/format";
+import { MODES, day, TYPE_LABEL } from "../lib/format";
 import { namesOf } from "../lib/names";
 import { saveSettings } from "../lib/startDay";
 import { postAct } from "./ExecutionStock";
@@ -49,10 +50,6 @@ const PRODUCT_TYPES: { type: string; label: string; what: string }[] = [
   { type: "SFG", label: "Semi-finished", what: "made here, then used to make something else" },
   { type: "RM", label: "Raw material", what: "bought, then used to make something" },
   { type: "PKG", label: "Packaging", what: "bought packing material" },
-];
-const MODES: { mode: string; label: string }[] = [
-  { mode: "truck_ftl", label: "Truck (full load)" }, { mode: "truck_ltl", label: "Truck (part load)" }, { mode: "reefer", label: "Refrigerated truck" }, { mode: "rail", label: "Rail" },
-  { mode: "sea", label: "Sea" }, { mode: "air", label: "Air" }, { mode: "courier", label: "Courier" },
 ];
 const modeLabel = (m: string) => MODES.find((x) => x.mode === m)?.label ?? m;
 const STOCKING = ["plant", "dc", "warehouse", "store"];
@@ -185,14 +182,14 @@ function NetworkBuilder({ ds }: { ds: Dataset }) {
   const net = useStore((s) => s.network);
   const nm = names(ds);
   const locs = ds.locations ?? [];
-  const [name, setName] = useState("");
-  const [type, setType] = useState("plant");
-  const [region, setRegion] = useState("");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [mode, setMode] = useState("truck_ftl");
+  const [name, setName] = useDraft("setup.place.name", "");
+  const [type, setType] = useDraft("setup.place.type", "plant");
+  const [region, setRegion] = useDraft("setup.place.region", "");
+  const [from, setFrom] = useDraft("setup.place.from", "");
+  const [to, setTo] = useDraft("setup.place.to", "");
+  const [mode, setMode] = useDraft("setup.place.mode", "truck_ftl");
   // no silent 2-day default (UX audit): the planner says how long the route takes
-  const [days, setDays] = useState("");
+  const [days, setDays] = useDraft("setup.place.days", "");
   const [msg, setMsg] = useState<string | null>(null);
 
   const addPlace = () => {
@@ -372,12 +369,12 @@ function MiniMap({ net, from, to, onPick }: { net: NetworkView; from: string; to
 // ---- products ------------------------------------------------------------------------------------------------------
 function Products({ ds }: { ds: Dataset }) {
   const setup = useStore((s) => s.validation?.setup ?? NO_SETUP);
-  const [name, setName] = useState("");
-  const [type, setType] = useState("FG");
-  const [uom, setUom] = useState("EA");
-  const [price, setPrice] = useState("");
-  const [group, setGroup] = useState("");
-  const [life, setLife] = useState("");
+  const [name, setName] = useDraft("setup.product.name", "");
+  const [type, setType] = useDraft("setup.product.type", "FG");
+  const [uom, setUom] = useDraft("setup.product.uom", "EA");
+  const [price, setPrice] = useDraft("setup.product.price", "");
+  const [group, setGroup] = useDraft("setup.product.group", "");
+  const [life, setLife] = useDraft("setup.product.life", "");
   const [error, setError] = useState<string | null>(null);
   const prods = ds.products ?? [];
   const groups = [...new Set(prods.map((p) => p.family).filter(Boolean))];
@@ -422,9 +419,9 @@ function Products({ ds }: { ds: Dataset }) {
             <Field label="Counted in" hint={WHOLE.has(uom.trim().toUpperCase()) ? "planned in whole units" : "planned in fractions"}>
               <input className="input" value={uom} onChange={(e) => setUom(e.target.value)} style={{ width: 80 }} aria-label="Unit" list="units" />
               <datalist id="units">{["EA", "BOX", "CASE", "BAG", "DRUM", "KG", "L", "M", "TON"].map((u) => <option key={u} value={u} />)}</datalist></Field>
-            {(type === "FG" || type === "SFG") && <Field label={`Selling price (${cur})`} hint="optional; revenue and margin need it">
+            {(type === "FG" || type === "SFG") && <Field label={`Selling price (${cur})`} hint="optional, for margin">
               <input className="input" type="number" min={0} step="any" value={price} onChange={(e) => setPrice(e.target.value)} style={{ width: 100 }} aria-label="Selling price" /></Field>}
-            <Field label="Product group" hint="optional; rights and reports by group">
+            <Field label="Product group" hint="optional, for reports and rights">
               <input className="input" value={group} onChange={(e) => setGroup(e.target.value)} list="product-groups" style={{ width: 140 }} aria-label="Product group" />
               <datalist id="product-groups">{groups.map((g) => <option key={g} value={g} />)}</datalist></Field>
             <Field label="Keeps for (days)" hint="empty: does not spoil">
@@ -578,7 +575,7 @@ function PlaceCard({ ds, net, product, place, open, start }: { ds: Dataset; net:
     .filter(Boolean).join(" · ");
 
   return (
-    <Panel className={`wz-card ${supplied ? "" : "attn"}`} title={<button className="linkish wz-head" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
+    <Panel className="wz-card" title={<button className="linkish wz-head" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
       <b>{title}</b> {supplied ? <Badge sev="ok">supplied</Badge> : isCustomer ? <Badge sev="warning">needs a route in</Badge> : <Badge sev="error">not supplied yet</Badge>}
       {why && <span className="faint small">{why}</span>}</button>}>
       {expanded && <div className="stack">

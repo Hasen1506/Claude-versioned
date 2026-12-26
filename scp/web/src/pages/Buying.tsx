@@ -1,4 +1,5 @@
 import { Fragment, useMemo, useState } from "react";
+import { useDraft } from "../lib/draft";
 import { api } from "../api/client";
 import type { Dataset, PoLineInput, PoView, PurchasingView, Requisition, ShortOrder, VendorRow } from "../api/types";
 import {
@@ -66,11 +67,11 @@ export function Buying({ route }: { route: string[] }) {
       { id: "invoices", label: "Supplier invoices", count: (res.payables?.invoices.filter((i) => hasMoney(i.open, i.currency)
         && i.status !== "cancelled").length ?? 0) + res.totals.to_invoice },
       { id: "owed", label: "What we owe", count: res.payables?.payables.length ?? 0 },
-      { id: "returns", label: "Returns", count: res.payables?.returns.length ?? 0 },
-      { id: "contracts", label: "Contracts", count: res.payables?.contracts.length ?? 0 },
+      { id: "returns", label: "Returns", more: true, count: res.payables?.returns.length ?? 0 },
+      { id: "contracts", label: "Contracts", more: true, count: res.payables?.contracts.length ?? 0 },
       { id: "suppliers", label: "Suppliers", count: res.vendors.length },
-      { id: "spend", label: "Spend & sourcing", count: res.spend?.single_products || undefined },
-      { id: "portal", label: "Supplier portal", count: (ds.shipping_notices ?? []).filter((n) => !n.received_on && !n.cancelled).length || undefined },
+      { id: "spend", label: "Spend & sourcing", more: true, count: res.spend?.single_products || undefined },
+      { id: "portal", label: "Supplier portal", more: true, count: (ds.shipping_notices ?? []).filter((n) => !n.received_on && !n.cancelled).length || undefined },
     ]} />
     {view === "order" && <ToOrder res={res} ds={ds} />}
     {view === "orders" && <Orders res={res} ds={ds} sel={route[2]} />}
@@ -102,8 +103,8 @@ function buyingAnswer(res: PurchasingView, window: number) {
 
 // ------------------------------------------------------------------------------------------------
 function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
-  const [all, setAll] = useState(false);
-  const [q, setQ] = useState("");
+  const [all, setAll] = useDraft("buying.all", false);
+  const [q, setQ] = useDraft("buying.find", "");
   const nmq = namesOf(ds);
   const rows = useMemo(() => res.requisitions.filter((r) => (all || r.due_now) && (!q
     || `${r.id} ${r.product} ${nmq.prod(r.product)} ${r.location} ${nmq.loc(r.location)} ${r.supplier} ${nmq.loc(r.supplier)}`.toLowerCase().includes(q.toLowerCase()))),
@@ -160,12 +161,6 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
   if (!res.ok) return <Panel><Empty title="No supply plan">The supply plan could not run; fix the problems in the Data check first.</Empty></Panel>;
   return (
     <div className="stack">
-      <div className="grid-auto">
-        <StatTile label="Due to order" value={qty(res.totals.due_now)} sub={`within ${ds.purchasing?.release_window_days ?? 7} days`} tone="hl" />
-        <StatTile label="Worth" value={res.totals.due_now && !(res.totals.due_now_value > 0) ? "not known" : money(res.totals.due_now_value, res.currency)} sub={res.totals.due_now && !(res.totals.due_now_value > 0) ? "no purchase price entered" : "duty included"} />
-        <StatTile label="Already late" value={qty(res.totals.late_to_order)} sub="order date before today" />
-        <StatTile label="All requisitions" value={qty(res.totals.requisitions)} sub="in the plan's horizon" />
-      </div>
       {msg && <div className={`banner ${msg.tone}`} role={msg.tone === "error" ? "alert" : "status"} data-testid="po-result-banner"><div>{msg.body}</div></div>}
       {err && <div className="banner error" role="alert"><Badge sev="error">Not ordered</Badge>{err}</div>}
       <Panel flush title="Requisitions: the plan's purchases" actions={<>
@@ -183,20 +178,20 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
             : <>The supply plan buys nothing in its horizon: stock and open orders cover demand.</>}</Empty> : (
           <div className="table-wrap" style={{ maxHeight: 520 }}>
             <CardTable>
-              <thead><tr><th aria-label="Order" /><th>Product</th><th>To</th><th className="num">Qty</th><th>Needed</th><th>Order by</th>
-                <th>Supplier</th><th className="num">Price</th><th className="num">Value</th><th>Arrives</th></tr></thead>
+              <thead><tr><th aria-label="Order" /><th>Product</th><th className="num">Qty</th><th>Order by</th>
+                <th>Supplier</th><th>Arrives</th><th className="num">Value</th></tr></thead>
               <tbody>
                 {rows.slice(0, ROW_LIMIT).map((r) => {
                   const c = choiceOf(r);
                   return (
-                    <Fragment key={r.id}><tr className={chosen.has(r.id) ? "selected" : ""}>
+                    <Fragment key={r.id}><tr className={chosen.has(r.id) ? undefined : "left-out"}>
                       <td><input type="checkbox" checked={chosen.has(r.id)} onChange={() => toggle(r.id)} aria-label={`Order ${r.id}`} /></td>
-                      <td><Prod id={r.product} /><div className="small">{r.why && <button type="button" className="linkish" aria-expanded={open === r.id} onClick={() => setOpen(open === r.id ? null : r.id)}>Why {qty(r.qty)}?</button>} <span className="faint">{r.id}</span></div>
+                      <td className="buy-what"><Prod id={r.product} /><div className="faint small">to <Loc id={r.location} /></div>
                         {!!r.open_later?.length && <div className="small" style={{ color: "var(--warning-text)" }}>{r.open_later.join(", ")} is already on order
                           but arrives later: expedite it instead?</div>}</td>
-                      <td data-label="Deliver to"><Loc id={r.location} /></td>
-                      <td className="num" data-label="Quantity">{qty(c?.qty ?? r.qty)}</td><td data-label="Needed">{day(r.need_date)}</td>
-                      <td data-label="Order by">{r.late ? <><b>Now</b> <Badge sev="warning">late</Badge><div className="faint small">should have been {day(r.wanted_order_date ?? r.order_date)}</div></> : day(r.order_date)}</td>
+                      <td className="num" data-label="Quantity">{r.why ? <button type="button" className="why-qty" aria-label={`Why ${qty(r.qty)}?`} title={`Why ${qty(r.qty)}?`}
+                        aria-expanded={open === r.id} onClick={() => setOpen(open === r.id ? null : r.id)}>{qty(c?.qty ?? r.qty)}</button> : qty(c?.qty ?? r.qty)}</td>
+                      <td data-label="Order by">{r.late ? <><b>Now</b><div className="flag warning">late, due {day(r.wanted_order_date ?? r.order_date)}</div></> : day(r.order_date)}</td>
                       <td data-label="Supplier">
                         {r.choices.length > 1 ? (
                           <select className="input" aria-label={`Supplier for ${r.id}`} value={c?.source_id}
@@ -209,11 +204,12 @@ function ToOrder({ res, ds }: { res: PurchasingView; ds: Dataset }) {
                         {(c?.contract ?? r.contract) && <div className="faint small">contract {c?.contract ?? r.contract}</div>}
                         {r.agreement && (source[r.id] ?? r.source_id) === r.source_id && <div className="faint small">onto scheduling agreement {r.agreement}</div>}
                       </td>
-                      <td className="num" data-label="Price">{(c?.price ?? r.price) > 0 ? unitMoney(c?.price ?? r.price, c?.currency ?? r.currency) : <span className="muted">none</span>}</td>
-                      <td className="num" data-label="Value">{(c?.price ?? r.price) > 0 ? money(c?.value ?? r.value, res.currency) : <span className="muted">none</span>}</td>
-                      <td data-label="Arrives">{c ? day(c.arrives) : day(r.due_date)} {c && c.days_late > 0 && <Badge sev="warning">{c.days_late} d late</Badge>}</td>
+                      <td data-label="Arrives" className="nowrap">{c ? day(c.arrives) : day(r.due_date)} {c && c.days_late > 0 && <div className="flag warning">{c.days_late} d late</div>}
+                        <div className="faint small">needed {day(r.need_date)}</div></td>
+                      <td className="num" data-label="Value">{(c?.price ?? r.price) > 0 ? <>{money(c?.value ?? r.value, res.currency)}
+                        <div className="faint small">{unitMoney(c?.price ?? r.price, c?.currency ?? r.currency)} each</div></> : <span className="muted">no price</span>}</td>
                     </tr>
-                    {open === r.id && r.why && <tr className="why-row"><td colSpan={10}><Why r={r} ds={ds} /></td></tr>}</Fragment>
+                    {open === r.id && r.why && <tr className="why-row"><td colSpan={7}><Why r={r} ds={ds} /><div className="faint small">Requisition {r.id}</div></td></tr>}</Fragment>
                   );
                 })}
               </tbody>

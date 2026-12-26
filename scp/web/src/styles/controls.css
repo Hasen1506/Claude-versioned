@@ -15,6 +15,7 @@
   color: #ffffff; border-color: #18181b;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
+.btn.primary .faint { color: inherit; }
 .btn.primary:hover:not(:disabled) {
   background: linear-gradient(180deg, #35353c 0%, #222227 100%);
   color: #ffffff;
@@ -161,10 +162,10 @@ table.t td:first-child > b { white-space: nowrap; }
 td.neg { color: var(--critical-text); font-weight: 650; }
 td.warnc { color: var(--warning-text); }
 td.edit { background: color-mix(in srgb, var(--hl) 24%, var(--surface)) !important; }
-td input.cell { width: 82px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); font: 600 12px var(--mono); text-align: right; color: var(--text); padding: 4px 7px; }
+td input.cell { width: 82px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); font: 600 12px var(--font); text-align: right; color: var(--text); padding: 4px 7px; }
 td input.cell:hover { border-color: var(--ink); }
 td input.cell:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-td input.cell-editable { width: 92px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); font: 500 12px var(--mono); text-align: right; color: var(--text); padding: 4px 7px; }
+td input.cell-editable { width: 92px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); font: 500 12px var(--font); text-align: right; color: var(--text); padding: 4px 7px; }
 td input.cell-editable:hover { border-color: var(--ink); }
 td input.cell-editable:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .override-key { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); font-weight: 500; }
@@ -204,7 +205,7 @@ button.tile.choice.on { border-color: var(--ink); background: var(--surface-2); 
 .tab { padding: 8px 11px 7px; border: 0; border-bottom: 2.5px solid transparent; background: none; color: var(--text-2); font: 600 13px var(--font); cursor: pointer; white-space: nowrap; flex: none; position: relative; display: flex; align-items: center; gap: 6px; }
 .tab:hover { color: var(--text); }
 .tab.active { color: var(--text); border-bottom-color: var(--ink); }
-.tab .count { font: 500 12px var(--mono); color: var(--text-3); margin-left: 2px; }
+.tab .count { font: 500 12px var(--font); color: var(--text-3); margin-left: 2px; }
 .tab.aside { margin-left: auto; color: var(--text-3); font-weight: 500; }
 .tab.aside.active { color: var(--text); font-weight: 600; }
 

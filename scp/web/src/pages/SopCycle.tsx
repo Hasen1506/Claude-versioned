@@ -349,7 +349,7 @@ export function SopCyclePage() {
   const ds = useStore((s) => s.dataset)!;
   return (
     <div>
-      <StageHeader title="S&OP cycle" kicker="Agreeing the month's plan, one signed-off step at a time, from the first demand number to the executive meeting." />
+      <StageHeader title="Monthly review (S&OP)" kicker="Agreeing the month's plan, one signed-off step at a time, from the first demand number to the executive meeting." />
       <div className="content"><CycleView ds={ds} /></div>
     </div>
   );

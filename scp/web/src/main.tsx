@@ -6,32 +6,23 @@ import "@fontsource-variable/jetbrains-mono";
 import { App } from "./App";
 import { applyFont, applyTheme, readFont, readTheme } from "./components/ui";
 import { installKeyboard } from "./lib/keyboard";
+import { restoreRows } from "./lib/keys";
 import "./styles.css";
 import { store } from "./state/store";
 
 applyTheme(readTheme());
 applyFont(readFont());
 installKeyboard();
+restoreRows();
 
-// Dynamic canonical & OpenGraph URL hydration for SEO
-try {
-  const canonicalUrl = window.location.origin + window.location.pathname;
-  let link = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
-  if (!link) {
-    link = document.createElement("link");
-    link.rel = "canonical";
-    document.head.appendChild(link);
-  }
-  link.href = canonicalUrl;
-  let ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
-  if (!ogUrl) {
-    ogUrl = document.createElement("meta");
-    ogUrl.setAttribute("property", "og:url");
-    document.head.appendChild(ogUrl);
-  }
-  ogUrl.content = canonicalUrl;
-} catch {
-  /* ignore in non-browser contexts */
+// One address for search engines, unless the server, told its public one, has written it already.
+if (!document.querySelector('link[rel="canonical"]')) {
+  const at = window.location.origin + window.location.pathname;
+  document.head.append(Object.assign(document.createElement("link"), { rel: "canonical", href: at }));
+  const url = document.createElement("meta");
+  url.setAttribute("property", "og:url");
+  url.content = at;
+  document.head.append(url);
 }
 
 // For diagnosing a large company in a test browser: `localStorage["scp.debug"] = "1"` puts the state in reach.

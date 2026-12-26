@@ -2,7 +2,7 @@
 // can be done, in plain words and one date style. The engine's own messages stay available for analysts.
 import type { Dataset, PlanException, PlanResult } from "../api/types";
 import { addDays, firmCandidates } from "./firm";
-import { dayName, plural, qty } from "./format";
+import { dayName, plural, qty, wholeParts } from "./format";
 import { href } from "./router";
 
 export interface SituationItem { label: string; detail?: string; to?: string }
@@ -46,12 +46,13 @@ export function situations(plan: PlanResult, ds: Dataset): Situation[] {
     switch (code) {
       case "DEMAND_AT_RISK": {
         const early = l.map(earliestArrival).filter((x): x is string => !!x).sort()[0];
+        const whole = wholeParts(l.map((e) => e.qty ?? 0), sum(l));
         s = {
           title: `${n(sum(l))} units of demand will arrive late or short, from ${d(first(l))}`,
           why: early
             ? `Nothing started today can reach these customers before ${d(early)}, so demand due earlier needs stock that is already there or on its way.`
             : "Supply can't be planned in time for this demand with the current sources, lead times and capacity.",
-          items: l.map((e) => ({ label: `${n(e.qty)} ${where(e)}`, detail: e.date !== first(l) ? `from ${d(e.date)}` : undefined, to: node(e) })),
+          items: l.map((e, i) => ({ label: `${qty(whole[i])} ${where(e)}`, detail: e.date !== first(l) ? `from ${d(e.date)}` : undefined, to: node(e) })),
           actions: [{ label: "See what's promised to customers", to: href("promise") }],
         };
         break;
@@ -227,17 +228,17 @@ export function situations(plan: PlanResult, ds: Dataset): Situation[] {
         break;
       case "CAPACITY_OVERLOAD":
         s = {
-          title: `${plural(l.length, "machine or line", "machines or lines")} asked for more hours than they have`,
+          title: `${plural(l.length, "machine or line", "machines or lines")} asked for more hours than ${l.length === 1 ? "it has" : "they have"}`,
           why: sev === "error" ? "The runs do not all fit in the weeks they are wanted. What doesn't fit is done earlier or later, and the plan's dates already say so." : "This machine is not limited by its hours, so nothing is moved; in practice the work would slip.",
-          items: l.map((e) => ({ label: e.resource ?? "", detail: `from ${d(e.date)}, up to ${qty(e.qty)} h too many`, to: e.resource ? href("capacity", e.resource) : undefined })),
+          items: l.map((e) => ({ label: res[e.resource ?? ""] ?? e.resource ?? "", detail: `from ${d(e.date)}, up to ${qty(e.qty)} h too many`, to: e.resource ? href("capacity", e.resource) : undefined })),
           actions: [{ label: "See the weekly load", to: href("capacity") }, { label: "Balance capacity month by month", to: href("sop") }],
         };
         break;
       case "CAPACITY_OVERTIME":
         s = {
-          title: `${plural(l.length, "machine or line", "machines or lines")} need overtime`,
+          title: `${plural(l.length, "machine or line", "machines or lines")} ${l.length === 1 ? "needs" : "need"} overtime`,
           why: "The shifts aren't enough for what is wanted, but the overtime you allow covers it.",
-          items: l.map((e) => ({ label: e.resource ?? "", detail: `from ${d(e.date)}`, to: e.resource ? href("capacity", e.resource) : undefined })),
+          items: l.map((e) => ({ label: res[e.resource ?? ""] ?? e.resource ?? "", detail: `from ${d(e.date)}`, to: e.resource ? href("capacity", e.resource) : undefined })),
           actions: [],
         };
         break;
