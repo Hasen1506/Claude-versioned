@@ -46,8 +46,8 @@ export function OrderDetail({ res, id, busy, onMove }: {
     >
       <div className="grid-auto" style={{ marginBottom: 12 }}>
         <StatTile label="Released" value={when(origin, o.release)} sub={o.firm ? "firm production order" : `MRP start ${o.mrp_start_date}`} />
-        <StatTile label="Due" value={when(origin, o.due)} sub={`MRP due ${o.mrp_due_date}`} />
-        <StatTile label="Finishes" value={when(origin, o.completion)} sub={o.tardy ? `late by ${hours(o.lateness_hours)}` : `${hours(-o.lateness_hours)} to spare`} />
+        <StatTile label="Due" value={when(origin, o.due)} sub="when customers need the first of it" />
+        <StatTile label="Finishes" value={when(origin, o.completion)} sub={o.tardy ? `${qty(o.late_qty)} of ${qty(o.qty)} late for customers` : `${hours(-o.lateness_hours)} to spare`} />
         <StatTile label="Usable from" value={o.available_date ? day(o.available_date) : "—"} sub={o.days_late ? `${plural(o.days_late, "day")} after the plan's date` : "as the plan expects"}
           tone={o.days_late ? "hl" : undefined} />
         <StatTile label="Against due-date order" value={hours(o.completion - o.baseline_completion)} sub={o.completion < o.baseline_completion - 1e-6 ? "earlier" : o.completion > o.baseline_completion + 1e-6 ? "later" : "unchanged"} />
@@ -129,7 +129,7 @@ export function Orders({ res }: { res: ScheduleResult }) {
         <div className="table-wrap" style={{ maxHeight: 620 }}>
           <CardTable className="nowrap">
             <thead><tr><th>Order</th><th>Product</th><th className="num">Qty</th><th>Released</th><th>Parts</th><th>Due</th><th>Finishes</th>
-              <th className="num">Lateness</th><th style={{ width: 200 }}>early ◀ │ ▶ late</th><th className="num">Against due-date order</th></tr></thead>
+              <th className="num">Units late</th><th className="num">Lateness</th><th style={{ width: 200 }}>early ◀ │ ▶ late</th><th className="num">Against due-date order</th></tr></thead>
             <tbody>
               {res.orders.map((o) => {
                 const w = (Math.abs(o.lateness_hours) / maxAbs) * 50;
@@ -139,6 +139,7 @@ export function Orders({ res }: { res: ScheduleResult }) {
                     <td>{when(origin, o.release)}</td>
                     <td>{o.missing_parts.length ? <Badge sev="error">missing</Badge> : o.held_for_parts > 0 ? <Badge sev="warning">waited {hours(o.held_for_parts)}</Badge> : <span className="faint">·</span>}</td>
                     <td>{when(origin, o.due)}</td><td>{when(origin, o.completion)}</td>
+                    <td className="num">{o.late_qty ? qty(o.late_qty) : <span className="faint">·</span>}</td>
                     <td className="num">{o.tardy ? <Badge sev="error">{hours(o.lateness_hours)}</Badge> : <span className="muted">{hours(o.lateness_hours)}</span>}</td>
                     <td>
                       <div style={{ position: "relative", height: 10 }}>
@@ -155,7 +156,7 @@ export function Orders({ res }: { res: ScheduleResult }) {
           </CardTable>
         </div>
       </Panel>
-      <Reading formula="Lateness = finish (last operation end + its queue time) − MRP due date; negative = time to spare. Parts: a step starts once the parts it uses are there (from stock, an incoming order, or the order on this schedule that makes them)."
+      <Reading formula="Lateness = when the run finishes − when the first customer it misses needed it; negative = time to spare. A long run hands over what it finishes each day, so only part of it can be late: that part is under Units late. Parts: a step starts once the parts it uses are there (from stock, an incoming order, or the order on this schedule that makes them)."
         soWhat="A late order here is a real conflict on the shop floor or in the parts: move it up the sequence, add capacity, chase the part, or re-promise." />
     </div>
   );

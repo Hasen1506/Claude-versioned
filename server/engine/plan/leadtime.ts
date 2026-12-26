@@ -188,6 +188,14 @@ function margins(ds: Data, ps: ProductionSource): [number, number] {
   return lp ? [lp.float_before_workdays, lp.float_after_workdays] : [0, 0];
 }
 
+/** The day a run that is ready for use on `ready` (the next working morning) comes off the line: goods can go to a
+ *  customer that same day, unless they still wait to be received, checked or let rest. */
+export function finishedOn(ds: Data, ps: ProductionSource, start: Day, ready: Day): Day {
+  const gr = grDays(ds.locationProductByKey.get(nodeKey(ps.location, ps.product)));
+  if (gr > 0 || margins(ds, ps)[1] > 0 || ps.operations.at(-1)?.queue_workdays || ready <= start) return ready;
+  return Math.max(start, locationCalendar(ds, ps.location).prevWorkday(ready - 1));
+}
+
 export function productionWorkdays(ds: Data, ps: ProductionSource, good: number): number {
   const [before, after] = margins(ds, ps);
   if (ps.fixed_lead_time_workdays !== null) return ps.fixed_lead_time_workdays + before + after;

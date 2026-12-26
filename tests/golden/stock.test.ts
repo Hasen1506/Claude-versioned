@@ -218,10 +218,11 @@ const weekly = (o: Record<string, unknown> = {}) => cellar({ demand: [5, 12, 19]
   history: [["2026-01-06", 25], ["2026-01-13", 84]].map(([date, qty]) => ({ location: "K", product: "CHEESE", date, qty })), ...o });
 
 test("STOCK-16 starting from a later day: the days gone leave the forecast and are measured, stock stays as posted", () => {
-  // 70 a week is 10 a day. From Thursday the 8th: 3 days (30) are over against 25 sold, 40 stay for the 4 days left.
+  // 70 a week is 14 on each of its 5 working days, as the plan spreads it. From Thursday the 8th: Monday to Wednesday (42)
+  // are over against 25 sold; Thursday and Friday (28) stay, in a period of the 4 days left.
   const r = rollForward(weekly(), "2026-01-08");
-  assert.deepEqual(r.dataset!.demand!.slice(0, 2).map((d) => [d.date, d.qty, d.period_days]), [["2026-01-08", 40, 4], ["2026-01-12", 70, 7]]);
-  assert.deepEqual(r.report.accuracy.map((a) => [a.start, a.end, a.forecast, a.actual]), [[START, "2026-01-08", 30, 25]]);
+  assert.deepEqual(r.dataset!.demand!.slice(0, 2).map((d) => [d.date, d.qty, d.period_days]), [["2026-01-08", 28, 4], ["2026-01-12", 70, 7]]);
+  assert.deepEqual(r.report.accuracy.map((a) => [a.start, a.end, a.forecast, a.actual]), [[START, "2026-01-08", 42, 25]]);
   assert.equal(r.dataset!.location_products!.find((x) => x.location === "P" && x.product === "CHEESE")!.on_hand, 60);
 });
 
@@ -315,8 +316,9 @@ test("STOCK-24 a promise does not count on a batch that has expired by the day i
 });
 
 test("STOCK-25 what expires soon can still be promised for a day before that, without touching a later promise", () => {
-  // Without the undated 10 there are 20 of B2 and 30 of B1. SO1 takes B1 on the 15th. SO2 ships on the 9th: B2's 20 are free, no more.
+  // Without the undated 10 there are 20 of B2 and 30 of B1. SO1 is promised B1 for the 15th. SO2 ships on the 9th: B2's 20 are free, no more.
   const ds = shelf([sold("SO1", 30, "2026-01-16"), sold("SO2", 30, "2026-01-12")]);
+  ds.confirmations = [{ order: "SO1", ship_from: "P", ship_date: "2026-01-15", date: "2026-01-16", qty: 30 }] as never;
   ds.movements = ds.movements!.slice(1); ds.location_products = ds.location_products.map((r) => (r.product === "CHEESE" && r.location === "P" ? { ...r, on_hand: 50 } : r));
   const [one, two] = runPromise(ds).orders;
   assert.deepEqual([one.confirmed, two.confirmed, two.unconfirmed], [30, 20, 10]);

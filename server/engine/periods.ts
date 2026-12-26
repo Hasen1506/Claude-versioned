@@ -3,6 +3,7 @@
  * sales history put into them according to how often each series reports (daily, weekly or monthly).
  */
 import type { Dataset } from "../types.ts";
+import { isWorkday, isWorkingWeekday } from "./core.ts";
 
 export type Grain = "week" | "month";
 export type Cadence = "daily" | "weekly" | "monthly";
@@ -34,9 +35,18 @@ export function grid(grain: Grain, planStart: number): Grid {
   return { grain, index: (d) => monthNo(d) - m0, start: (i) => monthDay(m0 + i), end: (i) => monthDay(m0 + i + 1) };
 }
 
-/** Share out a quantity held over [from, to) across the periods of a grid, evenly by day. */
-export function spread(g: Grid, from: number, to: number, qty: number): [number, number][] {
+/** Share out a quantity held over [from, to) across the periods of a grid, evenly by day, or by the days that count. */
+export function spread(g: Grid, from: number, to: number, qty: number, counts?: (day: number) => boolean): [number, number][] {
   const out: [number, number][] = [];
+  if (counts) {
+    const days = Array.from({ length: to - from }, (_, k) => from + k), open = days.filter(counts), used = open.length ? open : days;
+    for (const d of used) {
+      const i = g.index(d), at = out.at(-1);
+      if (at && at[0] === i) at[1] += qty / used.length;
+      else out.push([i, qty / used.length]);
+    }
+    return out;
+  }
   const days = to - from;
   for (let i = g.index(from); g.start(i) < to; i++) {
     out.push([i, (qty * (Math.min(to, g.end(i)) - Math.max(from, g.start(i)))) / days]);
@@ -45,8 +55,12 @@ export function spread(g: Grid, from: number, to: number, qty: number): [number,
 }
 
 type Row = NonNullable<Dataset["history"]>[number];
+/** Sales posted here carry the day they left; only a file can hold totals for a week or a month. */
+const dayRow = (r: Row) => !!r.from_journal || r.period_days === 1;
 
-function cadenceOfDates(rows: Row[]): Cadence | null {
+function cadenceOfDates(all: Row[]): Cadence | null {
+  const filed = all.filter((r) => !r.from_journal), rows = filed.length ? filed : all;
+  if (!filed.length && all.length) return "daily";
   const stated = rows.map((r) => r.period_days ?? 0).filter((d) => d > 0).sort((a, b) => a - b);
   if (stated.length) {
     const d = stated[Math.floor(stated.length / 2)];
@@ -99,19 +113,29 @@ export function buildHistory(ds: Dataset, period: Grain, planStart: number): Ser
   const spans = [...byKey].map(([key, rows]) => {
     const cadence = own.get(key) ?? usual;
     const g = grid(cadence === "monthly" ? "month" : period, planStart);
+    const cal = (ds.locations ?? []).find((l) => l.id === rows[0].location)?.calendar;
+    const works = (d: number) => isWorkday(ds, cal, isoOf(d));
+    // Weekly totals dated on the weekday the plan's own weeks start on are those weeks. Others are the calendar week that
+    // holds their date, which starts on the first working day after the days off (Monday where there are none).
+    const weekday = (d: number) => (((d + 3) % 7) + 7) % 7; // Monday = 0
+    const totals = rows.filter((r) => !dayRow(r)).map((r) => weekday(dayNum(r.date)));
+    const onPlan = totals.length > 0 && totals.every((w) => w === weekday(planStart));
+    const open = Array.from({ length: 7 }, (_, w) => isWorkingWeekday(ds, cal, w));
+    const opening = onPlan ? weekday(planStart) : Math.max(0, open.findIndex((o, w) => o && !open[(w + 6) % 7]));
+    const weekOf = (d: number) => d - ((weekday(d) - opening + 7) % 7);
     const spanOf = (r: Row): [number, number] => {
       const d = dayNum(r.date);
+      if (dayRow(r)) return [d, d + 1];
       if (cadence === "monthly") {
         if (r.period_days && r.period_days > 1) return [d, d + r.period_days];
         const m = monthNo(d);
         return [monthDay(m), monthDay(m + 1)];
       }
       if (cadence === "daily") return [d, d + 1];
-      // a weekly total belongs to the week that holds its date; in months it is shared out over its 7 days
-      if (g.grain === "week" && (r.period_days ?? 7) === 7) return [g.start(g.index(d)), g.end(g.index(d))];
+      if (g.grain === "week" && (r.period_days ?? 7) === 7) return [weekOf(d), weekOf(d) + 7];
       return [d, d + (r.period_days ?? 7)];
     };
-    return { key, rows, cadence, g, parts: rows.map((r) => ({ r, span: spanOf(r) })) };
+    return { key, rows, cadence, g, works, parts: rows.map((r) => ({ r, span: spanOf(r) })) };
   });
 
   // Sales files run to a common date: a series without rows up to there sold nothing.
@@ -123,7 +147,7 @@ export function buildHistory(ds: Dataset, period: Grain, planStart: number): Ser
   }
 
   const out: SeriesHistory[] = [];
-  for (const { key, rows, cadence, g, parts } of spans) {
+  for (const { key, rows, cadence, g, works, parts } of spans) {
     const used = parts.filter((p) => p.span[0] < planStart);
     const sold = used.filter((p) => (p.r.qty ?? 0) + (p.r.lost_qty ?? 0) > 0);
     if (!sold.length) continue;
@@ -134,7 +158,13 @@ export function buildHistory(ds: Dataset, period: Grain, planStart: number): Ser
     // a part period would read as a fall in sales; daily files may skip a closed weekend
     const slack = cadence === "daily" ? 2 : 0;
     const covered = (i: number) => Math.min(g.end(i), end) - Math.max(g.start(i), from);
-    const partial = (i: number) => g.end(i) - g.start(i) - covered(i) > slack;
+    // working days of the period that the sales on record do not reach
+    const missing = (i: number) => {
+      let n = 0;
+      for (let d = g.start(i); d < g.end(i); d++) if ((d < from || d >= end) && works(d)) n += 1;
+      return n;
+    };
+    const partial = (i: number) => g.end(i) - g.start(i) - covered(i) > slack && (cadence !== "weekly" || missing(i) > 0);
     let trimmed = false;
     if (last > first && partial(last)) (last--, (trimmed = true));
     if (last > first && partial(first)) (first++, (trimmed = true));
@@ -148,7 +178,7 @@ export function buildHistory(ds: Dataset, period: Grain, planStart: number): Ser
     const stockout = new Array<boolean>(n).fill(false);
     const seen = new Array<boolean>(n).fill(false);
     for (const { r, span } of used) {
-      for (const [i, q] of spread(g, span[0], span[1], 1)) {
+      for (const [i, q] of cadence === "weekly" ? spread(g, span[0], span[1], 1, works) : spread(g, span[0], span[1], 1)) {
         const j = i - first;
         if (j < 0 || j >= n) continue;
         raw[j] += (r.qty ?? 0) * q * scale;

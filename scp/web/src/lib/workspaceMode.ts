@@ -144,32 +144,10 @@ export function buildExecutiveDigest(
 
   const otif = plan?.ok ? safePct(plan.kpis.on_time_fill_rate, 1, 0, true) : null;
 
-  // Reconcile lateOrders vs totalOrders strictly from customer demand/promise lines so lateOrders <= totalOrders ALWAYS holds.
-  let totalOrders = 0;
-  let lateOrders = 0;
-  if (promise?.ok && (promise.orders?.length ?? 0) > 0) {
-    totalOrders = promise.orders.length;
-    lateOrders = promise.orders.filter((o) => {
-      const status = String((o as { status?: string }).status ?? "").toLowerCase();
-      const lateDays = Number((o as { late_days?: number; delay_days?: number }).late_days ?? (o as { delay_days?: number }).delay_days ?? 0);
-      const shortQty = Number((o as { short_qty?: number; unconfirmed_qty?: number }).short_qty ?? (o as { unconfirmed_qty?: number }).unconfirmed_qty ?? 0);
-      return lateDays > 0 || shortQty > 0 || status === "late" || status === "short" || status === "unconfirmed";
-    }).length;
-  } else {
-    const salesOrders = (ds.demand ?? []).filter((d) => d.kind === "sales_order");
-    const demandPool = salesOrders.length > 0 ? salesOrders : (ds.demand ?? []);
-    totalOrders = demandPool.length;
-    if (plan?.ok && totalOrders > 0) {
-      const lateKeys = new Set(
-        plan.exceptions
-          .filter((e) => e.severity === "error" || /LATE|SHORT|DELAY/i.test(e.code))
-          .map((e) => `${e.location ?? ""}|${e.product ?? ""}`),
-      );
-      const affected = demandPool.filter((d) => lateKeys.has(`${d.location}|${d.product}`)).length;
-      lateOrders = Math.min(totalOrders, affected);
-    }
-  }
-  lateOrders = Math.max(0, Math.min(lateOrders, totalOrders));
+  // Customer orders and those that miss their date, as Promise dates counts them: one count on every page.
+  const promised = promise?.ok ? promise.kpis : null;
+  const totalOrders = promised?.orders ?? 0;
+  const lateOrders = promised ? promised.orders - promised.on_time_orders : 0;
 
   const invBuckets = finance?.ok ? (finance.inventory?.buckets ?? []) : [];
   const inventoryValue =

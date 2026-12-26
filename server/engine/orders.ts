@@ -10,7 +10,7 @@ import { canonicalPlanInput } from "./plan/input.ts";
 import { scheduleMake } from "./plan/leadtime.ts";
 import { toDay, toIso } from "./plan/time.ts";
 import { runPromise } from "./planning.ts";
-import { shipTogether } from "./promise/run.ts";
+import { promiseInPlace, shipTogether } from "./promise/run.ts";
 
 type Demand = NonNullable<Dataset["demand"]>[number];
 type Promise_ = S["OrderPromise"];
@@ -47,6 +47,16 @@ export function takeLine(rest: Dataset, line: Demand): { dataset: Dataset; promi
   const checked = runPromise(rest, "check", [line]), promise = checked.checked;
   if (!checked.ok || !promise) return no(checked.issues.find((i) => i.severity === "error")?.message ?? "The order can't be checked against the plan.");
   return { promise, dataset: { ...rest, demand: [...(rest.demand ?? []), line], confirmations: [...(rest.confirmations ?? []), ...kept({ orders: [{ ...promise, order: line.id! }] })] } };
+}
+/** An open order promised with the plan that already counts on it, after every other order: `was` is the line it replaces. */
+function promiseChange(ds: Dataset, was: Demand, line: Demand): { dataset: Dataset; promise: Promise_ } {
+  const demand = ds.demand!.map((x) => (x === was ? line : x));
+  const same = (["qty", "date", "priority"] as const).every((k) => was[k] === line[k]) && !was.complete_delivery === !line.complete_delivery;
+  // nothing that decides the date changed: what was promised stays promised
+  const dataset: Dataset = { ...ds, demand, confirmations: same ? ds.confirmations : (ds.confirmations ?? []).filter((c) => c.order !== line.id) };
+  const checked = promiseInPlace(dataset, line.id!), promise = checked.checked;
+  if (!checked.ok || !promise) return no(checked.issues.find((i) => i.severity === "error")?.message ?? "The order can't be checked against the plan.");
+  return { promise, dataset: same ? dataset : { ...dataset, confirmations: [...dataset.confirmations!, ...kept({ orders: [promise] })] } };
 }
 /** Every open line of an order moved to the day the last of them can ship, or none promised until all can. */
 export function linesTogether(ds: Dataset, order: string): [Dataset, Promise_[]] {
@@ -98,8 +108,7 @@ export function salesOrder(ds: Dataset, req: OrderRequest): S["SalesOrderRespons
     if (c.price !== undefined) line.price = c.price === null || c.price >= 0 ? c.price : no("A price can't be below zero.");
     if (c.complete_delivery != null) line.complete_delivery = c.complete_delivery;
     if (c.customer_ref != null) line.customer_ref = c.customer_ref;
-    const r = put(without(d), line);
-    r.dataset.demand = ds.demand!.map((x) => (x === d ? line : x));
+    const r = promiseChange(ds, d, line);
     return done(r.dataset, d.id!, `${d.id} changed; ${promisedWords(r.promise)}.${supply(r.promise)}`, r.promise);
   }
   if (req.action === "cancel") {
@@ -116,7 +125,7 @@ export function salesOrder(ds: Dataset, req: OrderRequest): S["SalesOrderRespons
     const whole = qty >= d.qty - EPS, ordered = orderedQty(ds, d);
     let rest = without(d);
     if (whole) rest = cancelled(rest, ds, d, ds.settings.planning_start);
-    else rest = put(rest, { ...d, qty: r3(d.qty - qty), ...(d.ordered_qty != null ? { ordered_qty: r3(ordered - qty) } : {}) }).dataset;
+    else rest = promiseChange(ds, d, { ...d, qty: r3(d.qty - qty), ...(d.ordered_qty != null ? { ordered_qty: r3(ordered - qty) } : {}) }).dataset;
     const id = d.order ? nextLine(rest, d.order) : nextOrder({ ...rest, demand: ds.demand });
     const r = put(rest, { id, location: d.location, product, date: d.date, qty: r3(qty), kind: "sales_order", priority: d.priority, complete_delivery: d.complete_delivery,
       price: d.price ?? sellingPriceOf(ds, d.location, d.product), customer_ref: d.customer_ref, order: d.order, discount: d.discount, substitute_for: d.id } as Demand);

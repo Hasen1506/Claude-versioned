@@ -137,6 +137,34 @@ function build(ds: Data): NetworkGraph {
   return { nodes, options, consumers, suppliersOf, llc, cycles, order, after: orderCons };
 }
 
+/** Products put in an order that comes from what they are (their orders, stock, routings, parts and what they go into) and
+ *  never from their codes: it settles who goes first when everything that counts is equal. */
+export function rankOfProducts(ds: Data): Map<string, number> {
+  const said = new Map<string, string[]>(ds.products.map((p) => [p.id, []]));
+  const say = (product: string, what: unknown) => said.get(product)?.push(JSON.stringify(what));
+  const makes: [string, string, unknown][] = [];
+  for (const p of ds.products) say(p.id, ["p", p.base_uom, p.shelf_life_days, p.standard_cost]);
+  for (const { product, mrp_group, ...x } of ds.location_products) say(product, ["l", x.location, x.on_hand, x.lot_sizing, x.safety_stock, x.strategy, x.planning_time_fence_days, mrp_group]);
+  for (const d of ds.demand) say(d.product, ["d", d.kind, d.location, d.date, d.qty, d.priority, d.kind === "sales_order" ? d.id : ""]);
+  for (const r of ds.receipts) say(r.product, ["r", r.kind, r.location, r.due_date, r.qty, r.id]);
+  for (const s of ds.purchasing_sources) say(s.product, ["b", s.location, s.supplier, s.lead_time_days, s.price, s.priority]);
+  for (const s of ds.production_sources) {
+    say(s.product, ["m", s.location, s.priority, s.output_qty, s.assembly_scrap, s.fixed_lead_time_workdays, s.operations]);
+    for (const c of s.components) makes.push([s.product, c.product, [c.qty, c.scrap]]);
+  }
+  let sign = new Map([...said].map(([p, what]) => [p, what.sort().join()]));
+  for (let round = 0; round < 3 && makes.length; round++) { // what it is made of and goes into says more about it, three levels far
+    const no = new Map([...new Set(sign.values())].sort(cmp).map((s, i) => [s, i]));
+    const seen = new Map([...sign.keys()].map((p) => [p, [] as string[]]));
+    for (const [made, part, how] of makes) {
+      seen.get(made)?.push(JSON.stringify(["of", no.get(sign.get(part) ?? ""), how]));
+      seen.get(part)?.push(JSON.stringify(["in", no.get(sign.get(made) ?? ""), how]));
+    }
+    sign = new Map([...sign].map(([p, s]) => [p, `${String(no.get(s)).padStart(7, "0")}${seen.get(p)!.sort().join()}`]));
+  }
+  return new Map([...sign].sort((a, b) => cmp(a[1], b[1]) || cmp(a[0], b[0])).map(([p], i) => [p, i + 1]));
+}
+
 function lowLevelCodes(nodes: Node[], consumers: Map<Node, Set<Node>>, suppliersOf: Map<Node, Set<Node>>) {
   const remaining = new Map(nodes.map((n) => [n, consumers.get(n)?.size ?? 0]));
   const llc = new Map<Node, number>();

@@ -66,8 +66,9 @@ T("HN-RISK-ABSORBED", [1, 0], async () => { const r = await runRisk(std(), { ...
 // an order already on its way for 01-13 arrives 01-27 when the supplier is 14 days late; a new one would need 21 days
 T("HN-RISK-OPENORDER", 0, async () => (await runRisk(std({ receipts: [{ id: "PO1", kind: "purchase", location: "P", product: "FG", qty: 100, due_date: "2027-01-13", source: "SUP" }] }),
   { ...quiet, supplier_late_prob: 1, supplier_late_days: 14 })).on_time.p50);
-// 40 hours before Monday 01-11 on a machine with 8 h x 5 days = 40 h: just fits. With half the hours it takes two weeks: late
-T("HN-RISK-MACHINE", [1, 0], async () => {
+// 40 hours before Monday 01-11 on a machine with 8 h x 5 days = 40 h: just fits. With half the hours, 4 h a day,
+// Mon 4 to Fri 8 and the day itself, Mon 11, make 6 x 4 = 24 of the 40: 0.6 on time
+T("HN-RISK-MACHINE", [1, 0.6], async () => {
   const r = await runRisk(base({ settings: { capacity_constrained: true }, location_products: [lp()], resources: [res()], production_sources: [route()], demand: [dem(40, "2027-01-11")] }),
     { ...quiet, machine_loss_prob: 1, machine_loss: 0.5 });
   return [r.baseline.on_time, r.on_time.p50];

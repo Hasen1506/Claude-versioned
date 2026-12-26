@@ -85,6 +85,16 @@ export function buildResourceClock(
   };
 }
 
+/** The share of a run from `from` to `end` that is done by `at`: the working time up to then, out of all of it. */
+export function shareDone(clock: MachineClock | undefined, from: number, end: number, at: number, overtime: boolean): number {
+  if (at >= end - 1e-6) return 1;
+  if (at <= from) return 0;
+  if (!clock || !clock.finite || !clock.windows.length) return (at - from) / (end - from);
+  const worked = (until: number) => clock.windows.reduce((s, w) => s + Math.max(0, Math.min(until, overtime ? w.overtimeEnd : w.end) - Math.max(from, w.start)), 0);
+  const all = worked(end);
+  return all > 1e-9 ? worked(at) / all : 0;
+}
+
 /**
  * Advance `workHours` on a machine's shift clock starting at or after `earliestHr`.
  * Returns exact `{ startHr, endHr, overtimeUsed }` respecting non-working night/weekend/holiday gaps.

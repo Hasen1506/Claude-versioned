@@ -64,7 +64,7 @@ export function orderByRule(
     }
     case "edd":
     default:
-      return list.sort((a, b) => a.dueHr - b.dueHr || a.releaseHr - b.releaseHr || a.id.localeCompare(b.id));
+      return list.sort((a, b) => a.dueHr - b.dueHr || a.priority - b.priority || a.releaseHr - b.releaseHr || a.id.localeCompare(b.id));
   }
 }
 

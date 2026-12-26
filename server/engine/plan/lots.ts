@@ -8,9 +8,9 @@ const SIGN: Record<string, number> = { opening: 1, receipt: 1, issue: -1, sale: 
 
 export type Lot = [Day, number, string]; // [last day of use, quantity, batch]
 
-/** Usable batch stock there now that expires before horizonEnd, per place, soonest first. What has expired already is not
- *  in the stock the plan starts from, so it is not listed. */
-export function expiringLots(ds: Data, horizonEnd: Day, quality = ds.quality_in_planning): Map<Node, Lot[]> {
+/** Usable batch stock there now, per place, soonest to expire first; a batch without a date comes last and never expires.
+ *  What has expired already is not in the stock the plan starts from, so it is not listed. */
+export function expiringLots(ds: Data, quality = ds.quality_in_planning): Map<Node, Lot[]> {
   const out = new Map<Node, Lot[]>();
   if (!ds.batches.length || !ds.products.some((p) => ds.batchManaged(p.id))) return out;
   const start = ds.settings.planning_start;
@@ -28,18 +28,19 @@ export function expiringLots(ds: Data, horizonEnd: Day, quality = ds.quality_in_
   for (const [node, by] of have) {
     for (const { batch, type, qty } of by.values()) {
       const rec = batches.get(nodeKey(node.slice(node.indexOf("\u0001") + 1), batch));
-      const exp = rec?.expires_on;
-      if (qty <= 1e-6 || exp === null || exp === undefined || exp >= horizonEnd || exp < start) continue;
+      const exp = rec?.expires_on ?? Infinity;
+      if (qty <= 1e-6 || exp < start) continue;
       if (type === "blocked" || (type === "quality" && !quality)) continue;
       if (!out.has(node)) out.set(node, []);
       out.get(node)!.push([exp, qty, batch]);
     }
   }
-  for (const v of out.values()) v.sort((a, b) => a[0] - b[0] || a[1] - b[1] || cmp(a[2], b[2]));
+  for (const v of out.values()) v.sort((a, b) => (a[0] === b[0] ? 0 : a[0] - b[0]) || a[1] - b[1] || cmp(a[2], b[2]));
   return out;
 }
 
-/** What of each expiring batch is left unused on its last day, first expiring first out: [day gone, quantity, batch].
+/** What of each batch is left unused on its last day: [day gone, quantity, batch]. Stock without a batch is used first (it
+ *  was there before batches were kept), then the first to expire: the order goods leave in.
  *  usedBy: requirement quantity per day. */
 export function spoilage(lots: Lot[], onHand: number, usedBy: Map<Day, number>): [Day, number, string][] {
   const days = [...usedBy.keys()].sort((a, b) => a - b);
@@ -47,6 +48,7 @@ export function spoilage(lots: Lot[], onHand: number, usedBy: Map<Day, number>):
   let wasted = 0;
   const out: [Day, number, string][] = [];
   for (const [exp, q, b] of lots) {
+    if (exp === Infinity) break;
     held = Math.min(held + q, onHand);
     const used = days.reduce((s, d) => (d <= exp ? s + usedBy.get(d)! : s), 0);
     const left = held - wasted - used;

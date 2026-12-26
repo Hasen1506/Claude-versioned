@@ -59,7 +59,7 @@ export function Promising({ route }: { route: string[] }) {
     <StageHeader title="Promise dates" kicker="What you can promise each customer order, how much, from where and when. Check a new order before you accept it."
       how={<>Each order is checked against <Term t="ATP" /> (stock and incoming supply not yet promised), in priority order, with its
         delivery rules, product allocations and alternative shipping locations. What stock can't cover is checked for <Term t="CTP" />:
-        could it be moved, made or bought in time? Beyond the <Term t="RLT">replenishment lead time</Term> anything can be promised.
+        could it be moved, made or bought in time? Beyond the <Term t="RLT">replenishment lead time</Term> what is bought can be promised without one; what is made on machines with limited hours still needs those hours.
         {" "}<Term t="BOP" /> re-decides who gets scarce stock after a shortage.</>}
       answer={res?.kpis && (res.kpis.orders ? <>{res.kpis.on_time_orders === res.kpis.orders ? "All" : res.kpis.on_time_orders} of {plural(res.kpis.orders, "customer order")} can
         ship in full on the date asked.{res.kpis.unconfirmed_qty > 0.5 && <> {qty(Math.round(res.kpis.unconfirmed_qty))} units{res.kpis.value_unconfirmed > 0.5 && !res.kpis.unpriced_unconfirmed
@@ -243,7 +243,7 @@ function Orders({ res, sel, ds, onDone }: { res: PromiseResult; sel?: string; ds
           </aside>
         </div>
       )}
-      <Reading formula="Free to promise on a day = the least of what is left, on that day and every later one, after all supply in and all promises out. So a new promise never takes stock that an earlier promise needs later. After the usual lead time everything can be promised, unless the rules say otherwise."
+      <Reading formula="Free to promise on a day = the least of what is left, on that day and every later one, after all supply in and all promises out. So a new promise never takes stock that an earlier promise needs later. After the usual lead time bought goods can be promised without an order for them, unless the rules say otherwise; goods made on machines with limited hours need the hours too."
         soWhat="Save the promised dates and every later check is measured against them. When there is not enough, Share out scarce stock decides who waits." />
     </div>
   );

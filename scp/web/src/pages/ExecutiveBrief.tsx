@@ -139,7 +139,7 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
             <div className="exec-kpi-sub">
               {digest.otif === null ? " " : digest.lateOrders > 0
                 ? `${digest.lateOrders} of ${digest.totalOrders} orders planned late`
-                : `All ${digest.totalOrders} orders on time`}
+                : digest.totalOrders > 0 ? `All ${digest.totalOrders} orders on time` : "No customer orders yet"}
             </div>
             <a className="exec-kpi-link" href={href("plan")}>See the supply plan →</a>
           </div>
