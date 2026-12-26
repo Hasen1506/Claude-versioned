@@ -278,7 +278,7 @@ test("29: somebody else signing in over a sign-in that ended doesn't get the ope
   await page.getByRole("button", { name: "Sign out", exact: true }).first().click();
   await signsIn(page, asha, "Asha");
   await page.goto("/#/");
-  await page.getByRole("button", { name: "Open the example" }).click();
+  await page.getByRole("button", { name: "Open an example plan" }).first().click();
   await (await ourStock(page)).click();
   await page.goto(STOCK);
   await expect(onHand(page)).toHaveValue("77");

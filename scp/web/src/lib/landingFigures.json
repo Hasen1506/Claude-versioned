@@ -1,34 +1,13 @@
-{
-  "currency": "INR",
-  "scenarios": [
-    {
-      "label": "Baseline",
-      "on_time": 95.1,
-      "late_units": 182,
-      "late_value": 7941600
-    },
-    {
-      "label": "Monsoon at the port",
-      "on_time": 78.3,
-      "late_units": 806,
-      "late_value": 26021183
-    },
-    {
-      "label": "Monsoon + third shift",
-      "on_time": 88.4,
-      "late_units": 431,
-      "late_value": 15496100
-    }
-  ],
-  "order": {
-    "product": "Motor 5 HP",
-    "qty": 116,
-    "stock": 260,
-    "need": 34,
-    "safety": 0,
-    "together": 82,
-    "weeks": 2,
-    "demands": 17,
-    "serves": "Farm monoblock pump 5 HP"
-  }
-}
+{"demand":3710,"plans":[
+{"delay":0,"shift":false,"late":182,"week":[{"verb":"make","product":"PUMP-10HP-EXP","qty":60,"day":0},{"verb":"make","product":"PUMP-5HP","qty":122,"day":5},{"verb":"buy","product":"MOTOR-10HP","qty":68,"day":0},{"verb":"buy","product":"SEAL-MECH","qty":1500,"day":0},{"verb":"buy","product":"CASING","qty":300,"day":5},{"verb":"buy","product":"IMPELLER","qty":300,"day":5}]},
+{"delay":2,"shift":false,"late":212,"week":[{"verb":"make","product":"PUMP-10HP-EXP","qty":60,"day":0},{"verb":"make","product":"PUMP-5HP","qty":122,"day":5},{"verb":"buy","product":"MOTOR-10HP","qty":128,"day":0},{"verb":"buy","product":"SEAL-MECH","qty":1500,"day":0},{"verb":"buy","product":"SHAFT-KIT","qty":10,"day":2}]},
+{"delay":4,"shift":false,"late":253,"week":[{"verb":"make","product":"PUMP-10HP-EXP","qty":60,"day":0},{"verb":"make","product":"PUMP-5HP","qty":122,"day":5},{"verb":"buy","product":"MOTOR-10HP","qty":56,"day":0},{"verb":"buy","product":"SEAL-MECH","qty":1500,"day":0},{"verb":"buy","product":"SHAFT-KIT","qty":86,"day":2}]},
+{"delay":6,"shift":false,"late":364,"week":[{"verb":"make","product":"PUMP-10HP-EXP","qty":60,"day":0},{"verb":"make","product":"PUMP-5HP","qty":122,"day":5},{"verb":"buy","product":"MOTOR-10HP","qty":157,"day":0},{"verb":"buy","product":"SEAL-MECH","qty":1500,"day":0},{"verb":"buy","product":"SHAFT-KIT","qty":39,"day":2}]},
+{"delay":8,"shift":false,"late":474,"week":[{"verb":"make","product":"PUMP-10HP-EXP","qty":60,"day":0},{"verb":"make","product":"PUMP-5HP","qty":122,"day":5},{"verb":"buy","product":"MOTOR-10HP","qty":128,"day":0},{"verb":"buy","product":"SEAL-MECH","qty":1500,"day":0},{"verb":"buy","product":"SHAFT-KIT","qty":10,"day":2}]},
+{"delay":10,"shift":false,"late":549,"week":[{"verb":"make","product":"PUMP-10HP-EXP","qty":60,"day":0},{"verb":"make","product":"PUMP-5HP","qty":122,"day":5},{"verb":"buy","product":"MOTOR-10HP","qty":193,"day":0},{"verb":"buy","product":"SEAL-MECH","qty":1500,"day":0},{"verb":"buy","product":"SHAFT-KIT","qty":75,"day":2}]},
+{"delay":0,"shift":true,"late":121,"week":[{"verb":"make","product":"PUMP-10HP-EXP","qty":60,"day":0},{"verb":"make","product":"PUMP-5HP","qty":30,"day":3},{"verb":"buy","product":"MOTOR-10HP","qty":168,"day":0},{"verb":"buy","product":"SEAL-MECH","qty":1500,"day":0}]},
+{"delay":2,"shift":true,"late":160,"week":[{"verb":"make","product":"PUMP-10HP-EXP","qty":60,"day":0},{"verb":"make","product":"PUMP-5HP","qty":122,"day":3},{"verb":"buy","product":"MOTOR-10HP","qty":128,"day":0},{"verb":"buy","product":"SEAL-MECH","qty":1500,"day":0},{"verb":"buy","product":"IMPELLER","qty":300,"day":2},{"verb":"buy","product":"SHAFT-KIT","qty":86,"day":5}]},
+{"delay":4,"shift":true,"late":194,"week":[{"verb":"make","product":"PUMP-10HP-EXP","qty":60,"day":0},{"verb":"make","product":"PUMP-5HP","qty":159,"day":2},{"verb":"buy","product":"MOTOR-10HP","qty":204,"day":0},{"verb":"buy","product":"SEAL-MECH","qty":1500,"day":0},{"verb":"buy","product":"CASING","qty":300,"day":2},{"verb":"buy","product":"IMPELLER","qty":300,"day":2},{"verb":"buy","product":"SHAFT-KIT","qty":170,"day":5}]},
+{"delay":6,"shift":true,"late":218,"week":[{"verb":"make","product":"PUMP-10HP-EXP","qty":60,"day":0},{"verb":"make","product":"PUMP-5HP","qty":122,"day":3},{"verb":"buy","product":"MOTOR-10HP","qty":157,"day":0},{"verb":"buy","product":"SEAL-MECH","qty":1500,"day":0},{"verb":"buy","product":"SHAFT-KIT","qty":125,"day":0},{"verb":"buy","product":"CASING","qty":300,"day":2},{"verb":"buy","product":"IMPELLER","qty":300,"day":2}]},
+{"delay":8,"shift":true,"late":278,"week":[{"verb":"make","product":"PUMP-10HP-EXP","qty":60,"day":0},{"verb":"make","product":"PUMP-5HP","qty":122,"day":3},{"verb":"buy","product":"MOTOR-10HP","qty":193,"day":0},{"verb":"buy","product":"SEAL-MECH","qty":1500,"day":0},{"verb":"buy","product":"SHAFT-KIT","qty":161,"day":0},{"verb":"buy","product":"IMPELLER","qty":300,"day":1}]},
+{"delay":10,"shift":true,"late":293,"week":[{"verb":"make","product":"PUMP-10HP-EXP","qty":60,"day":0},{"verb":"make","product":"PUMP-5HP","qty":122,"day":3},{"verb":"buy","product":"MOTOR-10HP","qty":193,"day":0},{"verb":"buy","product":"SEAL-MECH","qty":1500,"day":0},{"verb":"buy","product":"SHAFT-KIT","qty":161,"day":0},{"verb":"buy","product":"CASING","qty":300,"day":2},{"verb":"buy","product":"IMPELLER","qty":300,"day":2}]}],"order":{"product":"MOTOR-10HP","qty":68,"stock":60,"need":25,"safety":0,"together":43,"periods":2}}
