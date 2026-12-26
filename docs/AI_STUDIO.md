@@ -50,6 +50,10 @@ Cloud Run service account the role *Cloud Datastore User* instead.
 - **Changing `SCP_STORE_PASSWORD` locks out saved import passwords.** Enter the header of each scheduled import again after it.
 - **Scheduled imports run only while the app is awake.** One that came due while it slept runs within a minute of the next
   visit.
+- **Two old windows can lose one booking.** When the app is updated while two windows are open and the same scrap is booked in
+  both, one of the two is lost. Reload every window after publishing.
+- **A supplier bill cancelled after its goods went out** splits their value wrongly between stock and cost of goods sold. The
+  two together are right.
 - **Backup**: Firestore's own export needs a paid project. Without one, an owner can download a company from the *Data* page.
 
 ## Trying it on your own machine

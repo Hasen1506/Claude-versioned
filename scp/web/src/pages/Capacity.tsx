@@ -71,7 +71,8 @@ function CapacityPage({ ds, sel }: { ds: Dataset; sel?: string }) {
         <RunButton running={run.running} has={!!plan} onClick={() => store.run("plan")} disabled={blocking} /></>} />
   );
   // who had it on, or off, has to know that it decides something else now
-  const limits = <p className="small muted" style={{ margin: 0 }} data-testid="machine-limits-note">The plan always keeps to the hours of machines, crews and tools. The setting &quot;Plan within machine capacity&quot; no longer counts for that: it is now &quot;Keep to the weekly limits of suppliers and lanes&quot;, and here it is {ds.settings.capacity_constrained ? "on" : "off"}.</p>;
+  const limits = <p className="small muted" style={{ margin: 0 }} data-testid="machine-limits-note">The plan always keeps to the hours of machines, crews and tools. The setting &quot;Plan within machine capacity&quot; no longer counts for that: it is now &quot;Keep to the weekly limits of suppliers and lanes&quot;, and here it is {ds.settings.capacity_constrained ? "on" : "off"}.{" "}
+    A crew&apos;s hours are counted by the day, not by the hour: two runs of one day may need the same people at the same time.</p>;
   if (!plan) {
     return <div>{head}<div className="content stack">{limits}<WeekLoadPanel ds={ds} /><Panel><Empty title={blocking ? "Fix the data check first" : "No supply plan yet"}>
       {blocking ? <a className="btn" href={href("readiness")}>Open the data check</a>

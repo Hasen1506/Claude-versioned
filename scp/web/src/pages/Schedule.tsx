@@ -135,6 +135,7 @@ export function Schedule({ route }: { route: string[] }) {
   const head = (
     <StageHeader title="Shop-floor schedule" kicker="When each run is on which machine, within the hours the machines have."
       how={<>The whole supply plan is fitted into the machines' hours in one pass: what is wanted first goes first, never before its parts are there, with <Term t="Changeover">changeovers</Term>, several machines of a kind and alternative machines.
+        A machine does one run at a time. The hours of a crew are counted by the day, not by the hour: two runs shown at the same time can need the same people, as long as the day's hours are enough for both.
         These are the dates Home, Orders, Promise dates and the shipping list show. <b>Improve</b> tries some hundred other orders of the runs and keeps a better one; nothing changes in the plan until you press <b>Send dates to the plan</b>.
         Units late are those of customers who wait for something made here. Home counts goods that are only bought or shipped too.</>}
       answer={res && (res.kpis.orders ? <>{res.kpis.late_orders ? <>{res.kpis.late_orders} of {plural(res.kpis.orders, "production order")} finish late:{" "}

@@ -1,6 +1,6 @@
 // Companies kept as files: `cases/` holds one for each fault found by using the app, `before.json` how late each of them, of the
 // 12 examples and of the companies made up in random.ts was before. `named`: the units late in the plan of commit 33760d5, and on its
-// Promise dates. Those are no right answers, only what no change may make worse.
+// Promise dates (the two `workshop-incoming`, with purchases on their way, at c5e32c4). Those are no right answers, only what no change may make worse.
 // `random` and `waits`: what the Schedule of that commit, and of the one before the planner was rebuilt (251ad5b), would really have
 // brought. The plans of then didn't know: each run and load was followed from the stock and the machines' hours, day by day.
 import fs from "node:fs";

@@ -73,7 +73,7 @@ export function WeekLoadPanel({ ds }: { ds: Dataset }) {
           <input type="checkbox" checked={overtimeOn(ds)} onChange={(e) => store.update((d) => setOvertime(d, e.target.checked))} />
           Let runs that would be late use the machines' overtime, at its cost</label></Edits>
         <Reading formula={<>A rough count, made before the plan and without it: every order and what is left of the forecast is taken through the recipes and routings, and the hours of each step
-          are put in the week the goods are needed. Stock and open orders are taken off first. Lot sizes, safety stock, changeovers and the order of the runs are not counted, so the plan can need more.
+          are put in the week the goods are needed. A batch takes its hours however full it is, so what a week needs of a product counts as whole batches. Stock and open orders are taken off first. Lot sizes, safety stock, changeovers and the order of the runs are not counted, so the plan can need more.
           Hours = shifts × machines or people × efficiency, less days off.</>}
           soWhat="Look here first. A machine or crew that is short of hours makes orders late however the plan is made: add a shift, overtime, people or another machine, or agree later dates, and then plan." />
       </div>

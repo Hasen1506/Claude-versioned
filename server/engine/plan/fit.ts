@@ -81,8 +81,9 @@ interface Rank { j: Job | null; t?: Turn; claim: Claim; by: number; on: Day; day
 /** How a plan is made, where making it a second time in another way is better for the customers: long runs begin `sooner` working days before the
  *  days the company keeps in hand; `whole`: what was promised stays in one run or load with the rest of it; `inLine`: it has its turn by its day, not before everybody else's;
  *  `byHour`: looking back from the last day, what has to be done last gets its place first, whoever it is for; `asGiven`: firm runs go first, in the order of the days and hours they were given;
- *  `refilled`: the day from which a place keeps its reserve again, where it would take the parts of a customer who is late. */
-export type Way = { sooner: number; whole: boolean; inLine: boolean; byHour: boolean; asGiven: boolean; refilled: Map<Node, Day> | null };
+ *  `refilled`: the day from which a place keeps its reserve again, where it would take the parts of a customer who is late;
+ *  `anew`: what is made for a later day and all needed then stays there, and one more is made for who needs it sooner. */
+export type Way = { sooner: number; whole: boolean; inLine: boolean; byHour: boolean; asGiven: boolean; refilled: Map<Node, Day> | null; anew: boolean };
 /** Looking back from the last day, what goes off gets its place first of those for one day: the others can be made sooner, it can't. */
 const fromLast = (a: Rank, b: Rank) => (a.claim - b.claim || a.day - b.day || Number(goesOff(a)) - Number(goesOff(b)) || inTurn(a, b));
 const goesOff = (r: Rank) => r.j?.kind === "make" && r.j.keeps !== null && r.j.keeps < SHORT_LIFE;
@@ -175,8 +176,6 @@ export class Fit {
   private dayDone = (hr: number) => this.origin + Math.max(0, Math.floor((hr - this.turn - 1e-6) / 24));
 
   run(turns: Turn[]): this {
-    // what is ordered already has its day, whoever takes it: each can choose among all of it from the start
-    for (const j of this.jobs.values()) if (j.kind === "other" && j.firm && !j.wants.length) this.settle(j, null);
     // what is fixed keeps the days it has: of two that begin on one day the one that is done first goes first
     for (const j of [...this.jobs.values()].filter((x) => x.frozen && x.kind === "make").sort((a, b) => a.start - b.start || this.last(a) - this.last(b))) this.settle(j, null); // (one that makes parts of another has its place by then)
     for (const j of this.jobs.values()) if (j.frozen) this.settle(j, null); // a load that leaves today; any other has its turn by the day the customer wants its goods
@@ -1095,13 +1094,14 @@ export class Fit {
     }
     return at;
   }
-  /** Whether the machines still have the hours for a run that begins `days` days later, so that it is there on day `by`. It has them then: of
-   *  several that could all come later, each finds the hours the others would take. */
+  /** Whether the machines still have the hours for a run that begins `days` days later, so that it is there on day `by`, or done as many days
+   *  later as it begins. It has them then: of several that could all come later, each finds the hours the others would take. */
   roomLater(id: string, days: number, by: Day): boolean {
-    const j = this.jobs.get(id);
+    const j = this.jobs.get(id), was = this.done.get(id);
     if (j?.kind !== "make") return true;
-    const steps = this.moves(j), start = (this.done.get(id)?.start ?? j.start) + days, at = this.forward(j, steps, this.morning(start));
-    const room = !!at && this.ready(j, steps.length ? this.dayOf(at.starts[0]) : this.dayOf(this.workday(this.margins(j).cal, at.end)), steps.length ? at.end : null).day <= by;
+    const on = new Map(was?.steps.map((x) => [x.seq, x.resource])), steps = this.moves(j).map((m) => (on.has(m.seq) ? { ...m, on: [on.get(m.seq)!] } : m)), start = (was?.start ?? j.start) + days, at = this.forward(j, steps, this.morning(start));
+    const then = at && this.ready(j, steps.length ? this.dayOf(at.starts[0]) : this.dayOf(this.workday(this.margins(j).cal, at.end)), steps.length ? at.end : null);
+    const room = !!then && (then.day <= by || (then.out <= by && !!was && then.out <= was.out + days));
     if (room && steps.length) this.book(j, steps, this.morning(start), null, steps.map(() => -Infinity), 1, 0, () => {});
     return room;
   }
