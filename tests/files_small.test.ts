@@ -53,6 +53,27 @@ test("1: words, money and other days under such a heading change no quantity", (
   const po = (head: string, cell: string) => read({ purchases: `PO No,Supplier,Item Code,Order Qty,${head},Due Date\nPO1,SUP,BOLT,500,${cell},20/01/2027` }).dataset.receipts!.map((r) => r.qty);
   assert.deepEqual([po("Pending", "Yes"), po("Balance", "21500"), po("Order Value,Balance", "9000,400"), po("Pending Days", "12"), po("Pending Amount", "300")], [[500], [500], [500], [500], [500]]);
 });
+test("1: a dash, Nil or 0 in what is pending is nothing to come, and the page says so", () => {
+  // 500 and 80 ordered. Of the first 300 are still to come, of the second nothing: "-" is how Excel's accounting format shows 0
+  for (const head of ["Pending", "Balance", "Pending Qty", "Pending Nos", "PO Balance", "Balance Nos", "Pending PO"]) for (const none of ["-", " - ", "Nil", "0"]) {
+    const po = (a: string) => `PO No,Supplier,Item Code,Location,Order Qty,${head},Due Date\nPO1,SUP,BOLT,W,500,${a},20/01/2027\nPO2,SUP,BOLT,W,80,${none},21/01/2027`;
+    const r = read({ purchases: po("300") });
+    assert.deepEqual(r.dataset.receipts!.map((x) => x.qty), [300], `${head} ${none}`);
+    assert.deepEqual(r.files[0].skipped, [{ line: 3, why: `“${head}” is ${none.trim()}: nothing more is to come` }]);
+    assert.deepEqual(upload("receipts", po("300")).receipts!.map((x) => x.qty), [300], `${head} ${none}`);
+    assert.deepEqual((read({ purchases: po(none) }).dataset.receipts ?? []).map((x) => x.qty), [], `all ${head} ${none}`);
+    assert.deepEqual(upload("receipts", po(none)).receipts!.map((x) => x.qty), [], `all ${head} ${none}`);
+  }
+});
+test("1: one cell that can't be right is that row's own matter", () => {
+  // three orders of 500: 300 and 200 pending; the third says 600, or "TBC"
+  const po = (cell: string) => read({ purchases: `PO No,Supplier,Item Code,Order Qty,Pending,Due Date\nPO1,SUP,BOLT,500,300,20/01/2027\nPO2,SUP,BOLT,500,200,21/01/2027\nPO3,SUP,BOLT,500,${cell},22/01/2027` });
+  assert.deepEqual(po("600").dataset.receipts!.map((r) => r.qty), [300, 200, 600]);
+  assert.deepEqual([po("TBC").dataset.receipts!.map((r) => r.qty), po("TBC").files[0].skipped], [[300, 200], [{ line: 4, why: "quantity “TBC” is not a number" }]]);
+  // a balance above what was ordered is money, whatever the paid ones say
+  const paid = read({ purchases: "PO No,Supplier,Item Code,Order Qty,Balance,Due Date\nPO1,SUP,BOLT,500,0,20/01/2027\nPO2,SUP,BOLT,500,-,21/01/2027\nPO3,SUP,BOLT,500,21500,22/01/2027" });
+  assert.deepEqual(paid.dataset.receipts!.map((r) => r.qty), [500, 500, 500]);
+});
 
 // ---- 2 -----------------------------------------------------------------------------------------------------------------
 test("2: a “Tot.” row with its unit is no item", () => {
@@ -69,6 +90,19 @@ test("3: “Water Pump | 100 | Nos” in three cells above the pump's rows says 
   const right = [["FAN", 1, [["BOLT", 4], ["NUT", 2]]], ["PUMP", 100, [["BOLT", 400], ["SEAL", 100]]]];
   assert.deepEqual(recipes(read({ bom: TWO }).dataset), right);
   assert.deepEqual(recipes(upload("production_sources", TWO)), right);
+});
+test("3: the title in the product's own column, by name, above rows that have its code", () => {
+  // 400 bolts for a hundred pumps are 4 for one
+  const items = "Item Code,Name,Type\nPM,Water Pump,FG\nFAN,Ceiling Fan,FG\nB8,Bolt,RM\nNUT,Nut,RM", one = "Product,Component,Qty,Unit\nWater Pump,100,Nos,\nPM,B8,400,Nos";
+  assert.deepEqual(recipes(read({ items, bom: one }).dataset), [["PM", 100, [["B8", 400]]]]);
+  const two = "Product,Component,Qty,Unit\nFAN,NUT,3,Nos\nWater Pump,100,Nos,\nPM,B8,400,Nos\nPM,NUT,200,Nos";
+  assert.deepEqual(recipes(read({ items, bom: two }).dataset), [["FAN", 1, [["NUT", 3]]], ["PM", 100, [["B8", 400], ["NUT", 200]]]]);
+  const upl = "Product,Component,Qty,Unit\nWater Pump,100,Nos,\nPUMP,BOLT,400,Nos";
+  assert.deepEqual(recipes(upload("production_sources", upl)), [["PUMP", 100, [["BOLT", 400]]]]);
+  // the title of another product may not be about this one: it is read as for one, and the page asks
+  const other = read({ items, bom: "Product,Component,Qty,Unit\nCeiling Fan,100,Nos,\nPM,B8,4,Nos" });
+  assert.deepEqual(recipes(other.dataset), [["PM", 1, [["B8", 4]]]]);
+  assert.ok(other.questions.some((q) => q.id === "batch" && q.subject === "PM"));
 });
 test("3: with merged cells a part that has its own recipe next stays a part", () => {
   // two pumps go into a cooler, and a pump has 4 bolts: no recipe here is for two

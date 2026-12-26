@@ -5,7 +5,7 @@
 import type { Dataset } from "../api/types";
 import { settleForecasts } from "./forecasts";
 import { localToday } from "./today";
-import { canCount, fillDown, isOpen, openBeside, roughly, COME_QTY, DONE_QTY, SHIPPED_QTY, OPEN_QTY, orderedBeside, afterDiscount, DUE, FAR_MORE, isOver, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY, PERIOD, periodHeading, periodUnder, rhythm, plain, PLACE, QTY, readBatch, countsIt, titleFits, titleOf, surely, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
+import { canCount, fillDown, isOpen, openBeside, readOpen, saysOpen, roughly, COME_QTY, DONE_QTY, SHIPPED_QTY, OPEN_QTY, orderedBeside, afterDiscount, DUE, FAR_MORE, isOver, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY, PERIOD, periodHeading, periodUnder, rhythm, plain, PLACE, QTY, readBatch, countsIt, titleFits, titleOf, surely, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK, tableIn,
   unitsIn, unpivotPeriods, UOM, type Heading } from "./columns";
 import type { Grid, WorkbookSheet } from "./tabular";
 
@@ -404,7 +404,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
     // a parts list's unit column is its parts': how many of the product they make is in the product's own
     const t = r.get(f);
     if (!t) return undefined;
-    const plainly = readNumber(t), split = plainly === null ? AMOUNT.exec(t) : null, n = split && readUnit(split[2]) ? readNumber(split[1]) : plainly;
+    const plainly = f === "qty" && saysOpen(r.head(f)!) ? readOpen(t) : readNumber(t), split = plainly === null ? AMOUNT.exec(t) : null, n = split && readUnit(split[2]) ? readNumber(split[1]) : plainly;
     if (n === null) return `${FIELD_LABEL[f].toLowerCase()} “${t}” is not a number`;
     const h = r.head(f), alone = h?.words.length === 1 ? readUnit(h.words[0]) : null, inHead = h?.unit?.name ?? (alone && alone.name !== "EA" ? alone.name : "");
     const unit = split ? split[2] : inHead && inHead !== "EA" ? inHead : f === "output" ? "" : r.get("unit");
@@ -423,7 +423,7 @@ export function readWorkbook(sheets: WorkbookSheet[], base: Dataset, answers: An
   const openQty = (r: Row, p: Prod, file: Reading, buys: boolean): { qty: number; ordered: number; over: string } | string => {
     const q = count(r, "qty", p, file), done = optional(r, "received", file, p) ?? 0;
     if (typeof q !== "number") return q ?? "no quantity";
-    const left = stillOpen(file.headers[file.columns.qty!], q, done), over = isOver(r.get("state"), buys) ? `“${r.get("state")}”: nothing more is to ${buys ? "come" : "go"}` : done > 0 && left <= 0 ? `all ${q} have ${buys ? "come" : "gone"}` : "";
+    const left = stillOpen(file.headers[file.columns.qty!], q, done), over = isOver(r.get("state"), buys) ? `“${r.get("state")}”: nothing more is to ${buys ? "come" : "go"}` : done > 0 && left <= 0 ? `all ${q} have ${buys ? "come" : "gone"}` : q === 0 && saysOpen(r.head("qty")!) ? `“${file.headers[file.columns.qty!]}” is ${r.get("qty")}: nothing more is to ${buys ? "come" : "go"}` : "";
     if (left < q && !over) noteOnce(file, `What has ${buys ? "come" : "gone"} already is taken off what was ordered`);
     // of a customer's order what has gone counts against the forecast too, also when the file gives it as ordered and open
     const at = buys ? -1 : orderedBeside(file.heads, file.columns.qty!), all = at < 0 ? null : readNumber(file.grid[file.lines.indexOf(r.line)][at] ?? ""), open = readNumber(r.get("qty"));
