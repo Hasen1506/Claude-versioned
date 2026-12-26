@@ -7,7 +7,7 @@ import { localToday } from "../lib/today";
 import { Edits } from "../components/ui";
 import { api } from "../api/client";
 import type { Dataset, Kpi, PlannedOrder } from "../api/types";
-import { addDays, dayName, money, pct, plural, qty, unitMoney } from "../lib/format";
+import { addDays, dayName, money, pct, plural, qty, unitMoney, wholeParts } from "../lib/format";
 import { href } from "../lib/router";
 import { earliestArrival } from "../lib/situations";
 import { earnings, uncosted } from "../lib/earnings";
@@ -144,15 +144,6 @@ function realAccuracy(ds: Dataset): { accuracy: number; bias: number; weeks: num
   const e = recs.reduce((t, r) => t + Math.abs(r.forecast - r.actual), 0);
   if (!recs.length || a <= 0) return null;
   return { accuracy: Math.max(0, 1 - e / a), bias: (f - a) / a, weeks: new Set(recs.map((r) => r.start)).size };
-}
-
-/** Whole numbers that add up to the rounded total: rounding each part by itself can say 183 under a heading of 182. */
-export function wholeParts(parts: number[], total: number): number[] {
-  const out = parts.map(Math.floor);
-  const order = parts.map((p, i) => [p - out[i], i] as const).sort((a, b) => b[0] - a[0]);
-  let left = Math.round(total) - out.reduce((a, b) => a + b, 0);
-  for (const [, i] of order) if (left > 0) { out[i] += 1; left -= 1; }
-  return out;
 }
 
 /** The week's orders of one kind by product: how much, and when the first starts. */

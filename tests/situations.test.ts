@@ -41,3 +41,10 @@ test("a planned order that waits for a part names the part and its day", () => {
   assert.match(s.items[0].detail!, /ROTOR it needs comes only on 2026-10-12/);
   assert.ok(s.items[0].to!.includes("MO-1"), "and leads to the order");
 });
+
+test("the late units listed one by one add up to the total above them", () => {
+  // 10.4 + 10.4 + 10.4 = 31.2, so 31 in the title; rounding each by itself would list 10 + 10 + 10 = 30
+  const s = situations({ orders: [], kpis: {}, exceptions: ["P", "S", "P"].map((location) => ({ code: "DEMAND_AT_RISK", severity: "error", location, product: "A", qty: 10.4, date: "2026-10-05", message: "" })) } as never, ds())[0];
+  assert.match(s.title, /^31 units/);
+  assert.deepEqual(s.items.map((i) => parseInt(i.label)), [11, 10, 10]);
+});
