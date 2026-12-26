@@ -68,6 +68,15 @@ test("the week is worked from the keyboard: go, move, open, tick, search", async
   await expect(page.getByTestId("command-palette")).toBeVisible();
 });
 
+test("a letter goes to a page only after g, also in the first second after opening the app", async ({ page }) => {
+  await openExample(page, "chennai_port_pumps", "plan/week");
+  await settled(page);
+  await page.evaluate(() => { performance.now = () => 900; });
+  await page.keyboard.press("k");
+  await expect(page.locator("main table.t tbody tr").first().locator(":focus")).toHaveCount(1);
+  await expect(page).toHaveURL(/plan\/week$/);
+});
+
 test("the keys leave typing alone and can be switched off", async ({ page }) => {
   await openExample(page, "chennai_port_pumps", "buying");
   const find = page.locator("main").getByLabel("Find requisitions");

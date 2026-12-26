@@ -44,14 +44,14 @@ function tickRow(): boolean {
 }
 
 export function installKeys(does: { help: () => void; search: () => void; plan: () => void }): () => void {
-  let first = 0;   // when "g" was pressed: the letter after it says where to
+  let first = -Infinity;   // when "g" was pressed: the letter after it says where to
   const onKey = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !keysOn()) return;
     // a tick box is no place to type in, and the row keys land on it
     const typing = isEditableTarget(e.target) && !closestFromTarget(e.target, 'input[type="checkbox"], input[type="radio"]');
     if (typing || document.querySelector('[aria-modal="true"]')) return;
     const waiting = performance.now() - first < 1500;
-    first = 0;
+    first = -Infinity;
     const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
     const place = waiting && PLACES.find(([k]) => k === key);
     let did = true;
