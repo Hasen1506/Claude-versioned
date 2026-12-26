@@ -761,7 +761,11 @@ export class Promiser {
     const by = (day: Day) => got.reduce((s, [on, q]) => s + (on <= day ? q : 0), 0);
     let cum = 0;
     const short = Math.max(0, ...[...r.lines].sort((a, b) => a.date.localeCompare(b.date)).map((x) => (cum += x.qty) - by(toDay(x.date))));
-    if (short <= 1e-6) return true;
+    if (short <= 1e-6) {
+      const there = got.at(-1)?.[0] ?? Infinity, said = Math.max(...r.lines.map((x) => toDay(x.date)));
+      if (said > d.date && there < said && by(there) >= d.qty - 1e-6) r.reason ||= `Promised for ${toIso(said)}. The plan has it there by ${toIso(there)} now, so it can go sooner; the promise stays as it is.`;
+      return true;
+    }
     this.missed.set(key, short);
     r.on_time = Math.min(r.on_time, by(d.date));
     if (r.status === "on_time" && r.on_time < r.qty - EPS) r.status = "late";

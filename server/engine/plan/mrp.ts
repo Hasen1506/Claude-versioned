@@ -2194,6 +2194,7 @@ class Planner {
         o.available_date = d.ready > o.need_date ? out : d.ready;
         if (o.available_date < d.ready) o.due_date = o.available_date;
       }
+      if (o.kind === "make" && !never && d.out < o.available_date) o.due_date = Math.min(o.due_date, o.available_date = d.out); // done that evening: the day the Schedule shows, whoever takes it the next morning
       o.projected_available_date = never ? null : o.available_date;
       o.delay_days = never ? -1 : Math.max(0, o.available_date - o.need_date);
       o.projected_on_time_qty = sum(d.lots.filter(([on]) => Math.min(on, d.ready > o.need_date ? out : on) <= o.need_date), (c) => c[1]);
@@ -2312,7 +2313,7 @@ class Planner {
       if (e.code === "RESCHEDULE_OUT" && one.get(e.order_id!) !== e) return [];
       const id = e.order_id!, st = this.state.get(nodeKey(e.location!, e.product!))!, rc = this.firm.get(id), day = Math.max(this.receiptDates.get(id) ?? e.date!, rc ? rc.confirmed_date ?? rc.due_date : 0);
       const taken = (this.pegsOfSupply.get(id) ?? []).filter((p) => p.supply_kind === "receipt" && p.qty > EPS).map((p) => this.reqById.get(p.requirement_id)!).filter((r) => r && r.kind !== "expiry");
-      if (!taken.length) return e.code === "RESCHEDULE_OUT" && stays(id, day, e.date!) ? [] : [e];
+      if (!taken.length && e.code !== "RESCHEDULE_OUT") return [e];
       const first = Math.min(...taken.map((r) => r.date), e.code === "RESCHEDULE_OUT" ? e.date! : Infinity), tolerance = st.lp.reschedule_out_tolerance_days ?? this.ds.settings.reschedule_out_tolerance_days;
       // what leaves or is used in the morning has to be made by the evening before; a customer can have it the day it is made
       const before = rc?.kind === "production" && taken.some((r) => r.parent_order !== null && r.date === first), needed = before ? locationCalendar(this.ds, e.location!).prevWorkday(first - 1) : first;

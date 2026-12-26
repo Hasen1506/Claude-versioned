@@ -195,8 +195,8 @@ T("PR-01-ORDERTWICE", [1, 1, 0], () => {
 });
 // Fixed lead time 1 working day, 40 units x 1 h on one 8 h machine = 40 h = 5 machine days. The order cannot be made in its one day.
 // It would have to begin on Tue 01-19 to be done on Mon 01-25 at the last moment. A run that can't keep the plan's start has one working day
-// in hand (the setting's default): Mon 01-18 to Fri 01-22, there on Sat 01-23, 8 h each day. 8 units = 8 h fit the one day: Fri 01-22 for Mon 01-25.
-for (const [n, start, there] of [[40, "2027-01-18", "2027-01-23"], [8, "2027-01-22", "2027-01-25"]] as const) T("PL-16-FIXEDLT-" + n, [start, there, 8], () => {
+// in hand (the setting's default): Mon 01-18 to Fri 01-22, done that evening, 8 h each day. 8 units = 8 h fit the one day: Fri 01-22 for Mon 01-25.
+for (const [n, start, there] of [[40, "2027-01-18", "2027-01-22"], [8, "2027-01-22", "2027-01-25"]] as const) T("PL-16-FIXEDLT-" + n, [start, there, 8], () => {
   const p = runPlan(base({ settings: { capacity_constrained: true }, location_products: [lp()], resources: [res()], production_sources: [route({ lead_time_days: 1 })], demand: [dem(n, "2027-01-25")] }));
   const day = Math.max(...Object.values(p.resources[0].daily_load as Record<string, number>));
   return [p.orders[0].start_date, p.orders[0].available_date, day];

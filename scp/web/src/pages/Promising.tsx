@@ -264,7 +264,7 @@ function OrderCard({ o, currency, actions, embedded = false }: { o: OrderPromise
           sub={o.price === null || o.price === undefined ? `no selling price · priority ${o.priority}` : `${unitMoney(o.price, currency)} a unit · priority ${o.priority}`} />
         {o.allocation_capped > 0 && <StatTile label="Held back by allocation" value={qty(o.allocation_capped)} sub="on the requested date" />}
       </div>
-      {o.reason && <div className="banner warning"><Badge sev="warning">Why not</Badge>{humanize(o.reason)}</div>}
+      {o.reason && <div className={`banner ${o.change === "kept" && !o.at_risk ? "info" : "warning"}`}><Badge sev={o.change === "kept" && !o.at_risk ? "info" : "warning"}>{o.change === "kept" && !o.at_risk ? "Can go sooner" : "Why not"}</Badge>{humanize(o.reason)}</div>}
       {o.at_risk && <div className="banner error"><Badge sev="error">At risk</Badge>There is no longer enough for what was promised: share out the scarce stock to promise it again.</div>}
       {!actions && o.substitutes.map((x) => <div key={x.product} className="banner info" role="note" aria-label="Substitute">
         <Badge sev="info">Substitute</Badge><Offer o={o} x={x} currency={currency} /> Take the order, then ship it as the substitute from the order.</div>)}

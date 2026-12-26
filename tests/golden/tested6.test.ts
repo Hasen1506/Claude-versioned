@@ -1,8 +1,10 @@
 // The small faults of the planner that were left for after the merge, each worked out by hand.
 // Mon 4 Jan 2027 is the first day. Machines work 8 hours a day.
-import { runSchedule } from "../../server/engine/schedule.ts";
+import { applySchedule, runSchedule } from "../../server/engine/schedule.ts";
 import { addDays, computePlanBundle } from "../../server/engine/core.ts";
 import { firmOrders } from "../../server/engine/orders.ts";
+import { runEntry } from "../../server/engine/promise/run.ts";
+import { weekLoad } from "../../server/engine/roughcut.ts";
 import { base, buy, dem, lp, res, route, T } from "./fixtures.ts";
 import { twoStages } from "./random.ts";
 
@@ -131,4 +133,67 @@ T("SMALL-14 a new order doesn't wait for a run that is all needed on its own day
     demand: [dem(100, "2027-02-11", { id: "S1", product: "F" }), dem(10, "2027-02-18", { id: "S2", product: "F" })] });
   const firm = firmOrders(ds, { within_days: 90 }).dataset!, { reqCoverage } = computePlanBundle({ ...firm, demand: [...firm.demand!, dem(10, "2027-01-15", { id: "NEW", product: "F" })] });
   return ["S1", "S2", "NEW"].map((id) => reqCoverage.get(`D:${id}`)!.lateQty);
+});
+
+// ---- 15. what the Schedule calls late is what Home calls late ----
+// F is made at P (1 h each) and sold at DC, a day away. 60 are wanted there today, Mon 4: 52 lie at P, 8 are still to be made. Whatever is done, nothing can be there today: all 60 are late.
+// (The Schedule counted only the 8 it makes.)
+// After a move by hand: F takes 0.2 h, one RM each; 200 RM are there and more take 21 days, so they come on Mon 25. A wants 120 on Mon 11, B 90 on Mon 25, C 100 on Mon 1 Feb, and 40 stay in reserve.
+// The runs are 40, 120, 40, 100 and 50. Moved: the run of 50 goes third. The first two use 160 RM and are done by Fri 8: A has its 120, B has 40. 40 RM are left, too few for the run of 50, so it starts on
+// Mon 25: 40 that day, 10 on Tue 26. B misses 50 and gets 40 of them in time: 10 are late.
+const homeLate = (ds: any) => { const { requirements, reqCoverage } = computePlanBundle(ds); return requirements.filter((r) => !r.parent_order).reduce((sum, r) => sum + reqCoverage.get(r.id)!.lateQty, 0); };
+const byHand = (ds: any, move: (turn: string[], qty: Map<string, number>) => string[]) => {
+  const was = runSchedule(ds), opts = { sequence: { R1: move(was.resources[0].sequence, new Map(was.orders.map((o) => [`${o.id}:10`, o.qty]))) }, asRun: was.as_run };
+  return { shown: runSchedule(ds, opts), sent: applySchedule(ds, opts) };
+};
+T("SMALL-15 the Schedule counts who is late as Home does", [[60, 60], [10, 10]], () => {
+  const load = base({ settings: { capacity_constrained: true }, products: [{ id: "F", type: "FG" }], location_products: [lp({ product: "F", on_hand: 52 }), lp({ product: "F", location: "DC" })], resources: [res()], production_sources: [route({ product: "F" })],
+    lanes: [{ id: "P-DC", origin: "P", destination: "DC", products: null, modes: [{ mode: "truck_ftl", transit_days: 1, cost_per_unit: 1, default: true }] }], demand: [dem(60, "2027-01-04", { product: "F", location: "DC" })] });
+  const five = base({ ...weekdays, settings: { default_calendar: "C5", capacity_constrained: true, horizon_days: 70 }, products: [{ id: "F", type: "FG", price: 100 }, { id: "RM", type: "RM", price: 5 }],
+    location_products: [lp({ product: "F", safety_stock: { method: "fixed", qty: 40 } }), lp({ product: "RM", on_hand: 200 })], resources: [res()], purchasing_sources: [buy({ product: "RM", lead_time_days: 21 })],
+    production_sources: [route({ product: "F", components: [{ product: "RM", qty: 1 }], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.2 }] })],
+    demand: [dem(120, "2027-01-11", { id: "A", product: "F" }), dem(90, "2027-01-25", { id: "B", product: "F" }), dem(100, "2027-02-01", { id: "C", product: "F" })] });
+  const { shown, sent } = byHand(five, (turn, qty) => { const run = turn.find((k) => qty.get(k) === 50)!, rest = turn.filter((k) => k !== run); return [...rest.slice(0, 2), run, ...rest.slice(2)]; });
+  return [[runSchedule(load).kpis.late_qty, homeLate(load)], [shown.kpis.late_qty, homeLate(sent.dataset)]];
+});
+
+// ---- 16. a run is done on the same day on Orders and on the Schedule ----
+// 8 F of an hour each are made at P and wanted at DC, a day away, on Wed 6: the load leaves on Tue 5, so they are made on Mon 4 (6:00 to 14:00). Orders says Mon 4 as the Schedule does (it said Tue 5), and so does the run once it is firm.
+// The variant: goods are received the morning after and checked for a day, and they are wanted on Thu 7. Made on Mon 4, received on Tue 5 (the firm run's day), free on Wed 6 on both pages.
+T("SMALL-16 Orders and the Schedule show the same day", [["2027-01-04", "2027-01-04", "2027-01-04", "2027-01-04"], ["2027-01-06", "2027-01-06", "2027-01-04", "2027-01-05"]], () => [0, 1].map((check) => {
+  const ds = base({ settings: { capacity_constrained: true }, products: [{ id: "F", type: "FG" }], location_products: [lp({ product: "F", gr_processing_days: check }), lp({ product: "F", location: "DC" })], resources: [res()], production_sources: [route({ product: "F" })],
+    lanes: [{ id: "P-DC", origin: "P", destination: "DC", products: null, modes: [{ mode: "truck_ftl", transit_days: 1, cost_per_unit: 1, default: true }] }], demand: [dem(8, `2027-01-0${6 + check}`, { product: "F", location: "DC" })] });
+  const o = computePlanBundle(ds).plan.orders.find((x) => x.kind === "make")!, s = runSchedule(ds).orders[0];
+  return [o.available_date, s.available_date, s.finish_date, firmOrders(ds, { within_days: 90 }).dataset!.receipts!.find((r) => r.kind === "production")!.due_date];
+}));
+
+// ---- 17. the days shown after a move by hand are the days the runs have once they are sent ----
+// F and G keep 10 each in reserve and have none; 40 G are wanted on Mon 18 and 40 on Fri 22. A piece takes 0.2 h and one RM; 200 RM are there and more take 21 days. The runs are 10 G (Mon 4, 6:00 to 8:00), 80 G and 10 F.
+// Moved: the 80 G go first. They are 16 hours: Mon 4 and Tue 5, 6:00 to 14:00, done at hour 38, on Tue 5. They are sent with that day and done that day. (The Schedule let them begin only at 8:00, where the plan had had them, and showed Wed 6.)
+T("SMALL-17 the days on the Schedule are the days once they are sent", [38, "2027-01-05", "2027-01-05", "2027-01-05", true], () => {
+  const ds = base({ ...weekdays, settings: { default_calendar: "C5", capacity_constrained: true, horizon_days: 70 }, products: [...["F", "G"].map((id) => ({ id, type: "FG", price: 100 })), { id: "RM", type: "RM", price: 5 }],
+    location_products: [...["F", "G"].map((product) => lp({ product, safety_stock: { method: "fixed", qty: 10 }, lot_sizing: { policy: "POQ" } })), lp({ product: "RM", on_hand: 200 })], resources: [res()], purchasing_sources: [buy({ product: "RM", lead_time_days: 21 })],
+    production_sources: ["F", "G"].map((product) => route({ id: `MK-${product}`, product, components: [{ product: "RM", qty: 1 }], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.2 }] })),
+    demand: [dem(40, "2027-01-18", { id: "A", product: "G" }), dem(40, "2027-01-22", { id: "B", product: "G" })] });
+  const { shown, sent } = byHand(ds, (turn, qty) => [...turn].sort((a, b) => qty.get(b)! - qty.get(a)!)), run = shown.orders.find((o) => o.qty === 80)!, then = runSchedule(sent.dataset!).orders, at = (id: string) => sent.report.applied.find((a) => a.order === id)!;
+  return [run.completion, run.finish_date, at(run.id).due_date, then.find((o) => o.id === at(run.id).receipt)!.finish_date, shown.orders.every((o) => then.find((x) => x.id === at(o.id).receipt)!.finish_date === o.finish_date)];
+});
+
+// ---- 18. a promise that is later than the plan by now ----
+// 10 F lie at P and more take 14 days: ordered today, Mon 4, they come on Mon 18. A had 10 promised for Mon 25, wanted on Fri 8, when nothing was in stock yet. The 10 that came since are nobody else's: the plan has them there
+// today, so A can have them on Fri 8. The promise stays as it was given, and Promise dates says that they can go sooner. B, promised 10 for Wed 20 out of the 10 of Mon 18, has nothing to be told.
+T("SMALL-18 Promise dates says when the plan has a late promise sooner", [["2027-01-25", false, true], ["2027-01-20", false, false]], () => {
+  const ds = base({ location_products: [lp({ on_hand: 10 })], purchasing_sources: [buy({ lead_time_days: 14 })], demand: [dem(10, "2027-01-08", { id: "A" }), dem(10, "2027-01-20", { id: "B" })],
+    confirmations: [["A", "2027-01-25"], ["B", "2027-01-20"]].map(([order, date]) => ({ order, ship_from: "P", ship_date: date, date, qty: 10, method: "atp", goods_issue: date })) });
+  return runEntry(ds).orders.map((o) => [o.lines.at(-1)!.date, o.at_risk, o.reason.includes("The plan has it there by 2027-01-08 now")]);
+});
+
+// ---- 19. the weekly load of a step done in batches ----
+// The oven takes 2 hours for up to 100 pieces, however few are in it. 8 A and 8 B are wanted on Tue 5: two batches, 4 hours. (It counted 16 pieces of a hundredth of 2 hours each: 0.32.)
+// 60 A on Tue 5 and 60 on Thu 7 can share: 120 of a week are two batches, 4 hours, not three. A run of 8 that is on order is a batch of its own, and the 8 wanted it covers ask for nothing more: 2 hours.
+T("SMALL-19 a batch takes its hours however full it is", [4, 4, 2], () => {
+  const week = (demand: any[], receipts: any[] = []) => weekLoad(base({ products: ["A", "B"].map((id) => ({ id, type: "FG" })), location_products: ["A", "B"].map((product) => lp({ product })), resources: [res({ id: "OVEN", kind: "labor" })], demand, receipts,
+    production_sources: ["A", "B"].map((product) => route({ id: `MK-${product}`, product, operations: [{ seq: 10, resource: "OVEN", run_hours_per_unit: 0, batch_qty: 100, batch_hours: 2 }] })) })).machines[0].weeks[0].required_hours;
+  return [week(["A", "B"].map((product) => dem(8, "2027-01-05", { id: product, product }))), week([dem(60, "2027-01-05", { id: "1", product: "A" }), dem(60, "2027-01-07", { id: "2", product: "A" })]),
+    week([dem(8, "2027-01-07", { id: "1", product: "A" })], [{ id: "WO", kind: "production", location: "P", product: "A", qty: 8, start_date: "2027-01-05", due_date: "2027-01-06", source: "MK-A" }])];
 });

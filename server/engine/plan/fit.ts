@@ -1094,13 +1094,14 @@ export class Fit {
     }
     return at;
   }
-  /** Whether the machines still have the hours for a run that begins `days` days later, so that it is there on day `by`. It has them then: of
-   *  several that could all come later, each finds the hours the others would take. */
+  /** Whether the machines still have the hours for a run that begins `days` days later, so that it is there on day `by`, or done as many days
+   *  later as it begins. It has them then: of several that could all come later, each finds the hours the others would take. */
   roomLater(id: string, days: number, by: Day): boolean {
-    const j = this.jobs.get(id);
+    const j = this.jobs.get(id), was = this.done.get(id);
     if (j?.kind !== "make") return true;
-    const steps = this.moves(j), start = (this.done.get(id)?.start ?? j.start) + days, at = this.forward(j, steps, this.morning(start));
-    const room = !!at && this.ready(j, steps.length ? this.dayOf(at.starts[0]) : this.dayOf(this.workday(this.margins(j).cal, at.end)), steps.length ? at.end : null).day <= by;
+    const on = new Map(was?.steps.map((x) => [x.seq, x.resource])), steps = this.moves(j).map((m) => (on.has(m.seq) ? { ...m, on: [on.get(m.seq)!] } : m)), start = (was?.start ?? j.start) + days, at = this.forward(j, steps, this.morning(start));
+    const then = at && this.ready(j, steps.length ? this.dayOf(at.starts[0]) : this.dayOf(this.workday(this.margins(j).cal, at.end)), steps.length ? at.end : null);
+    const room = !!then && (then.day <= by || (then.out <= by && !!was && then.out <= was.out + days));
     if (room && steps.length) this.book(j, steps, this.morning(start), null, steps.map(() => -Infinity), 1, 0, () => {});
     return room;
   }
