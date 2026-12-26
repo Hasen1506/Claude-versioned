@@ -7,7 +7,7 @@ import type { Dataset, DemandRecord } from "../api/types";
 import { settleForecasts } from "./forecasts";
 import { byKey, items, type CollectionKey } from "../model/collections";
 import { humanize, unwrap } from "../schema/SchemaForm";
-import { canCount, roughly, COME_QTY, DONE_QTY, OPEN_QTY, orderedBeside, DUE, FAR_MORE, isOver, periodHeading, periodUnder, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, titleFits, titleOf, surely, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
+import { canCount, fillDown, isOpen, openBeside, readOpen, saysOpen, roughly, COME_QTY, DONE_QTY, orderedBeside, DUE, FAR_MORE, isOver, periodHeading, periodUnder, STATE, stillOpen, isWorth, ITEM, LEAD, ORDER_QTY, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, titleFits, titleOf, surely, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
   tableIn, unitsIn, unpivotPeriods, UOM, type Heading, type Table } from "./columns";
 import type { Grid } from "./tabular";
 
@@ -159,7 +159,7 @@ const STATE_COL: Col = { path: "~status", header: "status", label: "Status", kin
 const fits = (h: Heading, c: Col): boolean => (COUNTS.test(leaf(c)) ? canCount(h) : PAID.test(leaf(c)) ? !isWorth(h) : true);
 
 /** For each column of the grid's header, the matching import column (or none). The best word wins, wherever it stands. */
-export function matchHeaders(header: string[], cols: Col[]): (Col | null)[] {
+export function matchHeaders(header: string[], cols: Col[], rows: Grid = []): (Col | null)[] {
   const heads = header.map(readHeading), out: (Col | null)[] = header.map(() => null);
   const used = new Set<string>();
   const give = (i: number, c: Col | undefined) => { if (c && !out[i]) { out[i] = c; used.add(c.path); } };
@@ -169,7 +169,7 @@ export function matchHeaders(header: string[], cols: Col[]): (Col | null)[] {
   heads.forEach((h, i) => { if (PARTY.includes(h.full)) give(i, free((c) => c.path === "counterparty")); });
   const orders = cols.some((c) => c.path === "kind") && cols.some((c) => c.path === "due_date" || c.path === "priority");     // orders to come, and demand
   // what is still open of an order is its quantity, whatever was ordered at first
-  if (orders) { const i = heads.findIndex((h, k) => !out[k] && OPEN_QTY.some((w) => says(h, w)) && canCount(h)); if (i >= 0) give(i, free((c) => c.path === "qty")); }
+  if (orders) { const i = heads.findIndex((h, k) => !out[k] && isOpen(h)); if (i >= 0) give(i, free((c) => c.path === "qty")); }
   for (const pick of [(c: Col) => [norm(c.header), norm(c.path)], (c: Col) => [norm(c.label)], (c: Col) => [norm(leaf(c))]])
     for (const by of ["full", "key"] as const) heads.forEach((h, i) => { if (!out[i] && h[by]) give(i, free((c) => pick(c).includes(h[by]) && (by === "full" || fits(h, c)))); });
   const past = cols.some((c) => c.path === "lost_qty");     // past sales are dated by their invoice; a demand by the day it is wanted
@@ -189,6 +189,8 @@ export function matchHeaders(header: string[], cols: Col[]): (Col | null)[] {
     heads.forEach((h, i) => { if (!out[i] && PACK.includes(h.full)) give(i, used.has(LIST_COL.path) ? undefined : LIST_COL); });
   }
   if (used.has("qty") && orders) {
+    const all = out.findIndex((c) => c?.path === "qty"), open = openBeside(heads, rows, all);
+    if (open >= 0 && !out[open]) { out[open] = out[all]; out[all] = null; }
     heads.forEach((h, i) => { if (!out[i] && (cols.some((c) => c.path === "due_date") ? COME_QTY : DONE_QTY).some((w) => says(h, w)) && canCount(h)) give(i, used.has(DONE_COL.path) ? undefined : DONE_COL); });
     heads.forEach((h, i) => { if (!out[i] && STATE.includes(h.full)) give(i, used.has(STATE_COL.path) ? undefined : STATE_COL); });
   }
@@ -269,8 +271,9 @@ const SIGN = /₹|\brs\b|\binr\b|€|\beur\b|£|\bgbp\b|\baed\b|\$|\busd\b/i;
 /** Parse the grid (first row = headers) into records for `ckey`, each with what will happen to it. */
 export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionKey, kind: ImportKind, opt: Options):
   { mapped: (Col | null)[]; rows: RowResult[]; missing: Col[] } {
-  const [header = [], ...body] = grid;
-  const mapped = matchHeaders(header, cols), heads = header.map(readHeading);
+  const header = grid[0] ?? [], mapped = matchHeaders(header, cols, grid.slice(1)), at = (path: string) => mapped.findIndex((c) => c?.path === path);
+  // merged cells name the product, and the place, on a recipe's first row only
+  const body = ((kind === "bom" && at("product") >= 0 && at("component") >= 0 && at("qty") >= 0 && fillDown(grid, at("product"), [at("component"), at("qty")], at("location"))) || grid).slice(1), heads = header.map(readHeading);
   const placeCol = cols.find((c) => c.path === "location" && c.ref === "location");
   const placed = !!placeCol && !mapped.includes(placeCol) && !!opt.place;
   const missing = cols.filter((c) => c.required && !mapped.includes(c) && !(placed && c === placeCol));
@@ -319,7 +322,8 @@ export function readRows(grid: Grid, cols: Col[], ds: Dataset, ckey: CollectionK
             break;
           }
           const f = leaf(c), split = COUNTS.test(f) && readNumber(raw) === null ? AMOUNT.exec(raw) : null;
-          const n = readNumber(split ? split[1] : raw);
+          const open = f === "qty" && (ckey === "receipts" || ckey === "demand") && saysOpen(h), n = open && !split ? readOpen(raw) : readNumber(split ? split[1] : raw);
+          if (open && n === 0) { problems.push(`“${(header[i] ?? "").trim()}” is ${raw}: nothing more is to ${ckey === "receipts" ? "come" : "go"}. If the order is here, delete it`); return; }
           if (n === null || (split && !readUnit(split[2]))) { problems.push(`${c.label}: “${raw}” is not a number`); return; }
           v = n;
           if (COUNTS.test(f)) {
