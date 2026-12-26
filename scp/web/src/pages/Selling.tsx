@@ -442,7 +442,8 @@ function Deliveries({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: strin
   const check = ds.sales?.delivery_check ?? true;
   // a line nothing of which can be picked by its goods issue is not ticked: the delivery would take none of it (§13)
   const free = res.to_deliver.filter((t) => !t.credit_block && !(check && t.available !== null && t.available <= 1e-9));
-  const chosen = pick ?? new Set(free.map((t) => t.order));
+  const at = (t: { order: string; ship_from: string | null }) => `${t.order}\u0001${t.ship_from ?? ""}`; // an order promised from two places has a line for each
+  const chosen = pick ?? new Set(free.map(at));
   const open = res.deliveries.find((d) => d.id === sel);
   const toggle = (id: string) => { const n = new Set(chosen); if (n.has(id)) n.delete(id); else n.add(id); setPick(n); };
   return <div className="stack">
@@ -458,15 +459,15 @@ function Deliveries({ res, ds, sel }: { res: SalesView; ds: Dataset; sel?: strin
           }
         }} /></Edits> days</h3>} actions={<Edits>
       <button className="btn sm accent" disabled={busy || chosen.size === 0}
-        onClick={() => run("create_deliveries", { lines: [...chosen].map((order) => ({ order })) }, () => setPick(null))}>
+        onClick={() => run("create_deliveries", { lines: res.to_deliver.filter((t) => chosen.has(at(t))).map((t) => ({ order: t.order, ship_from: t.ship_from })) }, () => setPick(null))}>
         Make deliveries for {plural(chosen.size, "line")}</button></Edits>}>
       {res.to_deliver.length === 0 ? <p className="faint" style={{ padding: "8px 12px" }}>Nothing is due to ship that is not on a delivery already.</p> :
         <div className="table-wrap"><CardTable>
           <thead><tr><th /><th>Order line</th><th>Customer</th><th>Product</th><th className="num">Quantity</th><th className="num">Can be picked</th><th>From</th><th>Ships</th></tr></thead>
           <tbody>{res.to_deliver.map((t) => (
-            <tr key={t.order}>
+            <tr key={at(t)}>
               <td>{t.credit_block ? <Badge sev="error">credit block</Badge>
-                : <input type="checkbox" checked={chosen.has(t.order)} onChange={() => toggle(t.order)} aria-label={`Deliver ${t.order}`} />}</td>
+                : <input type="checkbox" checked={chosen.has(at(t))} onChange={() => toggle(at(t))} aria-label={`Deliver ${t.order}`} />}</td>
               <td><a href={href("selling", "orders", t.header)}>{t.order}</a></td><td><Loc id={t.customer} /></td><td><Prod id={t.product} /></td>
               <td className="num">{qty(t.qty)}</td>
               <td className="num">{t.available === null ? "—" : t.available >= t.qty - 1e-9 ? qty(t.available)

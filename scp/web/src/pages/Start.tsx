@@ -256,7 +256,7 @@ function FileCard({ f, onKind, onColumns, onRemove }: { f: FileReading; onKind: 
 }
 
 const GROUPS: { ids: Question["id"][]; title: string }[] = [
-  { ids: ["dates", "dateIs", "salesIs", "price", "monthly", "where", "twice", "share", "receiveAt", "absent", "start"], title: "" },
+  { ids: ["dates", "dateIs", "salesIs", "price", "monthly", "forecastIs", "where", "twice", "share", "receiveAt", "absent", "start"], title: "" },
   { ids: ["pack", "batch"], title: "Packs and batches" },
   { ids: ["rate"], title: "Exchange rates" },
   { ids: ["leadTime"], title: "Supplier lead times" },

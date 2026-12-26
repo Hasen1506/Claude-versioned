@@ -228,7 +228,7 @@ export function buildMsmeDigest(
     for (const td of sales.to_deliver.slice(0, 6)) {
       const val = worth(td.qty, priceOf(td.order, td.product));
       billingQueue.push({
-        id: `ship-${td.order}-${td.product}`,
+        id: `ship-${td.order}-${td.product}-${td.ship_from ?? ""}`,
         kind: "to_ship",
         customerId: td.customer,
         customerName: locMap.get(td.customer) || td.customer,

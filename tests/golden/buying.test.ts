@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runFinance } from "../../server/engine/analytics.ts";
-import { createOneOffPo, createPurchaseOrders, purchasingAction, type BuyingRequest } from "../../server/engine/buying.ts";
+import { createOneOffPo, createPurchaseOrders, invoiceBlocks, purchasingAction, type BuyingRequest } from "../../server/engine/buying.ts";
 import { buildAccountingView } from "../../server/engine/commercial.ts";
 import { runPlan } from "../../server/engine/core.ts";
 import { postActual } from "../../server/engine/execution.ts";
@@ -548,4 +548,36 @@ test("BUY-32 with more or less than ordered coming, going back, undone and bille
     if (here() > billed()) ds = must(ds, "enter_invoice", { date: "2026-01-20", lines: line(here() - billed()) });
     if (here() === billed()) near(account(ds, "2110"), 0);
   }
+});
+
+test("BUY-33 what comes in while a higher price waits to be released comes in at the price the supplier has", () => {
+  // 20 tins at 100 = 2,000 are sent; above 2,000 an order is released. Raised to 130 (2,600) it waits. The 20 that come now were
+  // ordered at 100: 2,000 in stock beside the 100 x 40 = 4,000, and a bill at 130 is not what was agreed, one at 100 is.
+  const first = order(shop({ purchasing: { approval_limit: 2000 } }), 20), agreed = must(first, "change", { po: "PO-00001", lines: [{ id: "PO-00001-10", price: 100 } as never] });
+  const sent = must(agreed, "send", { po: "PO-00001" }), raised = must(sent, "change", { po: "PO-00001", lines: [{ id: "PO-00001-10", price: 130 } as never] });
+  assert.equal(po(raised).status, "awaiting approval");
+  const here = receive(raised, 20);
+  near(account(here, "1400"), 6000); near(account(here, "2110"), -2000); booksAgree(here);
+  const blocks = (price: number) => { const x = bill(here, 20, price); booksAgree(x); return invoiceBlocks(x, x.supplier_invoices![0]).length; };
+  assert.deepEqual([blocks(100), blocks(130) > 0], [0, true]);
+  // released, the new price is agreed
+  const released = must(raised, "approve", { po: "PO-00001", by: "Lead" });
+  near(account(receive(released, 20), "1400"), 6600);
+});
+test("BUY-33 random orders: received and owed at the price last released to the supplier", () => {
+  let waiting = 0;
+  for (let seed = 1; seed <= 150; seed++) {
+    const { int, chance } = dice(seed), id = { po: "PO-00001" }, head = (d: Dataset) => d.purchase_orders!.find((o) => o.id === "PO-00001")!;
+    const change = (d: Dataset, price: number) => must(d, "change", { ...id, lines: [{ id: "PO-00001-10", price } as never] }), release = (d: Dataset) => (head(d).approved ? d : must(d, "approve", { ...id, by: "Lead" }));
+    let price = 40 + int(1, 80), ds = must(release(change(order(shop({ purchasing: { approval_limit: 3000 } }, { under_delivery_tolerance: 0 }), 40), price)), "send", id);
+    for (let i = 0; i < int(1, 3); i++) {
+      const next = price + int(1, 60);
+      ds = change(ds, next);
+      if (chance(0.3)) ds = release(ds);
+      if (head(ds).approved) { price = next; if (!head(ds).sent_on) ds = must(ds, "send", id); } else { waiting += 1; break; }
+    }
+    const first = int(1, 40), here = first < 40 ? receive(receive(ds, first), 40 - first) : receive(ds, 40);
+    near(account(here, "1400"), 4000 + 40 * price); near(account(here, "2110"), -40 * price); booksAgree(here);
+  }
+  assert.ok(waiting > 20, `${waiting} waiting`);
 });

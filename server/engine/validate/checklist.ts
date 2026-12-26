@@ -132,7 +132,7 @@ export function checklist(ds: Rec, found: ReturnType<typeof runRules>, aside: Se
   }
 
   for (const a of aside) {
-    add("unfinished", "check", `${LEFT_OUT[a.collection][1]} ${a.label} is left out until it is finished: ${a.reason}.`, "Finish it", ["data", a.collection, a.object_id.replace("/", "|")]);
+    add("unfinished", "check", `${a.rule ? `A rule of ${a.label}` : `${LEFT_OUT[a.collection][1]} ${a.label}`} is left out until it is finished: ${a.reason}.`, "Finish it", ["data", a.collection, a.object_id.replace("/", "|")]);
   }
   return out;
 }

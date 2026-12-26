@@ -14,6 +14,7 @@ import { leftOfForecast } from "../core.ts";
 import { Data, type LotSizing, type LotPolicy, type SafetyStockPolicy, type Shift } from "./model.ts";
 import { grAfter, planningMode, scheduleMake, transitWholeDays } from "./leadtime.ts";
 import { needs } from "./structure.ts";
+import { finishedRules } from "../validate/unfinished.ts";
 import { NoWorkingTime, toDay, type Day } from "./time.ts";
 import { isRework, reworkBatches } from "../rework.ts";
 import { batchBalances, readyStock } from "../stocklots.ts";
@@ -122,7 +123,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
       standard_cost: num(p.standard_cost), planning_material: str(p.planning_material),
       planning_factor: positive(num(p.planning_factor)) ?? 1,
     })),
-    location_products: list(d.location_products).map((lp) => ({
+    location_products: list(d.location_products).map((lp) => finishedRules(lp).policy).map((lp) => ({
       location: lp.location, product: lp.product, procurement: lp.procurement ?? "any", phantom: !!lp.phantom,
       float_before_workdays: or(lp.float_before_workdays, 0), float_after_workdays: or(lp.float_after_workdays, 0),
       strategy: lp.strategy ?? "MTS_CONSUME", mrp_type: lp.mrp_type ?? "deterministic",

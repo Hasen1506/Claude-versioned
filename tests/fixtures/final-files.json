@@ -1,0 +1,54 @@
+{
+ "week-forecast": {
+  "places": "Site,Site Name,Site Type\nP,Factory,Plant\nC1,Shop,Customer\nS1,Supplier,Supplier",
+  "products": "Item Code,Item Name,Selling Price\nFAN,Fan,2000",
+  "suppliers": "Supplier Code,Item Code,Lead Time (days),Unit Price\nS1,FAN,3,1200",
+  "routes": "From,To,Transit Days\nP,C1,1",
+  "stock": "Item Code,Site,Stock Qty\nFAN,P,30",
+  "forecast": "Week starting,Item Code,Customer,Forecast Qty\n04/01/2027,FAN,C1,70\n11/01/2027,FAN,C1,70\n18/01/2027,FAN,C1,70"
+ },
+ "depot-first": {
+  "places": "Place,Type\nFactory,plant\nDepot,warehouse\nShop,customer\nX,supplier",
+  "products": "Item code,Item name,Unit\nPAN,Pan,Nos\nLID,Lid,Nos",
+  "suppliers": "Item,Supplier,Price,Lead time days\nPAN,X,50,7\nLID,X,50,7",
+  "stock": "Item,Location,Stock\nPAN,Factory,100\nPAN,Depot,100\nLID,Factory,100\nLID,Depot,0",
+  "orders": "Customer,Item,Qty,Due date\nShop,PAN,50,2026-12-26\nShop,LID,50,2026-12-26"
+ },
+ "place-empty": {
+  "places": "Place,Type\nFactory,plant\nDepot,warehouse\nAnbu Stores,customer\nX Supplies,supplier",
+  "products": "Item code,Item name,Unit\nLADLE,Ladle,Nos",
+  "suppliers": "Item,Supplier,Price,Lead time days,Deliver to\nLADLE,X Supplies,50,7,Factory",
+  "stock": "Item,Location,Stock\nLADLE,Factory,500\nLADLE,Depot,5",
+  "orders": "Customer,Item,Qty,Due date\nAnbu Stores,LADLE,100,2026-12-26"
+ },
+ "place-empty-2": {
+  "stock": "Item,Location,Stock\nLADLE,Factory,500\nLADLE,Depot,0",
+  "orders": "Customer,Item,Qty,Due date\nAnbu Stores,LADLE,100,2027-01-02"
+ },
+ "part-received": {
+  "places": "Site,Site Name,Site Type\nP,Factory,Plant\nC1,ABC Traders,Customer\nS1,Kovai Motors,Supplier",
+  "products": "Item Code,Item Name,Type,UOM,Selling Price\nFAN,Fan,Finished,Nos,4500\nMTR,Motor,Raw,Nos,",
+  "suppliers": "Vendor,Item Code,Lead Time (Days),MOQ,Rate\nS1,MTR,7,100,1500",
+  "routes": "From,To,Transit Days\nP,C1,1",
+  "bom": "Parent,Component,Qty Per\nFAN,MTR,1",
+  "stock": "Item Code,Site,Stock Qty\nMTR,P,300",
+  "purchase_orders": "PO No,PO Date,Vendor,Item Code,Order Qty,Received Qty,Delivery Date,Rate\nPO1,20/12/2026,S1,MTR,500,300,06/01/2027,1500",
+  "orders": "Sales Order No,Order Date,Customer,Item Code,Order Qty,Delivery Date,Unit Price\nSO1,28/12/2026,C1,FAN,600,15/01/2027,4500"
+ },
+ "makes-and-unit": {
+  "places": "Place,Type\nFactory,plant\nShop,customer",
+  "products": "Item code,Item name,Unit\nPOWDER,Turmeric powder,kg\nRAW,Raw turmeric,kg\nSALT,Salt,kg\nPOUCH,Pouch 100g,Nos\nEMPTY,Empty pouch,Nos",
+  "suppliers": "Item,Supplier,Price,Lead time days\nRAW,X,50,5\nSALT,X,2,5\nEMPTY,X,1,5",
+  "bom": "Product,Component,Qty,Unit,Output Qty\nPOWDER,RAW,103,kg,100\nPOWDER,SALT,500,g,100\nPOUCH,POWDER,0.1,kg,1\nPOUCH,EMPTY,1,Nos,1",
+  "stock": "Item,Location,Stock\nPOWDER,Factory,0\nRAW,Factory,0\nSALT,Factory,0\nPOUCH,Factory,0\nEMPTY,Factory,0",
+  "orders": "Customer,Item,Qty,Due date\nShop,POUCH,1000,2027-01-20"
+ },
+ "batch-on-first-row": {
+  "places": "Place,Type\nFactory,plant\nShop,customer",
+  "products": "Item code,Item name,Unit\nPUMP,Pump,Nos\nBODY,Body,Nos\nBOLT,Bolt,Nos",
+  "suppliers": "Item,Supplier,Price,Lead time days\nBODY,X,50,5\nBOLT,X,2,5",
+  "bom": "Product,Batch qty,Component,Qty\nPUMP,100,BODY,100\nPUMP,,BOLT,800",
+  "stock": "Item,Location,Stock\nPUMP,Factory,0\nBODY,Factory,0\nBOLT,Factory,0",
+  "orders": "Customer,Item,Qty,Due date\nShop,PUMP,100,2027-01-20"
+ }
+}

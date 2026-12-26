@@ -4970,6 +4970,7 @@ export interface components {
       "label": string;
       "field": (string | null);
       "reason": string;
+      "rule"?: boolean;
     };
     "Settings": {
       "company_name": string;

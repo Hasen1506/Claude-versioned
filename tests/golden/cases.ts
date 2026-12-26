@@ -18,8 +18,9 @@ export const before = read("before.json") as Record<"named" | "random", Record<s
 
 /** Two of the plans of before that could not be done. x117: the 60 CZ that are finished on 5 January went both with the transfer STO-1 and to SO-6.
  *  m73: the parts of BY come on Thursday 7 January, three working days are Thursday, Friday and Monday, so 90 are ready on Tuesday 12, two
- *  days from the depot; it said Sunday 10. */
-export const NOT_DOABLE = ["x117", "m73"];
+ *  days from the depot; it said Sunday 10. In the others a firm run or transfer was counted on for its day though a part of it comes later
+ *  (WRONG-90 in wrong.test.ts works one out): 69 of the 233 firm orders of these companies. */
+export const NOT_DOABLE = ["x117", "m73", "x3", "x6", "x15", "x18", "x22", "x23", "x26", "x29", "x32", "x34", "x35", "x36", "x37", "x44", "x46", "x47", "x48", "x49", "x57", "x58", "x67", "x72", "x73", "x78", "x79", "x80", "x82", "x83", "x87", "x88", "x93", "x96", "x105", "x107", "x111", "x116"];
 
 const isDemand = (r: any) => r.kind === "sales_order" || r.kind === "forecast";
 /** Units not there on the day asked for, over all customers. */
