@@ -763,7 +763,7 @@ export class Promiser {
     const short = Math.max(0, ...[...r.lines].sort((a, b) => a.date.localeCompare(b.date)).map((x) => (cum += x.qty) - by(toDay(x.date))));
     if (short <= 1e-6) {
       const there = got.at(-1)?.[0] ?? Infinity, said = Math.max(...r.lines.map((x) => toDay(x.date)));
-      if (said > d.date && there < said && by(there) >= d.qty - 1e-6) r.reason ||= `Promised for ${toIso(said)}. The plan has it there by ${toIso(there)} now, so it can go sooner; the promise stays as it is.`;
+      if (said > d.date && there < said && by(there) >= d.qty - 1e-6) r.reason ||= `Promised for ${toIso(said)}. The plan has it there by ${toIso(there)} now, so it can go sooner. The promise stays as it is until you move it.`;
       return true;
     }
     this.missed.set(key, short);
@@ -772,6 +772,16 @@ export class Promiser {
     const last = got.at(-1)?.[0];
     r.reason ||= `The plan has ${num(round6(Math.max(0, r.qty - by(d.date))))} of it after ${toIso(d.date)}${last !== undefined && last > d.date ? `, the last on ${toIso(last)}` : ""}`;
     return false;
+  }
+
+  /** A saved promise with what it has after the day the plan has all of it on that day. Null: it has nothing later, or that day has no room for it
+   *  (the goods are promised, or a sales limit is full). */
+  asThere(d: Order, key: string, lines: ScheduleLine[]): ScheduleLine[] | null {
+    const there = Math.max(d.date, this.planFor(d, key, lines)?.at(-1)?.[0] ?? Infinity), later = lines.filter((x) => toDay(x.date) > there);
+    if (!later.length) return null;
+    for (const x of later) this.release(d, x);
+    const x = this.lineOn(d, there, later.reduce((s, l) => s + l.qty, 0), true);
+    return x && [...lines.filter((l) => !later.includes(l)), x];
   }
 
   /** Give a committed line's supply (and allocation) back. */

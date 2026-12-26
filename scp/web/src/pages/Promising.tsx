@@ -14,7 +14,7 @@ import { Breaks } from "../components/Breaks";
 import { go, href } from "../lib/router";
 import { CUSTOMER_GROUPS } from "../../../../server/engine/promise/groups";
 import { enumOptionLabel, SchemaForm, type Obj } from "../schema/SchemaForm";
-import { isStale, store, useFreshResult, useStore } from "../state/store";
+import { isStale, store, useFreshResult, useReadOnly, useStore } from "../state/store";
 
 type View = "orders" | "atp" | "simulate" | "bop" | "allocations" | "settings";
 
@@ -240,7 +240,7 @@ function Orders({ res, sel, ds, onDone }: { res: PromiseResult; sel?: string; ds
                 </button>
               </div>
               <div className="md-drawer-body">
-                <OrderCard o={cur} currency={res.currency} actions={<OrderActions o={cur} ds={ds} currency={res.currency} onDone={onDone} />} embedded />
+                <OrderCard o={cur} currency={res.currency} actions={<OrderActions o={cur} ds={ds} currency={res.currency} onDone={onDone} />} sooner={<Sooner key={cur.order} o={cur} ds={ds} onDone={onDone} />} embedded />
               </div>
             </div>
           </aside>
@@ -252,7 +252,7 @@ function Orders({ res, sel, ds, onDone }: { res: PromiseResult; sel?: string; ds
   );
 }
 
-function OrderCard({ o, currency, actions, embedded = false }: { o: OrderPromise; currency: string; actions?: React.ReactNode; embedded?: boolean }) {
+function OrderCard({ o, currency, actions, sooner, embedded = false }: { o: OrderPromise; currency: string; actions?: React.ReactNode; sooner?: React.ReactNode; embedded?: boolean }) {
   const n = useNames();
   const inner = (
     <div className="stack" style={{ gap: 12 }}>
@@ -264,7 +264,7 @@ function OrderCard({ o, currency, actions, embedded = false }: { o: OrderPromise
           sub={o.price === null || o.price === undefined ? `no selling price · priority ${o.priority}` : `${unitMoney(o.price, currency)} a unit · priority ${o.priority}`} />
         {o.allocation_capped > 0 && <StatTile label="Held back by allocation" value={qty(o.allocation_capped)} sub="on the requested date" />}
       </div>
-      {o.reason && <div className={`banner ${o.change === "kept" && !o.at_risk ? "info" : "warning"}`}><Badge sev={o.change === "kept" && !o.at_risk ? "info" : "warning"}>{o.change === "kept" && !o.at_risk ? "Can go sooner" : "Why not"}</Badge>{humanize(o.reason)}</div>}
+      {o.reason && <div className={`banner ${canGoSooner(o) ? "info" : "warning"}`}><Badge sev={canGoSooner(o) ? "info" : "warning"}>{canGoSooner(o) ? "Can go sooner" : "Why not"}</Badge><span>{humanize(o.reason)}</span>{canGoSooner(o) && sooner}</div>}
       {o.at_risk && <div className="banner error"><Badge sev="error">At risk</Badge>There is no longer enough for what was promised: share out the scarce stock to promise it again.</div>}
       {!actions && o.substitutes.map((x) => <div key={x.product} className="banner info" role="note" aria-label="Substitute">
         <Badge sev="info">Substitute</Badge><Offer o={o} x={x} currency={currency} /> Take the order, then ship it as the substitute from the order.</div>)}
@@ -292,6 +292,28 @@ function OrderCard({ o, currency, actions, embedded = false }: { o: OrderPromise
       {inner}
     </Panel>
   );
+}
+
+const canGoSooner = (o: OrderPromise) => o.change === "kept" && !o.at_risk && !!o.reason;
+/** Moves this order's promise to the day the plan has its goods. The server works it out first: the button is there only when nobody else gets later, and says so when somebody would. */
+function Sooner({ o, ds, onDone }: { o: OrderPromise; ds: Dataset; onDone: (m: string) => void }) {
+  const ro = useReadOnly(), n = useNames(), skip = useStore((s) => isStale(s, "promise")) || ro;
+  const [out, setOut] = useState<{ from: Dataset; got: Awaited<ReturnType<typeof api.salesOrder>> | null; no: string | null } | null>(null);
+  useEffect(() => {
+    if (skip) return;
+    let on = true;
+    api.salesOrder(ds, "sooner", { id: o.order }).then((got) => on && setOut({ from: ds, got, no: null }), (e) => on && setOut({ from: ds, got: null, no: String(e).replace(/^\w*Error:\s*/, "") }));
+    return () => { on = false; };
+  }, [ds, o.order, skip]);
+  if (skip) return null;
+  if (out?.from !== ds) return <span className="faint small" role="status">Checking whether another order would get later…</span>;
+  if (!out.got) return <span className="small">{humanize(n.text(out.no ?? ""))}</span>;
+  const { dataset, report } = out.got, last = (report.promise?.lines ?? []).reduce((m, l) => (l.date > m ? l.date : m), "");
+  return <button className="btn sm accent" title="Only this order's promise moves. No other order gets later. Undo reverts it." onClick={() => {
+    store.replace(dataset, ds);
+    onDone(humanize(namesOf(dataset).text(report.message)));
+    void store.run("promise");
+  }}>Promise it for {day(last)}</button>;
 }
 
 /** A substitute's offer in words: how many of it are free on the date asked, and at what price. */

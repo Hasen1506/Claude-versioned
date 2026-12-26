@@ -81,3 +81,22 @@ test("an invoice typed by hand uses the customer's price and shows no tax nobody
   await page.getByRole("link", { name: "Set the rate" }).click();
   await expect(page.locator("details[open]", { hasText: "Selling settings" }).getByText("Tax rate").first()).toBeVisible();
 });
+
+test("a promise that is later than the plan moves to the plan's day with one button, and only that one", async ({ page }) => {
+  // 10 are in stock on Mon 4 Jan. A was promised them for the 25th, before they came; B's 10 are bought in time for the 20th
+  const promise = (order: string, date: string) => ({ order, ship_from: "P", ship_date: date, date, qty: 10, method: "atp", goods_issue: date });
+  const ds = { settings: { company_name: "Sooner", currency: "INR", planning_start: "2027-01-04", horizon_days: 56 }, locations: [{ id: "P", type: "plant" }, { id: "V", type: "supplier" }], products: [{ id: "FG", type: "FG", price: 10 }],
+    location_products: [{ location: "P", product: "FG", on_hand: 10 }], purchasing_sources: [{ id: "BUY", supplier: "V", location: "P", product: "FG", lead_time_days: 14, price: 1 }],
+    demand: [["A", "2027-01-08"], ["B", "2027-01-20"]].map(([id, date]) => ({ id, kind: "sales_order", location: "P", product: "FG", qty: 10, date, priority: 5 })), confirmations: [promise("A", "2027-01-25"), promise("B", "2027-01-20")] };
+  await page.addInitScript((d) => { if (!localStorage.getItem("scp.dataset.v1")) localStorage.setItem("scp.dataset.v1", d); }, JSON.stringify(ds));
+  await page.goto("/#/promise/orders/B");
+  const drawer = page.getByTestId("promise-order-drawer");
+  await expect(drawer).toContainText("Order value");
+  await expect(drawer.getByRole("button", { name: /^Promise it for/ })).toHaveCount(0);
+  await open(page, "promise/orders/A");
+  await expect(drawer).toContainText("Can go sooner");
+  await drawer.getByRole("button", { name: /^Promise it for .*8 Jan/ }).click();
+  await done(page, /A is promised sooner.*No other order gets later/);
+  await expect(drawer).not.toContainText("Can go sooner");
+  expect((await company(page)).confirmations.map((c: { order: string; date: string }) => `${c.order} ${c.date}`).sort()).toEqual(["A 2027-01-08", "B 2027-01-20"]);
+});

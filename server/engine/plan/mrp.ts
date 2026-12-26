@@ -1939,8 +1939,8 @@ class Planner {
 
   /** What the Schedule says another try could be better for: by how many days a run is late behind one that was held back to its last moment, and
    *  whether something was taken apart because only a part of it was promised, or a firm run was brought in that is all needed later. */
-  get again(): { behind: number; cut: boolean; anew: boolean } {
-    return { behind: this.fit.lateBehind, cut: this.fit.cutForPromise, anew: this.couldBeNew };
+  get again(): { behind: number; cut: boolean; anew: boolean; gap: boolean } {
+    return { behind: this.fit.lateBehind, cut: this.fit.cutForPromise, anew: this.couldBeNew, gap: this.fit.gapLeft };
   }
   private couldBeNew = false;
   /** What customers get too late, and what was promised and doesn't come on the day it was promised for. */
@@ -2904,14 +2904,14 @@ class Planner {
  *  in hand, and then without holding any back. Where something was taken apart for a promise, also with it in one piece; and where customers have
  *  promises, also with those in line with the other orders: a promise that is kept anyway needn't make anybody wait. The one with the fewest goods
  *  late stays, as long as it keeps the promises as well. */
-const LIKE_ALWAYS: Way = { sooner: 0, whole: false, inLine: false, byHour: false, asGiven: false, refilled: null, anew: false };
+const LIKE_ALWAYS: Way = { sooner: 0, whole: false, inLine: false, byHour: false, asGiven: false, refilled: null, anew: false, leaves: false, gaps: false };
 type Made = { plan: Planned; late: ReturnType<Planner["late"]> };
 function planned(ds: Data, asPlanned?: Set<string>, whole?: Data): Made | null {
   const once = (way: Way) => new Planner(ds, buildGraph(ds), way).work();
   let way = LIKE_ALWAYS, best = once(way), late = best.late();
-  const { behind, cut, anew } = best.again, told = ds.promises.size > 0;
+  const { behind, cut, anew, gap } = best.again, told = ds.promises.size > 0;
   const given = hasRuns(ds), refilled = late.qty > EPS ? best.reservesInTheWay() : new Map<Node, Day>();
-  if (behind || cut || told || given || refilled.size || anew) {
+  if (behind || cut || told || given || refilled.size || anew || gap) {
     const tryWay = (more: Partial<Way>) => {
       if (late.qty <= EPS) return;
       const next = { ...way, ...more }, planner = once(next), n = planner.late();
@@ -2920,9 +2920,11 @@ function planned(ds: Data, asPlanned?: Set<string>, whole?: Data): Made | null {
     if (behind) for (const sooner of [behind, Infinity]) tryWay({ sooner });
     if (cut) tryWay({ whole: true });
     if (told) (tryWay({ inLine: true }), tryWay({ byHour: true }));
+    if (late.broken > EPS) tryWay({ leaves: true });
     if (given) tryWay({ asGiven: true });
     if (refilled.size) tryWay({ refilled });
     if (anew) tryWay({ anew });
+    if (gap || best.again.gap) tryWay({ gaps: true });
   }
   const plan = best.outcome(asPlanned, whole);
   return plan && { plan, late };

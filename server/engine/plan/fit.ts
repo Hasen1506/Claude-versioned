@@ -82,8 +82,10 @@ interface Rank { j: Job | null; t?: Turn; claim: Claim; by: number; on: Day; day
  *  days the company keeps in hand; `whole`: what was promised stays in one run or load with the rest of it; `inLine`: it has its turn by its day, not before everybody else's;
  *  `byHour`: looking back from the last day, what has to be done last gets its place first, whoever it is for; `asGiven`: firm runs go first, in the order of the days and hours they were given;
  *  `refilled`: the day from which a place keeps its reserve again, where it would take the parts of a customer who is late;
+ *  `leaves`: a load that was promised has its turn by the day it has to leave, not by the day it is there;
+ *  `gaps`: a run that is late in one go has the part of it that is in time go into the gap before it;
  *  `anew`: what is made for a later day and all needed then stays there, and one more is made for who needs it sooner. */
-export type Way = { sooner: number; whole: boolean; inLine: boolean; byHour: boolean; asGiven: boolean; refilled: Map<Node, Day> | null; anew: boolean };
+export type Way = { sooner: number; whole: boolean; inLine: boolean; byHour: boolean; asGiven: boolean; refilled: Map<Node, Day> | null; anew: boolean; leaves: boolean; gaps: boolean };
 /** Looking back from the last day, what goes off gets its place first of those for one day: the others can be made sooner, it can't. */
 const fromLast = (a: Rank, b: Rank) => (a.claim - b.claim || a.day - b.day || Number(goesOff(a)) - Number(goesOff(b)) || inTurn(a, b));
 const goesOff = (r: Rank) => r.j?.kind === "make" && r.j.keeps !== null && r.j.keeps < SHORT_LIFE;
@@ -161,6 +163,8 @@ export class Fit {
   private way: Way;
   /** Whether a run or load was taken apart because only a part of it was promised. */
   cutForPromise = false;
+  /** Whether a run is late that could have been in time in part, in a gap that is too short for all of it. */
+  gapLeft = false;
   private backed = new Map<string, number>(); // runs held back to their last moment, and how many hours sooner they could have begun
   private dueBy = new Map<string, { hr: number; day: Day }>(); // the hour a run has to be done by, and the day its goods have to be there
   /** By how many days a run is late that comes after one held back to its last moment, or waits for what that one makes. 0: none is, or next to none
@@ -273,7 +277,8 @@ export class Fit {
     const turn = reserve || (claim === 0 && first.length < j.serves.length) || first.some((s) => this.promisedLater(s) > 0) ? asked : by;
     this.behind.set(j.id, Math.max(0, turn - by));
     const on = Math.min(this.last(j), ...j.serves.map((s) => (s.order ? this.dayOf(from(s)) : s.day))); // the day its goods are to be there: work done during the day a customer comes is in time, what still has to be received or takes its days is not
-    return { j, claim, by, on, day: Math.ceil((turn - this.turn) / 24 - 1e-6), urgent: Math.min(9, ...first.map((s) => (s.order ? this.urgent.get(s.order) : undefined) ?? s.priority)),
+    const leaves = this.way.leaves && claim === 0 && j.kind === "transfer" && j.opt ? schedule(this.ds, j.opt, j.qty, { available: this.dayOf(turn) }).start_date - this.origin : null;
+    return { j, claim, by, on, day: leaves ?? Math.ceil((turn - this.turn) / 24 - 1e-6), urgent: Math.min(9, ...first.map((s) => (s.order ? this.urgent.get(s.order) : undefined) ?? s.priority)),
       wanted: Math.min(...first.map((s) => (s.order ? this.wanted.get(s.order) : undefined) ?? s.day)), nth };
   }
   /** The second part of a run has a turn of its own: what it is for may matter less than what the first part is for. False: it is its turn now. */
@@ -607,6 +612,19 @@ export class Fit {
       (best = q, saves = q * (end - t));
     }
     return best;
+  }
+  /** How much of a planned run that is late in one go can still be in time. 0: none of it, or it is made in one go. */
+  private inGap(j: Job, steps: Move[], floor: number, due: number, at: { starts: number[]; end: number }, ot: number): number {
+    if (!j.parts || j.firm || j.keeps !== null || due === Infinity || this.margins(j).lead !== null || steps.some((s) => s.days !== null) || j.ps!.operations.some((o) => o.batch_qty)) return 0;
+    const { least, step } = j.parts, unit = Math.max(step, 1e-6);
+    const from = Math.max(floor, ...j.wants.map((w) => this.soonest(w, floor))), all = this.forward(j, steps, Math.max(from, at.starts[0] ?? from), ot);
+    if (!all || all.end <= due + 1e-6 || from >= due) return 0;
+    const fits = (q: number) => (this.forward(j, this.moves({ ...j, qty: q }), from, ot)?.end ?? Infinity) <= due + 1e-6;
+    let lo = Math.ceil(least / unit - 1e-6), hi = Math.floor((j.qty - Math.max(least, unit)) / unit + 1e-6);
+    if (lo < 1) lo = 1;
+    if (hi < lo || !fits(lo * unit)) return 0;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (fits(mid * unit)) lo = mid; else hi = mid - 1; }
+    return lo * unit * 10 < j.qty ? 0 : lo * unit;
   }
   /** How much of what a run takes the run after it needs too: taking it all would leave that one nothing to put it in. */
   private after(j: Job, w: Want): number {
@@ -1056,6 +1074,14 @@ export class Fit {
       rest.start += later;
       rest.comes = rest.comes.map(([d, q, last]) => [Math.min(this.beyond, d + later), q, last]);
       return;
+    }
+    // late in one go, because no gap before it is long enough: the part of it that is in time goes into the gap, the rest follows in its turn
+    const some = need && !whole && at && !(this.gapLeft && !this.way.gaps) ? this.inGap(j, steps, floor, due, at, ot) : 0;
+    if (some > 0) this.gapLeft = true;
+    if (some > 0 && this.way.gaps) {
+      const rest = this.split(j, some);
+      this.make(j, need, true);
+      return this.waitsItsTurn(rest) ? undefined : this.make(rest, need, true);
     }
     for (const { w, k } of parts) {
       const hr = Math.max(at?.starts[k] ?? first, ...parts.filter((p) => p.k <= k && p.comes < this.morning(this.beyond)).map((p) => p.comes), ...here.slice(0, k + 1).filter((x) => x < Infinity));

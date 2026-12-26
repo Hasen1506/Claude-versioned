@@ -468,3 +468,12 @@ test("a stock list of raw materials keeps every row", () => {
   assert.deepEqual(there("Component Name,Stock,UOM\nSheet,400,Kg\nRod,300,Kg\n"), [400, 300]);
   assert.deepEqual(there("Part,Stock,Unit\nBolt M8,400,Nos\nBolt M10,300,Nos\n"), [400, 300]);
 });
+
+// ---- #130 ----------------------------------------------------------------------------------------------------------------
+// A stock list of two columns under a title: the second row is its headings, the two rows below it are 120 and 45 there.
+test("a stock list of two columns under a title is read", () => {
+  for (const headings of ["Name of Item,Closing Stock", "Name of Item,Physical Stock", "Name of Item,Qty on hand"]) {
+    const r = read({ "report.csv": `Stock Summary as on 31-Dec-2026,\n${headings}\nBolt M8,120\nNut M8,45\n` });
+    assert.deepEqual((r.dataset.location_products ?? []).map((l) => [r.dataset.products!.find((p) => p.id === l.product)!.name, l.on_hand]), [["Bolt M8", 120], ["Nut M8", 45]], headings);
+  }
+});

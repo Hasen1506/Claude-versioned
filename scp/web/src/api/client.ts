@@ -375,7 +375,7 @@ export const api = {
     write<PoActionResponse>("/api/actuals/post", dataset, { action, final: false, note: "", block: true, book_basis: "frozen", uncounted_zero: false, ...extra }),
   /** Take a checked customer order (with its promise), change one (promised again), cancel what is still open, or ship
    *  part of one as a substitute product. */
-  salesOrder: (dataset: Dataset, action: "accept" | "change" | "cancel" | "substitute",
+  salesOrder: (dataset: Dataset, action: "accept" | "change" | "sooner" | "cancel" | "substitute",
     extra: { order?: DemandRecord; id?: string; changes?: Partial<SalesOrderChange>; date?: string; reason?: string;
       product?: string; qty?: number }) =>
     write<SalesOrderResponse>("/api/orders/sales", dataset, { action, order: extra.order ?? null, id: extra.id ?? null,
