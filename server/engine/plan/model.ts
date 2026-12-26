@@ -25,6 +25,7 @@ export interface Settings {
   default_lot_policy: LotPolicy;
   default_lot_periods: number;
   capacity_overtime: boolean;
+  run_reserve_days: number; // working days between the start of a run that begins sooner and its last moment
   working_day_fences: boolean;
   rescheduling_horizon_days: number;
   reschedule_out_tolerance_days: number;
@@ -128,6 +129,7 @@ export interface Reservation { location: string; product: string; date: Day; qty
 export interface ScheduledReceipt {
   id: string; kind: "purchase" | "production" | "transfer"; location: string; product: string; qty: number;
   ordered_qty: number | null; delivery_target_qty: number | null; due_date: Day; start_date: Day | null;
+  start_hour: number | null; // the hour its first step begins, counted from midnight of its start date
   source: string | null; reservations: Reservation[]; step_resources: Record<string, string>; scheduled: boolean;
   po: string | null; sales_order: string | null; confirmed_date: Day | null; confirmed_qty: number | null;
   confirmations: { date: Day; qty: number }[];

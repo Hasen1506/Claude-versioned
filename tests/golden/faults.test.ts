@@ -72,7 +72,8 @@ T("FAULT-5-LATE a customer who waits does not get goods that go off on the way",
   return [bought(ds), plan(ds).plan.orders.find((o) => o.location === "C")!.projected_available_date];
 }));
 // Milk keeps for 2 days and is there the day after it is ordered. Four yogurts of 8 hours are all wanted today, on one line of 8 hours a day: with milk from Tue 5 Jan they run on
-// Tue, Wed, Thu and Fri. Milk of the 5th is good until the 7th: 24 for three runs. The 8 of Friday come on the 6th at the soonest, to be good on the 8th.
+// Tue, Wed, Thu and Fri. Milk of the 5th is good until the 7th: 24 for three runs. The 8 of Friday have to come on the 6th at
+// the soonest, to be good on the 8th; nothing keeps them from coming on the day they are used, Fri 8 (ordered on Thu 7).
 const line = (safety_stock?: object) => {
   const made = ["A", "B", "C", "D"], b = plan(base({ settings: { capacity_constrained: true }, products: [...made.map((id) => ({ id, type: "FG" })), { id: "MILK", type: "RM", shelf_life_days: 2 }], location_products: [...made.map((product) => lp({ product })), lp({ product: "MILK", ...(safety_stock ? { safety_stock } : {}) })],
     production_sources: made.map((product) => ({ id: `M-${product}`, location: "P", product, components: [{ product: "MILK", qty: 1 }], operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 1 }] })), resources: [res()],
@@ -80,7 +81,7 @@ const line = (safety_stock?: object) => {
   return [b.plan.orders.filter((o) => o.kind === "make").map((o) => o.start_date).sort(), b.plan.orders.filter((o) => o.kind === "buy").map((o) => [o.qty, o.available_date]).sort((x, y) => String(x[1]).localeCompare(String(y[1])))];
 };
 const four = ["2027-01-05", "2027-01-06", "2027-01-07", "2027-01-08"];
-T("FAULT-5-RUN milk is bought for the day the run has the line, not for the day it was wished for", [four, [[24, "2027-01-05"], [8, "2027-01-06"]]], () => line());
+T("FAULT-5-RUN milk is bought for the day the run has the line, not for the day it was wished for", [four, [[24, "2027-01-05"], [8, "2027-01-08"]]], () => line());
 // The same with a reserve of what the first days of the week use. Of one day: on Monday no milk is used, so nothing is kept, and 24 and 8 are enough (counted on the wished day it was
 // 32 more, for the bin). Of two days: Monday and Tuesday use 8, so 8 have to be left each evening. On Tue 16 of the 24 are left, on Wed 8 and what comes, on Thu what came on Wed. On Fri the
 // yogurt takes 8 of that, so 16 have to come on Wed.

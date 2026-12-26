@@ -212,17 +212,17 @@ export function MaterialIndex({ ds }: { ds: Dataset }) {
                             <input
                               type="checkbox"
                               checked={isPpds}
-                              aria-label={`Detailed scheduling for ${nm.prod(r.prod)} at ${nm.loc(r.loc)}`}
+                              aria-label={`Marked for scheduling: ${nm.prod(r.prod)} at ${nm.loc(r.loc)}`}
                               onChange={(e) => {
                                 const checked = e.target.checked;
                                 upsertLocationProduct(r.loc, r.prod, (obj) => { obj.advanced_planning = checked; });
                               }}
                             />
-                            <span>{isPpds ? "Detailed" : "Plan only"}</span>
+                            <span>{isPpds ? "Marked" : "Not marked"}</span>
                           </label>
                         ) : isPpds ? (
                           <div className="row nowrap" style={{ gap: 6 }}>
-                            <Badge sev="ok">Detailed</Badge>
+                            <Badge sev="ok">Marked</Badge>
                             <a
                               className="small nowrap"
                               href={href("schedule", "board")}
@@ -233,7 +233,7 @@ export function MaterialIndex({ ds }: { ds: Dataset }) {
                             </a>
                           </div>
                         ) : (
-                          <span className="faint">{isMade ? "Plan only" : "—"}</span>
+                          <span className="faint">{isMade ? "Not marked" : "—"}</span>
                         )}
                       </td>
                       <td className="small">

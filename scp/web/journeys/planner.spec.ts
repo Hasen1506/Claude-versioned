@@ -4,12 +4,23 @@ import type { Page } from "@playwright/test";
 const open = async (page: Page, hash: string) => { await page.evaluate((h) => { location.hash = `#/${h}`; }, hash); await settled(page); };
 
 test("the hours asked for show before the plan, and which week's work makes them", async ({ page }) => {
-  await openExample(page, "chennai_port_pumps", "capacity");
-  await expect(page.getByTestId("week-load-answer")).toContainText(/By .* it is [\d.,]+ h short/);
+  // With no pumps in stock the first week asks for 143 x 0.35 + 86.83 x 0.9 = 128.2 hours of the assembly line, which has 68: 60.2 short, with no week before it.
+  const ds = await (await page.request.get("/api/examples/chennai_port_pumps")).json();
+  for (const lp of ds.location_products) if (lp.product.startsWith("PUMP")) lp.on_hand = 0;
+  await page.addInitScript((d) => { if (!localStorage.getItem("scp.dataset.v1")) localStorage.setItem("scp.dataset.v1", d); }, JSON.stringify(ds));
+  await page.goto("/#/capacity");
+  await expect(page.getByTestId("week-load-answer")).toContainText(/By .* it is 60\.2 h short/);
   const full = page.getByTestId("week-load").getByRole("button").filter({ hasText: /^1\d\d(\.\d)?\s?%/ }).first();
   await full.click();
   await expect(page.getByTestId("week-load-detail")).toContainText(/asked for .* h, has .* h/);
   await expect(page.getByTestId("week-load-detail").getByRole("listitem").first()).toContainText(/units, .* h/);
+});
+
+test("pumps in stock take their hours off the weekly load", async ({ page }) => {
+  // 220 and 64 pumps are there: the first week asks for (86.83 - 64) x 0.9 = 20.6 hours, and the two full weeks later have room before them.
+  await openExample(page, "chennai_port_pumps", "capacity");
+  await expect(page.getByTestId("week-load-answer")).toContainText(/in 2 weeks.*working ahead is enough/);
+  await expect(page.getByTestId("week-load-answer")).not.toContainText("h short");
 });
 
 test("a late order has one date in Orders and Promise dates, and Improve changes nothing in the plan", async ({ page }) => {

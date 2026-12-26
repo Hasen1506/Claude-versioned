@@ -156,7 +156,7 @@ function cancelled(rest: Dataset, ds: Dataset, d: Demand, on: string): Dataset {
 /** Make planned orders firm: production and transfers as open orders, purchases as purchase orders grouped by supplier. */
 export function firmOrders(ds: Dataset, b: { ids?: string[] | null; within_days?: number | null; starts?: Record<string, string> | null; plan_sha256?: unknown }): S["FirmResponse"] {
   samePlan(ds, b.plan_sha256);
-  const { plan, requirements, deliveries } = computePlanBundle(ds), data = canonicalPlanInput(ds), first = ds.settings.planning_start, wanted = b.ids?.length ? new Set(b.ids) : null;
+  const { plan, requirements, deliveries, placed } = computePlanBundle(ds), data = canonicalPlanInput(ds), first = ds.settings.planning_start, wanted = b.ids?.length ? new Set(b.ids) : null;
   const picked = plan.orders.filter((o) => (wanted ? wanted.has(o.id) : b.within_days != null && diffDays(ds.settings.planning_start, o.start_date) <= b.within_days));
   const skipped: Record<string, string> = {}, notes: string[] = [];
   for (const id of wanted ?? []) if (!picked.some((o) => o.id === id)) skipped[id] = "not in the plan any more";
@@ -179,8 +179,9 @@ export function firmOrders(ds: Dataset, b: { ids?: string[] | null; within_days?
     // what the order still has to draw, a run's parts or a transfer's goods where they leave from: planned until issued
     const shift = diffDays(o.start_date, start_date);
     const reservations = reservationsOf(requirements, o.id, (q) => addDays(q.date, shift), first);
-    const receipt_id = freeNumber(next, kind === "production" ? "WO" : "STO");
-    next.receipts!.push({ id: receipt_id, kind, location: o.location, product: o.product, qty: o.qty, ordered_qty: o.qty, start_date, due_date, source: o.source_id,
+    const receipt_id = freeNumber(next, kind === "production" ? "WO" : "STO"), steps = start_date === o.start_date ? placed.get(o.id)?.steps ?? [] : []; // it keeps its hour with its day
+    const start_hour = steps.length ? Math.round((Math.min(...steps.map((s) => s.start)) - diffDays(first, start_date) * 24) * 1e4) / 1e4 : null;
+    next.receipts!.push({ id: receipt_id, kind, location: o.location, product: o.product, qty: o.qty, ordered_qty: o.qty, start_date, ...(start_hour === null ? {} : { start_hour }), due_date, source: o.source_id,
       reservations, step_resources: { ...o.step_resources }, sales_order: o.sales_order ?? null, ...(deliveries.has(o.id) ? { confirmations: deliveries.get(o.id) } : {}), ...from(o) } as NonNullable<Dataset["receipts"]>[number]);
     firmed.push({ planned_id: o.id, receipt_id, kind, location: o.location, product: o.product, qty: o.qty, start_date, due_date, reservations: reservations.length });
   }

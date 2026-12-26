@@ -59,7 +59,7 @@ export function situations(plan: PlanResult, ds: Dataset): Situation[] {
       case "START_IN_PAST": {
         s = {
           title: `${plural(l.length, "order")} should already have started`,
-          why: "Their start date is before today. The plan dates them as if they start today, so each lands late; start them today to lose the least time.",
+          why: "To be there in time they would have had to start before today. The plan starts each as soon as it can, and it lands as late as shown.",
           items: l.map((e) => {
             const o = e.order_id ? orders.get(e.order_id) : undefined;
             const late = e.message.match(/\((\d+) d after need\)/)?.[1];
@@ -140,6 +140,14 @@ export function situations(plan: PlanResult, ds: Dataset): Situation[] {
           why: "What these runs and transfers need is not there in time for their dates. The plan shows them, and what depends on them, as late as they will be. Bring the parts in sooner, or give the order a later date.",
           items: l.map((e) => ({ label: `${e.order_id}: ${n(e.qty)} ${where(e)}`, detail: e.message.slice(`${e.order_id}: `.length).replace(/\. It is (?:planned for|not planned to be done).*$/, ""), to: node(e) })),
           actions: [{ label: "See incoming orders", to: href("data", "receipts") }],
+        };
+        break;
+      case "PARTS_LATE":
+        s = {
+          title: `${plural(l.length, "planned order")} whose parts come too late`,
+          why: "They start when the last of their parts is there, and are late by that. Bring the part named in sooner, find another supplier for it, or give the customer the later date.",
+          items: l.map((e) => ({ label: `${e.order_id}: ${n(e.qty)} ${where(e)}`, detail: e.message.slice(`${e.order_id}: `.length), to: e.order_id ? href("plan", "orders", e.order_id) : node(e) })),
+          actions: [{ label: "See the planned orders", to: href("plan", "orders") }],
         };
         break;
       case "SCHEDULE_LATE":
@@ -340,7 +348,7 @@ const CODE_LABEL: Record<string, string> = {
   RESCHEDULE_IN: "Incoming order needed sooner", RESCHEDULE_OUT: "Incoming order could come later", RECEIPT_NOT_NEEDED: "Incoming order not needed", NO_VALID_SOURCE: "No way to supply", BELOW_SAFETY_STOCK: "Below safety stock",
   EXCESS_STOCK: "Above maximum stock", SHELF_LIFE_RISK: "May expire", CAPACITY_OVERLOAD: "Too few machine hours",
   CAPACITY_OVERTIME: "Overtime needed", SUPPLIER_CAPACITY: "Supplier over capacity", LANE_CAPACITY: "Lane over capacity",
-  EOQ_FALLBACK: "No economic lot size", STOCKOUT: "Stock runs out", SCHEDULE_LATE: "Scheduled to finish late", FIRM_PARTS_LATE: "Parts come too late",
+  EOQ_FALLBACK: "No economic lot size", STOCKOUT: "Stock runs out", SCHEDULE_LATE: "Scheduled to finish late", FIRM_PARTS_LATE: "Parts come too late", PARTS_LATE: "Waits for its parts",
   CAPACITY_EARLIER: "Started earlier to fit", CAPACITY_LATE: "Only fits later", ALTERNATIVE_MACHINE: "On an alternative machine",
   PO_CONFIRMED_LATE: "Supplier confirmed late", PO_CONFIRMED_SHORT: "Supplier confirmed less", PO_NOT_CONFIRMED: "Not confirmed by the supplier",
   RECEIPT_OVERDUE: "Order overdue", STOCK_EXPIRES: "Stock expires unused", LOT_EXPIRES: "Lot larger than its shelf life",

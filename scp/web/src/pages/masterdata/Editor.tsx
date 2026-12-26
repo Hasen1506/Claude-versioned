@@ -5,6 +5,7 @@ import { Badge, Edits, Panel, StageHeader } from "../../components/ui";
 import { byKey, items, whereUsed, type CollectionKey } from "../../model/collections";
 import { checkTitle } from "../../lib/checks";
 import { Msg, namesOf } from "../../lib/names";
+import { overtimeOn, setOvertime } from "../../lib/overtime";
 import { go, href } from "../../lib/router";
 import { day } from "../../lib/format";
 import { saveSettings } from "../../lib/startDay";
@@ -199,12 +200,12 @@ export function SettingsEditor({ navCollapsed, onToggleNav }: { navCollapsed: bo
         <Panel title="Planning settings">
           <SchemaForm
             defName="Settings"
-            value={{ ...ds.settings, planning_start: start ?? ds.settings.planning_start } as unknown as Obj}
+            value={{ ...ds.settings, capacity_overtime: overtimeOn(ds), planning_start: start ?? ds.settings.planning_start } as unknown as Obj}
             errors={errors}
             onChange={(next) => {
               const day = String(next.planning_start ?? "");
               if (day !== (start ?? ds.settings.planning_start)) setStart(day === ds.settings.planning_start ? null : day);
-              else store.update((d) => { d.settings = { ...next, planning_start: ds.settings.planning_start } as unknown as Dataset["settings"]; });
+              else store.update((d) => { d.settings = { ...next, planning_start: ds.settings.planning_start } as unknown as Dataset["settings"]; setOvertime(d, !!next.capacity_overtime); });
             }}
           />
           {start !== null && <div className="banner info" role="status" style={{ marginTop: 10 }}>

@@ -21,14 +21,14 @@ function shortOfHours(n: number): any {
     demand: Array.from({ length: n }, (_, i) => ({ id: `SO-${i}`, kind: "sales_order", location: "P", product: `F${d.int(0, P - 1)}`, qty: d.int(2, 30), date: day(d.int(5, 80)), priority: d.int(1, 5) })) });
 }
 
-/** 60 orders for three products over four levels of parts, all on one machine; what is bought takes 14 to 18 days. */
-function manyLevels(): any {
+/** `n` orders, 60 in four weeks, for three products over four levels of parts, all on one machine; what is bought takes 14 to 18 days. */
+function manyLevels(n: number): any {
   const d = dice(1), levels = ["A", "B", "C", "D"], five = [0, 1, 2, 3, 4], made = ["X0", "X1", "X2"], items = levels.flatMap((l) => five.map((i) => `${l}${i}`));
   const make = (product: string, below: string, i: number) => ({ id: `M-${product}`, location: "P", product, fixed_lead_time_days: 1, operations: [{ seq: 10, resource: "R1", run_hours_per_unit: 0.01 }], components: [0, 1, 2].map((k) => ({ product: `${below}${(i + k) % 5}`, qty: 1 })) });
   return base({ settings: { horizon_days: 180, capacity_constrained: true }, products: [...made.map((id) => ({ id, type: "FG", price: 1000 })), ...items.map((id) => ({ id, type: id[0] === "D" ? "RM" : "SFG", price: 10 }))],
     location_products: [...made, ...items].map((product) => lp({ product })), resources: [res()], purchasing_sources: five.map((i) => buy({ id: `BUY${i}`, product: `D${i}`, lead_time_days: 14 + i })),
     production_sources: [...made.map((p, i) => make(p, "A", i)), ...levels.slice(0, -1).flatMap((l, n) => five.map((i) => make(`${l}${i}`, levels[n + 1], i)))],
-    demand: Array.from({ length: 60 }, (_, i) => ({ id: `SO${i}`, kind: "sales_order", location: "P", product: made[i % 3], qty: d.int(10, 25), date: day(d.int(0, 27)) })) });
+    demand: Array.from({ length: n }, (_, i) => ({ id: `SO${i}`, kind: "sales_order", location: "P", product: made[i % 3], qty: d.int(10, 25), date: day(d.int(0, Math.round((n * 27) / 60))) })) });
 }
 
 /** The time the processor worked on it, in ms: other programs on the computer count for little. */
@@ -62,5 +62,7 @@ const quick = (name: string, was: number, times: number, company: () => any) => 
   console.log(`${name}: ${took.toFixed(2)} (${Math.round(ms)} ms, unit ${unit.toFixed(1)} ms)`);
   assert.ok(took <= was * 1.5, `took ${took.toFixed(2)} turns of the fixed work (${Math.round(ms)} ms here), against ${was} when it was measured`);
 });
-quick("SPEED-1000 a thousand orders short of machine hours and parts, plan and Schedule", 4.7, 5, () => shortOfHours(1000));
-quick("SPEED-LEVELS sixty orders over four levels of parts, plan and Schedule", 0.4, 11, manyLevels);
+// 4.7 until Schedule made the plan once more with the dates it would send, to count who is late as Home does then.
+quick("SPEED-1000 a thousand orders short of machine hours and parts, plan and Schedule", 6.2, 5, () => shortOfHours(1000));
+quick("SPEED-LEVELS sixty orders over four levels of parts, plan and Schedule", 0.4, 11, () => manyLevels(60));
+quick("SPEED-LEVELS-300 three hundred orders over four levels of parts, plan and Schedule", 1.6, 11, () => manyLevels(300));

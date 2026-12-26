@@ -193,7 +193,7 @@ export function Board({ res, ds, sel, busy, onMove, onRule, ruleDelta, onClearRu
         work ÷ efficiency, inside the shifts. Score = w<sub>late</sub>·Σ hours late + w<sub>setup</sub>·Σ changeover hours
         + w<sub>early</sub>·Σ hours early + w<sub>span</sub>·hours to clear the window. A dragged step keeps its new machine and place; every
         other step keeps its machine and order, and frozen orders keep theirs.</>}
-        soWhat={<>The supply plan works in days and lets a machine be overloaded. This schedule works in hours, with shifts, setups and parts arriving, so it finds late orders the plan cannot. Try another rule, look for a better order or drag a step, then send the dates to the plan.</>} />
+        soWhat={<>The supply plan already keeps to these hours, shifts, changeovers, crews and parts arriving, and this page shows them hour by hour. Its order needn't be the best one. Try another rule, look for a better order or drag a step, then send the dates to the plan.</>} />
     </div>
   );
 }

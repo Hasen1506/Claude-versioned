@@ -102,7 +102,7 @@ export class Hours {
 }
 
 /** A run on a unit: `start` to `run` is its changeover. */
-export interface Block { start: number; run: number; end: number; setup: number; usual: number; product: string; group: string; order: string; ot: number }
+export interface Block { start: number; run: number; end: number; setup: number; usual: number; product: string; group: string; order: string; ot: number; tools?: string[] }
 export interface Slot { resource: string; unit: number; start: number; run: number; end: number; setup: number; ot: number; until: number; asks?: Asks; days?: Days }
 
 /** What a step asks for: hours on one of these machines, the changeover before them, its crew's hours and its tools. */
@@ -112,7 +112,7 @@ interface Job { on: string[]; work: number; setup: number; tools: string[]; labo
 export class Machines {
   private units = new Map<string, { hours: Hours; blocks: Block[] }[]>();
   private changes: Map<string, number>;
-  private toolUse = new Map<string, [number, number][]>();
+  private toolUse = new Map<string, { start: number; end: number }[]>(); // a run's own times: they move with its changeover
   private ds: Data;
   private origin: Day;
   readonly crews: Crews;
@@ -186,33 +186,36 @@ export class Machines {
   private fits(resource: string, hours: Hours, end: number, next: Block, product: string, group: string): boolean {
     const need = this.setup(resource, { product, group } as Block, next.usual, next.product, next.group);
     const ready = hours.done(end, need); // (a machine may be made ready before the parts are there, the work itself waits for them)
-    return ready !== null && ready <= next.run + 1e-6;
+    if (ready === null || ready > next.run + 1e-6) return false;
+    // a longer changeover begins sooner: its tools have to be free then too
+    const start = this.readyFrom(hours, end, next.run, need);
+    return !next.tools?.length || start >= next.start - 1e-6 || this.toolsFree(next.tools, start, next.start, next) <= start + 1e-6;
   }
   /** When all the tools are free for that long; the start itself when they are. */
-  private toolsFree(tools: string[], start: number, end: number): number {
+  private toolsFree(tools: string[], start: number, end: number, but: Block | null = null): number {
     let free = start;
     for (const t of tools) {
       const units = this.crews.shifts.units(t, start, end);
-      const clash = (this.toolUse.get(t) ?? []).filter(([a, b]) => a < end - 1e-6 && b > start + 1e-6).map((x) => x[1]).sort((a, b) => a - b);
+      const clash = (this.toolUse.get(t) ?? []).filter((x) => x !== but && x.start < end - 1e-6 && x.end > start + 1e-6).map((x) => x.end).sort((a, b) => a - b);
       if (clash.length >= units) free = Math.max(free, clash[clash.length - units]);
     }
     return free;
   }
   book(slot: Slot, usual: number, product: string, group: string, order: string, tools: string[]): void {
-    for (const t of tools) (this.toolUse.get(t) ?? this.toolUse.set(t, []).get(t)!).push([slot.start, slot.end]);
+    for (const t of tools) (this.toolUse.get(t) ?? this.toolUse.set(t, []).get(t)!).push(slot);
     if (slot.asks) this.crews.take(slot.asks, slot.days!);
     if (!this.limited(slot.resource)) return;
     const { hours, blocks } = this.unitsOf(slot.resource)[slot.unit];
     let i = blocks.length;
     while (i > 0 && blocks[i - 1].start >= slot.start) i--;
-    blocks.splice(i, 0, Object.assign(slot, { usual, product, group, order }));
+    blocks.splice(i, 0, Object.assign(slot, { usual, product, group, order, tools }));
     this.changeover(slot.resource, hours, blocks, i + 1);
   }
   /** Give a run's hours back. */
   unbook(slot: Slot, tools: string[]): void {
     for (const t of tools) {
       const use = this.toolUse.get(t)!;
-      use.splice(use.findIndex(([a, b]) => a === slot.start && b === slot.end), 1);
+      use.splice(use.indexOf(slot), 1);
     }
     if (slot.asks) this.crews.take(slot.asks, slot.days!, -1);
     if (!this.limited(slot.resource)) return;
@@ -225,6 +228,9 @@ export class Machines {
     const next = blocks[i], before = blocks[i - 1];
     if (!next) return;
     next.setup = this.setup(resource, before, next.usual, next.product, next.group);
-    next.start = next.setup <= TINY ? next.run : Math.max(before?.end ?? 0, hours.back(next.run, next.setup) ?? before?.end ?? 0);
+    next.start = this.readyFrom(hours, before?.end ?? 0, next.run, next.setup);
+  }
+  private readyFrom(hours: Hours, before: number, run: number, setup: number): number {
+    return setup <= TINY ? run : Math.max(before, hours.back(run, setup) ?? before);
   }
 }

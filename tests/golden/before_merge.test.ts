@@ -28,11 +28,10 @@ const onTime = { G0: [60, "2027-01-05"], G1: [60, "2027-01-06"], G2: [60, "2027-
 T("LAST-124-LINE a run spread over the free hours hands over each day's work when it is made firm too", [onTime, onTime], () => { const ds = saved("firm-as-planned"); return [answers(ds), answers(press(ds))]; });
 // 100 a day from Mon 28 Dec, 200 parts in stock, 100 more on Tue 29 Dec. Wednesday's 100 have theirs: 300 on Wed 30 Dec, and no part comes late.
 T("LAST-124-PART parts for the last day may come on the second", [{ SO1: [300, "2026-12-30"] }, { SO1: [300, "2026-12-30"] }, []], () => { const ds = saved("part-arrives-mid-run"), firm = press(ds); return [answers(ds), answers(firm), partsLate(firm)]; });
-// The examples of the list: made firm as they stand, nobody is late who was in time in the plan. All of it, or the first two weeks. (The car parts have a shipment that
-// is short of goods: decided for 7 Nov, it goes before what is wanted at the plant from the 9th on. So there only the first two weeks change nothing.)
-for (const [name, ...days] of [["cpg_fresh_dairy", 9999, 14], ["auto_tier1_ev", 14], ["apparel_omnichannel", 9999, 14]] as [string, ...number[]][]) T(`LAST-124 ${name}: made firm as planned nobody waits`, days.map(() => 0), () => {
+// The examples of the list: made firm as they stand, nobody is late who was in time in the plan. All of it, or the first two weeks.
+for (const name of ["cpg_fresh_dairy", "auto_tier1_ev", "apparel_omnichannel"]) T(`LAST-124 ${name}: made firm as planned nobody waits`, [0, 0], () => {
   const ds = examples().find(([n]) => n === name)![1], was = lateInPlan(ds);
-  return days.map((n) => Math.round(Math.max(0, lateInPlan(press(ds, n)) - was)));
+  return [9999, 14].map((n) => Math.round(Math.max(0, lateInPlan(press(ds, n)) - was)));
 });
 
 // ---- 125: 100 fans come on Thu 7 Jan and 50 are kept in reserve. 60 go out on Wed 13 Jan, on time, and leave 40; SO-2 takes 10 in February. To have the 50 again

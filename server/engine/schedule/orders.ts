@@ -33,6 +33,7 @@ export interface SchedOrderSpec {
   dueHr: number; // when the first of it is wanted
   whole: boolean; // comes in whole units only
   pool: Want[]; // everything wanted from this product's runs here, soonest first: the run that is done first serves it first
+  wants: Want[]; // of that, what the plan gives this run's own goods to
   priority: number;
   readyFrom: ((startHr: number) => number) | null; // when it is ready if it starts then, where the recipe gives a lead time in days
   dayStart: number;
@@ -46,6 +47,7 @@ export interface SchedOrderSpec {
   totalWorkHours: number;
   placed: Placed | null; // where the plan put it
   after: ((hr: number) => number) | null; // what follows the last machine: waiting, or a step done outside
+  rests: boolean; // the last step is followed by days of waiting: the goods are there on a morning
   parts: PartNeed[]; // of a run that is on no machine: it begins when they are there
   steps: {
     seq: number;
@@ -326,6 +328,7 @@ export function buildOrderSpecs(
       firm: ord.firm,
       frozen,
       whole: data.whole(ord.product),
+      wants,
       pool,
       priority: Math.min(9, ...wants.map((w) => w.priority)),
       readyFrom,
@@ -336,11 +339,12 @@ export function buildOrderSpecs(
       totalWorkHours,
       placed: placed.get(ord.id) ?? null,
       after: tail,
+      rests: !!source?.operations.at(-1)?.queue_workdays,
       parts: loose,
       steps,
     });
   }
 
-  for (const p of pools.values()) p.sort((a, b) => a.asks - b.asks || a.byHr - b.byHr || a.priority - b.priority);
+  for (const p of [...pools.values(), ...specs.map((x) => x.wants)]) p.sort((a, b) => a.asks - b.asks || a.byHr - b.byHr || a.priority - b.priority);
   return { specs, withoutRouting };
 }

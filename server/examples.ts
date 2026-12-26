@@ -162,6 +162,7 @@ export function normalizeDataset(raw: Partial<Dataset>): Dataset {
       default_lot_policy: s.default_lot_policy ?? "POQ",
       default_lot_periods: s.default_lot_periods ?? 1,
       capacity_overtime: s.capacity_overtime ?? false,
+      run_reserve_days: s.run_reserve_days ?? 1,
       working_day_fences: s.working_day_fences ?? false,
       rescheduling_horizon_days: s.rescheduling_horizon_days ?? 10,
       reschedule_out_tolerance_days: s.reschedule_out_tolerance_days ?? 3,

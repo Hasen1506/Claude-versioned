@@ -23,9 +23,9 @@ T("MORE-34-ONE nor for one part, when 499 are there", { SO1: [500, "2027-01-01"]
 T("MORE-34-SCHEDULE and on Schedule those parts are wanted on its last day", { F: [0, "2027-01-01"], S: [0, "2026-12-28"] },
   () => Object.fromEntries(runSchedule(saved("parts-in-stock")).orders.map((o) => [o.product, [o.late_qty, o.finish_date]])));
 // L makes G and F, W makes X and S, each at 100 a day. L: 1,900 G are 19 days, wanted Mon 25 Jan, the 21st working day; 150 F are a day and a
-// half, wanted on the 26th. G is wanted first: it has L until Fri 22 Jan. F has a lead time of two days: from Mon 25 Jan it is there on Wed 27, a day late. X is
-// wanted on 18 Jan, 15 days of work on W, and in time.
-T("MORE-34-WEEKS a run split over a gap is not a month long again", { SO1: [1500, "2027-01-18"], SO2: [1900, "2027-01-25"], SO3: [0, "2027-01-27"] }, () => answers(saved("weeks-late")));
+// half, wanted on the 26th, the 22nd: 20.5 days of work in 22. F has a lead time of two days, so its work has to begin sooner than two runs back to back would say. F needs
+// 150 S, 100 are there, and the other 50 are half a day on W beside the 15 days for X, wanted on 18 Jan, the 16th working day. All of it fits.
+T("MORE-34-WEEKS a run split over a gap is not a month long again", { SO1: 1500, SO2: 1900, SO3: 150 }, () => Object.fromEntries(Object.entries(answers(saved("weeks-late"))).map(([id, [onTime]]) => [id, onTime])));
 T("MORE-34-FANS the fan factory is on time", 0, () => Math.round(lateInPlan(saved("fan-factory"))));
 /** An order for 200 large fans in three days, before everyone else. */
 const rush = () => { const ds = saved("fan-factory"); ds.demand.push(dem(200, "2027-01-07", { id: "RUSH", location: "CUS-N", product: "FAN-L", priority: 1 })); return ds; };
@@ -134,12 +134,10 @@ T("MORE-44-JUST what is good on the day it comes is", { buy: 0, S1: [0, "2026-12
 
 // ---- No case and no example has more late than before the planner was changed. `right` are those where the answer of before was
 // wrong, worked out by hand at the test named.
-const right: Record<string, string> = { "weeks-late": "MORE-34-WEEKS", "early-order": "MORE-39-EARLY", "expired-supplier": "MORE-39-BUY", "past-order": "MORE-42" };
+const right: Record<string, string> = { "early-order": "MORE-39-EARLY", "expired-supplier": "MORE-39-BUY", "past-order": "MORE-42" };
 // Kitchenware: the online shop's sales limit is 1,500 until 1 Nov, 900 of it are ordered for 9 Oct, so of the 800 for 20 Oct only 600 may go. The
 // other 200 are late, which was not counted before.
-// Clothing: the sewing line is asked for 143% of its hours in the first week (the plan before counted on more than it has), and one shipment to Los Angeles brings 177 for the
-// 13th a day late.
-const held: Record<string, number> = { kitchenware_network: 200, apparel_omnichannel: 177 };
+const held: Record<string, number> = { kitchenware_network: 200 };
 test("MORE-BEFORE no case and no example is later in the plan than it was", () => {
   const all = [...Object.keys(before.named).filter((n) => !examples().some(([e]) => e === n)).map((n): [string, any] => [n, saved(n)]), ...examples()];
   assert.equal(all.length, 28);

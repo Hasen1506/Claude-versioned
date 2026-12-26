@@ -9,7 +9,7 @@ import { runSchedule } from "../../server/engine/schedule.ts";
 import { balances } from "../../server/engine/journal.ts";
 import { runTower } from "../../server/engine/tower.ts";
 import { journalLines } from "../../scp/web/src/lib/movements.ts";
-import { examples } from "./cases.ts";
+import { examples, lateInPlan } from "./cases.ts";
 import { base, dem, lp, res, route, T } from "./fixtures.ts";
 import { company, dice, inUse, mixed, twoStages } from "./random.ts";
 
@@ -60,6 +60,12 @@ test("BOTH-63-EXAMPLES every run of every example ends the same day in the plan 
     for (const o of runSchedule(ds).orders) { const p = plan.get(o.id); if (p?.projected_available_date) (assert.ok([o.available_date, day(o.available_date!, 1)].includes(p.projected_available_date), `${name} ${o.id}: ${o.available_date} and ${p.projected_available_date}`), runs++); }
   }
   assert.ok(runs > 100, `${runs} runs`);
+});
+test("BOTH-63-EXAMPLES-LATE no example has goods late on Schedule that the plan has in time", async () => {
+  const { INDUSTRY_PACKS } = await import("../../server/industryPacks.ts");
+  let none = 0;
+  for (const p of INDUSTRY_PACKS) { const ds: any = p.build(), home = lateInPlan(ds), late = runSchedule(ds).kpis.late_qty; if (home < 1) none++; assert.ok(late <= home + 1, `${p.name}: ${late} late on Schedule, ${home} in the plan`); }
+  assert.ok(none >= 7, `${none} with nothing late`);
 });
 test("BOTH-63-RANDOM one line with any shifts, days off and changes ends the same day in the plan and on Schedule", () => {
   for (let seed = 1; seed <= 300; seed++) {

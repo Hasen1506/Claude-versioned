@@ -3467,6 +3467,8 @@ export interface components {
       "start_qty": number;
       "source_id": string;
       "origin": (string | null);
+      /** The day the need for it was found; `need_date` can move to the day of the run that takes it. */
+      "made_for": string;
       "need_date": string;
       "start_date": string;
       "due_date": string;
@@ -3482,6 +3484,7 @@ export interface components {
       "shipments": (number | null);
       "delay_days": number;
       "projected_available_date": (string | null);
+      "parts"?: ({ "date": string; "qty": number }[] | null);
       "projected_on_time_qty": (number | null);
       "limited_by": (string | null);
       "limited_at": (string | null);
@@ -4271,6 +4274,7 @@ export interface components {
       "consumed_forecast": number;
       "past_due": boolean;
       "asked"?: (string | null);
+      "parts"?: ({ "date": string; "qty": number }[] | null);
     };
     "Requisition": {
       "id": string;
@@ -4860,6 +4864,7 @@ export interface components {
       "delivery_target_qty"?: (number | null);
       "due_date": string;
       "start_date"?: (string | null);
+      "start_hour"?: (number | null);
       "source"?: (string | null);
       "reservations"?: (components["schemas"]["Reservation"])[];
       "original_reservations"?: (components["schemas"]["Reservation"])[];
@@ -4888,6 +4893,7 @@ export interface components {
       "product": string;
       "qty": number;
       "date": string;
+      "parts"?: ({ "date": string; "qty": number }[] | null);
     };
     "SearchInfo": {
       "mode": ("plan" | "rule" | "manual" | "optimized");
@@ -4994,6 +5000,7 @@ export interface components {
       "default_lot_policy": components["schemas"]["LotSizePolicy"];
       "default_lot_periods": number;
       "capacity_overtime": boolean;
+      "run_reserve_days"?: number;
       "working_day_fences": boolean;
       "rescheduling_horizon_days": number;
       "reschedule_out_tolerance_days": number;
