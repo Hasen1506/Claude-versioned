@@ -71,6 +71,14 @@ export function shareOfPeriod(ds: Dataset, location: string, from: string, days:
   return all ? mine / all : from >= a && from < b ? 1 : 0;
 }
 
+/** What is left of a forecast whose period has begun, to the last decimal: the record keeps three places of it, and a
+ *  thousandth more than is wanted would buy another pack. A quantity somebody has changed since stays theirs. */
+export function leftOfForecast(ds: Dataset, d: { location: string; date: string; qty: number; period_days?: number | null; original_date?: string | null; original_period_days?: number | null; original_qty?: number | null }): number {
+  if (!d.original_date || d.original_qty == null || d.original_date >= d.date) return d.qty;
+  const days = Math.max(1, d.original_period_days ?? 1), left = d.original_qty * shareOfPeriod(ds, d.location, d.original_date, days, d.date, addDays(d.original_date, days));
+  return Math.abs(left - d.qty) < 0.002 ? left : d.qty;
+}
+
 export function fxRateOf(ds: Dataset, currency: string | null | undefined): number {
   const base = (ds.settings?.currency ?? "INR").toUpperCase();
   const c = (currency || base).toUpperCase();

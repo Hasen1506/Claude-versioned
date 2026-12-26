@@ -1,5 +1,6 @@
 // Control tower: what is wrong (from the plan, the promises and the open documents), what leaving it costs, what to do
 // about it, and the measures. A fix is tried on a copy of the company and planned again; no saving is estimated.
+import { measured } from "./accuracy.ts";
 import crypto from "node:crypto";
 import { addDays, carryingRate, computePlanBundle, diffDays, toCompanyCurrency, validateDataset } from "./core.ts";
 import { BUCKETS, capitalAt, CREDIT, netQty, stockOnStart, TREND_WEEKS, type Capital } from "./capital.ts";
@@ -74,7 +75,7 @@ function accuracy(ds: Dataset) {
   const since = addDays(start, -config(ds).window);
   const by = new Map<string, { location: string; product: string; forecast: number; actual: number; error: number; weeks: number }>();
   let records = 0;
-  for (const r of ds.accuracy ?? []) {
+  for (const r of measured(ds)) {
     if (r.end <= since || r.start >= start) continue;
     const k = nodeKey(r.location, r.product);
     const s = by.get(k) ?? { location: r.location, product: r.product, forecast: 0, actual: 0, error: 0, weeks: 0 };

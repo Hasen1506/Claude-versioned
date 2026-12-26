@@ -12,6 +12,7 @@ import { dice } from "./golden/random.ts";
 import { getExample, getJsonSchema } from "../server/examples.ts";
 import { validateDataset } from "../server/engine/validate.ts";
 import { computePlanBundle, runPlan } from "../server/engine/core.ts";
+import { rollForward } from "../server/engine/execution.ts";
 import { runEntry } from "../server/engine/promise/run.ts";
 
 const TODAY = "2026-12-22";
@@ -469,4 +470,26 @@ test("74: litres and kilograms are compared, roughly", () => {
   assert.deepEqual(both("Paint for 100 L", 25, 30), [{ PAINT: 100 }, 0, { PAINT: 100 }, false]);
   assert.deepEqual(both("Paint for 1000 L", 60, 50), [{}, 1, {}, true]);
   assert.deepEqual(both("Paint", 0.7, 0.6), [{ PAINT: 1 }, 0, { PAINT: 1 }, false]);
+});
+
+// ---- a forecast that comes in after its first days are over. 230 for December 2026, 23 working days Monday to Friday: 10 a day. From Tue 22 Dec
+// eight are left (22 to 25, 28 to 31): 80. A new week on Tue 29 Dec leaves three: 30. The same file then says nothing new; one with 460 says 20 a day: 60.
+const december = (qty: number) => csv("forecast", `Month,Item,Location,Forecast\nDec 2026,MG,Pune Plant,${qty}`);
+const forecasts = (ds: Dataset) => (ds.demand ?? []).filter((d) => d.kind === "forecast").map((d) => [d.date, d.period_days, d.qty, d.made_on]);
+test("50: a month's forecast brought in part of the way through counts the days left, once", () => {
+  const first = start([STOCK, december(230)]).dataset;
+  assert.deepEqual(forecasts(first), [["2026-12-22", 10, 80, "2026-12-22"]]);
+  const later = rollForward(first as never, "2026-12-29").dataset as unknown as Dataset;
+  assert.deepEqual(forecasts(later), [["2026-12-29", 3, 30, "2026-12-22"]]);
+  const again = (qty: number) => forecasts(readWorkbook([december(qty)], later, {}, "2026-12-29").dataset);
+  assert.deepEqual(again(230), [["2026-12-29", 3, 30, "2026-12-22"]]);
+  assert.deepEqual(again(460), [["2026-12-29", 3, 60, "2026-12-29"]]);
+  const table = (qty: number) => { const ds = structuredClone(later); upload(ds, "demand", `location,product,date,qty,kind,period_days\n${later.demand![0].location},${later.demand![0].product},2026-12-01,${qty},forecast,31`); return forecasts(ds); };
+  assert.deepEqual(table(230), [["2026-12-29", 3, 30, "2026-12-22"]]);
+  assert.deepEqual(table(460), [["2026-12-29", 3, 60, "2026-12-29"]]);
+});
+test("50: a forecast for a month that is over is left out and said", () => {
+  const r = start([STOCK, csv("forecast", "Month,Item,Location,Forecast\nNov 2026,MG,Pune Plant,210\nJan 2027,MG,Pune Plant,210")]);
+  assert.deepEqual(forecasts(r.dataset), [["2027-01-01", 31, 210, "2026-12-22"]]);
+  assert.match(r.files.flatMap((f) => f.notes).join(" "), /A forecast is for weeks before .*22 Dec.*left out/);
 });

@@ -4,6 +4,7 @@ import type { Dataset, FixEdit, FixResult, Kpi, TowerResult, WorkItem, WorkItemE
 import {
   Badge, Edits, Empty, Panel, Provenance, Reading, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, type Severity, RunButton, PickRow } from "../components/ui";
 import { BucketChart } from "../components/charts";
+import { when } from "../components/SaveStatus";
 import { codeLabel } from "../lib/situations";
 import { day, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { Msg, namesOf } from "../lib/names";
@@ -612,8 +613,8 @@ function ItemDetail({ w, onNote }: { w: WorkItem; onNote: (note: string) => void
       <Panel flush title="History">
         <div className="table-wrap" style={{ maxHeight: 240 }}>
           <table className="t">
-            <thead><tr><th>Planning date</th><th>Action</th><th>Detail</th></tr></thead>
-            <tbody>{(hist ?? []).map((h, i) => <tr key={i}><td className="nowrap">{day(h.at)}</td><td>{h.action}</td><td className="small">{h.detail}</td></tr>)}</tbody>
+            <thead><tr><th>When</th><th>Action</th><th>Detail</th></tr></thead>
+            <tbody>{(hist ?? []).map((h, i) => <tr key={i}><td className="nowrap">{h.at.length > 10 ? when(h.at) : day(h.at)}</td><td>{h.action}</td><td className="small">{h.detail}</td></tr>)}</tbody>
           </table>
         </div>
       </Panel>

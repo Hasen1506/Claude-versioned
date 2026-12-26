@@ -5,7 +5,8 @@ import { RULES } from "../engine/validate/ruleTable.ts";
 import { Refused } from "../refused.ts";
 import { answer } from "./answer.ts";
 import { CALLS } from "./calls.ts";
-import { bodyOf, datasetIn, isObject } from "./request.ts";
+import { dayIn } from "../engine/stocklots.ts";
+import { bodyOf, datasetIn, isObject, text } from "./request.ts";
 
 export function engineRoutes(): Router {
   const r = Router();
@@ -14,7 +15,7 @@ export function engineRoutes(): Router {
   r.get("/examples/:name", (req, res) => {
     const ds = getExample(req.params.name);
     if (!ds) throw new Refused(`No example '${req.params.name}'`, 404);
-    res.json(datedNow(ds));
+    res.json(datedNow(ds, dayIn(text(req.get("x-time-zone")).slice(0, 64)) ?? undefined));
   });
   r.get("/rules", (_req, res) => { res.json(RULES); });
   r.get("/schema", (_req, res) => { res.json(getJsonSchema()); });

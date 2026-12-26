@@ -3,7 +3,8 @@
 // can be given by id or by name). Cells and units are read as they are for "Bring in files" (columns.ts, server/cells.ts).
 // Nothing is written until the planner has seen the preview.
 import type { JsonSchema, JsonSchemaNode } from "../api/client";
-import type { Dataset } from "../api/types";
+import type { Dataset, DemandRecord } from "../api/types";
+import { settleForecasts } from "./forecasts";
 import { byKey, items, type CollectionKey } from "../model/collections";
 import { humanize, unwrap } from "../schema/SchemaForm";
 import { callsIt, canCount, roughly, DUE, FAR_MORE, isWorth, ITEM, LEAD, ORDERED, OUTPUT, PACK, PARTY as PARTIES, PERIOD, plain, PLACE, QTY, readBatch, titleFits, readDate, readHeading, readNumber, readPeriod, readShare, readUnit, says, STOCK,
@@ -467,7 +468,7 @@ export function applyRows(d: Dataset, ckey: CollectionKey, kind: ImportKind, row
   if (kind === "records") {
     const def = byKey[ckey];
     const old = coll[ckey] ?? [];
-    const list = (coll[ckey] = replace ? [] : old);
+    const list = (coll[ckey] = replace ? [] : old), was = ckey === "demand" ? structuredClone(old) : [];
     const spot = new Map(old.map((o, i) => [def.keyOf(o, i), i]));
     let gm = ckey === "movements" ? Math.max(0, ...old.map((m) => Number(/^GM-(\d+)$/.exec(String(m.id ?? ""))?.[1] ?? 0))) : 0;
     for (const r of good) {
@@ -476,6 +477,7 @@ export function applyRows(d: Dataset, ckey: CollectionKey, kind: ImportKind, row
       const next = at === undefined ? r.record! : deepMerge(old[at], r.record!);
       if (at !== undefined && !replace) list[at] = next; else list.push(next);
     }
+    if (ckey === "demand") settleForecasts(d, was as unknown as DemandRecord[], false);
     return;
   }
   // BOM or routing lines: group by production source (id, or plant + product), replacing that list on each source. What

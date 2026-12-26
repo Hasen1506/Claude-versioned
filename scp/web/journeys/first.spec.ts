@@ -146,8 +146,56 @@ for (const [where, set] of [["the company form", "form"], ["Company settings", "
   const over = (ds: { demand: { kind: string; date: string }[] }) => ds.demand.filter((d) => d.kind === "forecast" && d.date < to).length;
   expect(over(was)).toBeGreaterThan(0);
   await page.locator('input[type="date"]').first().fill(to);
-  await page.getByRole("button", { name: set === "form" ? "Save" : "Start on this day", exact: true }).click();
+  await page.getByRole("button", { name: set === "form" ? "Save" : /^Start on / }).first().click();
+  const ask = page.getByRole("alertdialog");
+  await expect(ask).toContainText(/the forecast of [\d,]+ periods? is dropped/);
+  await ask.getByRole("button", { name: "Start on this day" }).click();
   await expect.poll(async () => { const ds = await kept(); return [ds.settings.planning_start, over(ds)]; }).toEqual([to, 0]);
+});
+
+test("a first day typed wrong is asked about, and put back brings the forecast back", async ({ page }) => {
+  // 70 a week from Wed 16 Dec for eight weeks. Moved to the 30th by mistake, back to the 16th, then to the 23rd: seven weeks of 70 are left.
+  const day = (n: number) => new Date(Date.UTC(2026, 11, 16 + n)).toISOString().slice(0, 10);
+  const ds = { settings: { company_name: "Test Traders", currency: "INR", planning_start: "2026-12-16", horizon_days: 84, bucket: "week" },
+    locations: [{ id: "PUNE", name: "Pune", type: "dc" }], products: [{ id: "A", name: "Tin" }], location_products: [{ location: "PUNE", product: "A", on_hand: 35 }],
+    demand: [...Array(8).keys()].map((w) => ({ id: `F${w}`, kind: "forecast", location: "PUNE", product: "A", qty: 70, date: day(7 * w), period_days: 7 })) };
+  await page.addInitScript((d) => { if (!localStorage.getItem("scp.dataset.v1")) localStorage.setItem("scp.dataset.v1", d); }, JSON.stringify(ds));
+  await page.goto("/#/setup/company");
+  await settled(page);
+  const kept = () => page.evaluate(() => { const d = JSON.parse(localStorage.getItem("scp.dataset.v1")!); return [d.settings.planning_start, d.demand.reduce((t: number, x: { qty: number }) => t + x.qty, 0)]; });
+  const move = async (to: string, says: RegExp, answer: RegExp) => {
+    await page.locator('input[type="date"]').first().fill(to);
+    await page.getByRole("button", { name: "Save", exact: true }).first().click();
+    const ask = page.getByRole("alertdialog");
+    await expect(ask).toContainText(says);
+    await ask.getByRole("button", { name: answer }).click();
+    await expect(ask).toHaveCount(0);
+  };
+  await move("2026-12-30", /the forecast of 2 periods is dropped/, /^Keep /);
+  expect(await kept()).toEqual(["2026-12-16", 560]);
+  await expect(page.locator("main")).toContainText(/Nothing was saved. The plan still starts on .*16 Dec/);
+  await move("2026-12-30", /the forecast of 2 periods is dropped/, /^Start on this day$/);
+  await expect.poll(kept).toEqual(["2026-12-30", 420]);
+  await move("2026-12-16", /2 forecast periods from before .*30 Dec.* come back/, /^Start on this day$/);
+  await expect.poll(kept).toEqual(["2026-12-16", 560]);
+  await move("2026-12-23", /the forecast of 1 period is dropped/, /^Start on this day$/);
+  await expect.poll(kept).toEqual(["2026-12-23", 490]);
+});
+
+test("the same stock brought in again can still start the plan today, and says what becomes of the forecast", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-12-23T09:00:00"));
+  const day = (n: number) => new Date(Date.UTC(2026, 11, 16 + n)).toISOString().slice(0, 10);
+  const ds = { settings: { company_name: "Test Traders", currency: "INR", planning_start: "2026-12-16", horizon_days: 84, bucket: "week" },
+    locations: [{ id: "PUNE", name: "Pune", type: "dc" }], products: [{ id: "A", name: "Tin" }], location_products: [{ location: "PUNE", product: "A", on_hand: 35 }],
+    demand: [...Array(8).keys()].map((w) => ({ id: `F${w}`, kind: "forecast", location: "PUNE", product: "A", qty: 70, date: day(7 * w), period_days: 7 })) };
+  await page.addInitScript((d) => { if (!localStorage.getItem("scp.dataset.v1")) localStorage.setItem("scp.dataset.v1", d); }, JSON.stringify(ds));
+  await page.goto("/#/start");
+  await page.getByLabel("Files to bring in").setInputFiles([{ name: "stock.csv", mimeType: "text/csv", buffer: Buffer.from("Item,Location,Stock\nA,PUNE,35") }]);
+  await expect(page.getByTestId("start-moves")).toContainText(/starts on .*23 Dec.* instead of .*16 Dec.*the forecast of 1 period is dropped/);
+  await page.getByTestId("start-save").click();
+  await expect(page).toHaveURL(/#\/home/);
+  await settled(page);
+  expect(await page.evaluate(() => { const d = JSON.parse(localStorage.getItem("scp.dataset.v1")!); return [d.settings.planning_start, d.demand.length]; })).toEqual(["2026-12-23", 7]);
 });
 
 test("forty customers are answered for in one go", async ({ page }) => {

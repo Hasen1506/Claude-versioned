@@ -1,6 +1,7 @@
 // Home: the page a dataset opens on. It answers the questions people come with (will customers get what
 // they need, what do I do this week, what does it cost, what is off track) from the results "Plan
 // everything" calculates, and links each answer to the page where you act on it.
+import { measured } from "../../../../server/engine/accuracy";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { localToday } from "../lib/today";
 import { Edits } from "../components/ui";
@@ -135,7 +136,7 @@ function byDay<T extends { date: string; qty: number; on_time: boolean }>(lines:
 
 /** Forecast accuracy against real sales, from the weeks moved forward (as Stock & actuals shows it). */
 function realAccuracy(ds: Dataset): { accuracy: number; bias: number; weeks: number } | null {
-  const recs = ds.accuracy ?? [];
+  const recs = measured(ds);
   const f = recs.reduce((t, r) => t + r.forecast, 0), a = recs.reduce((t, r) => t + r.actual, 0);
   const e = recs.reduce((t, r) => t + Math.abs(r.forecast - r.actual), 0);
   if (!recs.length || a <= 0) return null;

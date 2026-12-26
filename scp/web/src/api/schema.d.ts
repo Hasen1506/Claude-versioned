@@ -1475,6 +1475,7 @@ export interface components {
       "period_days"?: (number | null);
       "original_date"?: (string | null);
       "original_period_days"?: (number | null);
+      "made_on"?: (string | null);
       "original_qty"?: (number | null);
       "high_qty"?: (number | null);
       "released"?: boolean;
@@ -4441,6 +4442,7 @@ export interface components {
       "closed": (components["schemas"]["ClosedOrder"])[];
       "accuracy": (components["schemas"]["AccuracyRecord"])[];
       "forecast_dropped": number;
+      "forecast_back"?: number;
       "forecast_prorated": number;
       "history_added": number;
       "confirmations_trimmed": number;
@@ -4460,7 +4462,8 @@ export interface components {
     "RolledWeek": {
       "start": string;
       "end": string;
-      "forecast"?: ({ "location": string; "product": string; "date": string; "period_days": number; "qty": number })[];
+      "forecast"?: ({ "location": string; "product": string; "date": string; "period_days": number; "qty": number; "was"?: components["schemas"]["DemandRecord"] })[];
+      "waiting"?: (components["schemas"]["AccuracyRecord"])[];
     };
     "RuleInfo": {
       "code": string;

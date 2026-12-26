@@ -12,7 +12,7 @@ import { Checklist } from "../components/Checklist";
 import { Kept } from "../components/SaveStatus";
 import { Badge, Edits, Panel, StageHeader } from "../components/ui";
 import { confirmAction } from "../components/ConfirmDialog";
-import { TYPE_LABEL } from "../lib/format";
+import { day, TYPE_LABEL } from "../lib/format";
 import { namesOf } from "../lib/names";
 import { saveSettings } from "../lib/startDay";
 import { postAct } from "./ExecutionStock";
@@ -159,7 +159,12 @@ function CompanySetup({ ds }: { ds: Dataset }) {
   const [saved, setSaved] = useState(false), [err, setErr] = useState<string | null>(null);
   const save = async (edit: (d: Dataset) => void) => {
     setSaved(false); setErr(null);
-    try { setSaved(await saveSettings(edit)); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    const at = ds.settings.planning_start;
+    try {
+      const done = await saveSettings(edit);
+      setSaved(done);
+      if (!done && store.get().dataset?.settings.planning_start === at) setErr(`Nothing was saved. The plan still starts on ${day(at)}.`);
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
   };
   return (
     <div>

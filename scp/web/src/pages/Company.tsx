@@ -5,6 +5,7 @@ import type { Dataset } from "../api/types";
 import { farFrom, rateDoubt } from "../../../../server/engine/rates";
 import { confirmAction } from "../components/ConfirmDialog";
 import { Panel } from "../components/ui";
+import { ownZone } from "../lib/today";
 import { detectIndustryType, INDUSTRY_LIST, INDUSTRY_PROFILES, type IndustryType } from "../lib/industryProfile";
 
 type Obj = Record<string, unknown>;
@@ -266,10 +267,10 @@ export function CompanyForm({ ds, initial, submit, submitLabel, cancel }: {
               onChange={(e) => set({ horizonWeeks: e.target.value === "" ? undefined : Number(e.target.value) })} />
             <span className="qf-h">the planning horizon</span></label>
           <label className="qf"><span className="qf-l">Time zone</span>
-            <input className="input" list="timezones" value={v.timezone ?? ""} placeholder={Intl.DateTimeFormat().resolvedOptions().timeZone} style={{ width: 170 }}
+            <input className="input" list="timezones" value={v.timezone ?? ""} placeholder="Not set" style={{ width: 170 }}
               aria-label="Time zone" onChange={(e) => set({ timezone: e.target.value })} />
             <datalist id="timezones">{zones.map((z) => <option key={z} value={z} />)}</datalist>
-            <span className="qf-h">scheduled imports run at their time of day here; empty: the server's</span></label>
+            <span className="qf-h">what day it is for posting stock, and when scheduled imports run. {!v.timezone && ownZone() ? <>Not set: each person's own device says what day it is. <button type="button" className="linkish" onClick={() => set({ timezone: ownZone() })}>Use {ownZone()}</button></> : ""}</span></label>
         </div>
         <button type="button" className="linkish small" onClick={() => setShowLevels(!showLevels)} aria-expanded={showLevels}>
           Service level by ABC-XYZ class{showLevels ? "" : "…"}</button>

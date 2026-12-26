@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Comparison, Dataset, PlanSummary, PublicationPreview, VersionMeta } from "../api/types";
 import { Badge, Edits, Empty, Panel, Reading, SectionBand, StageHeader, StatTile, PickRow } from "../components/ui";
+import { when } from "../components/SaveStatus";
 import { day, money, pct, qty } from "../lib/format";
 import { go, href } from "../lib/router";
 import { confirmAction } from "../components/ConfirmDialog";
@@ -237,7 +238,7 @@ export function Versions() {
                       <td>{v.kind === "base" ? <Badge sev="info">base</Badge> : "scenario"}</td>
                       <td><Badge sev={STATUS_SEV[v.status]}>{v.status}</Badge></td>
                       <td>{day(v.planning_start)}</td>
-                      <td className="small">{v.updated_at.replace("T", " ").slice(0, 16)}</td>
+                      <td className="small">{when(v.updated_at)}</td>
                       <td>{choice(v.id)}</td>
                       <td><div className="row" style={{ gap: 4, justifyContent: "flex-end" }}>
                         <button className="btn sm" disabled={busy} onClick={() => open(v)} aria-label={`Open ${v.id}`}>Open</button>

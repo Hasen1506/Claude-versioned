@@ -238,9 +238,9 @@ test("STOCK-17 two weeks at once are measured week by week, and a week without a
   assert.match(none.report.warnings.join(" "), /No sales are recorded/);
 });
 
-test("STOCK-18 the plan never moves by itself: the same day or an earlier one is refused", () => {
+test("STOCK-18 the plan never moves by itself: the same day is refused, an earlier one opens what was closed (weeks.test.ts)", () => {
   assert.throws(() => rollForward(weekly(), START), /starts on 2026-01-05 already/);
-  assert.throws(() => rollForward(weekly(), "2026-01-01"), /later day/);
+  assert.equal(rollForward(weekly(), "2026-01-01").dataset!.settings.planning_start, "2026-01-01");
   assert.throws(() => rollForward(weekly(), ""), /Pick the day/);
 });
 

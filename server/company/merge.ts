@@ -9,6 +9,8 @@
 import { KEYS, SINGLE } from "../../scp/web/src/lib/patch.ts";
 import { addPostings, cantBoth, deliveredHistory, orderedOnce } from "./mergePostings.ts";
 import { flat, labelOf, same, type Doc } from "./rights.ts";
+import { rollForward } from "../engine/execution.ts";
+import type { Dataset } from "../types.ts";
 
 type Rec = Record<string, unknown>;
 type Side = "mine" | "theirs";
@@ -112,9 +114,27 @@ function renumber(base: Doc, mine: Doc, theirs: Doc, report: MergeReport): Doc {
   }));
 }
 
+/** The three as they stand on one planning day. A new week cuts a forecast to the days left and gives it another date, so
+ *  a record one person changed in the old week would not be found again in the new one, and the week counted twice.
+ *  Whoever moved the first day is followed, week by week as they closed them; of two who did, the one who went further. */
+function onOneDay(docs: { base: Doc; mine: Doc; theirs: Doc }): { base: Doc; mine: Doc; theirs: Doc } {
+  const start = (d: Doc) => String((d.settings as Rec | undefined)?.planning_start ?? ""), was = start(docs.base), day = /^\d{4}-\d{2}-\d{2}$/;
+  const lead = start(docs.mine) === was ? docs.theirs : start(docs.theirs) === was ? docs.mine : start(docs.mine) > start(docs.theirs) ? docs.mine : docs.theirs, to = start(lead);
+  if (![was, to].every((d) => day.test(d)) || Object.values(docs).every((d) => start(d) === was)) return docs;
+  const ends = (d: Doc) => list(d.rolled_weeks).filter(isRec).map((w) => String(w.end)).filter((e) => e > was).sort();
+  const steps = [...new Set([...ends(lead).filter((e) => e < to), to])], known = new Set(ends(docs.base));
+  const taken = (d: Doc) => same([...new Set([...ends(d).filter((e) => e < start(d) && !known.has(e)), start(d)])], steps);
+  const move = (d: Doc, on: string) => (start(d) === on ? d : rollForward(d as unknown as Dataset, on).dataset as unknown as Doc);
+  const along = (d: Doc) => (d === lead || taken(d) ? d : (to > was ? steps : [to]).reduce(move, to > was ? move(d, was) : d));
+  return { base: along(docs.base), mine: along(docs.mine), theirs: along(docs.theirs) };
+}
+/** Read from the sales each time it is shown (`engine/accuracy.ts`), so there is nothing here to ask a person about. */
+const READ_ANEW: Record<string, string[]> = { accuracy: ["actual"], rolled_weeks: ["waiting"] };
+
 /** `who` saved first; the reasons name them. */
-export function merge(base: Doc, mineAsMade: Doc, theirs: Doc, choose: Record<string, Side> = {}, preferMine = false, who = "Somebody else"): { merged: Doc; report: MergeReport } {
+export function merge(asBase: Doc, asMine: Doc, asTheirs: Doc, choose: Record<string, Side> = {}, preferMine = false, who = "Somebody else"): { merged: Doc; report: MergeReport } {
   const report: MergeReport = { mine: 0, theirs: 0, conflicts: [], renumbered: [], summary: "", clashes: [], left_out: [], also: [], cannot: null };
+  const { base, mine: mineAsMade, theirs } = onOneDay({ base: asBase, mine: asMine, theirs: asTheirs });
   const once = orderedOnce(base, mineAsMade, theirs);
   report.left_out = once.left;
   report.also = once.also;
@@ -145,8 +165,8 @@ export function merge(base: Doc, mineAsMade: Doc, theirs: Doc, choose: Record<st
       const joined: Rec = {};
       const both: string[] = [];
       for (const k of new Set([...Object.keys(t), ...Object.keys(m), ...Object.keys(b)])) {
-        const v = same(m[k], b[k]) ? t[k] : m[k];
-        if (!same(m[k], b[k]) && !same(t[k], b[k]) && !same(m[k], t[k])) both.push(k);
+        const v = same(m[k], b[k]) || READ_ANEW[name]?.includes(k) ? t[k] : m[k];
+        if (!same(m[k], b[k]) && !same(t[k], b[k]) && !same(m[k], t[k]) && !READ_ANEW[name]?.includes(k)) both.push(k);
         if (v !== undefined) joined[k] = v;
       }
       if (!both.length) { report.mine++; report.theirs++; return joined; }

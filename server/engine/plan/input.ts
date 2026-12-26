@@ -10,6 +10,7 @@
 //   lead_time_days 7, transit_days 2  (required by the Python model; the forms' defaults)
 // A missing calendar means Monday to Friday, as in Python. The input is never changed.
 import type { Dataset } from "../../types.ts";
+import { leftOfForecast } from "../core.ts";
 import { Data, type LotSizing, type LotPolicy, type SafetyStockPolicy, type Shift } from "./model.ts";
 import { grAfter, planningMode, scheduleMake, transitWholeDays } from "./leadtime.ts";
 import { needs } from "./structure.ts";
@@ -228,9 +229,9 @@ export function canonicalPlanInput(ds: Dataset): Data {
       lines: list(k.lines).map((l) => ({ product: l.product, price: l.price })),
     })),
     demand: list(d.demand).filter((r) => str(r.date)).map((r) => ({
-      id: str(r.id), location: r.location, product: r.product, date: toDay(r.date), qty: or(r.qty, 0),
+      id: str(r.id), location: r.location, product: r.product, date: toDay(r.date), qty: r.original_date ? leftOfForecast(d as Dataset, { ...r, qty: or(r.qty, 0) } as never) : or(r.qty, 0),
       kind: r.kind === "sales_order" ? "sales_order" : "forecast", priority: or(r.priority, 5),
-      ordered_qty: num(r.ordered_qty), period_days: positive(num(r.period_days)), original_date: day(r.original_date),
+      ordered_qty: num(r.ordered_qty), period_days: positive(num(r.period_days)), original_date: day(r.original_date), made_on: day(r.made_on),
       original_period_days: num(r.original_period_days), original_qty: num(r.original_qty),
     })),
     receipts: list(d.receipts).filter((r) => str(r.due_date)).map((r) => ({
