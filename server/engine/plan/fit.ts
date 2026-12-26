@@ -79,8 +79,9 @@ interface Move { seq: number; on: string[]; setup: number; work: number; tools: 
 /** When a run has to be done, and its place among those of the same day: the one that matters more, then the one whose customer wants the goods first. */
 interface Rank { j: Job | null; t?: Turn; claim: Claim; by: number; on: Day; day: number; urgent: number; wanted: Day; nth: number }
 /** How a plan is made, where making it a second time in another way is better for the customers: long runs begin `sooner` working days before the
- *  days the company keeps in hand; `whole`: what was promised stays in one run or load with the rest of it. */
-export type Way = { sooner: number; whole: boolean };
+ *  days the company keeps in hand; `whole`: what was promised stays in one run or load with the rest of it; `inLine`: it has its turn by its day, not before everybody else's;
+ *  `byHour`: looking back from the last day, what has to be done last gets its place first, whoever it is for. */
+export type Way = { sooner: number; whole: boolean; inLine: boolean; byHour: boolean };
 /** Looking back from the last day, what goes off gets its place first of those for one day: the others can be made sooner, it can't. */
 const fromLast = (a: Rank, b: Rank) => (a.claim - b.claim || a.day - b.day || Number(goesOff(a)) - Number(goesOff(b)) || inTurn(a, b));
 const goesOff = (r: Rank) => r.j?.kind === "make" && r.j.keeps !== null && r.j.keeps < SHORT_LIFE;
@@ -90,10 +91,15 @@ const hourOf = (r: Rank) => r.j?.hour ?? 1e9;
 /** The last in turn first. */
 class Heap {
   private list: Rank[] = [];
+  private byHour: boolean;
+  constructor(byHour: boolean) {
+    this.byHour = byHour;
+  }
+  private order = (a: Rank, b: Rank) => (this.byHour && a.by - b.by) || fromLast(a, b);
   push(r: Rank): void {
     const { list } = this;
     let i = list.push(r) - 1;
-    for (let up = (i - 1) >> 1; i > 0 && fromLast(list[up], list[i]) < 0; i = up, up = (i - 1) >> 1) [list[i], list[up]] = [list[up], list[i]];
+    for (let up = (i - 1) >> 1; i > 0 && this.order(list[up], list[i]) < 0; i = up, up = (i - 1) >> 1) [list[i], list[up]] = [list[up], list[i]];
   }
   pop(): Rank | undefined {
     const { list } = this, top = list[0], end = list.pop();
@@ -101,7 +107,7 @@ class Heap {
     list[0] = end;
     for (let i = 0; ;) {
       let k = i;
-      for (const c of [2 * i + 1, 2 * i + 2]) if (c < list.length && fromLast(list[c], list[k]) > 0) k = c;
+      for (const c of [2 * i + 1, 2 * i + 2]) if (c < list.length && this.order(list[c], list[k]) > 0) k = c;
       if (k === i) return top;
       [list[i], list[k]] = [list[k], list[i]];
       i = k;
@@ -133,7 +139,7 @@ export class Fit {
   private divide: (j: Job, first: number, second?: number) => Job;
 
   /** `divide` leaves `first` of a planned run and gives the rest back as a run of its own. */
-  constructor(ds: Data, jobs: Map<string, Job>, stock: { node: Node; id: string; qty: number; last?: Day }[], beyond: Day, follows: Map<string, Want>, divide: (j: Job, first: number, second?: number) => Job, way: Way = { sooner: 0, whole: false }) {
+  constructor(ds: Data, jobs: Map<string, Job>, stock: { node: Node; id: string; qty: number; last?: Day }[], beyond: Day, follows: Map<string, Want>, divide: (j: Job, first: number, second?: number) => Job, way: Way) {
     this.divide = divide;
     this.way = way;
     this.ds = ds;
@@ -153,8 +159,9 @@ export class Fit {
   /** Whether a run or load was taken apart because only a part of it was promised. */
   cutForPromise = false;
   private backed = new Map<string, number>(); // runs held back to their last moment, and how many hours sooner they could have begun
-  private dueBy = new Map<string, number>();
-  /** By how many days a run is late that comes after one held back to its last moment. 0: none is, or next to none of the many that are late (under 1 in 100). */
+  private dueBy = new Map<string, { hr: number; day: Day }>(); // the hour a run has to be done by, and the day its goods have to be there
+  /** By how many days a run is late that comes after one held back to its last moment, or waits for what that one makes. 0: none is, or next to none
+   *  of the many that are late (under 1 in 100). */
   lateBehind = 0;
   private last = (j: Job) => j.comes.at(-1)![0];
   private shelf(node: Node) {
@@ -196,22 +203,36 @@ export class Fit {
   }
   private behindHeld(): number {
     const held = new Map<string, { start: number; end: number; by: number }[]>(); // by machine
-    let late = 0, all = 0, behind = 0;
+    let late = 0, all = 0, behind = 0, forParts = 0, from: Map<string, Draw[]> | null = null;
+    const known = new Map<string, number>();
+    /** By how many hours the run that makes what it waited for was held back, or one that this one waited for in turn: always the part that came last. */
+    const madeLate = (want: string): number => {
+      if (known.has(want)) return known.get(want)!;
+      known.set(want, -Infinity);
+      const got = (from ??= group(this.draws, (g) => g.want)).get(want) ?? [], day = Math.max(...got.map((g) => g.day));
+      const by = Math.max(-Infinity, ...got.filter((g) => g.day === day).map((g) => Math.max(this.backed.get(g.supply) ?? -Infinity, madeLate(this.done.get(g.supply)?.waits?.want ?? ""))));
+      known.set(want, by);
+      return by;
+    };
     for (const [id, by] of this.backed) for (const s of this.done.get(id)?.steps ?? []) (held.get(s.resource) ?? held.set(s.resource, []).get(s.resource)!).push({ start: s.start, end: s.end, by });
     for (const [id, due] of held.size ? this.dueBy : []) {
-      const d = this.done.get(id), over = d && !d.missing && d.steps.length ? d.end - due : 0;
+      const d = this.done.get(id);
+      if (!d || d.missing || !d.steps.length) continue;
+      const { cal, lead } = this.margins(this.jobs.get(id)!), over = Math.max(d.end - due.hr, lead === null ? 0 : (d.out - due.day) * 24); // (with a lead time in days it is late too when those run on)
       if (over <= 1e-6) continue;
       all++;
-      if (d!.waits && d!.steps[0].start - this.morning(d!.waits.day) < over) continue; // (late for its parts)
+      const days = Math.ceil(over / 24 - 1e-6), waited = (from: Day) => d.steps[0].start - this.morning(from) < over;
       // (what one was held back makes up for the delay, or would have made room for this one before its day; else it would be late without that too)
-      if (d!.steps.some((s) => held.get(s.resource)?.some((h) => h.start < s.start && (h.by >= over - 1e-6 || h.by + due - h.end >= s.end - s.start)))) (behind++, late = Math.max(late, Math.ceil(over / 24 - 1e-6)));
+      if (!(d.waits && waited(d.waits.day)) && d.steps.some((s) => held.get(s.resource)?.some((h) => h.start < s.start && (h.by >= over - 1e-6 || h.by + due.hr - h.end >= s.end - s.start)))) (behind++, late = Math.max(late, days));
+      // (late for its parts: they come by the day, and a weekend can lie between)
+      else if (d.waits && waited(cal.nextWorkday(d.waits.day)) && madeLate(d.waits.want) + 72 >= over) (behind++, forParts = Math.max(forParts, days));
     }
-    return behind * 100 < all ? 0 : late;
+    return behind * 100 < all ? 0 : late || forParts;
   }
   /** The hour each run has to be done by for the runs after it to be in time too: from the last day back to today, each run just before the
    *  next one on its machine. Before a peak that is sooner than its own date, else the machine would stand still now and be short then. */
   private lookBack(): void {
-    const { starts, claims, wanted } = this, waiting = new Map<string, number>(), makes = new Map<string, string[]>(), on = new Map<string, { at: number; product: string }[]>(), queue = new Heap(), crews = new Crews(this.machines.crews.shifts);
+    const { starts, claims, wanted } = this, waiting = new Map<string, number>(), makes = new Map<string, string[]>(), on = new Map<string, { at: number; product: string }[]>(), queue = new Heap(this.way.byHour), crews = new Crews(this.machines.crews.shifts);
     for (const j of this.jobs.values()) {
       waiting.set(j.id, j.serves.filter((s) => s.order && this.jobs.has(s.order)).length);
       for (const s of j.serves) if (s.order && this.jobs.has(s.order)) (makes.get(s.order) ?? makes.set(s.order, []).get(s.order)!).push(j.id);
@@ -961,7 +982,7 @@ export class Fit {
     const today = this.morning(before ? cal.addWorkdays(cal.nextWorkday(this.origin), before) : this.origin), first = this.morning(j.start);
     let floor = j.firm ? first : Math.min(first, today);
     const due = need ? this.doneBy(j, need) : Infinity, by = Math.min(due, this.latest.get(j.id) ?? Infinity);
-    this.dueBy.set(j.id, due);
+    this.dueBy.set(j.id, { hr: due, day: need?.day ?? Infinity });
     const leads = (from: number) => (lead === null || !need ? false : this.ready(j, this.dayOf(from), idle ? null : from).out > need.day);
     let at = this.forward(j, steps, first), ot = 0; // the hour until which overtime is worked
     if (lead !== null && need && !j.firm && (leads(at?.starts[0] ?? first) || (at?.end ?? 0) > by + 1e-6)) {

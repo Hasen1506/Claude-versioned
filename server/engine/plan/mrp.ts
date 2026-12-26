@@ -250,7 +250,7 @@ class Planner {
   private net: NetworkGraph;
   private way: Way;
 
-  constructor(ds: Data, net: NetworkGraph, way: Way = { sooner: 0, whole: false }) {
+  constructor(ds: Data, net: NetworkGraph, way: Way) {
     this.ds = ds;
     this.way = way;
     this.net = net;
@@ -1945,9 +1945,8 @@ class Planner {
     };
     return { qty: sum(all, (r) => this.coverage(r).lateQty), broken: sum(all, broken) };
   }
-  /** `asPlanned`: orders made firm from the plan, which `whole` has and this plan was not told of. Where it has the very same ones, they take their
-   *  places. Null: one of them isn't there any more, and is taken out of the list. */
-  run(asPlanned?: Set<string>, whole = this.ds): Planned | null {
+  /** What to order and make, and when each can be done. */
+  work(): this {
     this.prepare();
     for (const node of this.net.order) {
       this.begun.add(node);
@@ -1957,6 +1956,11 @@ class Planner {
     this.askMachines();
     this.toSchedule();
     this.limitChecks();
+    return this;
+  }
+  /** `asPlanned`: orders made firm from the plan, which `whole` has and this plan was not told of. Where it has the very same ones, they take their
+   *  places. Null: one of them isn't there any more, and is taken out of the list. */
+  outcome(asPlanned?: Set<string>, whole = this.ds): Planned | null {
     if (asPlanned && !this.putFirm(asPlanned, whole)) return null;
     const plan = this.result();
     const coverage = () => new Map([...this.state.values()].flatMap((st) => [...st.reqs, ...this.refusedAt(st)].map((r) => [r.id, this.coverage(r)] as [string, Coverage])));
@@ -2036,7 +2040,7 @@ class Planner {
     const turns: (Turn & { r: Req })[] = [];
     for (const st of this.state.values()) for (const r of st.reqs) {
       if (r.parent_order !== null || (r.kind !== "forecast" && r.kind !== "sales_order") || r.qty <= EPS) continue;
-      for (const p of this.promisedOf(r)) turns.push({ want: wantOf(r), qty: p.need, on: p.on, priority: r.priority, claim: r.kind === "forecast" ? 2 : p.kept ? 0 : 1, r });
+      for (const p of this.promisedOf(r)) turns.push({ want: wantOf(r), qty: p.need, on: p.on, priority: r.priority, claim: r.kind === "forecast" ? 2 : p.kept && !this.way.inLine ? 0 : 1, r });
     }
     turns.sort((a, b) => a.claim - b.claim || a.on - b.on || a.r.priority - b.r.priority || this.tie(a.r, b.r));
     const follows = new Map([...wants].filter(([id]) => id.startsWith("FU:")));
@@ -2048,7 +2052,7 @@ class Planner {
       const parts = told.get(r.id) ?? told.set(r.id, this.promisedOf(r)).get(r.id)!;
       for (let left = p.qty; left > EPS;) {
         const n = parts.length > 1 ? Math.min(left, parts[0].need) : left;
-        if (n > EPS) j?.serves.push({ order: null, day: r.date, on: parts[0].on, priority: r.priority, claim: parts[0].kept ? 0 : 1, qty: n });
+        if (n > EPS) j?.serves.push({ order: null, day: r.date, on: parts[0].on, priority: r.priority, claim: parts[0].kept && !this.way.inLine ? 0 : 1, qty: n });
         left -= n;
         if ((parts[0].need -= n) <= EPS && parts.length > 1) parts.shift();
       }
@@ -2862,25 +2866,25 @@ class Planner {
 }
 
 /** Runs are held back to begin no sooner than they have to. Where another one is late behind them, the plan is made again with that many days more
- *  in hand, and then without holding any back. Where something was taken apart for a promise, also with it in one piece. The one with the fewest
- *  goods late stays, as long as it keeps the promises as well. */
+ *  in hand, and then without holding any back. Where something was taken apart for a promise, also with it in one piece; and where customers have
+ *  promises, also with those in line with the other orders: a promise that is kept anyway needn't make anybody wait. The one with the fewest goods
+ *  late stays, as long as it keeps the promises as well. */
 function planned(ds: Data, asPlanned?: Set<string>, whole?: Data): Planned | null {
-  const once = (way: Way, firm = asPlanned) => {
-    const planner = new Planner(ds, buildGraph(ds), way);
-    return { planner, plan: planner.run(firm, whole), way };
-  };
-  let best = once({ sooner: 0, whole: false });
-  if (!best.plan) return null;
-  const { behind, cut } = best.planner.again;
-  if (!behind && !cut) return best.plan;
-  let late = best.planner.late();
-  const tryWay = (way: Way) => {
-    const next = once(way, asPlanned && new Set(asPlanned)), n = next.plan && late.qty > EPS ? next.planner.late() : null;
-    if (n && n.qty < late.qty - EPS && n.broken <= late.broken + EPS) (best = next, late = n);
-  };
-  if (behind) for (const sooner of [behind, Infinity]) if (late.qty > EPS) tryWay({ sooner, whole: false });
-  if (cut && late.qty > EPS) tryWay({ sooner: best.way.sooner, whole: true });
-  return best.plan;
+  const once = (way: Way) => new Planner(ds, buildGraph(ds), way).work();
+  let way: Way = { sooner: 0, whole: false, inLine: false, byHour: false }, best = once(way);
+  const { behind, cut } = best.again, told = ds.promises.size > 0;
+  if (behind || cut || told) {
+    let late = best.late();
+    const tryWay = (more: Partial<Way>) => {
+      if (late.qty <= EPS) return;
+      const next = { ...way, ...more }, planner = once(next), n = planner.late();
+      if (n.qty < late.qty - EPS && n.broken <= late.broken + EPS) (way = next, best = planner, late = n);
+    };
+    if (behind) for (const sooner of [behind, Infinity]) tryWay({ sooner });
+    if (cut) tryWay({ whole: true });
+    if (told) (tryWay({ inLine: true }), tryWay({ byHour: true }));
+  }
+  return best.outcome(asPlanned, whole);
 }
 
 /** Plan a validated dataset. coverage: per requirement, how much is on time and what holds up the rest. */
