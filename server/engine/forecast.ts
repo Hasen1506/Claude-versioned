@@ -517,25 +517,18 @@ function compete(
   };
   const forecast = champion ? predict(champion, cleanFull, steps, undefined, true) : flat(mean(cleanFull), steps);
 
-  let sigma = flat(n > 1 ? sd(rawY) : mean(rawY) * 0.5, steps);
+  let sigma = flat(n > 1 ? sd(cleanFull) : mean(cleanFull) * 0.5, steps);
   let sigmaOneStep: number | null = null;
   if (champion) {
-    // Out-of-fold error per step across the last season: cleans train-only, scores against rawY,
-    // and uses purged weights for stack_meta origins not in `origins` (ED-6, ED-7).
+    // How far the forecast misses an ordinary period, from every period of the last season (a handful of errors says little
+    // about how large the next one is). Known from today, past and target alike are the cleaned demand: a promotion, a
+    // stock-out or a one-off the forecast isn't meant to hit says nothing about the usual spread. The weights of an average
+    // come from origins that don't overlap the periods it is measured on (ED-7).
     const miss: number[][] = Array.from({ length: h }, () => []);
-    const originIdx = new Map(origins.map((o, idx) => [o, idx]));
     const least = Math.min(origins[0], Math.max(settings.minHistory, 2, ...membersOf(champion).map((m) => m.min)));
     for (let o = Math.max(least, n - Math.max(season, 12, h)); o < n; o++) {
-      const k = originIdx.get(o);
-      const f = k !== undefined
-        ? champion.preds[k]
-        : predict(
-          champion,
-          getTrain(o),
-          Math.min(h, n - o),
-          champion.model === "stack_meta" ? weightsForRange(o, Math.min(n, o + h)) : undefined,
-        );
-      for (let t = 0; t < h && o + t < n; t++) miss[t].push((f[t] - rawY[o + t]) ** 2);
+      const f = predict(champion, cleanFull.slice(0, o), Math.min(h, n - o), champion.model === "stack_meta" ? weightsForRange(o, Math.min(n, o + h)) : undefined);
+      for (let t = 0; t < h && o + t < n; t++) miss[t].push((f[t] - cleanFull[o + t]) ** 2);
     }
     const byStep = miss.map((m) => Math.sqrt(mean(m)));
     sigmaOneStep = byStep[0];

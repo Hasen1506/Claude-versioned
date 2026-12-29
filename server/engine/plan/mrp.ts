@@ -18,7 +18,7 @@ import { buildGraph, rankOfProducts, type NetworkGraph, type SupplyOption } from
 import { Buckets, dayCapacity, hoursBetween, NoWorkingTime, overtimeBetween, toDay, toIso, type Day } from "./time.ts";
 import { batchMultiple, grAfter, grBefore, leadTimeStdDays, locationCalendar, nominalLeadTimeDays, planningMode, resourceCalendar,
   schedule, scheduleMake, type OpWindow, type Schedule } from "./leadtime.ts";
-import { applyModifiers, baseLot, dynamicPeriods, roundingStep } from "./lotsize.ts";
+import { applyModifiers, baseLot, dynamicPeriods, lotStep } from "./lotsize.ts";
 import { coOutput, needQty, needs, startedFactor } from "./structure.ts";
 import * as costing from "./costing.ts";
 import * as rates from "./rates.ts";
@@ -203,7 +203,7 @@ class Planner {
   private flow: rates.Flow;
   private orders: Order[] = [];
   private orderById = new Map<string, Order>();
-  private orderedShare = new Map<string, number>(); // order id → share [0, 1] serving customer sales orders
+  private ownStepTold = new Set<Node>();
   private orderInputs = new Map<string, string[]>(); // order → requirement ids it created
   private reqById = new Map<string, Req>();
   private state = new Map<Node, State>();
@@ -809,25 +809,15 @@ class Planner {
   private toOrder(node: Node, lp: LocationProduct): boolean {
     return (this.isCustomer(node) ? this.ds.demandLp(node) : lp).strategy === "ATO";
   }
-  /** Needed for a forecast alone: its own, or that of a transfer whose parent order carries zero ordered share. */
+  /** Needed for a forecast alone: its own, or that of a delivery that waits for an order. */
   private forForecast(r: Req): boolean {
-    if (r.kind === "forecast") return true;
-    if (r.kind === "transfer") {
-      const o = this.orderById.get(r.parent_order ?? "");
-      if (o && !o.convertible) return true;
-      if (o && this.orderedShare.has(o.id) && this.orderedShare.get(o.id)! <= EPS) return true;
-    }
-    return false;
+    return r.kind === "forecast" || (r.kind === "transfer" && this.orderById.get(r.parent_order ?? "")?.convertible === false);
   }
-  /** Quantity of requirement `r` ultimately serving customer sales orders, propagated across multi-hop transfer splits. */
+  /** How much of it can be made or sent on without waiting for an order: what customers ordered, and all that a delivery which
+   *  can start takes along, or that one would leave with less than it carries. */
   private orderedQty(r: Req): number {
-    if (r.kind === "sales_order") return r.qty;
-    if (r.kind === "forecast" || r.kind === "expiry") return 0;
-    if (this.salesOrderOf(r) !== null) return r.qty;
-    const o = r.kind === "transfer" ? this.orderById.get(r.parent_order ?? "") : undefined;
-    if (!o || !o.convertible) return 0;
-    if (this.orderedShare.has(o.id)) return r.qty * this.orderedShare.get(o.id)!;
-    return this.ds.locationType(o.location) === "customer" ? r.qty : 0;
+    if (r.kind === "sales_order" || this.salesOrderOf(r) !== null) return r.qty;
+    return r.kind === "transfer" && this.orderById.get(r.parent_order ?? "")?.convertible ? r.qty : 0;
   }
 
   private salesOrderOf(r: Req): string | null {
@@ -1401,7 +1391,8 @@ class Planner {
     }
     const ls = st.lp.lot_sizing;
     const mins = [ls.min_qty];
-    let rounds: (number | null)[] = [ls.rounding_qty];
+    const own = ls.rounding_qty;
+    let rounds: (number | null)[] = [];
     const maxes = [ls.max_qty];
     const ps = opt.kind === "make" ? ds.productionSourceById.get(opt.source_id)! : null;
     if (opt.kind === "buy") {
@@ -1421,16 +1412,24 @@ class Planner {
     if (st.lp.strategy === "MTO") lots = applyModifiers(qty, { mins: [], roundings: [...batch, ...whole], maxes });
     else if (ls.policy === "FIXED" && ls.fixed_qty) {
       // the fixed lot is repeated until the shortage is covered, one order per lot
-      const one = applyModifiers(ls.fixed_qty, { mins, roundings: rounds, maxes });
+      const one = applyModifiers(ls.fixed_qty, { mins, roundings: rounds, maxes, own });
       const n = Math.max(1, Math.ceil(qty / sum(one, (x) => x) - 1e-9));
       lots = Array.from({ length: n }, () => one).flat();
     } else {
-      lots = applyModifiers(qty, { mins, roundings: rounds, maxes });
-      const step = roundingStep(rounds);
+      lots = applyModifiers(qty, { mins, roundings: rounds, maxes, own });
+      const { step } = lotStep(qty, { mins, roundings: rounds, maxes, own });
       if (ceiling !== null && step && sum(lots, (x) => x) > ceiling + EPS) {
         // up to the maximum stock: round down when that still covers the shortage and the minimums
         const down = floorBy(ceiling, step);
         if (down >= Math.max(shortage || 0, ...mins) - EPS) lots = applyModifiers(down, { mins: [], roundings: [step], maxes });
+      }
+    }
+    if (own && st.lp.strategy !== "MTO" && !this.ownStepTold.has(node)) {
+      const asked = ls.policy === "FIXED" && ls.fixed_qty ? ls.fixed_qty : qty, by = lotStep(asked, { mins, roundings: rounds, maxes, own });
+      if (!by.ownKept) {
+        this.ownStepTold.add(node);
+        this.exc("ROUNDING_NOT_KEPT", "info", `Ordered in steps of ${g(by.step!)}, as ${opt.kind === "buy" ? "the supplier packs it" : opt.kind === "make" ? "a batch gives it" : "it comes"}, and not of ${g(own)}: ` +
+          "lots that keep both would be far more than is needed", { node, when: need, qty: asked });
       }
     }
     let total = 0;
@@ -1840,39 +1839,14 @@ class Planner {
         if (so !== null) this.orderById.get(oid)!.sales_order = so;
       }
     }
-    // Track exact ordered vs forecast split across pegs (propagated to upstream ATO hops via orderedShare)
-    const orderedLeft = new Map<string, number>();
-    const mixedTransfer = new Set<string>();
-    for (const r of reqs) {
-      const oq = this.orderedQty(r);
-      if (oq > EPS) orderedLeft.set(r.id, oq);
-      if (r.kind === "transfer" && oq > EPS && r.qty - oq > EPS) mixedTransfer.add(r.id);
-    }
-    const ordByOrder = new Map<string, number>();
-    const hasForecast = new Set<string>();
-    const seenOrders = new Set<string>();
-    for (const p of mine.slice(st.fixed.length)) {
-      const req = this.reqById.get(p.requirement_id);
-      if (!req) continue;
-      const remOrd = orderedLeft.get(p.requirement_id) ?? 0;
-      const takeOrd = Math.min(p.qty, remOrd);
-      if (takeOrd > EPS) orderedLeft.set(p.requirement_id, remOrd - takeOrd);
-      if (p.supply_kind === "order") {
-        seenOrders.add(p.supply_id);
-        if (takeOrd > EPS) ordByOrder.set(p.supply_id, (ordByOrder.get(p.supply_id) ?? 0) + takeOrd);
-        if (p.qty - takeOrd > EPS && (this.forForecast(req) || mixedTransfer.has(req.id))) {
-          hasForecast.add(p.supply_id);
-        }
-      }
-    }
+    // ATO: supply for forecast alone waits for an order; a planning material is never made or shipped itself
     const variantBase = this.ds.variantsOf.has(nodeProd(node));
-    for (const oid of seenOrders) {
-      const o = this.orderById.get(oid)!;
-      const ordQ = ordByOrder.get(oid) ?? 0;
-      if (waiting || variantBase) {
-        if (variantBase || (hasForecast.has(oid) && ordQ <= EPS)) o.convertible = false;
+    if (waiting || variantBase) {
+      const forecast = new Set(st.reqs.filter((r) => this.forForecast(r)).map((r) => r.id));
+      const wanted = new Set(mine.filter((p) => !forecast.has(p.requirement_id)).map((p) => p.supply_id)); // a run of which an order needs a part can start
+      for (const p of mine) {
+        if (p.supply_kind === "order" && (variantBase || (forecast.has(p.requirement_id) && !wanted.has(p.supply_id)))) this.orderById.get(p.supply_id)!.convertible = false;
       }
-      this.orderedShare.set(oid, !o.convertible || o.qty <= EPS ? 0 : Math.min(1, ordQ / o.qty));
     }
   }
 
@@ -2154,7 +2128,6 @@ class Planner {
     const rest: Order = { ...o, id, qty, start_qty: round(o.start_qty * (o.qty > EPS ? qty / o.qty : 0)), costs: {}, step_resources: {}, overtime_hours: {}, open_later: [] };
     this.orders.splice(this.orders.indexOf(o) + 1, 0, rest);
     this.orderById.set(id, rest);
-    if (this.orderedShare.has(o.id)) this.orderedShare.set(id, this.orderedShare.get(o.id)!);
     this.orderInputs.set(id, []);
     for (const g of j.gives) {
       const { supplies } = this.state.get(g.node)!, s = supplies.find((x) => x.id === o.id)!;

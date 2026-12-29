@@ -445,13 +445,15 @@ function sameWindow(c: Company, actor: Actor, base: number): boolean {
   return true;
 }
 
-/** Saves to let go: the first and the latest 50 stay, then the last of each hour for two days, then the last of each day. */
+/** Saves to let go: the first and the latest 50 stay, and all of the last two days (up to 400), so somebody who was away can
+ *  still merge what they did before; then the last of each hour for two days, then the last of each day. */
 export function thinned(saves: { revision: number; at: string }[], now: number): number[] {
   const sorted = [...saves].sort((a, b) => b.revision - a.revision);
   const seen = new Set<string>();
   return sorted.filter((s, i) => {
-    if (i < 50 || i === sorted.length - 1) return false;
-    const bucket = now - Date.parse(s.at) < 2 * 86_400_000 ? s.at.slice(0, 13) : s.at.slice(0, 10);
+    const recent = now - Date.parse(s.at) < 2 * 86_400_000;
+    if (i < 50 || i === sorted.length - 1 || (recent && i < 400)) return false;
+    const bucket = recent ? s.at.slice(0, 13) : s.at.slice(0, 10);
     if (seen.has(bucket)) return true;
     seen.add(bucket);
     return false;
