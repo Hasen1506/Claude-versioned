@@ -62,7 +62,7 @@ function base(over: Record<string, any> = {}): Dataset {
 const near = (a: number, b: number, msg: string, tol = 1e-6) =>
   assert.ok(Math.abs(a - b) <= tol, `${msg}: got ${a}, expected ${b}`);
 
-// ---- EP-5: multi-hop ATO propagates explicit ordered/forecast split across transfer orders ----
+// ---- EP-5: multi-hop ATO keeps apart what a delivery that can start needs and what waits ----
 // P(ATO) -> DC(ATO) -> K. Forecast F1 = 100 spread across 7d? Put SO1=20, SO2=20, and F1=100 on the same day.
 // Consumed forecast at K/DC = 100 - (20 + 20) = 60. Ordered = 40.
 // DC emits TO(40, convertible=true) and TO(60, convertible=false).
@@ -97,8 +97,8 @@ test("EP-5 multi-hop ATO preserves ordered vs forecast split across transfer hop
     pMakes.map((o) => [o.qty, o.convertible]).sort((a, b) => Number(a[0]) - Number(b[0])),
     [[40, true], [60, false]],
   );
-  // Also with DC having a minimum transfer lot of 52 (40 ordered + 12 forecast on one transfer):
-  // P must still split MO(40, true) and MO(12, false).
+  // With DC making to stock, the 40 ordered and the 12 forecast leave P together: TO(52, convertible=true). A delivery that can
+  // start needs all it carries, so P makes MO(52, true). Holding 12 of it back would let 52 be sent of which 40 can be made.
   const dsMixed = base({
     settings: { default_lot_policy: "L4L", horizon_days: 42 },
     locations: [
@@ -125,7 +125,7 @@ test("EP-5 multi-hop ATO preserves ordered vs forecast split across transfer hop
   const mixedMakes = runPlan(dsMixed).orders.filter((o) => o.kind === "make" && o.location === "P" && o.product === "X");
   assert.deepEqual(
     mixedMakes.map((o) => [o.qty, o.convertible]).sort((a, b) => Number(a[0]) - Number(b[0])),
-    [[12, false], [40, true]],
+    [[52, true]],
   );
 });
 

@@ -6,6 +6,7 @@ import { files } from "../server/files.ts";
 import {
   commitCompanyDataset,
   createCompany,
+  datasetAt,
   decide,
   deleteCompany,
   forget,
@@ -13,6 +14,7 @@ import {
   mergeInto,
   sameHash,
   setMember,
+  thinned,
   hashSecret,
   type Actor,
   type Company,
@@ -277,6 +279,35 @@ describe("Wave 1 company audit fixes", () => {
       assert.ok(preview.report.clashes.length > 0);
       assert.equal(c.dataset.products[0].unit_cost, 200);
     } finally { deleteCompany(c, ownerActor); }
+  });
+
+  test("BS-17(c): after 60 saves by a colleague within the hour, what somebody changed before them can still be merged", () => {
+    const owner = makeUser("Owner B17c"), planner = makeUser("Planner B17c", "p");
+    const { c, ownerActor, plannerActor } = makeCo(owner, planner);
+    try {
+      const cost = (unit_cost: number, note: string) => { const ds = structuredClone(c.dataset); ds.products[0].unit_cost = unit_cost; commitCompanyDataset(c, ownerActor, ds, c.revision, { action: "saved", note }); };
+      cost(100, "first"); cost(101, "second");
+      const open = c.revision, mine = structuredClone(c.dataset);
+      mine.settings.company_name = "Renamed while away";
+      for (let i = 1; i <= 60; i++) cost(200 + i, `save ${i}`);
+      const out = mergeInto(c, plannerActor!, mine, datasetAt(c, open), open, {});
+      assert.deepEqual(out.report.clashes ?? [], []);
+      assert.equal(c.dataset.settings.company_name, "Renamed while away");
+      assert.equal(c.dataset.products[0].unit_cost, 260);   // the colleague's last save, 200 + 60
+    } finally { deleteCompany(c, ownerActor); }
+  });
+
+  test("BS-17(d): of the saves kept, all of the last two days stay, and older ones thin out to one a day", () => {
+    // One save a minute for 300 minutes: none goes. The same 300 a week ago: the first, the latest 50, and the last of that day,
+    // which is among the 50 and lies on one or two days, so at most one more.
+    const now = Date.parse("2026-06-15T12:00:00Z"), saves = (back: number) => Array.from({ length: 300 }, (_, i) => ({ revision: i + 1, at: new Date(now - back - (299 - i) * 60_000).toISOString() }));
+    assert.deepEqual(thinned(saves(0), now), []);
+    const left = 300 - thinned(saves(7 * 86_400_000), now).length;
+    assert.ok(left >= 51 && left <= 53, String(left));
+    // However many there are, 400 recent ones are enough: the rest keep one an hour. 1,000 in 1,000 seconds lie in one or two hours.
+    const burst = Array.from({ length: 1000 }, (_, i) => ({ revision: i + 1, at: new Date(now - (999 - i) * 1000).toISOString() }));
+    const kept = 1000 - thinned(burst, now).length;
+    assert.ok(kept >= 401 && kept <= 403, String(kept));
   });
 
   test("BS-20(c): evicted message and command IDs remain deduplicated beyond in-memory window", async () => {
