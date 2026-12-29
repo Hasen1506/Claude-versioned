@@ -2102,7 +2102,7 @@ class Planner {
         if ((parts[0].need -= n) <= EPS && parts.length > 1) parts.shift();
       }
     }
-    this.fit = new Fit(ds, jobs, stock, beyond, follows, (j, first, second) => this.inTwo(j, first, wantOf, second), this.way).run(turns);
+    this.fit = new Fit(ds, jobs, stock, beyond, follows, (j, first, second) => this.inTwo(j, first, wantOf, second), (j, rest) => this.inOne(j, rest), this.way).run(turns);
     this.forTheDay(jobs);
     this.noWaste(jobs);
     this.takeDates(jobs, beyond);
@@ -2152,6 +2152,27 @@ class Planner {
     const serves = j.serves.map((s) => ({ ...s, qty: s.qty * (1 - left) }));
     j.serves = j.serves.map((s) => ({ ...s, qty: s.qty * left }));
     return { ...j, id, qty, comes, gives, wants, serves, half: j.half ?? j.id };
+  }
+  /** The other way round: two runs of one order are one order again, with the parts of both. */
+  private inOne(j: Job, rest: Job): void {
+    const o = this.orderById.get(j.id)!, other = this.orderById.get(rest.id)!, gone = new Set(rest.wants.map((w) => w.id));
+    o.qty = j.qty;
+    o.start_qty = Math.round((o.start_qty + other.start_qty) * 1e6) / 1e6;
+    this.orders.splice(this.orders.indexOf(other), 1);
+    this.orderById.delete(other.id);
+    this.orderInputs.delete(other.id);
+    for (const g of j.gives) {
+      const st = this.state.get(g.node)!, s = st.supplies.find((x) => x.id === o.id)!, k = st.supplies.findIndex((x) => x.id === other.id);
+      s.qty += st.supplies[k].qty;
+      st.supplies.splice(k, 1);
+    }
+    for (const w of j.wants) this.reqById.get(w.id)!.qty = w.qty;
+    for (const { id, node } of rest.wants) {
+      const st = this.state.get(node)!, without = (list: Req[]) => { const k = list.findIndex((r) => gone.has(r.id)); if (k >= 0) list.splice(k, 1); };
+      without(st.reqs);
+      if (st.netted !== null && st.netted !== st.reqs) without(st.netted);
+      this.reqById.delete(id);
+    }
   }
   /** Days goods made or bought here keep, where a date can be given. */
   private keepsFor(product: string): number | null {
@@ -2942,7 +2963,7 @@ class Planner {
  *  in hand, and then without holding any back. Where something was taken apart for a promise, also with it in one piece; and where customers have
  *  promises, also with those in line with the other orders: a promise that is kept anyway needn't make anybody wait. The one with the fewest goods
  *  late stays, as long as it keeps the promises as well. */
-const LIKE_ALWAYS: Way = { sooner: 0, whole: false, inLine: false, byHour: false, asGiven: false, refilled: null, anew: false, leaves: false, gaps: false };
+const LIKE_ALWAYS: Way = { apart: [], sooner: 0, whole: false, inLine: false, byHour: false, asGiven: false, refilled: null, anew: false, leaves: false, gaps: false };
 type Made = { plan: Planned; late: ReturnType<Planner["late"]> };
 function planned(ds: Data, asPlanned?: Set<string>, whole?: Data): Made | null {
   const once = (way: Way) => new Planner(ds, buildGraph(ds), way).work();
@@ -2964,7 +2985,17 @@ function planned(ds: Data, asPlanned?: Set<string>, whole?: Data): Made | null {
     if (anew) tryWay({ anew });
     if (gap || best.again.gap) tryWay({ gaps: true });
   }
-  const plan = best.outcome(asPlanned, whole);
+  const firm = [...(asPlanned ?? [])], plan = best.outcome(asPlanned, whole);
+  // Some of the firm orders may be pieces of a run that the plan has in one now, or parts bought for one: with those pieces left as they are, or all of
+  // them, more of the orders can still be found
+  if (!plan) {
+    const runs = whole!.receipts.filter((r) => r.kind === "production" && firm.includes(r.id)).map((r) => ({ node: nodeKey(r.location, r.product), source: r.source, qty: r.qty, start: r.start_date }));
+    for (const apart of runs.length ? [runs, "all" as const] : ["all" as const]) {
+      const cut = once({ ...way, apart }), found = new Set(firm), as = cut.outcome(found, whole);
+      if (as || found.size > asPlanned!.size) for (const id of found) asPlanned!.add(id);
+      if (as) return { plan: as, late: cut.late() };
+    }
+  }
   return plan && { plan, late };
 }
 /** Runs made firm for a day that is still to come. */
