@@ -70,6 +70,7 @@ CI runs them all, then builds the container and restarts it to check that data s
 |---|---|
 | `server/engine/` | Forecast, supply plan, promising, capacity, inventory, S&OP, transport and money. Pure functions over one dataset. |
 | `server/company/` | A company: rights, approval, saves, merging, imports, supplier links. `commitCompanyDataset` in `records.ts` is the one way to change it. |
+| `server/company/actions.ts` | What a signed-in member may post to a company in one request (`/api/companies/:id/commands`): orders, deliveries, invoices, stock, inspections, the S&OP release. Each command has an id of its own, so sending it twice posts it once. |
 | `server/accounts.ts` | Accounts, sessions and sign-in |
 | `server/api/` | HTTP routes. `calls.ts` lists every calculation; `pool.ts` runs them in threads. |
 | `scp/web/` | The React client |

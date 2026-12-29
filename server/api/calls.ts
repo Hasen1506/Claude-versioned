@@ -25,6 +25,8 @@ import type { OrdersAheadConfig } from "../engine/ordersAheadTypes.ts";
 import { runHierarchicalForecast, type HierarchyConfig } from "../engine/demandIntel.ts";
 import { applyPortalAction, buildPortalView, generateUblOrderXml, type PortalActionBody } from "../engine/portal.ts";
 import type { Dataset, ScheduleResult } from "../types.ts";
+import { performApart, type Ordered } from "../company/actions.ts";
+import { askedFor } from "../company/mergePostings.ts";
 import { commitPromise, firmOrders, salesOrder, samePlan, type OrderRequest } from "../engine/orders.ts";
 import { Refused } from "../refused.ts";
 import { datasetIn, isObject, text, type Json } from "./reading.ts";
@@ -182,4 +184,11 @@ export const CALLS: Record<string, Call> = {
   "/portal/view": ({ b }) => buildPortalView(datasetIn(b), String(b.supplier ?? ""), (b.date ?? null) as string | null),
   "/portal/act": ({ b }) => said(() => applyPortalAction(datasetIn(b), b as unknown as PortalActionBody)),
   "/portal/order-xml": ({ b }) => said(() => new Xml(generateUblOrderXml(datasetIn(b), String(b.po ?? "")))),
+};
+
+/** What the server itself has worked out on a thread while it keeps a company. No address leads here. */
+export const INSIDE: Record<string, Call> = {
+  "inside:command": ({ b }) => performApart(b.dataset as Dataset, b.command as Ordered, b.by as { id: string; email: string }),
+  "inside:backorders": ({ b }) => commitPromise(b.dataset as Dataset, "bop"),
+  "inside:asked-for": ({ b }) => [...askedFor(b.dataset as Json)],
 };

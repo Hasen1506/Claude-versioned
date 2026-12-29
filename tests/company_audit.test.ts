@@ -19,11 +19,14 @@ import {
 } from "../server/company/records.ts";
 import { makeLink, listLinks, supplierAct, supplierView } from "../server/company/supplier.ts";
 import { byKey, fetchText, listKeys, makeKey, receive, saveImport } from "../server/company/messages.ts";
-import { run as runCommand } from "../server/company/commands.ts";
+import { run as runQuick } from "../server/company/commands.ts";
 import { takePostings } from "../server/company/incoming.ts";
 import { parseTallyXmlImport, rowsFor } from "../server/company/reading.ts";
 import { Refused } from "../server/refused.ts";
 import type { Dataset, User } from "../server/types.ts";
+/** These postings are worked out on the spot: none may ask for a thread. */
+const runCommand = (c: Parameters<typeof deleteCompany>[0], actor: Parameters<typeof deleteCompany>[1], user: ReturnType<typeof makeUser>, body: Record<string, unknown>) =>
+  runQuick(() => ({ c, actor, user }), body, () => { throw new Error("no thread is needed"); });
 
 let uidSeq = 1;
 const makeUser = (name: string, roleTag = "u"): User => {
@@ -276,7 +279,7 @@ describe("Wave 1 company audit fixes", () => {
     } finally { deleteCompany(c, ownerActor); }
   });
 
-  test("BS-20(c): evicted message and command IDs remain deduplicated beyond in-memory window", () => {
+  test("BS-20(c): evicted message and command IDs remain deduplicated beyond in-memory window", async () => {
     const owner = makeUser("Owner B20");
     const { c, ownerActor } = makeCo(owner);
     try {
@@ -291,7 +294,7 @@ describe("Wave 1 company audit fixes", () => {
       assert.equal(c.dataset.location_products![0].on_hand, 20);
 
       // Commands: seed 1999 older rows + run cmd-0001, then push one more to evict cmd-0001
-      const c1 = runCommand(c, ownerActor, owner, {
+      const c1 = await runCommand(c, ownerActor, owner, {
         id: "cmd-audit-0001", base_revision: c.revision, posting_date: "2026-01-05", kind: "stock", action: "count",
         parameters: { location: "PLANT", product: "MIXER", qty: 21 },
       });
@@ -301,12 +304,12 @@ describe("Wave 1 company audit fixes", () => {
         at: "2026-01-05T00:00:00.000Z", by: owner.name, revision: c.revision, engine_commit: "", request_hash: "x", parameters: {}, result: {},
       }));
       c.commands = [...filler, ...c.commands];
-      runCommand(c, ownerActor, owner, {
+      await runCommand(c, ownerActor, owner, {
         id: "cmd-audit-2001", base_revision: c.revision, posting_date: "2026-01-05", kind: "stock", action: "count",
         parameters: { location: "PLANT", product: "MIXER", qty: 22 },
       });
       assert.equal(c.commands.some((x) => x.id === "cmd-audit-0001"), false);
-      assert.throws(
+      await assert.rejects(
         () => runCommand(c, ownerActor, owner, {
           id: "cmd-audit-0001", base_revision: c.revision, posting_date: "2026-01-05", kind: "stock", action: "count",
           parameters: { location: "PLANT", product: "MIXER", qty: 21 },
@@ -387,7 +390,7 @@ describe("Wave 1 company audit fixes", () => {
     assert.equal(sameHash("", ""), false);
   });
 
-  test("BS-27: strict round-trip dates and Object.hasOwn lookups reject invalid dates and prototype keys", () => {
+  test("BS-27: strict round-trip dates and Object.hasOwn lookups reject invalid dates and prototype keys", async () => {
     const owner = makeUser("Owner B27");
     assert.throws(
       () => createCompany(owner, { ...baseDataset(), settings: { ...baseDataset().settings, planning_start: "2026-02-31" } }),
@@ -396,11 +399,11 @@ describe("Wave 1 company audit fixes", () => {
 
     const { c, ownerActor } = makeCo(owner);
     try {
-      assert.throws(
+      await assert.rejects(
         () => runCommand(c, ownerActor, owner, { id: "cmd-date-0001", base_revision: c.revision, posting_date: "2026-02-31", kind: "stock", action: "count", parameters: {} }),
         (e: unknown) => e instanceof Refused && e.status === 422,
       );
-      assert.throws(
+      await assert.rejects(
         () => runCommand(c, ownerActor, owner, { id: "cmd-kind-0001", base_revision: c.revision, posting_date: "2026-01-05", kind: "toString", action: "x", parameters: {} }),
         (e: unknown) => e instanceof Refused && e.status === 501,
       );

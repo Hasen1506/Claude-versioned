@@ -50,7 +50,8 @@ export function twoOrders(mine: Doc, theirs: Doc, name: string, id: string, othe
 }
 
 /** What the plan both started from asked for, by suggestion. */
-function askedFor(base: Doc): Map<string, number> {
+export type AskedFor = (base: Doc) => Map<string, number>;
+export function askedFor(base: Doc): Map<string, number> {
   try {
     const orders = runPlan(base as unknown as Dataset).orders, from = suggested(orders), kind: Rec = { buy: "purchase", make: "production", transfer: "transfer" };
     return new Map(orders.map((o) => [suggestion({ ...o, ...from(o), kind: kind[o.kind] }, from(o).planned_nth), o.qty]));
@@ -61,7 +62,7 @@ function askedFor(base: Doc): Map<string, number> {
  *  bought because somebody says so. Both stand where they are not the same goods: each a suggestion of its own in the
  *  plan both started from, and no more than that one asked for, or each for its own sales order. `also`: both stand
  *  because yours went to the supplier, or goods or a bill came on it; the page says so. */
-export function orderedOnce(base: Doc, mine: Doc, theirs: Doc, others = false): { mine: Doc; left: LeftOrder[]; also: string[] } {
+export function orderedOnce(base: Doc, mine: Doc, theirs: Doc, others = false, asked: AskedFor = askedFor): { mine: Doc; left: LeftOrder[]; also: string[] } {
   const own = ordered(base, mine), first = ordered(base, theirs), left: LeftOrder[] = [], also: string[] = [], gone = new Set<Rec>();
   const alike = (r: Rec) => first.filter((x) => x.kind === r.kind && place(x) === place(r) && (others || !same(x, r)));
   if (!own.some((r) => alike(r).length)) return { mine, left, also };
@@ -69,7 +70,7 @@ export function orderedOnce(base: Doc, mine: Doc, theirs: Doc, others = false): 
   const sent = new Set(rows(mine, "purchase_orders").filter((p) => p.sent_on).map((p) => p.id)), acted = new Set([...added(base, mine, "movements").map((m) => m.reference), ...added(base, mine, "supplier_invoices").flatMap((i) => rows(i, "lines").map((l) => l.order))]);
   const key = new Map([...bySuggestion(base, mine), ...bySuggestion(base, theirs)].map(([k, r]) => [r, k]));
   let plan: Map<string, number> | undefined;
-  const itsOwn = (r: Rec) => { plan ??= askedFor(base); return orderedOn(r) <= (plan.get(key.get(r) ?? "") ?? -1) + EPS; };
+  const itsOwn = (r: Rec) => { plan ??= asked(base); return orderedOn(r) <= (plan.get(key.get(r) ?? "") ?? -1) + EPS; };
   const heads = new Map(rows(mine, "purchase_orders").map((p) => [p.id, p]));
   for (const r of own) {
     const twice = alike(r).filter((x) => !(r.sales_order && x.sales_order && r.sales_order !== x.sales_order) && !(key.has(r) && key.has(x) && key.get(r) !== key.get(x) && itsOwn(r) && itsOwn(x)));

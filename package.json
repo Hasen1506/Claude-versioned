@@ -12,8 +12,8 @@
     "dev": "node server.ts --dev",
     "start": "node server.ts",
     "lint": "tsc --noEmit -p tsconfig.server.json && npm run typecheck --workspace=scp/web && eslint .",
-    "test": "SCP_DISABLE_PERSIST=1 tsx --test --test-force-exit --test-concurrency=4 \"server/**/*.test.ts\" \"tests/**/*.test.ts\"",
-    "test:store": "tsx --test --test-force-exit --test-concurrency=1 \"tests/store/*.test.ts\"",
+    "test": "SCP_DISABLE_PERSIST=1 tsx --test --import=./tests/stopWhatIsLeft.ts --test-concurrency=4 \"server/**/*.test.ts\" \"tests/**/*.test.ts\"",
+    "test:store": "tsx --test --import=./tests/stopWhatIsLeft.ts --test-concurrency=1 \"tests/store/*.test.ts\"",
     "test:e2e": "npm run test:e2e --workspace=scp/web --"
   },
   "dependencies": {

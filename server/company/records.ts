@@ -15,6 +15,7 @@ import { applyPatch, type Patch } from "../../scp/web/src/lib/patch.ts";
 import type { ItemResult } from "./incoming.ts";
 import { leftWords, type LeftOrder } from "./leftOut.ts";
 import { asJoined, inTurn, merge, type MergeReport, type NewNumbers } from "./merge.ts";
+import type { AskedFor } from "./mergePostings.ts";
 import type { Mapping } from "./reading.ts";
 import { paymentProblem } from "../engine/buying.ts";
 import { keepPast } from "../engine/keepPast.ts";
@@ -518,7 +519,7 @@ function savedAlready(c: Company, actor: Actor, mine: Dataset, base: Dataset, ba
 }
 
 export function mergeInto(c: Company, actor: Actor, asMine: Dataset, _asBase: Dataset, asBaseRevision: number,
-  o: { cleanOnly?: boolean; choose?: Record<string, "mine" | "theirs">; preview?: boolean; sent?: string[] }) {
+  o: { cleanOnly?: boolean; choose?: Record<string, "mine" | "theirs">; preview?: boolean; sent?: string[]; asked?: AskedFor }) {
   if (!Number.isInteger(asBaseRevision) || asBaseRevision < 1) throw new Refused("Merging requires a valid base revision.", 422);
   // Always load the common ancestor from the server revision; never trust a client-supplied base.
   const serverBase = datasetAt(c, asBaseRevision);
@@ -526,7 +527,7 @@ export function mergeInto(c: Company, actor: Actor, asMine: Dataset, _asBase: Da
   const since = Object.entries(c.saves).filter(([r]) => Number(r) > baseRevision).map(([, s]) => s);
   const onlyMine = since.length === c.revision - baseRevision && since.every((s) => s.by_id === actor.id);
   const who = onlyMine ? "you" : c.updated_by;
-  const { merged, report, moved } = merge(base as unknown as Doc, mine as unknown as Doc, c.dataset as unknown as Doc, o.choose, onlyMine, onlyMine ? "You, in another window," : who, since.every((s) => s.by_id !== actor.id));
+  const { merged, report, moved } = merge(base as unknown as Doc, mine as unknown as Doc, c.dataset as unknown as Doc, o.choose, onlyMine, onlyMine ? "You, in another window," : who, since.every((s) => s.by_id !== actor.id), o.asked);
   const news = report.left_out.map(leftWords);
   report.left_out = [...left, ...report.left_out];   // the answer that said what an earlier one left out never came
   if (report.cannot) throw new Refused(report.cannot, 409, { revision: c.revision, updated_by: who, updated_at: c.updated_at, cannot: report.cannot });

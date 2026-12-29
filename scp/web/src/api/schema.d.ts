@@ -897,7 +897,7 @@ export interface components {
       "id": string;
       "base_revision": number;
       "posting_date": string;
-      "kind": ("purchasing" | "sales" | "stock" | "transport" | "intercompany" | "outside" | "production_cost" | "carrier_bank" | "scenario_publication");
+      "kind": ("purchasing" | "sales" | "stock" | "transport" | "intercompany" | "outside" | "quality" | "sop" | "orders" | "production_cost" | "carrier_bank" | "scenario_publication");
       "action": string;
       "parameters"?: Record<string, unknown>;
     };

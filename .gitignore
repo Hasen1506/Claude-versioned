@@ -34,3 +34,7 @@ scp/web/test-results/
 scp/web/playwright-report/
 scp/web/*.tsbuildinfo
 .scp-data/
+
+# written by the Firestore emulator (npm run test:store in CI)
+firestore-debug.log
+firebase-debug.log
