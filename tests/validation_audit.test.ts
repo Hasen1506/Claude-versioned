@@ -101,8 +101,8 @@ test("ED-32(a): malformed planning_start, horizon_days, challans.sent_on, and fr
 });
 
 // ---- ED-32(b), EP-13, EP-19: nested engine-read fields and bounds ----
-test("ED-32(b), EP-13, EP-19: nested fields, period_days>=1, service_level<1, yield_rate>0, scrap<1", () => {
-  assert.ok(hasShape(base({ demand: [{ id: "FC1", kind: "forecast", location: "P1", product: "FG", date: START, qty: 10, period_days: 0 }] }), "period_days"));
+test("ED-32(b), EP-13, EP-19: nested fields, period_days>=0, service_level<1, yield_rate>0, scrap<1", () => {
+  assert.ok(hasShape(base({ demand: [{ id: "FC1", kind: "forecast", location: "P1", product: "FG", date: START, qty: 10, period_days: -1 }] }), "period_days"));
   assert.ok(hasShape(base({ demand: [{ id: "FC1", kind: "forecast", location: "P1", product: "FG", date: START, qty: 10, original_date: "bad" }] }), "original_date"));
   assert.ok(hasShape(base({ location_products: [{ location: "P1", product: "FG", safety_stock: { method: "service_level", service_level: 1.0, demand_cv: 0.2 } }] }), "service_level"));
   assert.ok(hasShape(base({ production_sources: [{ id: "PS1", location: "P1", product: "FG", yield_rate: 0 }] }), "yield_rate"));

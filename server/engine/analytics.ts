@@ -50,7 +50,7 @@ import type {
 import { unitValueOf } from "./unitvalue.ts";
 import { transferOrigin } from "./execution.ts";
 import { toInvoice } from "./buying.ts";
-import { lineRate } from "./prices.ts";
+import { buyingRate, lineRate } from "./prices.ts";
 import { replacementsDue, stillToCome, supplierInvoiceTotals } from "./purchases.ts";
 import { challansOf, thirdPartyOf, toDispatch } from "./outsideRecords.ts";
 import { orderCost, outsideCharge } from "./plan/costing.ts";
@@ -290,7 +290,7 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
 
   // Tax is paid with the bill, so it counts from the order on: the same sum before and after the goods and their bill.
   const withTax = (customer: string, product: string) => 1 + lineRate(ds, customer, product);
-  const buyRate = (supplier: string) => (ds.vendors ?? []).find((v) => v.supplier === supplier)?.tax_rate ?? ds.purchasing?.tax_rate ?? 0;
+  const buyRate = (supplier: string, product: string | null) => buyingRate(ds, supplier, product);
   // Inflows: unpaid customer invoices
   for (const inv of ds.invoices ?? []) {
     if (inv.cancelled) continue;
@@ -340,12 +340,12 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
       else if (direct) [kind, from] = ["purchase_orders", later(direct.date)];
       else if (run) [kind, from] = ["production", later(run.due_date)];
     }
-    addCashFlow(kind, addDays(from, vendorTermsDays(w.supplier)), (w.price === null ? w.qty * unitValueOf(ds, w.location, w.product).value : w.value) * (1 + buyRate(w.supplier)), true);
+    addCashFlow(kind, addDays(from, vendorTermsDays(w.supplier)), (w.price === null ? w.qty * unitValueOf(ds, w.location, w.product).value : w.value) * (1 + buyRate(w.supplier, w.product)), true);
   }
   // What suppliers still have to send straight to customers: owed to them, and owed to us.
   for (const o of thirdPartyOf(ds)) {
     const left = toDispatch(o), day = later(o.date);
-    addCashFlow("purchase_orders", addDays(day, vendorTermsDays(o.supplier)), left * toCompanyCurrency(ds, o.cost, o.currency) * (1 + buyRate(o.supplier)), true);
+    addCashFlow("purchase_orders", addDays(day, vendorTermsDays(o.supplier)), left * toCompanyCurrency(ds, o.cost, o.currency) * (1 + buyRate(o.supplier, o.product)), true);
     addCashFlow("orders", addDays(day, custTermsDays(o.customer)), left * o.price * withTax(o.customer, o.product), false);
   }
   // Outflows: firm orders cost what they cost as planned ones, so making an order firm never moves the cash. One that
@@ -353,7 +353,7 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
   const data = canonicalPlanInput(ds), replaced = replacementsDue(ds);
   // a run is paid for as it starts, but its job worker on their bill, once the work is back
   const runCosts = (start: string, due: string, source: string, qty: number, total: number, sent?: S["JobWorkChallan"]) => {
-    const o = outsideCharge(data, source, qty), who = sent?.job_worker ?? o?.supplier, charge = (sent ? sent.charge * qty : o?.amount ?? 0) * (1 + buyRate(who ?? ""));
+    const o = outsideCharge(data, source, qty), who = sent?.job_worker ?? o?.supplier, charge = (sent ? sent.charge * qty : o?.amount ?? 0) * (1 + buyRate(who ?? "", null));
     if (start >= cashStart) addCashFlow("production", start, total - (o?.amount ?? 0), true);
     if (who && charge) addCashFlow("production", addDays(due > cashStart ? due : cashStart, vendorTermsDays(who)), charge, true);
   };
@@ -361,7 +361,7 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
   /** The tax on the supplier's bill for an order: on the price of the goods, not on duty, freight or handling. */
   const billTax = (source: string, purchase: number) => {
     const src = data.purchasingSourceById.get(source);
-    return src ? (purchase * buyRate(src.supplier)) / (1 + src.duty_rate) : 0;
+    return src ? (purchase * buyRate(src.supplier, src.product)) / (1 + src.duty_rate) : 0;
   };
   for (const rec of data.receipts) {
     const raw = (ds.receipts ?? []).find((r) => r.id === rec.id);
@@ -376,7 +376,7 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
       const fallbackCur = po?.currency ?? (ds.vendors ?? []).find((v) => v.supplier === fallbackSup)?.currency;
       const costs = src ? orderCost(data, { ...about, kind: "buy", source: src.id, price: raw?.price }).costs : null;
       const amount = costs ? Object.values(costs).reduce((a, b) => a + b, 0) + billTax(src!.id, costs.purchase)
-        : (1 + buyRate(fallbackSup)) * qty * (raw?.price != null ? toCompanyCurrency(ds, raw.price, fallbackCur) : unitValueOf(ds, rec.location, rec.product).value);
+        : (1 + buyRate(fallbackSup, rec.product)) * qty * (raw?.price != null ? toCompanyCurrency(ds, raw.price, fallbackCur) : unitValueOf(ds, rec.location, rec.product).value);
       addCashFlow("purchase_orders", addDays(raw?.confirmed_date || raw!.due_date, vendorTermsDays(src?.supplier ?? fallbackSup)), amount, true);
       continue;
     }

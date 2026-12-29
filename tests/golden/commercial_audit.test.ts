@@ -375,7 +375,7 @@ test("ED-17 credit_return uses matched invoice line l.price and keeps all linked
 });
 
 // --------------------------------------------------------------------------- ED-18 (buying.ts)
-test("ED-18 enter_invoice computes tax per line with product -> vendor -> purchasing fallback", () => {
+test("ED-18 enter_invoice computes tax per line: the supplier, else the product, else the purchasing settings", () => {
   const ds = {
     settings: { planning_start: "2026-01-10", currency: "INR" },
     locations: [{ id: "P", name: "Plant", type: "plant" }, { id: "S", name: "Vendor", type: "supplier" }],
@@ -399,13 +399,19 @@ test("ED-18 enter_invoice computes tax per line with product -> vendor -> purcha
     ],
   } as unknown as Dataset;
 
-  // EX: 100 * 0% = 0; HI: 100 * 18% = 18; DEF: 100 * 12% (vendor) = 12; freight: 50 * 12% (vendor) = 6 -> total tax = 36
+  // The supplier's own 12% counts for the whole bill, as its form says: 300 of goods and 50 of freight, 350 * 12% = 42
   const resInv = purchasingAction(ds, {
     action: "enter_invoice", date: "2026-01-06", delivery_costs: 50,
     lines: [{ id: "PO-1-10", qty: 1 }, { id: "PO-1-20", qty: 1 }, { id: "PO-1-30", qty: 1 }],
   });
   assert.equal(resInv.report.ok, true, resInv.report.message);
-  assert.equal(resInv.dataset!.supplier_invoices![0].tax, 36);
+  assert.equal(resInv.dataset!.supplier_invoices![0].tax, 42);
+  // Without a rate of its own, by product: EX 0% = 0; HI 18% = 18; DEF has none, so the settings' 18% = 18; freight 50 * 18% = 9 -> 45
+  const plain = purchasingAction({ ...ds, vendors: [{ supplier: "S" }] } as unknown as Dataset, {
+    action: "enter_invoice", date: "2026-01-06", delivery_costs: 50,
+    lines: [{ id: "PO-1-10", qty: 1 }, { id: "PO-1-20", qty: 1 }, { id: "PO-1-30", qty: 1 }],
+  });
+  assert.equal(plain.dataset!.supplier_invoices![0].tax, 45);
 });
 
 // --------------------------------------------------------------------------- ED-20 & ED-42 (analytics.ts)

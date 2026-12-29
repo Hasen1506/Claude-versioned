@@ -127,7 +127,7 @@ test("ED-10: spread guards to <= from and buildHistory preserves qty on period_d
   assert.deepEqual(series.raw, [10, 50, 10]);
 });
 
-test("ED-19: zero prices preserved, customer_prices.discount applied when price is null, taxParts conserves total tax", () => {
+test("ED-19: a 0 on the order is free, a 0 kept on the product or the customer is no price, customer_prices.discount applied when price is null, taxParts conserves total tax", () => {
   const ds = dsBase({
     products: [{ id: "P", type: "FG", price: 1000, tax_rate: 0.18 }, { id: "FREE", type: "FG", price: 0, tax_rate: 0 }],
     customers: [{ customer: "C1", discount: 0.1 }],
@@ -138,12 +138,14 @@ test("ED-19: zero prices preserved, customer_prices.discount applied when price 
     demand: [{ id: "SO-ZERO", kind: "sales_order", location: "C1", product: "P", date: "2026-11-30", qty: 1, price: 0 }],
   });
 
-  // product.price === 0 -> net: 0, list: 0 (not null)
-  assert.equal(priceLine(ds, "C2", "FREE", 1).net, 0);
-  assert.equal(priceLine(ds, "C2", "FREE", 1).list, 0);
-  // agreed.price === 0 overrides product.price 1000 -> 0
-  assert.equal(priceLine(ds, "C2", "P", 1).net, 0);
-  assert.equal(sellingPriceOf(ds, "C2", "P"), 0);
+  // product.price 0 is what an unfilled product holds: no price, so an invoice asks for one instead of billing nothing
+  assert.equal(priceLine(ds, "C2", "FREE", 1).net, null);
+  assert.equal(sellingPriceOf(ds, "C2", "FREE"), null);
+  // a 0 agreed for this line is free
+  assert.equal(priceLine(ds, "C2", "FREE", 1, 0).net, 0);
+  // the customer's price row left at its default 0: the product's 1000 counts
+  assert.equal(priceLine(ds, "C2", "P", 1).net, 1000);
+  assert.equal(sellingPriceOf(ds, "C2", "P"), 1000);
   // demand.price === 0 preserved through requirementPrice
   assert.equal(requirementPrice(ds)({ id: "D:SO-ZERO", location: "C1", product: "P" }), 0);
   // agreed.price === null with discount 0.15 and customer discount 0.10: 1000 * 0.85 * 0.90 = 765

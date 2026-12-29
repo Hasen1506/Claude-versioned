@@ -136,9 +136,9 @@ export function checklist(_ds: Rec, found: ReturnType<typeof runRules>, aside: S
     add("stock", "info", "No stock on hand is entered anywhere, so the plan assumes every place starts empty.", "Count stock on hand", ["execution", "count"]);
   }
 
-  const cpProducts = new Set(ix.l("customer_prices").filter((cp) => cp.price != null).map((cp) => cp.product));
+  const cpProducts = new Set(ix.l("customer_prices").filter((cp) => cp.price > 0 || list(cp.scales).length).map((cp) => cp.product));
   const unpriced = sold.filter((p) => {
-    if (!demanded.has(p.id) || p.price != null || cpProducts.has(p.id)) return false;
+    if (!demanded.has(p.id) || p.price > 0 || cpProducts.has(p.id)) return false;
     const posDem = demand.filter((d) => d.product === p.id && d.qty > 0);
     return !(posDem.length > 0 && posDem.every((d) => d.price != null));
   });

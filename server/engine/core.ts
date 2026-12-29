@@ -6,6 +6,7 @@ import { weekLoad } from "./roughcut.ts";
 import { type Placed, planData, type Coverage } from "./plan/mrp.ts";
 import { trace } from "./plan/trace.ts";
 import { tupleKey } from "./reversals.ts";
+import { kept } from "./prices.ts";
 import type {
   BucketOut,
   Dataset,
@@ -124,12 +125,12 @@ export function bookedRate(ds: Dataset, doc: { currency?: string | null; fx_rate
 }
 
 /** What one unit sells for: the order's own price, else the customer's, else the product's, less the customer's
- *  discounts (null = no price). Preserves explicit 0 prices and applies customer_prices.discount even when price is null. */
+ *  discounts (null = no price). A 0 on the order is free; a 0 on the product or the customer is no price (prices.ts). */
 export function sellingPriceOf(ds: Dataset, location: string, product: string, orderPrice: number | null = null): number | null {
   if (orderPrice != null) return orderPrice;
   const all = (ds.customers ?? []).find((c) => c.customer === location)?.discount ?? 0;
   const own = (ds.customer_prices ?? []).find((c) => c.customer === location && c.product === product);
-  const list = own?.price ?? (ds.products ?? []).find((p) => p.id === product)?.price ?? null;
+  const list = kept(own?.price) ?? kept((ds.products ?? []).find((p) => p.id === product)?.price);
   if (list === null) return null;
   return Math.round(list * (1 - (own?.discount ?? 0)) * (1 - all) * 1e6) / 1e6;
 }
