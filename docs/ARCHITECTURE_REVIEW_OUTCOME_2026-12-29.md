@@ -6,7 +6,7 @@ choice of export format.
 
 | Finding | Outcome | Test, or why |
 |---|---|---|
-| The `store` job ran for six hours | **Fixed.** Commit `c0639a4` made `firestore.rules` ask for a proven e-mail address of the server's own user. A user made in the Firebase console never has one, so the server was locked out of its database: 14 of 18 storage tests failed. One that failed left a server running, and the run waited for it for ever. | `tests/store/rules.test.ts` signs the server in as the console makes it, and shows that nobody else can take its address. `tests/store/leftover.test.ts`: a failed test that leaves a server running ends the run. |
+| The `store` job ran for six hours | **Fixed.** Commit `c0639a4` made `firestore.rules` ask for a proven e-mail address of the server's own user. A user made in the Firebase console never has one, so the server was locked out of its database: 14 of 18 storage tests failed. One that failed left a server running, and the run waited for it for ever. | `tests/store/rules.test.ts` signs the server in as the console makes it, and shows that nobody else can take its address. `tests/store/leftover.test.ts`: a failed test that leaves a server running ends the run (`tests/stopWhatIsLeft.ts`). |
 | No time limit on any job | **Fixed**: 10 to 30 minutes each. | Set in `scp.yml`; GitHub enforces it. |
 | Gap 1, seam 4: an unknown export format answers with the journal | **Fixed**: 422, with the formats there are. | `tests/access/asks.test.ts` |
 | Seam 3: fields beside a top-level `$ref` are dropped | **Fixed**: 422, with the way to send them. The app's own pages never sent any. | `tests/access/asks.test.ts` |
