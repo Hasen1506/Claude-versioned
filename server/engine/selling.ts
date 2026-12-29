@@ -8,6 +8,7 @@ import { moneyRounder, readDays } from "./money.ts";
 import { brokenWords, deliveredOn, linesTogether, nextOrder, orderedQty, promisedWords, salesOrder, takeLine } from "./orders.ts";
 import { customerRate, lineRate, priceLine, taxParts, taxSplit } from "./prices.ts";
 import { readyStock } from "./stocklots.ts";
+import { tupleKey } from "./reversals.ts";
 import { dispatchKey, standing, thirdPartyOf, toDispatch } from "./outsideRecords.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
 import { scheduleTransfer } from "./plan/leadtime.ts";
@@ -19,6 +20,7 @@ type Demand = List<"demand">;
 type Invoice = List<"invoices">;
 type InvoiceLine = Invoice["lines"][number];
 type Delivery = List<"deliveries">;
+type ReturnWithCredits = List<"returns"> & { credit_notes?: string[] };
 type Report = S["SalesReport"];
 export type SalesRequest = Partial<S["SalesActionRequest"]>;
 type LineInput = NonNullable<SalesRequest["lines"]>[number];
@@ -74,16 +76,18 @@ const onDeliveries = (ds: Dataset, order: string, from?: string | null) => sum((
 export function toBill(ds: Dataset): SalesView["to_bill"] {
   const round = moneyRounder(currencyOf(ds)), done = new Set(live(ds, "invoice").flatMap((i) => i.lines.flatMap((l) => l.movements ?? [])));
   const groups = new Map<string, SalesView["to_bill"][number]>();
+  const locMap = new Map((ds.locations ?? []).map((l) => [l.id, l]));
+  const entityOf = (locId: string) => String((locMap.get(locId) as { entity?: string } | undefined)?.entity ?? "");
   for (const m of salesMoves(ds)) {
     if (done.has(m.id)) continue;
     const d = lineRecord(ds, m.reference!);
     if (!d) continue;
-    const key = `${m.date}\u0001${m.reference}`, g = groups.get(key), qty = r6((g?.qty ?? 0) + m.qty), price = netPrice(ds, d);
+    const key = tupleKey(m.date, m.reference!, entityOf(m.location), m.location), g = groups.get(key), qty = r6((g?.qty ?? 0) + m.qty), price = netPrice(ds, d);
     groups.set(key, { order: m.reference!, customer: d.location, product: d.product, qty, price, value: price === null ? null : round(qty * price), delivered_on: m.date, movements: [...(g?.movements ?? []), m.id] });
   }
   for (const o of thirdPartyOf(ds)) standing(o).forEach(({ n, ...x }) => {   // sent to the customer by the supplier
     const key = dispatchKey(o.id, n);
-    if (!done.has(key)) groups.set(`${x.date}\u0001${key}`, { order: o.id, customer: o.customer, product: o.product, qty: x.qty, price: o.price, value: round(x.qty * o.price), delivered_on: x.date, movements: [key] });
+    if (!done.has(key)) groups.set(tupleKey(x.date, key), { order: o.id, customer: o.customer, product: o.product, qty: x.qty, price: o.price, value: round(x.qty * o.price), delivered_on: x.date, movements: [key] });
   });
   return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, g]) => g);
 }
@@ -393,6 +397,14 @@ const ACTIONS: Record<string, (ds: Dataset, q: SalesRequest, day: string) => Don
       const only = q.orders?.length ? new Set(q.orders) : null;
       const open = toBill(ds).filter((b) => (!q.customer || b.customer === q.customer) && (!only || only.has(b.order) || only.has(lineRecord(ds, b.order)?.order ?? "")));
       const due = open.filter((b) => b.delivered_on <= day);
+      if (only) {
+        const later = open.filter((b) => b.delivered_on > day);
+        if (later.length) {
+          const first = later.reduce((a, b) => (a.delivered_on <= b.delivered_on ? a : b));
+          const ids = [...new Set(later.map((b) => b.order))];
+          no(`${ids.join(", ")} left on ${first.delivered_on} or later: an invoice can't be dated ${day}, before the goods went. Choose ${first.delivered_on} or a later date, or leave those orders out.`);
+        }
+      }
       if (!due.length && open.length) no(`What waits for an invoice left on ${open[0].delivered_on} or later: an invoice can't be dated ${day}, before the goods went. Choose ${open[0].delivered_on} or a later date.`);
       if (!due.length) no("Nothing shipped is waiting for an invoice.");
       for (const b of due) {
@@ -429,7 +441,14 @@ const ACTIONS: Record<string, (ds: Dataset, q: SalesRequest, day: string) => Don
     if (credit) no(`${inv.id} has credit note ${credit.id}. Cancel that first.`);
     const back = new Set(inv.kind === "credit_note" ? inv.lines.map((l) => l.ret).filter(Boolean) : []);
     return [{ ...ds, invoices: swap(ds.invoices, inv, { ...inv, cancelled: true, cancelled_on: day, note: [inv.note, `Cancelled${q.reason ? `: ${q.reason}` : ""}`].filter(Boolean).join(" · ").slice(0, 400) }),
-      ...(back.size ? { returns: (ds.returns ?? []).map((r) => (back.has(r.id) ? { ...r, credit_note: null } : r)) } : {}) },
+      ...(back.size ? {
+        returns: (ds.returns ?? []).map((r) => {
+          if (!back.has(r.id)) return r;
+          const rr = r as ReturnWithCredits;
+          const rest = (rr.credit_notes ?? (rr.credit_note ? [rr.credit_note] : [])).filter((id) => id !== inv.id);
+          return { ...r, credit_note: rest[0] ?? null, ...(rr.credit_notes ? { credit_notes: rest } : {}) } as List<"returns">;
+        }),
+      } : {}) },
     { documents: [inv.id], message: `${inv.id} cancelled${q.reason ? ` (${q.reason})` : ""}${inv.kind === "invoice" && inv.lines.some((l) => l.movements?.length) ? ": its goods are waiting to be billed again." : "."}` }];
   },
   remind(ds, q, day) {
@@ -476,7 +495,8 @@ const ACTIONS: Record<string, (ds: Dataset, q: SalesRequest, day: string) => Don
     if (day < r.received_on!) no(`${r.id} came back on ${r.received_on}: its credit note can't be dated before that.`);
     const credits = live(ds, "credit_note").filter((i) => i.customer === r.customer), same = (l: InvoiceLine) => !!r.order && l.order === r.order && l.product === r.product;
     let left = r6((r.received_qty ?? r.qty) - sum(credits, (i) => sum(i.lines.filter((l) => l.ret === r.id), (l) => l.qty)));
-    if (left <= EPS) no(`${r.id} has already been credited (${r.credit_note}).`);
+    const rr = r as ReturnWithCredits;
+    if (left <= EPS) no(`${r.id} has already been credited (${rr.credit_notes?.length ? rr.credit_notes.join(", ") : r.credit_note}).`);
     // paid back on the invoices the goods were billed on, never more than was billed there
     const parts: { lines: InvoiceLine[]; like: Pick<Invoice, "tax_rate" | "tax_split" | "entity">; reference: string | null }[] = [];
     let billed = 0;
@@ -488,7 +508,7 @@ const ACTIONS: Record<string, (ds: Dataset, q: SalesRequest, day: string) => Don
         const take = r6(Math.min(left, Math.max(0, l.qty - used)));
         used = Math.max(0, used - l.qty);
         if (take <= EPS) continue;
-        lines.push({ order: r.order, product: r.product, qty: take, price: r.price, ret: r.id, tax_rate: l.tax_rate ?? null, movements: [] });
+        lines.push({ order: r.order, product: r.product, qty: take, price: l.price, ret: r.id, tax_rate: l.tax_rate ?? null, movements: [] });
         left = r6(left - take);
       }
       if (lines.length) parts.push({ lines, like: inv, reference: inv.id });
@@ -507,7 +527,9 @@ const ACTIONS: Record<string, (ds: Dataset, q: SalesRequest, day: string) => Don
       return { id, kind: "credit_note", customer: r.customer, date: day, due_date: day, entered_by: q.by || "Planner", entity: p.like.entity ?? null, discount_date: null, discount: 0, payment_terms: null, lines: p.lines, tax_rate: p.like.tax_rate, tax_split: p.like.tax_split,
         payments: [], reference: p.reference, sent_on: null, cancelled: false, cancelled_on: null, note: `Return ${r.id}`, reminder_level: 0, reminded_on: null };
     });
-    return [{ ...ds, invoices: [...(ds.invoices ?? []), ...made], returns: swap(ds.returns, r, { ...r, credit_note: made[0].id }) }, { documents: [...made.map((i) => i.id), r.id], message: `${made.map((i) => `Credit note ${i.id} for ${nameOf(ds, r.customer)}: ${says(ds, invoiceTotals(i, currencyOf(ds)).total)}${i.reference ? ` against ${i.reference}` : ""}`).join("; ")}.` }];
+    const prevNotes = rr.credit_notes ?? (rr.credit_note ? [rr.credit_note] : []);
+    const allNotes = [...new Set([...prevNotes, ...made.map((i) => i.id)])];
+    return [{ ...ds, invoices: [...(ds.invoices ?? []), ...made], returns: swap(ds.returns, r, { ...r, credit_note: allNotes[0], credit_notes: allNotes } as List<"returns">) }, { documents: [...made.map((i) => i.id), r.id], message: `${made.map((i) => `Credit note ${i.id} for ${nameOf(ds, r.customer)}: ${says(ds, invoiceTotals(i, currencyOf(ds)).total)}${i.reference ? ` against ${i.reference}` : ""}`).join("; ")}.` }];
   },
 };
 

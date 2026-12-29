@@ -108,7 +108,8 @@ function backProcessed(ds: Dataset, q: Request, on: string): Done {
   if (!(qty > 0)) no("Say how many finished goods came back: more than 0.");
   if (qty > rec.qty + EPS) no(`${rec.id} has ${rec.qty} left to make, not ${qty}.`);
   const begun = (rec.ordered_qty ?? rec.qty) - rec.qty > EPS, list = partsList(ds, { ...rec, qty: rec.ordered_qty ?? rec.qty }) ?? [];
-  const wants = new Map<string, number>(q.used ? [] : list.map((n) => [n.product, r3(n.per_unit * qty + (begun ? 0 : n.per_order))]));
+  const givenUsed = !!q.used && Object.keys(q.used).length > 0;
+  const wants = new Map<string, number>(givenUsed ? [] : list.map((n) => [n.product, r3(n.per_unit * qty + (begun ? 0 : n.per_order))]));
   for (const [product, v] of Object.entries(q.used ?? {})) {
     const there = c.lines.some((l) => l.product === product) ? lineBook(c, product).there : no(`${product} was not sent on ${c.id}.`), n = r3(Number(v));
     if (!(n >= 0)) no(`The quantity of ${product} used must be 0 or more.`);
@@ -125,7 +126,7 @@ function backProcessed(ds: Dataset, q: Request, on: string): Done {
     if (away && open > EPS) more.push(`${open} of ${nameOf(ds, product)}`);
     covered[product] = other.some((x) => x.lines.some((l) => l.product === product)) ? want : r3(want - open);
   }
-  if (q.used) for (const n of list) if (same.some((x) => x.lines.some((l) => l.product === n.product))) covered[n.product] = Infinity;
+  if (givenUsed) for (const n of list) if (same.some((x) => x.lines.some((l) => l.product === n.product))) covered[n.product] = Infinity;
   // the last goods are in: what is left of a part sent in whole units is used up as well
   if (done) same.forEach((x, i) => x.lines.forEach((l) => {
     const left = r3(lineBook(x, l.product).there - (used[i][l.product] ?? 0));

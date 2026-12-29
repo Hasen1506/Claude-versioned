@@ -14,6 +14,7 @@ import { orderAfterAll, type LeftOrder } from "../../../../server/company/leftOu
 import { keepSteps, stepsFor } from "./undoStore";
 import { dropCopiesOf, shelve } from "./shelf";
 import { capturePlanMetrics, computeImpactDelta, type ImpactDelta, type PlanMetricsSnapshot } from "../lib/impact";
+import { clearBankDetails } from "../lib/msmeModel";
 import type { CompanyCommand, CompanyDoc, CompanyMeta, PlanTrace, User, ActualsView, PurchasingView, SalesView, Dataset, FinanceResult, TowerResult, ForecastResult, InventoryResult, NetworkView, PlanResult, PromiseResult, ScheduleResult, SopResult, SchemaError, ValidationResult } from "../api/types";
 
 export interface RunResults {
@@ -95,7 +96,34 @@ const leftOut = (c: OpenCompany | null, r: { report: { left_out?: unknown[] }; m
 };
 
 /** What the company's meta says about approval and one's own limits. */
-const fromMeta = (m: CompanyMeta) => ({ approval: !!m.approval, pending: m.pending ?? 0, places: m.places ?? [], families: m.families ?? [] });
+const fromMeta = (m: Partial<Pick<CompanyMeta, "approval" | "pending" | "places" | "families">>) =>
+  ({ approval: !!m.approval, pending: m.pending ?? 0, places: m.places ?? [], families: m.families ?? [] });
+
+const sameList = (a?: string[], b?: string[]) => {
+  const x = a ?? [], y = b ?? [];
+  return x.length === y.length && x.every((v, i) => v === y[i]);
+};
+
+/** Fast structural equality avoiding full-collection JSON.stringify allocations on large datasets. */
+function deepEqual(a: unknown, b: unknown, depth = 0): boolean {
+  if (Object.is(a, b)) return true;
+  if (depth > 32 || typeof a !== typeof b || a === null || b === null || typeof a !== "object") return false;
+  const aArr = Array.isArray(a);
+  if (aArr !== Array.isArray(b)) return false;
+  if (aArr) {
+    const xb = b as unknown[];
+    if (a.length !== xb.length) return false;
+    for (let i = 0; i < a.length; i++) if (!deepEqual(a[i], xb[i], depth + 1)) return false;
+    return true;
+  }
+  const oa = a as Record<string, unknown>, ob = b as Record<string, unknown>;
+  const ka = Object.keys(oa), kb = Object.keys(ob);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) {
+    if (!Object.prototype.hasOwnProperty.call(ob, k) || !deepEqual(oa[k], ob[k], depth + 1)) return false;
+  }
+  return true;
+}
 
 /** Where saving stands. "local": no server company, the working copy is kept in this browser only. */
 export interface SaveState {
@@ -239,7 +267,9 @@ let setAside: Map<string, Set<string>> = new Map();
  *  belongs to the data that was there, and is dropped when it arrives; a "Plan everything" of it stops. */
 let loadEpoch = 0;
 let planningEpoch = -1;
+let planningRevision = -1;
 let planQueued = false;
+let companyOwner: string | null = null;
 const runRequests: Partial<Record<RunKey, number>> = {};
 
 type Coll = Record<string, unknown[] | undefined>;
@@ -321,9 +351,17 @@ const ownerOf = (c: Pick<OpenCompany, "id" | "live"> | null) => (c ? `${c.id}${c
 let keptEpoch = -1;
 function persist(ds: Dataset | null, owner = ownerOf(state.company)) {
   const live = !!owner && !owner.endsWith("/version");
+  const tooLarge = !!ds && rowsOf(ds) > LOCAL_ROWS;
   try {
-    if (!ds || (live && rowsOf(ds) > LOCAL_ROWS)) localStorage.removeItem(STORAGE_KEY);   // the server keeps a large one; a reload opens it from there (restore)
-    else {
+    if (!ds || tooLarge) {
+      localStorage.removeItem(STORAGE_KEY);
+      if (tooLarge && !live) {
+        const localError = `This dataset has more than ${LOCAL_ROWS.toLocaleString("en-US")} rows and is not kept in this browser's storage: save a copy or keep it on the server`;
+        if (state.save.localError !== localError) set({ save: { ...state.save, localError } });
+        keptEpoch = loadEpoch;
+        return;
+      }
+    } else {
       localStorage.setItem(OWNER_KEY, owner);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(ds));
       madeOf = Object.fromEntries(Object.entries({ ...madeOf, [PAGE]: (madeOf[PAGE] ?? 0) + 1 }).slice(-40));
@@ -350,7 +388,7 @@ const madeOfKept = () => { try { return JSON.parse(localStorage.getItem(MADE_OF_
 interface OwnCopy { owner: string; user: string | null; copyOf: string | null; madeOf: Record<string, number>; dataset: Dataset }
 function keepOverReload() {
   const c = state.company, ds = state.dataset, kept = madeOfKept();
-  if (!ds || (c?.live ? !unsaved(state) || rowsOf(ds) > LOCAL_ROWS : untouchedExample) || Object.entries(madeOf).every(([page, n]) => (kept[page] ?? 0) >= n)) return;
+  if (!ds || rowsOf(ds) > LOCAL_ROWS || (c?.live ? !unsaved(state) : untouchedExample) || Object.entries(madeOf).every(([page, n]) => (kept[page] ?? 0) >= n)) return;
   const own: OwnCopy = { owner: ownerOf(c), user: state.session?.user.id ?? null, copyOf: state.copyOf, madeOf, dataset: ds };
   try { sessionStorage.setItem(OWN_COPY_KEY, JSON.stringify(own)); } catch { /* no room: the shared copy is all there is */ }
 }
@@ -469,24 +507,28 @@ function sending(): string[] {
   return sent;
 }
 
-async function saveNow(note = ""): Promise<void> {
+async function saveNow(note = "", targetRevision?: number): Promise<void> {
   clearTimeout(saveTimer);
-  if (saving) { await saving; if (unsaved(state)) scheduleSave(200); return; }
+  const forced = targetRevision !== undefined;
+  if (saving) { await saving; if (!forced && unsaved(state)) scheduleSave(200); return; }
   const c = state.company;
   const ds = state.dataset;
-  if (!c?.live || !ds || !state.session || !canEdit(c) || state.save.status === "conflict") return;
-  if (c.savedRevision === state.revision) { set({ save: { ...state.save, status: "saved" } }); return; }
+  if (!c?.live || !ds || !state.session || !canEdit(c) || (!forced && state.save.status === "conflict")) return;
+  if (!forced && c.savedRevision === state.revision) { set({ save: { ...state.save, status: "saved" } }); return; }
   const rev = state.revision;
   const epoch = loadEpoch;
   const context = store.captureContext();
+  const baseRevision = forced ? targetRevision : c.revision;
+  const prevConflict = state.save.conflict;
+  let thrownError: unknown = null;
   set({ save: { ...state.save, status: "saving", error: null } });
   saving = (async () => {
     try {
-      const what = whatToSend(c, ds), sent = sending();
-      const r = await api.saveCompany(c.id, what, c.revision, sent, note).catch((e) => {
+      const what = forced ? { dataset: ds } : whatToSend(c, ds), sent = sending();
+      const r = await api.saveCompany(c.id, what, baseRevision, sent, note).catch((e) => {
         // the changes did not fit the server's copy (it was not the save this copy was made from): send it whole
         if ("patch" in what && e instanceof ApiError && e.status === 409 && e.body.patch === "unfit") {
-          return api.saveCompany(c.id, { dataset: ds }, c.revision, sent, note);
+          return api.saveCompany(c.id, { dataset: ds }, baseRevision, sent, note);
         }
         throw e;
       });
@@ -495,7 +537,7 @@ async function saveNow(note = ""): Promise<void> {
         // master data waits for approval: the server kept the rest; carry on from what it saved
         if (state.revision === rev) adopt(r.dataset as unknown as Dataset, r.meta, null, heldNote(r.held.summary));
         else { setBase(r.dataset as unknown as Dataset, r.meta.revision); set({ company: { ...state.company, revision: r.meta.revision, sent: [], ...fromMeta(r.meta) },
-          save: { ...state.save, status: "saved", at: now(), waiting: heldNote(r.held.summary) } }); }
+          save: { ...state.save, status: "saved", at: now(), conflict: null, waiting: heldNote(r.held.summary) } }); }
         return;
       }
       // Posting-time metadata can be filled by the server when old company data
@@ -507,7 +549,7 @@ async function saveNow(note = ""): Promise<void> {
       }
       setBase((r.dataset as unknown as Dataset | null) ?? ds, r.meta.revision);
       set({ company: { ...state.company, revision: r.meta.revision, name: r.meta.name, role: r.meta.role, savedRevision: rev, sent: [], ...fromMeta(r.meta) },
-        save: { ...state.save, status: "saved", at: now(), error: null, newer: null, waiting: null } });
+        save: { ...state.save, status: "saved", at: now(), error: null, conflict: null, newer: null, waiting: null } });
       persistCompany();
     } catch (failed) {
       if (epoch !== loadEpoch || !store.currentContext(context) || state.company?.id !== c.id) return;
@@ -524,6 +566,11 @@ async function saveNow(note = ""): Promise<void> {
             at: String(e.body.updated_at ?? ""), revision: saved, ...(merged ? { cannot: merged } : {}) } } });
       } else if (e instanceof ApiError && e.status === 401) {
         signInEnded();
+      } else if (forced && prevConflict) {
+        // Preserve original company.revision and conflict so a subsequent "Merge both" still merges from the common ancestor.
+        const said = e instanceof ApiError ? e.message.replace(/\.$/, "") : e instanceof SchemaRejected ? "Some records are not filled in the way the server can read" : "The server could not be reached";
+        set({ save: { ...state.save, status: "conflict", conflict: prevConflict, error: said } });
+        thrownError = e;
       } else if (e instanceof ApiError && (e.status === 403 || e.status === 404)) {
         set({ save: { ...state.save, status: "failed", error: e.message } });
         void checkNewer();   // the role may have changed: the banner then says so
@@ -539,6 +586,7 @@ async function saveNow(note = ""): Promise<void> {
   })();
   await saving;
   saving = null;
+  if (thrownError) throw thrownError;
   if (state.save.status === "saved" && unsaved(state)) scheduleSave(200);
 }
 
@@ -639,7 +687,13 @@ async function checkNewer() {
   try {
     const m = (await api.companies()).find((x) => x.id === c.id);
     if (!m || !store.currentContext(context) || !state.company?.live) return;
-    if (m.role !== state.company.role || (m.pending ?? 0) !== (state.company.pending ?? 0) || !!m.approval !== !!state.company.approval) {
+    if (
+      m.role !== state.company.role
+      || (m.pending ?? 0) !== (state.company.pending ?? 0)
+      || !!m.approval !== !!state.company.approval
+      || !sameList(m.places, state.company.places)
+      || !sameList(m.families, state.company.families)
+    ) {
       const may = state.company.role === "viewer" && m.role !== "viewer";
       set({ company: { ...state.company, role: m.role, ...fromMeta(m) } });
       persistCompany();
@@ -725,7 +779,7 @@ const SCHEDULE_ONLY = new Set(["scheduling", "changeovers"]);
 function changedParts(a: Dataset | null, b: Dataset): string[] {
   if (!a) return ["*"];
   const x = a as unknown as Record<string, unknown>, y = b as unknown as Record<string, unknown>;
-  const out = [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => x[k] !== y[k] && JSON.stringify(x[k]) !== JSON.stringify(y[k]));
+  const out = [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => x[k] !== y[k] && !deepEqual(x[k], y[k]));
   if (a.scheduling?.day_start_hour !== b.scheduling?.day_start_hour) out.push("scheduling.day_start_hour");
   return out;
 }
@@ -816,6 +870,7 @@ function commit(next: Dataset): boolean {
 
 export const store = {
   get: () => state,
+  getLoadEpoch: () => loadEpoch,
   subscribe(l: () => void) {
     listeners.add(l);
     return () => listeners.delete(l);
@@ -868,7 +923,7 @@ export const store = {
     setAside = new Map();
     clearTimeout(saveTimer);
     const company = state.company && version ? { ...state.company, live: false } : null;
-    if (!company) setBase(null);
+    if (!company) { setBase(null); companyOwner = null; }
     lastPlanSnapshot = null;
     pendingEditParts = [];
     set({ dataset: ds, version: v, revision: rev, runs: emptyRuns(), validation: null, network: null, company, impact: null,
@@ -881,9 +936,13 @@ export const store = {
   // ---- sign-in and the company on the server (Phase I) --------------------------------------------------------
   signedIn(session: { user: User; token?: string }) {
     const was = state.session?.user.id;
-    if (state.company && was && was !== session.user.id) store.clear();   // somebody else's company, not this person's
+    // Check company ownership unconditionally even when `was` is undefined (e.g. after an adopt 401 cleared `session`).
+    if (state.company && ((was && was !== session.user.id) || (state.company.live && companyOwner !== session.user.id))) {
+      store.clear();   // somebody else's company (or unknown owner), not this person's
+    }
     // the session itself is in the HttpOnly cookie the sign-in set; the store keeps a marker (roadmap D)
     if (state.copyOf && state.copyOf !== session.user.id) store.clear();   // back on the shelf, for its own person only
+    if (state.company?.live) companyOwner = session.user.id;
     set({ session: { token: cookieSession(), user: session.user } });
     persistSession();
     if (state.company?.live && unsaved(state)) scheduleSave(100);
@@ -895,11 +954,14 @@ export const store = {
 
   /** Sign out. The company open from the server is closed on this browser (it stays on the server). */
   async signOut() {
+    const prevUserId = state.session?.user.id;
     try { await api.signOut(); } catch { /* signed out here anyway */ }
     if (state.company || state.copyOf) store.clear(false);
     // another window of this browser may have their copy open
-    try { if (state.session && localStorage.getItem(PERSON_KEY) === state.session.user.id) { localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(PERSON_KEY); } } catch { /* nothing kept */ }
-    if (state.session) void dropCopiesOf(state.session.user.id).catch(() => undefined);
+    try { if (prevUserId && localStorage.getItem(PERSON_KEY) === prevUserId) { localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(PERSON_KEY); } } catch { /* nothing kept */ }
+    clearBankDetails(prevUserId);
+    if (prevUserId) void dropCopiesOf(prevUserId).catch(() => undefined);
+    companyOwner = null;
     set({ session: null });
     persistSession();
   },
@@ -920,6 +982,7 @@ export const store = {
     clearTimeout(saveTimer);
     const m = doc.meta;
     setBase(ds, m.revision, m.id);
+    companyOwner = state.session?.user.id ?? null;
     lastPlanSnapshot = null;
     pendingEditParts = [];
     set({ dataset: ds, version: null, revision: rev, runs: emptyRuns(), validation: null, network: null, impact: null, ...copyBelongsTo(null),
@@ -998,8 +1061,7 @@ export const store = {
     const c = state.company;
     const x = state.save.conflict;
     if (!c || !x) return;
-    set({ company: { ...c, revision: x.revision }, save: { ...state.save, status: "pending", conflict: null, error: null } });
-    await saveNow(`kept over ${x.by}'s save`);
+    await saveNow(`kept over ${x.by}'s save`, x.revision);
   },
 
   /** After a conflict: what merging would do, without saving: each record both changed, side by side (N65). */
@@ -1077,6 +1139,7 @@ export const store = {
     persistVersion(null, false);
     lastPlanSnapshot = null;
     pendingEditParts = [];
+    companyOwner = null;
     set({ dataset: null, version: null, revision: state.revision + 1, runs: emptyRuns(), validation: null, network: null, impact: null,
       schemaErrors: [], company: null, ...copyBelongsTo(null), save: localSave() });
     persistCompany();
@@ -1107,7 +1170,7 @@ export const store = {
     // blur) must not create history
     let changed = false;
     for (const k of parts) {
-      if (k in base && k in next && JSON.stringify(next[k]) === JSON.stringify(base[k])) next[k] = base[k];
+      if (k in base && k in next && deepEqual(next[k], base[k])) next[k] = base[k];
       else changed = true;
     }
     if (!changed) return true;
@@ -1181,14 +1244,15 @@ export const store = {
   async planAll() {
     if (!state.dataset) return;
     if (state.planning) {
-      // still planning what was open before: stop that at its next step and plan this instead
-      if (planningEpoch !== loadEpoch) planQueued = true;
+      // Queue a rerun if either the loaded company/epoch OR the dataset revision changed mid-run.
+      if (planningEpoch !== loadEpoch || planningRevision !== state.revision) planQueued = true;
       return;
     }
     const epoch = planningEpoch = loadEpoch;
+    const startRev = planningRevision = state.revision;
     const beforeSnap = lastPlanSnapshot?.epoch === epoch
       ? lastPlanSnapshot.snap
-      : capturePlanMetrics(state.runs, state.dataset, state.revision);
+      : capturePlanMetrics(state.runs, state.dataset, startRev);
     const editParts = [...pendingEditParts];
     const of = PLAN_STEPS.length + 1;
     const done = () => {
@@ -1205,25 +1269,34 @@ export const store = {
     }
     for (const [i, st] of PLAN_STEPS.entries()) {
       if (!state.dataset || epoch !== loadEpoch) break;
+      if (state.revision !== startRev) { planQueued = true; break; }
       set({ planning: { done: i + 1, of, label: st.label, since: Date.now() } });
       await store.run(st.key);
     }
     if (epoch === loadEpoch && state.dataset) {
-      const afterSnap = capturePlanMetrics(state.runs, state.dataset, state.revision);
-      if (beforeSnap && afterSnap && (editParts.length > 0 || beforeSnap.revision !== afterSnap.revision)) {
-        const delta = computeImpactDelta(beforeSnap, afterSnap, editParts);
-        if (delta) set({ impact: delta });
+      if (state.revision !== startRev) {
+        planQueued = true;
+      } else {
+        const afterSnap = capturePlanMetrics(state.runs, state.dataset, state.revision);
+        if (beforeSnap && afterSnap && (editParts.length > 0 || beforeSnap.revision !== afterSnap.revision)) {
+          const delta = computeImpactDelta(beforeSnap, afterSnap, editParts);
+          if (delta) set({ impact: delta });
+        }
+        if (afterSnap) lastPlanSnapshot = { epoch, snap: afterSnap };
       }
-      if (afterSnap) lastPlanSnapshot = { epoch, snap: afterSnap };
-      pendingEditParts = [];
+      // Clear only edit parts that were captured before this run started and not touched again during it.
+      const captured = new Set(editParts);
+      pendingEditParts = pendingEditParts.filter((k) => !captured.has(k) || (state.touched[k] ?? 0) > startRev);
     }
     done();
   },
 
   /** Store a result computed outside `run` (e.g. a schedule with a hand-edited sequence). It supersedes a `run` of
    *  the same key still in flight: that answer was asked for before this one and is dropped when it arrives, so a
-   *  hand move made while "Recalculate" is still running is not overwritten by the older, profile-made schedule. */
-  put<K extends RunKey>(key: K, data: RunResults[K], rev: number) {
+   *  hand move made while "Recalculate" is still running is not overwritten by the older, profile-made schedule.
+   *  Pass `expectedEpoch` (from `store.getLoadEpoch()`) so stale async responses from another company are dropped. */
+  put<K extends RunKey>(key: K, data: RunResults[K], rev: number, expectedEpoch?: number): boolean {
+    if (expectedEpoch !== undefined && expectedEpoch !== loadEpoch) return false;
     const beforeSnap = key === "schedule"
       ? (lastPlanSnapshot?.epoch === loadEpoch ? lastPlanSnapshot.snap : capturePlanMetrics(state.runs, state.dataset, state.revision))
       : null;
@@ -1236,6 +1309,7 @@ export const store = {
       const delta = computeImpactDelta(beforeSnap, afterSnap, ["scheduling"]);
       if (delta?.hasChanges) set({ impact: delta });
     }
+    return true;
   },
 
   dismissImpact() {
@@ -1253,7 +1327,13 @@ export const store = {
           void api.adopt(kept.token).then((s) => {
             if (state.session?.token === kept.token) { set({ session: { token: cookieSession(), user: s.user } }); persistSession(); }
           }, (e) => {
-            if (state.session?.token === kept.token && e instanceof ApiError && e.status === 401) { set({ session: null }); persistSession(); }
+            if (state.session?.token === kept.token && e instanceof ApiError && e.status === 401) {
+              // Shelve unsaved edits under the prior user's id before clearing workspace and session.
+              store.clear(true);
+              clearBankDetails(kept.user.id);
+              set({ session: null });
+              persistSession();
+            }
           });
           try { localStorage.removeItem(SESSION_KEY); } catch { /* ignore */ }
         }
@@ -1320,7 +1400,8 @@ export const store = {
             baseDoc = b?.dataset ?? null;
             baseRev = b?.revision ?? -1;
           } catch { baseDoc = null; baseRev = -1; }
-          set({ company: { id: c.id, name: c.name, role: c.role, revision: c.revision, live: c.live, savedRevision: c.dirty ? -1 : rev, sent: c.sent, leftOut: c.leftOut },
+          companyOwner = c.live ? (state.session?.user.id ?? null) : null;
+          set({ company: { id: c.id, name: c.name, role: c.role, revision: c.revision, live: c.live, savedRevision: c.dirty ? -1 : rev, sent: c.sent, leftOut: c.leftOut, ...fromMeta(c) },
             save: { ...localSave(), status: c.role === "viewer" ? "readonly" : c.dirty ? "pending" : "saved" } });
           void store.refreshCompany();
         }
@@ -1351,7 +1432,8 @@ export const store = {
       if (doc.meta.revision !== c.revision) store.openCompany(doc, context);
       else {
         setBase(doc.dataset as unknown as Dataset, doc.meta.revision);
-        set({ company: { ...state.company, role: doc.meta.role, name: doc.meta.name } });
+        set({ company: { ...state.company, role: doc.meta.role, name: doc.meta.name, ...fromMeta(doc.meta) } });
+        persistCompany();
       }
     } catch (e) {
       if (!store.currentContext(context) || !state.company?.live) return;

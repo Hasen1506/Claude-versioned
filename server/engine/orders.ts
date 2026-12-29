@@ -12,17 +12,18 @@ import { scheduleMake } from "./plan/leadtime.ts";
 import { toDay, toIso } from "./plan/time.ts";
 import { runPromise } from "./planning.ts";
 import { breaks, promiseInPlace, promiseSooner, shipTogether } from "./promise/run.ts";
+import { reversalTarget } from "./reversals.ts";
+import { isDay } from "./say.ts";
 
 type Demand = NonNullable<Dataset["demand"]>[number];
 type Promise_ = S["OrderPromise"];
 const EPS = 1e-6;
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
 const no = (message: string): never => { throw new Refused(message, 422); };
-const isDay = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
 const nameOf = (ds: Dataset, id: string) => ds.locations?.find((l) => l.id === id)?.name || ds.products?.find((p) => p.id === id)?.name || id;
 export function deliveredOn(ds: Dataset, id: string): number {
   const back = reversedMoves(ds);
-  return r3((ds.movements ?? []).filter((m) => m.type === "sale" && m.reference === id && !back.has(m.id)).reduce((t, m) => t + m.qty, 0));
+  return r3((ds.movements ?? []).filter((m) => m.type === "sale" && m.reference === id && !back.has(m.id) && !reversalTarget(m)).reduce((t, m) => t + m.qty, 0));
 }
 
 /** The plan the person looked at is still the plan: what they picked means the same orders. */
@@ -94,7 +95,7 @@ export function salesOrder(ds: Dataset, req: OrderRequest): S["SalesOrderRespons
     const place = ds.locations?.find((l) => l.id === o.location) ?? no(`There is no customer ${o.location || "named"}.`);
     if (place.type === "supplier") no(`${place.name || place.id} is a supplier. An order comes from a customer.`);
     if (!ds.products?.some((p) => p.id === o.product)) no(`There is no product ${o.product || "named"}.`);
-    if (!(Number(o.qty) > 0)) no("An order needs a quantity above zero.");
+    if (!(Number.isFinite(Number(o.qty)) && Number(o.qty) > 0)) no("An order needs a quantity above zero.");
     if (!isDay(o.date)) no("An order needs the date it is wanted.");
     const id = o.id || nextOrder(ds);
     if (usedIds(ds).has(id)) no(`${id} is an order number already. Leave it empty to get the next one.`);
@@ -106,14 +107,14 @@ export function salesOrder(ds: Dataset, req: OrderRequest): S["SalesOrderRespons
     const d = open(), c = req.changes ?? {}, ordered = orderedQty(ds, d), sent = deliveredOn(ds, d.id!), line: Demand = { ...d };
     if (c.qty != null) {
       const qty = Number(c.qty);
-      if (!(qty > 0)) no("An order needs a quantity above zero.");
+      if (!(Number.isFinite(qty) && qty > 0)) no("An order needs a quantity above zero.");
       if (qty <= Math.max(sent, ordered - d.qty) + EPS && ordered - d.qty > EPS) no(`${r3(ordered - d.qty)} of ${d.id} are delivered already. To stop there, cancel the rest.`);
       line.qty = r3(qty - (ordered - d.qty));
       if (d.ordered_qty != null) line.ordered_qty = qty;
     }
     if (c.date != null) line.date = isDay(c.date) ? c.date : no(`“${c.date}” is not a date.`);
     if (c.priority != null) line.priority = c.priority;
-    if (c.price !== undefined) line.price = c.price === null || c.price >= 0 ? c.price : no("A price can't be below zero.");
+    if (c.price !== undefined) line.price = c.price === null || (typeof c.price === "number" && Number.isFinite(c.price) && c.price >= 0) ? c.price : no("A price must be a finite number of zero or more.");
     if (c.complete_delivery != null) line.complete_delivery = c.complete_delivery;
     if (c.customer_ref != null) line.customer_ref = c.customer_ref;
     const r = promiseChange(ds, d, line);

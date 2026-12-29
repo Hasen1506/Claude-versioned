@@ -59,7 +59,10 @@ const query = (x: unknown) => String(x || "");
 
 export const CALLS: Record<string, Call> = {
   // ---- checks and the network
-  "/validate": ({ b }) => validateDataset(datasetIn(b, "keep")),
+  "/validate": ({ b }) => {
+    const raw = isObject(b) && "dataset" in b ? b.dataset : b;
+    return isObject(raw) ? validateDataset(raw as unknown as Dataset) : validateDataset(datasetIn(b, "keep"));
+  },
   "/network": ({ b }) => buildNetworkView(datasetIn(b, "drop")),
 
   // ---- supply plan and capacity
@@ -131,7 +134,7 @@ export const CALLS: Record<string, Call> = {
   "/actuals/production-usage": ({ b }) => getProductionUsage(datasetIn(b), String(b.order ?? ""), (b.qty ?? null) as number | null),
   "/valuation": ({ b, q }) => runValuation(datasetIn(b), q.books === "group" ? "group" : "entity"),
   "/accounting": ({ b, q }) => runAccounting(datasetIn(b), query(q.period_start) || undefined, query(q.period_end) || undefined),
-  "/accounting/export": ({ b, q }) => exportAccounting(datasetIn(b), query(q.format) || "csv", query(q.period_start) || undefined, query(q.period_end) || undefined),
+  "/accounting/export": ({ b, q }) => exportAccounting(datasetIn(b), query(q.format) || "csv", query(q.period_start) || undefined, query(q.period_end) || undefined, query(q.company) || undefined),
   "/finance": ({ b }) => runFinance(datasetIn(b)),
 
   // ---- quality

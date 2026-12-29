@@ -221,7 +221,8 @@ export function takePostings(ds: Dataset, rows: Row[]): Taken {
     if (!ref) no("the document number is missing, so sending it again would post twice");
     const done = (cur.movements ?? []).find((m) => m.erp_ref === ref);
     if (done) return { dataset: cur, result: { status: "duplicate", message: `already posted as ${done.id}`, id: done.id } };
-    const action = ACTIONS[str(r.action || r.kind)] ?? no(`“${str(r.action || r.kind)}” is not a movement this server posts: receive, ship, deliver or scrap`);
+    const actionKey = str(r.action || r.kind);
+    const action = Object.hasOwn(ACTIONS, actionKey) ? ACTIONS[actionKey] : no(`“${actionKey}” is not a movement this server posts: receive, ship, deliver or scrap`);
     const order = str(r.order) || str(r.number);
     if (action !== "scrap" && !order) no("the order is missing: name it by our number or yours. Stock without an order is sent as stock");
     const qty = num(r.qty, "quantity"), date = day(r.date, "date");

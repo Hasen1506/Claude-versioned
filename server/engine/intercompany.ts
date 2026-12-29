@@ -124,7 +124,10 @@ export function runIntercompanyEngine(ds: Dataset): IntercompanyView {
     return [{ order: r.id, product: r.product, product_name: nameOf(ds, r.product), ship_from: place, ship_to: r.location, seller, buyer, due_date: r.due_date, ordered, shipped: sent, to_ship, price: deal.price, basis: deal.basis, value: round(to_ship * deal.price) }];
   }).sort((a, b) => a.due_date.localeCompare(b.due_date) || a.order.localeCompare(b.order));
 
-  const notes: string[] = [];
+  const notes: string[] = [
+    "Books here exclude cancelled supplier bills (unlike runValuationEngine, which includes their posting and cancellation entries).",
+    "Entity sales, cost, purchases and billed totals cover the period above; consolidation totals span all posted history.",
+  ];
   if (!ds.entities?.length) notes.push("There is one company here. Add the group's other companies under Companies of the group and give their places to them. Transfers between GST registrations of this company are billed all the same.");
   const unpriced = new Set(rows.filter((r) => r.crossing === "entity" && r.basis.startsWith("at cost:")).map((r) => `No transfer price from ${companyOf(ds, entityOfLocation(ds, r.from)).name} to ${companyOf(ds, entityOfLocation(ds, r.to)).name} for ${nameOf(ds, r.product)}: it moves at cost, with no profit to the seller.`));
   notes.push(...[...unpriced].slice(0, 10));
@@ -133,6 +136,7 @@ export function runIntercompanyEngine(ds: Dataset): IntercompanyView {
   const due = rows.filter((r) => Math.abs(r.due) > EPS);
   return {
     as_of: day, period_start: from, period_end: until, currency: currencyOf(ds), orders, notes, due: due.length, due_value: round(sum(due, (r) => r.due * r.price)),
+    basis: "excluding_cancelled_supplier_invoices",
     entities: [...by].map(([id, e]) => ({ id, name: companyOf(ds, id).name, tax_id: companyOf(ds, id).tax_id, places: e.places.sort(), stock: round(e.stock), sales: round(e.sales), cost: round(e.cost), margin: round(e.sales - e.cost), purchases: round(e.purchases), billed: round(e.billed), tax: round(e.tax), receivable: round(e.receivable), payable: round(e.payable) })),
     shipments: rows.filter((r) => r.qty > EPS || Math.abs(r.due) > EPS || r.billed.ids.length).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id)).map((r) => ({ movement: r.id, date: r.date, order: r.order, product: r.product, product_name: nameOf(ds, r.product), ship_from: r.from, ship_to: r.to,
       seller: entityOfLocation(ds, r.from), buyer: entityOfLocation(ds, r.to), crossing: r.crossing, qty: r.qty, cost: r.cost, price: r.price, basis: r.basis, amount: round(r.qty * r.price), margin: r.crossing === "entity" ? round(r.qty * (r.price - r.cost)) : 0, billed_qty: r.billed.qty, due_qty: r.due, invoices: r.billed.ids })),
@@ -145,7 +149,7 @@ export function runIntercompanyEngine(ds: Dataset): IntercompanyView {
     }),
     consolidation: { stock_entities, stock_group, transit_entities, transit_group, unrealised, differences_entities, differences_group, sales: own.intercompany_sales, cost: own.intercompany_cost, margin, margin_before: 0,
       realised: Math.abs(left) < 0.05 ? 0 : left, cost_of_sales_entities: soldCost(own), cost_of_sales_group: soldCost(group) },
-  };
+  } as IntercompanyView;
 }
 
 // ------------------------------------------------------------------------------------------------ the steps

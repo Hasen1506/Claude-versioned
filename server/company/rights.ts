@@ -13,7 +13,7 @@ export const MASTER = new Set(["calendars", "locations", "products", "customer_p
   "entities", "transfer_prices", ...SINGLE]);
 /** Working state kept beside master data: moving the plan on a week changes it, and stock changes with every movement. */
 const WORKING: Record<string, string[]> = { settings: ["planning_start"], forecasting: ["released_inputs"], location_products: ["on_hand"] };
-const PLACE_FIELDS = ["location", "origin", "destination", "ship_from", "supplier"];
+const PLACE_FIELDS = ["location", "origin", "destination", "ship_from", "ship_to", "supplier", "customer", "withdraw_from", "like_location"];
 /** Derived from the movements, which are written down themselves. */
 const NOT_WRITTEN_DOWN = new Set(["history", "accuracy", "rolled_weeks"]);
 
@@ -134,7 +134,10 @@ function placesReached(doc: Doc, places: string[], kind: Map<unknown, unknown>):
 }
 
 function productsOf(r: Rec): unknown[] {
-  const out: unknown[] = typeof r.product === "string" ? [r.product] : [];
+  const out: unknown[] = [];
+  for (const k of ["product", "substitute", "follow_up"]) {
+    if (typeof r[k] === "string" && r[k]) out.push(r[k]);
+  }
   if (Array.isArray(r.products)) out.push(...r.products);
   for (const k of ["lines", "items", "components", "co_products"]) {
     if (Array.isArray(r[k])) for (const x of r[k]) if (isRec(x) && x.product) out.push(x.product);
@@ -165,16 +168,23 @@ export function outOfScope(before: Doc, after: Doc, changes: RecordChange[], pla
     if (r === undefined) return true;
     if (!isRec(r) || SINGLE.includes(c.list)) return false;
     if (places.length) {
-      const at = c.list === "locations" ? [r.id]
+      const at: unknown[] = c.list === "locations" ? [r.id]
         : c.list === "inventory_docs" ? rows(r, "items").map((x) => x.location)
-        : PLACE_FIELDS.map((f) => r[f]).filter((x) => typeof x === "string");
-      const ok = c.list === "inventory_docs" ? at.length > 0 && at.every((x) => allowed.has(x)) : at.some((x) => allowed.has(x));
+        : PLACE_FIELDS.map((f) => r[f]).filter((x) => typeof x === "string" && x.length > 0);
+      if (c.list !== "locations" && c.list !== "inventory_docs") {
+        for (const f of ["locations", "customers"]) {
+          if (Array.isArray(r[f])) for (const x of r[f]) if (typeof x === "string" && x.length > 0) at.push(x);
+        }
+      }
+      const ok = at.length > 0 && at.every((x) => allowed.has(x));
       if (!ok) return false;
       // a decoy "way to buy" from a plant outside the limits
       if (side === "after" && typeof r.supplier === "string" && !allowed.has(r.supplier) && kind.get(r.supplier) !== "supplier") return false;
     }
     if (families.length) {
-      const products = c.list === "products" ? [r.id] : productsOf(r);
+      const products = c.list === "products"
+        ? [r.id, ...(typeof r.follow_up === "string" && r.follow_up ? [r.follow_up] : [])]
+        : productsOf(r);
       if (!products.length || products.some((p) => !families.includes((families_[side].get(p) ?? "") as string))) return false;
     }
     return true;

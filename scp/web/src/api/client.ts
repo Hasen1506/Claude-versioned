@@ -106,7 +106,7 @@ export function unpackRows(x: unknown): unknown {
   return x;
 }
 
-const API_ORIGIN = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_ORIGIN || "";
+export const API_ORIGIN = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_ORIGIN || "";
 const co = (id: string) => `/api/companies/${encodeURIComponent(id)}`;
 /** Where the browser goes to sign in with the company's identity provider. */
 export const SSO_START = `${API_ORIGIN}/api/auth/sso/start`;
@@ -400,7 +400,10 @@ export const api = {
   },
   /** One company's vouchers as Tally's XML import file, GSTR-1 sales register, GST IRP E-Invoice JSON, or journal CSV. */
   accountingExport: (ds: Dataset, format: "tally" | "csv" | "gstr1" | "einvoice", company = "", start?: string, end?: string, bankDetail = false) => {
-    const q = new URLSearchParams({ format: bankDetail && format === "tally" ? `${format}_bank_detail` : format, company });
+    const q = new URLSearchParams({
+      format: bankDetail && (format === "tally" || format === "csv") ? `${format}_bank_detail` : format,
+      company,
+    });
     if (start) q.set("period_start", start);
     if (end) q.set("period_end", end);
     return planPost<AccountingExport>(`/api/accounting/export?${q}`, ds);
@@ -500,7 +503,8 @@ export const api = {
   signOut: () => call<{ ok: boolean }>("/api/auth/signout", { method: "POST" }).finally(forgetCsrf),
   me: () => call<Me>("/api/auth/me"),
   changePassword: (old: string, next: string, code = "") =>
-    call<{ ok: boolean }>("/api/auth/password", { method: "POST", body: JSON.stringify({ old, new: next, code }) }),
+    call<Session>("/api/auth/password", { method: "POST", body: JSON.stringify({ old, new: next, code }) })
+      .then((s) => { setCsrf((s as Session & { csrf?: string | null }).csrf); return s; }),
   /** Move the account to another address (the password, and the app's code with two steps, again). */
   changeEmail: (password: string, email: string, code = "") =>
     call<User>("/api/auth/email", { method: "POST", body: JSON.stringify({ password, email, code }) }),
@@ -572,9 +576,9 @@ export const api = {
   /** Once: swap a session token this browser kept in its storage (before roadmap D) for the HttpOnly cookie. */
   adopt: (token: string) => call<Session>("/api/auth/adopt", { method: "POST", headers: { "X-SCP-Session": "cookie", Authorization: `Bearer ${token}` } })
     .then((s) => { setCsrf((s as Session & { csrf?: string | null }).csrf); return s; }),
-  /** Join a company invited to: with the invitation's link, or by its id once the address is verified (CV-C01). */
-  acceptInvite: (o: { token?: string; company?: string }) =>
-    call<CompanyMeta>("/api/auth/invites/accept", { method: "POST", body: JSON.stringify({ token: o.token ?? "", company: o.company ?? "" }) }),
+  /** Join a company invited to with the invitation's token. */
+  acceptInvite: (o: { token?: string }) =>
+    call<CompanyMeta>("/api/auth/invites/accept", { method: "POST", body: JSON.stringify({ token: o.token ?? "" }) }),
   /** Mail a link that confirms the account's address (mail: false when the server sends none). */
   requestEmailCheck: () => call<{ ok: boolean; mail: boolean }>("/api/auth/email/request", { method: "POST" }),
   verifyEmail: (token: string) => call<User>("/api/auth/email/verify", { method: "POST", body: JSON.stringify({ token }) }),

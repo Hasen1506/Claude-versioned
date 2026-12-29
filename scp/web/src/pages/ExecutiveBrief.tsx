@@ -4,15 +4,15 @@
  * plain-English leadership metrics, an interactive 1-click "What happens if…?" shock simulator,
  * and prioritized action cards with zero supply-chain jargon.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { Dataset, WhatIfChip, WhatIfResult } from "../api/types";
-
-import type { RiskResult } from "../../../../server/engine/riskTypes";
+import type { Dataset, WhatIfChip } from "../api/types";
 import { Panel, StageHeader } from "../components/ui";
-import { money, pct, qty } from "../lib/format";
+import { earnings, uncosted } from "../lib/earnings";
+import { money, pct, plural, qty } from "../lib/format";
 import { cleanCompanyDisplayName } from "../lib/safeMath";
 import { href } from "../lib/router";
+import { useEngineQuery } from "../lib/useEngineQuery";
 import { buildExecutiveDigest } from "../lib/workspaceMode";
 import { planFreshness, store, useStore } from "../state/store";
 
@@ -54,13 +54,18 @@ function buildQuickShocks(ds: Dataset): QuickShock[] {
 }
 
 export function ExecutiveBrief({ ds }: { ds: Dataset }) {
-  const s = useStore((x) => x);
+  const planRun = useStore((x) => x.runs.plan);
+  const financeRun = useStore((x) => x.runs.finance);
+  const towerRun = useStore((x) => x.runs.tower);
+  const promiseRun = useStore((x) => x.runs.promise);
+  const planning = useStore((x) => !!x.planning);
+  const blocking = useStore((x) => !!x.validation?.blocking || x.schemaErrors.length > 0);
   const cur = ds.settings.currency;
 
-  const plan = s.runs.plan.data?.ok ? s.runs.plan.data : null;
-  const finance = s.runs.finance.data?.ok ? s.runs.finance.data : null;
-  const tower = s.runs.tower.data?.ok ? s.runs.tower.data : null;
-  const promise = s.runs.promise.data?.ok ? s.runs.promise.data : null;
+  const plan = planRun.data?.ok ? planRun.data : null;
+  const finance = financeRun.data?.ok ? financeRun.data : null;
+  const tower = towerRun.data?.ok ? towerRun.data : null;
+  const promise = promiseRun.data?.ok ? promiseRun.data : null;
 
   useEffect(() => {
     const st = store.get();
@@ -71,49 +76,61 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
 
   const digest = useMemo(() => buildExecutiveDigest(ds, plan, finance, tower, promise), [ds, plan, finance, tower, promise]);
   const shocks = useMemo(() => buildQuickShocks(ds), [ds]);
+  const uncostedCount = useMemo(() => uncosted(ds).length, [ds]);
+  const unpricedCount = useMemo(() => (finance?.serve?.length ? earnings(finance.serve).unpriced.length : 0), [finance]);
 
-  // Interactive 1-Click Shock Simulator state
+  // Interactive 1-Click Shock Simulator state (cleared automatically on edit or company switch)
   const [activeShock, setActiveShock] = useState<string | null>(null);
-  const [simRunning, setSimRunning] = useState(false);
-  const [simResult, setSimResult] = useState<WhatIfResult | null>(null);
-  const [simErr, setSimErr] = useState<string | null>(null);
-
-  // The risk test at its usual chances
-  const [riskRunning, setRiskRunning] = useState(false);
-  const [risk, setRisk] = useState<RiskResult | null>(null);
-  const [riskErr, setRiskErr] = useState<string | null>(null);
-
-  const runShock = async (shock: QuickShock) => {
-    setActiveShock(shock.id);
-    setSimRunning(true);
-    setSimErr(null);
-    try {
-      const res = await api.whatif(ds, [
+  const pendingShockRef = useRef<QuickShock | null>(null);
+  const simQuery = useEngineQuery(
+    () => {
+      const shock = pendingShockRef.current;
+      if (!shock) return Promise.reject(new Error("No scenario selected"));
+      return api.whatif(ds, [
         { label: "Current Plan", chips: [] },
         { label: shock.label, chips: shock.build(ds) },
       ]);
-      setSimResult(res);
-    } catch (e) {
-      setSimErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSimRunning(false);
-    }
+    },
+    [ds],
+  );
+  const simRunning = simQuery.loading;
+  const simResult = simQuery.data;
+  const simErr = simQuery.error;
+  const shownActiveShock = simRunning || simResult || simErr ? activeShock : null;
+
+  // The risk test at its usual chances (cleared automatically on edit or company switch)
+  const riskQuery = useEngineQuery(() => api.riskSimulate(ds, { trials: 100 }), [ds]);
+  const riskRunning = riskQuery.loading;
+  const risk = riskQuery.data;
+  const riskErr = riskQuery.error;
+
+  const runShock = (shock: QuickShock) => {
+    pendingShockRef.current = shock;
+    setActiveShock(shock.id);
+    void simQuery.run();
   };
 
-  const runQuickRisk = async () => {
-    setRiskRunning(true);
-    setRiskErr(null);
-    try {
-      setRisk(await api.riskSimulate(ds, { trials: 100 }));
-    } catch (e) {
-      setRiskErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setRiskRunning(false);
-    }
+  const runQuickRisk = () => {
+    void riskQuery.run();
   };
 
   const baseCase = simResult?.scenarios?.[0];
   const testCase = simResult?.scenarios?.[1];
+  const planBusy = planning || planRun.running;
+  const otifLabel = digest.otif !== null ? pct(digest.otif, 1)
+    : digest.noDemand ? "—"
+    : planRun.error ? "Failed"
+    : blocking ? "Blocked"
+    : planBusy ? "Planning…"
+    : "Not planned";
+  const orderSub = digest.noDemand ? "No demand to deliver yet"
+    : digest.otif === null
+      ? (planRun.error ? `Plan failed: ${planRun.error}` : blocking ? "Fix data errors to plan" : planBusy ? "Calculating plan…" : "Run the plan to calculate")
+    : !promise
+      ? (promiseRun.error ? `Promise check failed: ${promiseRun.error}` : promiseRun.running || planning ? "Calculating order promises…" : "Not calculated")
+    : digest.lateOrders > 0 ? `${digest.lateOrders} of ${digest.totalOrders} orders planned late`
+    : digest.totalOrders > 0 ? `All ${digest.totalOrders} orders on time`
+    : "No customer orders yet";
 
   return (
     <div data-testid="executive-brief-page">
@@ -127,32 +144,28 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
         <div className="exec-kpi-grid">
           <div className="exec-kpi">
             <div className="exec-kpi-label">Delivered on time</div>
-            <div className="exec-kpi-val num">
-              {digest.otif !== null ? pct(digest.otif, 1) : digest.noDemand ? "—" : "Planning…"}
-            </div>
+            <div className="exec-kpi-val num">{otifLabel}</div>
             <div className="exec-kpi-bar">
               <div
                 className={`exec-kpi-fill ${digest.otif !== null && digest.otif >= 0.95 ? "good" : digest.otif === null || digest.otif >= 0.85 ? "warn" : "crit"}`}
                 style={{ width: `${Math.min(100, Math.round((digest.otif ?? 0) * 100))}%` }}
               />
             </div>
-            <div className="exec-kpi-sub">
-              {digest.noDemand ? "No demand to deliver yet" : digest.otif === null ? " " : digest.lateOrders > 0
-                ? `${digest.lateOrders} of ${digest.totalOrders} orders planned late`
-                : digest.totalOrders > 0 ? `All ${digest.totalOrders} orders on time` : "No customer orders yet"}
-            </div>
+            <div className="exec-kpi-sub">{orderSub}</div>
             <a className="exec-kpi-link" href={href("plan")}>See the supply plan →</a>
           </div>
 
           <div className="exec-kpi">
             <div className="exec-kpi-label">Money in stock</div>
             <div className="exec-kpi-val num">
-              {digest.inventoryValue !== null ? money(digest.inventoryValue, cur) : "—"}
+              {uncostedCount > 0 ? "Not known" : digest.inventoryValue !== null ? money(digest.inventoryValue, cur) : "—"}
             </div>
             <div className="exec-kpi-sub">
-              {digest.workingCapitalDays !== null
-                ? `${qty(Math.round(digest.workingCapitalDays))} days of inventory on hand`
-                : "Average over the plan, all places"}
+              {uncostedCount > 0
+                ? `${plural(uncostedCount, "product")} without a cost`
+                : digest.workingCapitalDays !== null
+                  ? `${qty(Math.round(digest.workingCapitalDays))} days of inventory on hand`
+                  : "Average over the plan, all places"}
             </div>
             <a className="exec-kpi-link" href={href("inventory")}>See the stock plan →</a>
           </div>
@@ -160,12 +173,16 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
           <div className="exec-kpi">
             <div className="exec-kpi-label">Planned sales and margin</div>
             <div className="exec-kpi-val num">
-              {digest.revenue !== null ? money(digest.revenue, cur) : "—"}
+              {digest.revenue !== null && (digest.revenue > 0 || unpricedCount === 0) ? money(digest.revenue, cur) : "—"}
             </div>
             <div className="exec-kpi-sub">
-              {digest.marginPct !== null
-                ? `${pct(digest.marginPct, 1)} margin · ${money(digest.totalCost ?? 0, cur)} cost of serving it`
-                : "Over the planning period"}
+              {uncostedCount > 0
+                ? `Margin not known (${plural(uncostedCount, "product")} without a cost${unpricedCount > 0 ? ` · ${plural(unpricedCount, "product")} unpriced` : ""})`
+                : digest.marginPct !== null
+                  ? `${pct(digest.marginPct, 1)} margin · ${money(digest.totalCost ?? 0, cur)} cost of serving it${unpricedCount > 0 ? ` · ${plural(unpricedCount, "product")} unpriced left out` : ""}`
+                  : unpricedCount > 0
+                    ? `${plural(unpricedCount, "product")} without a selling price`
+                    : "Over the planning period"}
             </div>
             <a className="exec-kpi-link" href={href("finance")}>See the finance plan →</a>
           </div>
@@ -209,7 +226,7 @@ export function ExecutiveBrief({ ds }: { ds: Dataset }) {
               <button
                 key={sh.id}
                 type="button"
-                className={`exec-shock-card ${activeShock === sh.id ? "active" : ""}`}
+                className={`exec-shock-card ${shownActiveShock === sh.id ? "active" : ""}`}
                 disabled={simRunning}
                 onClick={() => runShock(sh)}
                 data-testid={`exec-shock-${sh.id}`}

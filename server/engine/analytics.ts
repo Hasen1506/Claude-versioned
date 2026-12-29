@@ -4,6 +4,7 @@ import {
   carryingRate,
   computePlanBundle,
   diffDays,
+  fxRateLookup,
   runPlan,
   runWeekLoad,
   runPlanTrace,
@@ -57,6 +58,8 @@ import { canonicalPlanInput } from "./plan/input.ts";
 import { scheduleMake, scheduleTransfer } from "./plan/leadtime.ts";
 import { toIso } from "./plan/time.ts";
 import { chipLabel } from "./changeLabel.ts";
+import { readDays } from "./money.ts";
+import { tupleKey } from "./reversals.ts";
 import { currencyOf, money, nameOf, no, r6 } from "./say.ts";
 
 // ---------------------------------------------------------------------------
@@ -242,21 +245,21 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
   const numWeeks = Math.max(1, Math.ceil(cashHorizonDays / 7));
   const cashEnd = addDays(cashStart, numWeeks * 7);
 
-  const parseTermsDays = (terms?: string | null): number | null => {
-    if (!terms) return null;
-    const lower = terms.toLowerCase();
-    if (lower.includes("cod") || lower.includes("immediate") || lower.includes("prepay")) return 0;
-    const m = terms.match(/(\d+)/);
-    return m ? Math.max(0, Number(m[1])) : null;
-  };
   const custTermsDays = (custId: string): number => {
     const rec = (ds.customers ?? []).find((c) => c.customer === custId);
-    const parsed = parseTermsDays(rec?.payment_terms);
-    if (parsed !== null) return parsed;
-    return 30;
+    const named = rec?.payment_terms || ds.sales?.payment_terms || "";
+    if (!named) return 30;
+    const t = (ds.payment_terms ?? []).find((x) => x.id === named);
+    return t ? Math.max(0, t.net_days ?? 0) : Math.max(0, readDays(named));
   };
   const vendorTermsDays = (supId: string): number => {
     const rec = (ds.vendors ?? []).find((v) => v.supplier === supId);
+    if (rec?.payment_terms) {
+      const t = (ds.payment_terms ?? []).find((x) => x.id === rec.payment_terms);
+      if (t) return Math.max(0, t.net_days ?? 0);
+      if (rec.payment_terms_days != null) return Math.max(0, rec.payment_terms_days);
+      return Math.max(0, readDays(rec.payment_terms));
+    }
     if (rec?.payment_terms_days != null) return Math.max(0, rec.payment_terms_days);
     return 30;
   };
@@ -319,7 +322,7 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
   // Outflows: unpaid supplier invoices
   for (const si of ds.supplier_invoices ?? []) {
     if (si.cancelled) continue;
-    const left = supplierInvoiceTotals(si, currencyOf(ds)).open;
+    const left = supplierInvoiceTotals(si, si.currency || currencyOf(ds)).open;
     if (left > 1e-6) {
       const amt = toCompanyCurrency(ds, left, si.currency);
       const isCredit = si.kind === "credit_memo" || si.kind === "subsequent_credit";
@@ -367,11 +370,14 @@ function runFinanceUncached(ds: Dataset): FinanceResult {
     const qty = rec.kind === "purchase" ? Math.max(0, stillToCome(raw!) - free) : rec.qty, about = { product: rec.product, qty, on: rec.start_date ?? rec.due_date };
     if (qty <= 0) continue;
     if (rec.kind === "purchase") {
-      const src = data.purchasingSourceById.get(rec.source ?? "") ?? data.purchasing_sources.find((p) => p.supplier === rec.source && p.product === rec.product && p.location === rec.location);
+      const po = raw?.po ? (ds.purchase_orders ?? []).find((p) => p.id === raw.po) : undefined;
+      const src = data.purchasingSourceById.get(rec.source ?? "") ?? data.purchasing_sources.find((p) => p.supplier === (po?.supplier ?? rec.source) && p.product === rec.product && p.location === rec.location);
+      const fallbackSup = po?.supplier ?? rec.source ?? "";
+      const fallbackCur = po?.currency ?? (ds.vendors ?? []).find((v) => v.supplier === fallbackSup)?.currency;
       const costs = src ? orderCost(data, { ...about, kind: "buy", source: src.id, price: raw?.price }).costs : null;
       const amount = costs ? Object.values(costs).reduce((a, b) => a + b, 0) + billTax(src!.id, costs.purchase)
-        : (1 + buyRate(rec.source ?? "")) * qty * (raw?.price != null ? toCompanyCurrency(ds, raw.price, (ds.vendors ?? []).find((v) => v.supplier === rec.source)?.currency) : unitValueOf(ds, rec.location, rec.product).value);
-      addCashFlow("purchase_orders", addDays(raw?.confirmed_date || raw!.due_date, vendorTermsDays(src?.supplier ?? rec.source ?? "")), amount, true);
+        : (1 + buyRate(fallbackSup)) * qty * (raw?.price != null ? toCompanyCurrency(ds, raw.price, fallbackCur) : unitValueOf(ds, rec.location, rec.product).value);
+      addCashFlow("purchase_orders", addDays(raw?.confirmed_date || raw!.due_date, vendorTermsDays(src?.supplier ?? fallbackSup)), amount, true);
       continue;
     }
     const make = rec.kind === "production" ? data.productionSourceById.get(rec.source ?? "") ?? data.production_sources.find((p) => p.product === rec.product && p.location === rec.location) : null;
@@ -500,17 +506,19 @@ function checkChange(ds: Dataset, c: Record<string, unknown>) {
   if (!(kind in NUMBER_OF)) no(`"${kind}" is not a change this comparison knows.`);
   const field = NUMBER_OF[kind];
   if (field && !Number.isFinite(Number(c[field] ?? NaN))) no(`${chipName(kind)} needs a number of ${field === "pct" ? "per cent" : "days"}.`);
-  const known = (key: string, what: string, ids: () => (string | undefined)[], needed = false) => {
+  const known = (key: string, what: string, ids: () => (string | undefined)[], needed = false, fold = false) => {
     const id = c[key];
     if (id == null || id === "") { if (needed) no(`${chipName(kind)} needs a ${what}.`); return; }
-    if (!ids().includes(String(id))) no(`This company has no ${what} "${String(id)}".`);
+    const target = fold ? String(id).toUpperCase() : String(id);
+    const list = ids().map((x) => (fold && x != null ? x.toUpperCase() : x));
+    if (!list.includes(target)) no(`This company has no ${what} "${String(id)}".`);
   };
   const suppliers = () => (ds.purchasing_sources ?? []).map((x) => x.supplier);
   known("supplier", "supplier with something to buy", suppliers, kind === "supplier_out");
   known("resource", "machine", () => (ds.resources ?? []).map((r) => r.id), kind === "machine_down" || kind === "add_shift");
   known("customer", "customer", () => (ds.locations ?? []).filter((l) => l.type === "customer").map((l) => l.id), kind === "customer_price");
   known("location", "place", () => (ds.locations ?? []).map((l) => l.id));
-  known("currency", "exchange rate for", () => Object.keys(ds.settings?.fx_rates ?? {}), kind === "fx");
+  known("currency", "exchange rate for", () => Object.keys(ds.settings?.fx_rates ?? {}), kind === "fx", true);
   const products = new Set((ds.products ?? []).map((p) => p.id));
   for (const id of Array.isArray(c.products) ? c.products : []) if (!products.has(String(id))) no(`This company has no product "${String(id)}".`);
 }
@@ -560,9 +568,13 @@ export function applyWhatIfChips(base: Dataset, chips: unknown[]): Dataset {
           ps.blocked = true;
         }
       }
-      // Also remove unreceived future receipts from the downed supplier so disruption is felt immediately
+      // Also remove unreceived future receipts from the downed supplier (resolving PO and purchasing_source IDs)
       if (sup && copy.receipts) {
-        copy.receipts = copy.receipts.filter((r) => !(r.kind === "purchase" && r.source === sup));
+        const poSup = new Map((copy.purchase_orders ?? []).map((p) => [p.id, p.supplier]));
+        const psSup = new Map((copy.purchasing_sources ?? []).map((p) => [p.id, p.supplier]));
+        const receiptSupplier = (r: NonNullable<Dataset["receipts"]>[number]) =>
+          (r.po ? poSup.get(r.po) : undefined) ?? (r.source ? psSup.get(r.source) : undefined) ?? r.source ?? "";
+        copy.receipts = copy.receipts.filter((r) => !(r.kind === "purchase" && receiptSupplier(r) === sup));
       }
     } else if (kind === "lead_time") {
       const add = Number(c.days ?? 0);
@@ -612,7 +624,8 @@ export function applyWhatIfChips(base: Dataset, chips: unknown[]): Dataset {
       }
       for (const pl of copy.customer_prices ?? []) {
         if (!cust || pl.customer === cust) {
-          pl.price = r6(pl.price * factor);
+          if (pl.price != null) pl.price = r6(pl.price * factor);
+          for (const step of pl.scales ?? []) step.price = r6(step.price * factor);
         }
       }
     } else if (kind === "safety_days") {
@@ -632,8 +645,9 @@ export function applyWhatIfChips(base: Dataset, chips: unknown[]): Dataset {
       const factor = Math.max(0.01, 1 + Number(c.pct ?? 0) / 100);
       if (cur && copy.settings) {
         if (!copy.settings.fx_rates) copy.settings.fx_rates = {};
-        const prev = copy.settings.fx_rates[cur] ?? 1;
-        copy.settings.fx_rates[cur] = prev * factor;
+        const key = Object.keys(copy.settings.fx_rates).find((k) => k.toUpperCase() === cur) ?? cur;
+        const prev = fxRateLookup(copy, cur);
+        if (prev !== null) copy.settings.fx_rates[key] = prev * factor;
       }
     } else if (kind === "supplier_price") {
       const factor = Math.max(0, 1 + Number(c.pct ?? 0) / 100);
@@ -1043,8 +1057,8 @@ export function runAsk(ds: Dataset, question: string): AskAnswer {
 export function runStrategyAdvisor(ds: Dataset): StrategyAdvisor {
   const net = buildNetworkView(ds);
   const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
-  const lpByKey = new Map((ds.location_products ?? []).map((lp) => [`${lp.location}|${lp.product}`, lp]));
-  const nodeByKey = new Map(net.nodes.map((n) => [`${n.location}|${n.product}`, n]));
+  const lpByKey = new Map((ds.location_products ?? []).map((lp) => [tupleKey(lp.location, lp.product), lp]));
+  const nodeByKey = new Map(net.nodes.map((n) => [tupleKey(n.location, n.product), n]));
   const laneById = new Map((ds.lanes ?? []).map((l) => [l.id, l]));
   const psById = new Map((ds.production_sources ?? []).map((p) => [p.id, p]));
   const purchById = new Map((ds.purchasing_sources ?? []).map((p) => [p.id, p]));
@@ -1067,34 +1081,41 @@ export function runStrategyAdvisor(ds: Dataset): StrategyAdvisor {
   };
 
   const ltOf = (loc: string, prod: string): number => {
-    const n = nodeByKey.get(`${loc}|${prod}`);
+    const n = nodeByKey.get(tupleKey(loc, prod));
     return optLeadTime(n?.options?.[0]);
   };
 
   const scratchMemo = new Map<string, number>();
-  const scratchDaysOf = (loc: string, prod: string, seen = new Set<string>()): number => {
-    const k = `${loc}|${prod}`;
-    if (scratchMemo.has(k)) return scratchMemo.get(k)!;
-    if (seen.has(k)) return 0;
+  const scratchDaysOf = (loc: string, prod: string, seen = new Set<string>()): { days: number; cycled: boolean } => {
+    const k = tupleKey(loc, prod);
+    if (scratchMemo.has(k)) return { days: scratchMemo.get(k)!, cycled: false };
+    if (seen.has(k)) return { days: 0, cycled: true };
     const n = nodeByKey.get(k);
     const opt = n?.options?.[0];
-    if (!opt) return 0;
+    if (!opt) return { days: 0, cycled: false };
     const nextSeen = new Set(seen);
     nextSeen.add(k);
     const ownLt = optLeadTime(opt);
     let maxUp = 0;
+    let cycled = false;
     if (opt.kind === "transfer") {
       const orig = optOrigin(opt);
-      if (orig) maxUp = scratchDaysOf(orig, prod, nextSeen);
+      if (orig) {
+        const up = scratchDaysOf(orig, prod, nextSeen);
+        maxUp = up.days;
+        cycled = up.cycled;
+      }
     } else if (opt.kind === "make") {
       const ps = psById.get(opt.source_id);
       for (const comp of ps?.components ?? []) {
-        maxUp = Math.max(maxUp, scratchDaysOf(loc, comp.product, nextSeen));
+        const up = scratchDaysOf(loc, comp.product, nextSeen);
+        maxUp = Math.max(maxUp, up.days);
+        if (up.cycled) cycled = true;
       }
     }
     const total = ownLt + maxUp;
-    scratchMemo.set(k, total);
-    return total;
+    if (!cycled) scratchMemo.set(k, total);
+    return { days: total, cycled };
   };
 
   // Group distinct demanded products by where they are sold
@@ -1117,7 +1138,7 @@ export function runStrategyAdvisor(ds: Dataset): StrategyAdvisor {
       let firstLeg: number | null = null;
       const visited = new Set<string>([curLoc]);
       while (true) {
-        const n = nodeByKey.get(`${curLoc}|${prodId}`);
+        const n = nodeByKey.get(tupleKey(curLoc, prodId));
         const opt = n?.options?.[0];
         const orig = optOrigin(opt);
         if (!opt || opt.kind !== "transfer" || !orig) break;
@@ -1129,17 +1150,17 @@ export function runStrategyAdvisor(ds: Dataset): StrategyAdvisor {
         curLoc = orig;
       }
 
-      const srcNode = nodeByKey.get(`${curLoc}|${prodId}`);
+      const srcNode = nodeByKey.get(tupleKey(curLoc, prodId));
       const srcOpt = srcNode?.options?.[0];
       const made = srcOpt?.kind === "make";
       const assembleDays = made ? Math.round((ltOf(curLoc, prodId) + delivery) * 10) / 10 : null;
-      const scratchDays = Math.round((scratchDaysOf(curLoc, prodId) + delivery) * 10) / 10;
+      const scratchDays = Math.round((scratchDaysOf(curLoc, prodId).days + delivery) * 10) / 10;
       const fromStockDays = Math.round((firstLeg ?? 0) * 10) / 10;
       const waitDays = prod.customer_wait_days ?? null;
 
       const lp = made
-        ? (lpByKey.get(`${curLoc}|${prodId}`) ?? lpByKey.get(`${soldLoc}|${prodId}`))
-        : (lpByKey.get(`${soldLoc}|${prodId}`) ?? lpByKey.get(`${curLoc}|${prodId}`));
+        ? (lpByKey.get(tupleKey(curLoc, prodId)) ?? lpByKey.get(tupleKey(soldLoc, prodId)))
+        : (lpByKey.get(tupleKey(soldLoc, prodId)) ?? lpByKey.get(tupleKey(curLoc, prodId)));
       const strategy = lp?.strategy ?? "MTS_CONSUME";
 
       let advised: "MTO" | "ATO" | "MTS_CONSUME" | null = null;
@@ -1172,7 +1193,7 @@ export function runStrategyAdvisor(ds: Dataset): StrategyAdvisor {
         product: prodId,
         sold_at: soldLoc,
         kept_at: srcOpt ? curLoc : null,
-        set_at: lpByKey.has(`${soldLoc}|${prodId}`) ? soldLoc : curLoc,
+        set_at: lpByKey.has(tupleKey(soldLoc, prodId)) ? soldLoc : curLoc,
         made,
         strategy,
         wait_days: waitDays,

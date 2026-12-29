@@ -1,13 +1,14 @@
 /** Between a request and where things are kept: what it reads is there first, and what it changed is kept before it is told so. */
 import type { NextFunction, Request, Response } from "express";
 import { openFolders, saved, storageTrouble, storesElsewhere } from "../files.ts";
-import { getCompany, listCompanies, memberOf } from "../company/records.ts";
+import { allCompanies, getCompany, hashSecret, listCompanies, memberOf } from "../company/records.ts";
 import { guestKey } from "../company/guests.ts";
 import { browserSpace } from "../company/workspace.ts";
-import { Refused } from "../refused.ts";
 import { failureOf } from "./failure.ts";
 import { requireSignIn } from "../accounts.ts";
-import { ipOf, text, who } from "./request.ts";
+import { ipOf, notNow, routePolicy, text, who } from "./request.ts";
+
+export { notNow };
 
 /** An answer waits until everything written so far is kept for good; when that fails, the answer is that it failed. */
 export function holdAnswers(req: Request, res: Response, next: NextFunction) {
@@ -26,33 +27,56 @@ export function holdAnswers(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
-/** Not available without storage. Everything else is a calculation or a fixed list, and needs none: it works for everybody,
- *  unless this server calculates only for people it knows. */
-const STORED = /^\/(auth|companies|portal|versions|sop\/cycles|whatif\/keep|tower\/items)(\/|$)/;
-const WORKSPACE = /^\/(versions|whatif|sop\/cycles|tower|cycles)(\/|$)/;
-
-export const notNow = () => new Refused("This app can't reach the place where it keeps accounts and shared companies, so that is not available right now.", 503);
-
 /** Fetch the company or browser space a request is about, for people who may see it: others must cost nothing. */
 export async function openFirst(req: Request, _res: Response, next: NextFunction) {
-  if (!storesElsewhere || /^\/(health|auth\/(config|csrf))$/.test(req.path)) return next();
+  const policy = routePolicy(req.path);
+  if (policy.skipOpen) return next();
+  if (!storesElsewhere) {
+    if (!text(req.get("x-company")) && policy.workspace && !who(req).user) {
+      const key = text(req.get("x-browser-key"));
+      if (browserSpace(key, ipOf(req))) guestKey(ipOf(req), key);
+    }
+    return next();
+  }
   if (storageTrouble()) {
-    if (requireSignIn() || STORED.test(req.path)) throw notNow();
+    if (requireSignIn() || policy.stored) throw notNow();
     return next();
   }
   const { user } = who(req), folders = new Set<string>();
-  for (const id of [text(req.get("x-company")), /^\/companies\/([^/]+)/.exec(req.path)?.[1] ?? ""]) {
+  const urlCompany = /^\/companies\/([^/]+)/i.exec(req.path)?.[1] ?? "";
+  for (const id of [text(req.get("x-company")), urlCompany]) {
     const c = getCompany(id);
     if (c && user && memberOf(c, user)) folders.add(`companies/${c.id}`);
   }
-  if (!text(req.get("x-company")) && WORKSPACE.test(req.path)) {
+  // Preserve folder opening for valid ERP API keys and live supplier portal links without recording last_used here.
+  if (urlCompany && /^\/companies\/[^/]+\/erp(\/|$)/.test(policy.path)) {
+    const c = getCompany(urlCompany);
+    const key = req.get("x-api-key") || (!user && /^Bearer\s+(\S+)$/i.exec(req.get("authorization") ?? "")?.[1]) || "";
+    if (c && key) {
+      const h = hashSecret(key.trim());
+      if (c.apiKeys.some((k) => k.token_hash === h && !k.revoked_at)) folders.add(`companies/${c.id}`);
+    }
+  }
+  if (/^\/portal(\/|$)/.test(policy.path)) {
+    const portal = req.get("x-portal-token")?.trim();
+    if (portal) {
+      const h = hashSecret(portal), now = Date.now();
+      for (const c of allCompanies()) {
+        if (c.portalLinks.some((l) => l.token_hash === h && !l.revoked_at && Date.parse(l.expires_at) > now)) {
+          folders.add(`companies/${c.id}`);
+          break;
+        }
+      }
+    }
+  }
+  if (!text(req.get("x-company")) && policy.workspace) {
     const key = text(req.get("x-browser-key")), s = browserSpace(key, ipOf(req));
     if (s) {
       if (!user) guestKey(ipOf(req), key);
       folders.add(s.dir);
     }
   }
-  if (user && req.path === "/auth/account/export") for (const c of listCompanies(user)) folders.add(`companies/${c.id}`);
+  if (user && policy.path === "/auth/account/export") for (const c of listCompanies(user)) folders.add(`companies/${c.id}`);
   await openFolders([...folders]);
   next();
 }

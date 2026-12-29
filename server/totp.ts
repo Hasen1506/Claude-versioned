@@ -22,8 +22,10 @@ export const totpStep = (now = Date.now()) => Math.floor(now / 30_000);
 
 /** The time step a code belongs to (one either side of now is accepted), or null. Used steps are refused by `after`. */
 export function totpMatch(secret: string, code: string, after: number, now = Date.now()): number | null {
+  if (!/^\d{6}$/.test(code)) return null;
+  const given = Buffer.from(code);
   for (const step of [totpStep(now) - 1, totpStep(now), totpStep(now) + 1]) {
-    if (step > after && crypto.timingSafeEqual(Buffer.from(totpCode(secret, step)), Buffer.from(code.padEnd(6).slice(0, 6)))) return step;
+    if (step > after && crypto.timingSafeEqual(Buffer.from(totpCode(secret, step)), given)) return step;
   }
   return null;
 }

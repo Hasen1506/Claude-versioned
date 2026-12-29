@@ -1,5 +1,5 @@
 // Near-term demand from open orders, the price and promotion test, and forecasts that add up over every level.
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { api } from "../api/client";
 import { FROM_ORDERS, type OrdersAheadResult } from "../../../../server/engine/ordersAheadTypes";
 import type { PriceTestResult } from "../../../../server/engine/priceTestTypes";
@@ -8,6 +8,7 @@ import { CardTable, Edits, Panel, Reading, StatTile } from "../components/ui";
 import { useWidth } from "../components/charts";
 import { day, dayShort, exactMoney, money, pct, plural, qty } from "../lib/format";
 import { Loc, Prod, useNames } from "../lib/names";
+import { useEngineQuery } from "../lib/useEngineQuery";
 import { store, useStore } from "../state/store";
 
 type SubMode = "sensing" | "causal" | "hierarchy";
@@ -122,16 +123,18 @@ const asShare = (text: string) => (text.trim() === "" || !Number.isFinite(Number
 function OrdersAhead({ ds }: { ds: Dataset }) {
   const me = useStore((s) => s.session?.user.email ?? "");
   const [count, setCount] = useState(4), [usual, setUsual] = useState<string[]>([]), [all, setAll] = useState(false);
-  const [data, setData] = useState<OrdersAheadResult | null>(null), [err, setErr] = useState<string | null>(null), [done, setDone] = useState("");
+  const [done, setDone] = useState("");
+  const query = useEngineQuery(
+    () => api.ordersAhead(ds, { periods: count, on_order: Array.from({ length: count }, (_, i) => asShare(usual[i] ?? "")) }),
+    [ds, count, usual],
+  );
+  const data = query.data;
+  const err = query.error;
 
   useEffect(() => {
-    let live = true;
-    const t = window.setTimeout(() => {
-      api.ordersAhead(ds, { periods: count, on_order: Array.from({ length: count }, (_, i) => asShare(usual[i] ?? "")) })
-        .then((r) => { if (live) { setData(r); setErr(null); } }, (e) => { if (live) setErr(e instanceof Error ? e.message : String(e)); });
-    }, 150);
-    return () => { live = false; window.clearTimeout(t); };
-  }, [ds, count, usual]);
+    const t = window.setTimeout(() => { void query.run(); }, 150);
+    return () => window.clearTimeout(t);
+  }, [ds, count, usual, query.run]);
 
   const unit = data?.period ?? "week", t = data?.totals;
   const use = () => {
@@ -241,19 +244,21 @@ function PriceTest({ ds }: { ds: Dataset }) {
   const nm = useNames(), cur = ds.settings.currency;
   const [promo, setPromo] = useState(""), [price, setPrice] = useState(0), [discount, setDiscount] = useState(15), [other, setOther] = useState(0);
   const [assumed, setAssumed] = useState(1.5), [name, setName] = useState(""), [csv, setCsv] = useState(""), [open, setOpen] = useState(false);
-  const [data, setData] = useState<PriceTestResult | null>(null), [err, setErr] = useState<string | null>(null);
   const series = useMemo(() => parseDriverCsv(csv), [csv]);
+  const query = useEngineQuery(
+    () => api.priceTest(ds, {
+      promo_product: promo || null, price_change_pct: price, promo_discount_pct: discount, other_change_pct: other,
+      assumed_response: assumed, other_name: name, ...(series.length ? { series } : {}),
+    }),
+    [ds, promo, price, discount, other, assumed, name, series],
+  );
+  const data = query.data;
+  const err = query.error;
 
   useEffect(() => {
-    let live = true;
-    const t = window.setTimeout(() => {
-      api.priceTest(ds, {
-        promo_product: promo || null, price_change_pct: price, promo_discount_pct: discount, other_change_pct: other,
-        assumed_response: assumed, other_name: name, ...(series.length ? { series } : {}),
-      }).then((r) => { if (live) { setData(r); setErr(null); } }, (e) => { if (live) { setErr(e instanceof Error ? e.message : String(e)); setData(null); } });
-    }, 150);
-    return () => { live = false; window.clearTimeout(t); };
-  }, [ds, promo, price, discount, other, assumed, name, series]);
+    const t = window.setTimeout(() => { void query.run(); }, 150);
+    return () => window.clearTimeout(t);
+  }, [ds, promo, price, discount, other, assumed, name, series, query.run]);
 
   const change = (v: number | null) => (v === null ? "Not known" : `${v > 0 ? "+" : v < 0 ? "−" : ""}${money(Math.abs(v), cur)}`);
   const t = data?.totals;
@@ -335,24 +340,16 @@ function PriceTest({ ds }: { ds: Dataset }) {
 function HierarchyWorkbench({ ds }: { ds: Dataset }) {
   const [presetId, setPresetId] = useState<string>("full6");
   const [levelFilter, setLevelFilter] = useState<string>("all");
-  const [data, setData] = useState<HierarchicalForecastResult | null>(null);
-  const [err, setErr] = useState<string | null>(null), [all, setAll] = useState(false);
+  const [all, setAll] = useState(false);
 
   const preset = HIERARCHY_PRESETS.find((p) => p.id === presetId) ?? HIERARCHY_PRESETS[0];
-
-  const run = useCallback(async () => {
-    setErr(null);
-    try {
-      const res = (await api.demandHierarchy(ds, { levels: preset.levels })) as HierarchicalForecastResult;
-      setData(res);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
-    }
-  }, [ds, preset]);
-
-  useEffect(() => {
-    void run();
-  }, [run]);
+  const query = useEngineQuery(
+    () => api.demandHierarchy(ds, { levels: preset.levels }) as Promise<HierarchicalForecastResult>,
+    [presetId],
+    { auto: true },
+  );
+  const data = query.data;
+  const err = query.error;
 
   const visibleNodes = useMemo(() => {
     if (!data) return [];
@@ -386,7 +383,7 @@ function HierarchyWorkbench({ ds }: { ds: Dataset }) {
         <div className="grid-auto">
           <StatTile label="Total forecast on its own" value={qty(data.summary.base_total)} sub="From the sales of all products together" />
           <StatTile label="Sum of the products" value={qty(data.summary.bottom_up_total)} sub="What the plan uses" />
-          <StatTile label="Agreed total" value={qty(data.summary.mint_total)} sub={`${signedPct(data.summary.bottom_up_total > 0 ? (data.summary.mint_total / data.summary.bottom_up_total - 1) * 100 : 0)} against the sum of the products`} />
+          <StatTile label="Agreed total" value={qty(data.summary.mint_total)} sub={data.summary.bottom_up_total > 0 ? `${signedPct((data.summary.mint_total / data.summary.bottom_up_total - 1) * 100)} against the sum of the products` : "—"} />
           <StatTile label="Adds up at every level" value={data.max_coherence_error < 1e-6 ? "Yes" : "No"} sub={`${plural(data.leaf_count, "product and place", "products and places")} on ${data.levels.length} levels`} />
         </div>
         <Panel flush title="Level by level" actions={visibleNodes.length > 60 && <button className="btn sm" onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${visibleNodes.length}`}</button>}>

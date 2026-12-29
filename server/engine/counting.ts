@@ -28,7 +28,7 @@ const amount = (e: Entry): number => {
 /** Brings the books to what was counted: a movement for each batch that differs. */
 function adjust(ds: Dataset, at: { location: string; product: string; date: string; note: string; doc: string | null }, diff: number, kinds: Kind[], batch?: string | null): string[] {
   const line = { type: "adjustment" as const, date: at.date, location: at.location, product: at.product, note: at.note, doc: at.doc }, put = (p: Piece) => record(ds, { ...line, qty: p.qty, ...pieceFields(p) });
-  if (diff < 0) return takeOut(ds, at.location, at.product, -diff, { from: kinds, batch: batch === null ? undefined : batch, expired: true, counting: true, on: at.date }).map((p) => put({ ...p, qty: -p.qty }));
+  if (diff < 0) return takeOut(ds, at.location, at.product, -diff, { from: kinds, batch, strictBatch: batch === null, expired: true, counting: true, on: at.date }).map((p) => put({ ...p, qty: -p.qty }));
   const p: Piece = { batch: batch ? receivedBatch(ds, at.product, at.date, { batch }) : null, stock_type: kinds[0], qty: diff };
   putIn(ds, at.location, at.product, diff, p.stock_type, true);
   if (p.stock_type === "quality") attachQmLotInPlace(ds, { location: at.location, product: at.product, qty: diff, batch: p.batch ?? undefined, origin: "stock_audit", date: at.date, note: at.note });
@@ -50,7 +50,7 @@ export function countStock(ds: Dataset, entries: Entry[], o: { date: string; by:
     items.push({ location: e.location, product: e.product, batch: e.batch || null, stock_type: kinds[0], book_qty: book, counted: qty, counted_by: o.by });
     if (Math.abs(diff) <= EPS) continue;
     off += 1;
-    movements.push(...adjust(ds, { location: e.location, product: e.product, date: o.date, note: o.note || `Counted ${qty}, the books said ${book}`, doc }, diff, kinds, e.batch));
+    movements.push(...adjust(ds, { location: e.location, product: e.product, date: o.date, note: o.note || `Counted ${qty}, the books said ${book}`, doc }, diff, kinds, e.batch || undefined));
   }
   if (doc) sheetsOf(ds).push({ id: doc, date: o.date, status: "posted", block: false, items, note: "Counted and posted at once", posted_doc: movements[0] ?? null, book_basis: "at_count", counted_on: o.date });
   const same = counted.length - off;

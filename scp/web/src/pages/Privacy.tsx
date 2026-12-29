@@ -19,7 +19,7 @@ export function Privacy() {
           <p>Google learns that you signed in here. The companies you choose to save there are kept in a database run by Google, readable by your Google account and by whoever administers this app. Until you press that button, the app contacts no Google service.</p>
         </Panel>
         <Panel title="Cookies and tracking">
-          <p>One cookie, set when you sign in, keeps you signed in for up to 30 days. There is no advertising, no visitor tracking and nothing loaded from other sites.</p>
+          <p>When you sign in, two cookies are set: a session cookie that keeps you signed in for up to 30 days, and a CSRF token cookie (<code>scp_csrf</code>) that protects your changes. There is no advertising, no visitor tracking and nothing loaded from other sites.</p>
         </Panel>
       </div>
     </>

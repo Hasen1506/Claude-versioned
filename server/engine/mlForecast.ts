@@ -180,9 +180,13 @@ export function fitSarima(train: number[], seasonLen: number): SarimaState {
       for (let j = 0; j < p; j++) XtX[i][j] += x[i] * x[j];
     }
   }
-  // L2 regularization guarantees stationarity / non-exploding recursive diffs
-  for (let i = 1; i < p; i++) XtX[i][i] += 1.25;
-  XtX[0][0] += 0.25;
+  // Scale-invariant L2 regularization guarantees stationarity across small and large unit magnitudes (ED-34).
+  const m = Math.max(1, diff.length - maxLag);
+  let diffVar = 0;
+  for (let t = maxLag; t < diff.length; t++) diffVar += diff[t] * diff[t];
+  const diffScale = Math.max(1e-12, diffVar / m);
+  for (let i = 1; i < p; i++) XtX[i][i] += 0.1 * m * diffScale;
+  XtX[0][0] += 0.05 * m;
 
   const beta = solveLinear(XtX, Xty);
   const intercept = beta[0] * 0.5; // dampen drift on differenced series
@@ -314,12 +318,22 @@ export function fitHoltWintersMultiplicative(train: number[], s: number): HwMult
   const beta = 0.08;
   const gamma = 0.22;
   const eps = 1e-4;
-  const firstMean = Math.max(eps, train.slice(0, s).reduce((a, b) => a + b, 0) / s);
-  const secondMean = Math.max(eps, train.slice(s, 2 * s).reduce((a, b) => a + b, 0) / s);
+  const firstLen = Math.min(s, train.length);
+  const firstMean = Math.max(eps, firstLen > 0 ? train.slice(0, firstLen).reduce((a, b) => a + b, 0) / firstLen : 0);
+  const secondLen = Math.min(s, Math.max(0, train.length - s));
   let level = firstMean;
-  let trend = (secondMean - firstMean) / s;
+  let trend = 0;
+  if (secondLen === s) {
+    const secondMean = Math.max(eps, train.slice(s, 2 * s).reduce((a, b) => a + b, 0) / s);
+    trend = (secondMean - firstMean) / s;
+  } else if (secondLen > 0) {
+    // Matched-pair slope avoids biasing partial 2nd season against full 1st season mean (ED-5).
+    let diff = 0;
+    for (let i = 0; i < secondLen; i++) diff += Math.max(eps, train[s + i]) - Math.max(eps, train[i]);
+    trend = diff / (secondLen * s);
+  }
   const seasonals = new Array(s).fill(1);
-  for (let i = 0; i < s; i++) {
+  for (let i = 0; i < firstLen; i++) {
     seasonals[i] = Math.min(3, Math.max(0.2, Math.max(eps, train[i]) / firstMean));
   }
   for (let t = s; t < train.length; t++) {
@@ -612,7 +626,8 @@ export function fitRandomForest(vals: number[], promoFlags: number[], seasonLen:
         const pick = Math.floor(rand() * pool.length);
         subset.push(pool.splice(pick, 1)[0]);
       }
-      trees.push(buildCartTree(X, y, sample, 0, 4, 0.5, 2, subset, null));
+      // Random Forest fits raw target values (not residuals), so l2Lambda must be 0 to avoid shrinkage toward zero (ED-12).
+      trees.push(buildCartTree(X, y, sample, 0, 4, 0, 2, subset, null));
     }
   }
 
@@ -747,16 +762,18 @@ export function fitStackedMetaWeights(
   // Initialize uniform weights on simplex
   let w = new Array(k).fill(1 / k);
 
-  // Compute scale for step size
-  let maxNorm = 1;
+  // Trace of P'P / m upper-bounds the largest eigenvalue across correlated models (prevents overshoot vs maxNorm).
+  let trace = 0;
   for (let i = 0; i < k; i++) {
     let s = 0;
     for (let t = 0; t < m; t++) s += backtestMatrix[i][t] ** 2;
-    if (s > maxNorm) maxNorm = s;
+    trace += s / m;
   }
-  const lr = 0.25 / Math.max(1e-6, maxNorm / m);
+  const ridge = 1e-3 * (trace / k);
+  const lipschitz = 2 * Math.max(1e-12, trace + ridge);
+  const lr = 1 / lipschitz;
 
-  // Projected gradient descent onto simplex (w_i >= 0, sum w_i = 1) with slight L2 shrinkage toward uniform
+  // Projected gradient descent onto simplex (w_i >= 0, sum w_i = 1) with slight L2 shrinkage toward uniform (ED-34).
   const projectSimplex = (v: number[]): number[] => {
     const u = [...v].sort((a, b) => b - a);
     let cssv = 0;
@@ -770,6 +787,7 @@ export function fitStackedMetaWeights(
     return v.map((x) => Math.max(0, x - theta));
   };
 
+  const target = 1 / k;
   for (let iter = 0; iter < 60; iter++) {
     const grad = new Array(k).fill(0);
     for (let t = 0; t < m; t++) {
@@ -778,7 +796,7 @@ export function fitStackedMetaWeights(
       const err = pred - actuals[t];
       for (let i = 0; i < k; i++) grad[i] += (2 / m) * err * backtestMatrix[i][t];
     }
-    const next = w.map((wi, i) => wi - lr * grad[i]);
+    const next = w.map((wi, i) => wi - lr * (grad[i] + 2 * ridge * (wi - target)));
     w = projectSimplex(next);
   }
   return w;

@@ -65,16 +65,28 @@ function withVariant(ds: Dataset, req: VariantRequest): { dataset: Dataset; prod
     else components.push({ product: o.add_product, qty: r4(o.add_qty! * out), scrap: 0 } as (typeof components)[number]);
   }
   const own = recipe as Source & { unit_cost?: number }, extra = chosen.reduce((s, o) => s + (o.cost_delta ?? 0), 0);
+  const priceDelta = chosen.reduce((s, o) => s + (o.price_delta ?? 0), 0);
   const mine: Source & { unit_cost?: number } = { ...structuredClone(own), id: `PS-${id}`, product: id, components, bom_alternatives: [], co_products: [], unit_cost: undefined,
-    conversion_cost_per_unit: r2((own.unit_cost || own.conversion_cost_per_unit || 0) + extra) };
+    conversion_cost_per_unit: r2((own.conversion_cost_per_unit ?? 0) + extra) };
   const product = { ...base, id, name: `${base.name || base.id}, ${chosen.map((o) => o.name).join(", ")}`, standard_cost: null,
-    price: base.price == null ? null : r2(base.price + chosen.reduce((s, o) => s + (o.price_delta ?? 0), 0)) };
+    price: base.price == null ? null : r2(base.price + priceDelta) };
+  const existingCustomerPrices = ds.customer_prices ?? [];
+  const overridden = new Set(existingCustomerPrices.filter((cp) => cp.product === id).map((cp) => cp.customer));
+  const inheritedCustomerPrices = existingCustomerPrices
+    .filter((cp) => cp.product === base.id && !overridden.has(cp.customer))
+    .map((cp) => ({
+      ...cp,
+      product: id,
+      ...(cp.price == null ? {} : { price: r2(cp.price + priceDelta) }),
+      ...(cp.scales?.length ? { scales: cp.scales.map((sc) => ({ ...sc, price: r2(sc.price + priceDelta) })) } : {}),
+    }));
   const same = (x: { id: string }) => x.id !== id && x.id !== mine.id;
   const place = { location: recipe.location, product: id, on_hand: 0, strategy: "MTO", procurement: "make" } as NonNullable<Dataset["location_products"]>[number];
   return { product: id, chosen, recipe, dataset: { ...ds,
     products: [...(ds.products ?? []).filter(same), product as NonNullable<Dataset["products"]>[number]],
     production_sources: [...(ds.production_sources ?? []).filter(same), mine],
     location_products: (ds.location_products ?? []).some((x) => x.location === recipe.location && x.product === id) ? ds.location_products : [...(ds.location_products ?? []), place],
+    ...(inheritedCustomerPrices.length ? { customer_prices: [...existingCustomerPrices, ...inheritedCustomerPrices] } : {}),
     // every route that carries the product carries its variant
     lanes: (ds.lanes ?? []).map((l) => (l.products?.includes(base.id) && !l.products.includes(id) ? { ...l, products: [...l.products, id] } : l)) } };
 }

@@ -230,6 +230,7 @@ function bop(ds: Dataset, P: Promiser): [OrderPromise[], S["BopRow"][], Issue[]]
   const cascade = [...segs].sort((a, b) => STRATEGY_ORDER[a.strategy ?? "redistribute"] - STRATEGY_ORDER[b.strategy ?? "redistribute"])
     .flatMap((sg) => indexed.filter(([k]) => segOf.get(k) === sg)
       .sort((a, b) => compareInSegment(sg, [a[1], a[2]], [b[1], b[2]])));
+  P.ensureHeld();
   const snapshot = P.snapshot();
   const keep = (key: string, d: Order) => finish(blank(key, d, list(kept.get(key)).map((c) => P.register(d, c))));
   const frozen = new Set<string>();

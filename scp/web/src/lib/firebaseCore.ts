@@ -65,7 +65,7 @@ export interface CloudCompanyMeta {
   updatedAt: string;
 }
 
-const VALID_THEMES = new Set(["light", "classic", "noir", "sepia"]);
+const VALID_THEMES = new Set(["light", "classic", "noir", "sepia", "water"]);
 const VALID_FONTS = new Set(["jakarta", "inter"]);
 
 function currentPrefs(): { theme: string; font: string } {
@@ -167,16 +167,22 @@ export function watchUser(cb: (user: User | null) => void): () => void {
   return onAuthStateChanged(auth, cb);
 }
 
-export async function listCloudCompanies(uid: string): Promise<CloudCompanyMeta[]> {
+export async function listCloudCompaniesPage(
+  uid: string,
+  maxItems = 100,
+): Promise<{ companies: CloudCompanyMeta[]; hasMore: boolean }> {
   const path = `users/${uid}/companies`;
+  const cap = Math.max(1, Math.min(500, Math.trunc(maxItems)));
   try {
     const q = query(
       collection(db, "users", uid, "companies"),
       where("ownerId", "==", uid),
-      limit(25),
+      limit(cap + 1),
     );
     const snap = await getDocs(q);
-    return snap.docs
+    const hasMore = snap.docs.length > cap;
+    const companies = snap.docs
+      .slice(0, cap)
       .map((d) => {
         const data = d.data();
         return {
@@ -190,9 +196,14 @@ export async function listCloudCompanies(uid: string): Promise<CloudCompanyMeta[
         };
       })
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return { companies, hasMore };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export async function listCloudCompanies(uid: string): Promise<CloudCompanyMeta[]> {
+  return (await listCloudCompaniesPage(uid, 100)).companies;
 }
 
 export async function saveCloudCompany(

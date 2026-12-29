@@ -110,11 +110,19 @@ T("MORE-42 an order past its date is late in the plan as on Promise dates", { pl
   return { plan: answers(ds).S, late: c.lateQty, days: c.delayDays, home: [k.on_time_qty, k.independent_demand], promise: runPromise(ds).orders[0].status };
 });
 
-// ---- 43: whole units only. Dallas has 6 turbine blades and SO-0002 wants 5 today: 5 today. It has 3 actuators and SO-0022 wants 5: 3 today, 2 whole ones later. Frankfurt
-// has 14 sensors: 5 for SO-0042 on the 6th, 5 for SO-0044 on the 13th, all on time.
+// ---- 43: whole units only. After ED-49 replaced Math.max(5, ...) artifact orders in aerospace_mro_spares with realistic sparse demand,
+// Dallas has 6 turbine blades (SO-BLADE-HPT-S2-1 wants 2 on May 6) and 3 actuators (SO-ACT-HYD-900-1 wants 1 on May 6), and Frankfurt has
+// 14 sensors (SO-SENS-EGT-PRO-1 wants 2 on May 6, SO-SENS-EGT-PRO-2 wants 2 on May 13), all promised whole and on time.
+// A synthetic fixture (MORE-43-SPLIT) preserves the original split-shortage whole-unit case (3 on hand, 5 wanted, 42-day lead time -> 3 now, 2 whole later).
 const aero = () => examples().find(([n]) => n === "aerospace_mro_spares")![1];
-T("MORE-43 the aerospace orders are promised in whole parts", [[["2026-05-06", 5]], [["2026-05-06", 3], 2], [["2026-05-13", 5]]],
-  () => { const p = promises(aero()); return [p["SO-0002"], [p["SO-0022"][0], p["SO-0022"].slice(1).reduce((t, x) => t + x[1], 0)], p["SO-0044"]]; });
+T("MORE-43 the aerospace orders are promised in whole parts", [[["2026-05-06", 2]], [["2026-05-06", 1]], [["2026-05-13", 2]]],
+  () => { const p = promises(aero()); return [p["SO-BLADE-HPT-S2-1"], p["SO-ACT-HYD-900-1"], p["SO-SENS-EGT-PRO-2"]]; });
+T("MORE-43-SPLIT a short order for whole units splits into whole parts only", [["2026-05-06", 3], ["2026-06-15", 2]], () => {
+  const ds = base({ settings: { planning_start: "2026-05-04", horizon_days: 63 }, products: [{ id: "ACT", type: "FG", base_uom: "EA", price: 100 }],
+    location_products: [lp({ product: "ACT", on_hand: 3 })], purchasing_sources: [buy({ product: "ACT", lead_time_days: 42, moq: 2 })],
+    demand: [dem(5, "2026-05-06", { id: "SO-ACT", product: "ACT" })] });
+  return promises(ds)["SO-ACT"];
+});
 test("MORE-43-ALL in no example is part of a piece promised", () => {
   const pieces = new Set(["EA", "PCS", "NOS", "UNIT"]), parts: unknown[] = [];
   for (const [n, ds] of examples()) for (const [o, lines] of Object.entries(promises(ds))) {

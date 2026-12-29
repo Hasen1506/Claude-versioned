@@ -129,10 +129,22 @@ export function datedNow(ds: Dataset, today = new Date().toISOString().slice(0, 
   const DAY = 86_400_000, at = (iso: string) => Date.parse(iso.slice(0, 10) + "T00:00:00Z");
   const weeks = Math.floor((at(today) - at(ds.settings.planning_start)) / (7 * DAY));
   if (!Number.isFinite(weeks) || weeks === 0) return ds;
-  const move = (v: unknown): unknown => {
-    if (typeof v === "string") return /^\d{4}-\d{2}-\d{2}($|T)/.test(v) && !Number.isNaN(at(v)) ? new Date(at(v) + weeks * 7 * DAY).toISOString().slice(0, 10) + v.slice(10) : v;
-    if (Array.isArray(v)) return v.map(move);
-    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, move(x)]));
+  const months = Math.round((weeks * 7) / 30.4375) || 0;
+  const shiftMonth = (v: string): string => {
+    const m = /^(\d{4})-(\d{2})(-\d{2})?($|T)/.exec(v);
+    if (!m) return v;
+    const total = Number(m[1]) * 12 + (Number(m[2]) - 1) + months;
+    const y = Math.floor(total / 12), mo = total - y * 12 + 1;
+    const prefix = m[1].length + 1 + m[2].length + (m[3]?.length ?? 0);
+    return `${String(y).padStart(4, "0")}-${String(mo).padStart(2, "0")}${m[3] ? "-01" : ""}${v.slice(prefix)}`;
+  };
+  const move = (v: unknown, key = "", parent = ""): unknown => {
+    if (typeof v === "string") {
+      if (parent === "budgets" && key === "month") return shiftMonth(v);
+      return /^\d{4}-\d{2}-\d{2}($|T)/.test(v) && !Number.isNaN(at(v)) ? new Date(at(v) + weeks * 7 * DAY).toISOString().slice(0, 10) + v.slice(10) : v;
+    }
+    if (Array.isArray(v)) return v.map((x) => move(x, key, parent));
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, move(x, k, key)]));
     return v;
   };
   return move(ds) as Dataset;

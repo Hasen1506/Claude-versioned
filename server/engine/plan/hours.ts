@@ -7,6 +7,44 @@ import { dayCapacity, type Day } from "./time.ts";
 
 const DAYS = 7300; // a machine with no hours in twenty years has none
 const TINY = 1e-7;
+const TOOL_EPS = 1e-6;
+
+/** Earliest time >= `start` at which `[start, end)` fits alongside `intervals` without simultaneous occupancy exceeding `units` (`O(k log k)` sweep-line). */
+export function earliestToolSlot(
+  intervals: readonly { start: number; end: number }[],
+  start: number,
+  end: number,
+  units: number,
+  ignore?: object | null,
+): number {
+  const cap = Math.max(1, Math.round(units));
+  let occ = 0;
+  const events: [number, 1 | -1][] = [];
+  for (const x of intervals) {
+    if (x === ignore || x.start >= end - TOOL_EPS || x.end <= start + TOOL_EPS) continue;
+    if (x.start <= start + TOOL_EPS) occ += 1;
+    else events.push([x.start, 1]);
+    events.push([x.end, -1]);
+  }
+  if (occ < cap && events.length === 0) return start;
+  events.sort((a, b) => a[0] - b[0] || a[1] - b[1]); // -1 before +1 so touching [a,b),[b,c) do not overlap
+  let blocked = occ >= cap;
+  let i = 0;
+  while (i < events.length) {
+    const t = events[i][0];
+    if (!blocked && t >= end - TOOL_EPS) break;
+    while (i < events.length && events[i][0] <= t + TOOL_EPS) {
+      occ += events[i][1];
+      i += 1;
+    }
+    if (blocked) {
+      if (occ < cap) return t;
+    } else if (occ >= cap) {
+      blocked = true;
+    }
+  }
+  return blocked && events.length ? events[events.length - 1][0] : start;
+}
 
 /** One unit's hours: windows with the work done in them, regular and with overtime. */
 export class Hours {
@@ -33,7 +71,7 @@ export class Hours {
     const cal = resourceCalendar(this.ds, this.r.id), hour = this.ds.day_start_hour, extra = Math.max(0, this.r.overtime_hours_per_day);
     for (const until = this.days + 60; this.days < until; this.days++) {
       const d = this.days, day = dayCapacity(this.r, cal, this.origin + d, hour), n = day.windows.length;
-      if (Math.round(day.units) <= this.unit) continue;
+      if (Math.round(day.units) <= this.unit || day.efficiency <= 0) continue;
       day.windows.forEach(([a, b], i) => {
         const k = this.from.length - 1, start = Math.max(d * 24 + a, k >= 0 ? this.to[k] : 0), end = d * 24 + b;
         if (k >= 0 && this.late[k] > start) this.setLate(k, Math.max(this.to[k], start));
@@ -41,7 +79,7 @@ export class Hours {
         this.from.push(start);
         this.to.push(end);
         this.late.push(end);
-        this.rate.push(Math.max(0.1, day.efficiency));
+        this.rate.push(day.efficiency);
         this.cum.push(this.cum[k + 1] + (end - start) * this.rate[k + 1]);
         this.cumLate.push(0);
         this.setLate(k + 1, i === n - 1 ? end + extra : end);
@@ -113,6 +151,7 @@ export class Machines {
   private units = new Map<string, { hours: Hours; blocks: Block[] }[]>();
   private changes: Map<string, number>;
   private toolUse = new Map<string, { start: number; end: number }[]>(); // a run's own times: they move with its changeover
+  private booked = new WeakMap<Slot, Block>();
   private ds: Data;
   private origin: Day;
   readonly crews: Crews;
@@ -164,11 +203,15 @@ export class Machines {
     for (let at = from; at < before;) {
       const last = queue ? blocks[i - 1] : undefined, next = queue ? blocks[i] : undefined;
       at = Math.max(at, last?.end ?? 0);
-      if (next && next.run - at < work / 2 - TINY) { i++; continue; } // (nothing runs at more than twice its speed)
+      if (next && hours.by(next.run, ot) - hours.by(at, ot) < work - TINY) { i++; continue; }
       const setup = queue ? this.setup(resource, last, usual, product, group) : usual;
       let start = hours.open(at, ot), run = start === null ? null : hours.done(start, setup, ot);
       const crewed = asks && run !== null ? this.crews.from(hours, run, work, asks, ot, next?.run) : null, end = run === null ? null : asks ? crewed?.end ?? null : hours.done(run, work, ot);
       if (end === null) return null;
+      if (!Number.isFinite(end)) {
+        if (next) { i++; continue; }
+        return null;
+      }
       if (crewed && crewed.start > run! + TINY) (run = crewed.start, start = setup > TINY ? Math.max(start!, hours.back(run, setup) ?? start!) : run); // it isn't made ready days before the crew comes
       if (next && !this.fits(resource, hours, end, next, product, group)) { i++; continue; }
       const busy = tools.length ? this.toolsFree(tools, start!, end) : 0;
@@ -196,30 +239,37 @@ export class Machines {
     let free = start;
     for (const t of tools) {
       const units = this.crews.shifts.units(t, start, end);
-      const clash = (this.toolUse.get(t) ?? []).filter((x) => x !== but && x.start < end - 1e-6 && x.end > start + 1e-6).map((x) => x.end).sort((a, b) => a - b);
-      if (clash.length >= units) free = Math.max(free, clash[clash.length - units]);
+      const next = earliestToolSlot(this.toolUse.get(t) ?? [], start, end, units, but);
+      if (next > free) free = next;
     }
     return free;
   }
   book(slot: Slot, usual: number, product: string, group: string, order: string, tools: string[]): void {
+    const block: Block = Object.assign(slot, { usual, product, group, order, tools });
+    this.booked.set(slot, block);
     for (const t of tools) (this.toolUse.get(t) ?? this.toolUse.set(t, []).get(t)!).push(slot);
     if (slot.asks) this.crews.take(slot.asks, slot.days!);
     if (!this.limited(slot.resource)) return;
     const { hours, blocks } = this.unitsOf(slot.resource)[slot.unit];
     let i = blocks.length;
     while (i > 0 && blocks[i - 1].start >= slot.start) i--;
-    blocks.splice(i, 0, Object.assign(slot, { usual, product, group, order, tools }));
+    blocks.splice(i, 0, block);
     this.changeover(slot.resource, hours, blocks, i + 1);
   }
   /** Give a run's hours back. */
   unbook(slot: Slot, tools: string[]): void {
+    const block = this.booked.get(slot);
+    if (!block) return;
+    this.booked.delete(slot);
     for (const t of tools) {
-      const use = this.toolUse.get(t)!;
-      use.splice(use.indexOf(slot), 1);
+      const use = this.toolUse.get(t);
+      const ti = use ? use.indexOf(slot) : -1;
+      if (ti >= 0) use!.splice(ti, 1);
     }
-    if (slot.asks) this.crews.take(slot.asks, slot.days!, -1);
+    if (slot.asks && slot.days) this.crews.take(slot.asks, slot.days, -1);
     if (!this.limited(slot.resource)) return;
-    const { hours, blocks } = this.unitsOf(slot.resource)[slot.unit], i = blocks.findIndex((b) => b.start === slot.start && b.end === slot.end);
+    const { hours, blocks } = this.unitsOf(slot.resource)[slot.unit], i = blocks.indexOf(block);
+    if (i < 0) return;
     blocks.splice(i, 1);
     this.changeover(slot.resource, hours, blocks, i);
   }

@@ -1,6 +1,6 @@
 // What is still missing before the first plan.
 import type { SetupItem } from "../../types.ts";
-import { type Rec, type SetAside, at, STOCKING, counts, key, list, num } from "./lookup.ts";
+import { type Rec, type SetAside, at, plus, STOCKING, counts, key, unkey, list, num } from "./lookup.ts";
 import { runRules } from "./rules.ts";
 import { needs, supplyOptions } from "./network.ts";
 import { LEFT_OUT } from "./unfinished.ts";
@@ -16,25 +16,28 @@ const TYPE_WORD: Record<string, [string, string]> = {
 };
 const plural = (n: number) => (n !== 1 ? "s" : "");
 
-export function checklist(ds: Rec, found: ReturnType<typeof runRules>, aside: SetAside[]): SetupItem[] {
+export function checklist(_ds: Rec, found: ReturnType<typeof runRules>, aside: SetAside[]): SetupItem[] {
   const out: SetupItem[] = [];
   const add = (step: string, status: SetupItem["status"], text: string, label?: string, route?: string[]) =>
     out.push({ step, status, text, action: label && route ? { label, route } : null });
   const { ix, graph } = found;
   const locations = ix.l("locations"), products = ix.l("products"), demand = ix.l("demand"), history = ix.l("history");
-  const sources = ix.l("production_sources"), resources = ix.l("resources");
+  const sources = ix.l("production_sources"), resources = ix.l("resources"), npi = ix.l("npi");
   const locName = (id: string) => ix.locations.get(id)?.name || id;
   const prodName = (id: string) => ix.products.get(id)?.name || id;
 
   const s = ix.settings;
+  const start: string = s.planning_start;
+  const lastDay = plus(start, s.horizon_days - 1);
+  const live = (r: Rec) => (!r.valid_to || r.valid_to >= start) && (!r.valid_from || r.valid_from <= lastDay);
   const n = s.default_lot_periods, unit = s.bucket;
   const cover = s.default_lot_policy === "L4L" ? "exactly what's needed" : n === 1 ? `a ${unit}'s need` : `${n} ${unit}s' need`;
   const name = String(s.company_name).trim();
   if (name === "" || name.toLowerCase() === "my company") {
     add("company", "check", "Name your company, and check its currency, planning start and working week.", "Open your company", ["setup", "company"]);
   } else {
-    const d = new Date(at(s.planning_start));
-    const date = `${d.toLocaleDateString("en-GB", { weekday: "short", timeZone: "UTC" })} ${s.planning_start.slice(8, 10)} ${d.toLocaleDateString("en-US", { month: "short", timeZone: "UTC" })} ${d.getUTCFullYear()}`;
+    const d = new Date(at(start));
+    const date = `${d.toLocaleDateString("en-GB", { weekday: "short", timeZone: "UTC" })} ${start.slice(8, 10)} ${d.toLocaleDateString("en-US", { month: "short", timeZone: "UTC" })} ${d.getUTCFullYear()}`;
     add("company", "done", `${s.company_name}: ${s.currency}, planning from ${date}, each order covers ${cover}.`, "Open your company", ["setup", "company"]);
   }
 
@@ -50,7 +53,8 @@ export function checklist(ds: Rec, found: ReturnType<typeof runRules>, aside: Se
   else if (!sold.length) add("products", "todo", "No product is marked as a finished good, so nothing is sold. Set the type of what you sell to “finished good”.", "Open products", ["setup", "products"]);
   else add("products", "done", `${products.length} product${plural(products.length)}, ${sold.length} of them sold.`, "Open products", ["setup", "products"]);
 
-  const demanded = new Set<string>([...demand.filter((d) => d.qty > 0), ...history, ...ix.l("npi")].map((d) => d.product));
+  const usedHistory = history.filter((h) => h.date < start && h.qty > 0);
+  const demanded = new Set<string>([...demand.filter((d) => d.qty > 0), ...usedHistory, ...npi].map((d) => d.product));
   const idle = sold.filter((p) => !demanded.has(p.id));
   if (sold.length && idle.length === sold.length) {
     add("demand", "todo", "Nothing to plan yet: no product has any demand. Enter the quantities you expect to sell (a demand plan), or upload sales history to forecast from.", "Add demand", ["demand"]);
@@ -58,7 +62,12 @@ export function checklist(ds: Rec, found: ReturnType<typeof runRules>, aside: Se
     for (const p of idle) add("demand", "check", `${prodName(p.id)} has no demand and no sales history, so the plan makes none of it.`, "Add demand", ["demand"]);
     if (sold.length && !idle.length) {
       const rows = demand.filter((d) => d.qty > 0).length;
-      add("demand", "done", `Every sold product has demand (${rows} demand row${plural(rows)}${history.length ? `, ${history.length} rows of sales history` : ""}).`, "Open demand", ["demand"]);
+      const parts = [
+        `${rows} demand row${plural(rows)}`,
+        ...(usedHistory.length ? [`${usedHistory.length} rows of sales history`] : []),
+        ...(npi.length ? [`${npi.length} new-product rule${plural(npi.length)}`] : []),
+      ];
+      add("demand", "done", `Every sold product has demand (${parts.join(", ")}).`, "Open demand", ["demand"]);
     }
   }
 
@@ -72,14 +81,17 @@ export function checklist(ds: Rec, found: ReturnType<typeof runRules>, aside: Se
       if (ix.products.has(need.product) && !needed.get(k)) needed.set(k, `a component of ${prodName(ps.product)}`);
     }
   }
-  const coMade = new Set(sources.flatMap((ps) => list(ps.co_products).map((c) => key(ps.location, c.product))));
+  const liveSources = sources.filter(live);
+  const liveBuys = ix.l("purchasing_sources").filter((pu) => live(pu) && !ix.blocked(pu));
+  const coMade = new Set(liveSources.flatMap((ps) => list(ps.co_products).map((c) => key(ps.location, c.product))));
   let missing = 0;
   const unsupplied = new Set<string>();
   for (const [k, why] of needed) {
-    const [loc, prod] = k.split("\u0000");
+    const [loc, prod] = unkey(k);
     const t = ix.type(loc);
     if (!t || t === "supplier" || t === "customer" || coMade.has(k)) continue;
-    if ((graph.options.get(k) ?? supplyOptions(ix, loc, prod)).length) continue;
+    const opts = graph.options.get(k) ?? supplyOptions(ix, loc, prod);
+    if (opts.some((o) => o.kind === "transfer" || live(o.source))) continue;
     missing++;
     unsupplied.add(prod);
     const stock: number = ix.lps.get(k)?.on_hand ?? 0;
@@ -88,8 +100,8 @@ export function checklist(ds: Rec, found: ReturnType<typeof runRules>, aside: Se
   }
   for (const p of sold) {
     // said already for the place that needs it
-    if (demanded.has(p.id) && !unsupplied.has(p.id) && !sources.some((ps) => ps.product === p.id || list(ps.co_products).some((c) => c.product === p.id))
-      && !ix.l("purchasing_sources").some((pu) => pu.product === p.id)) {
+    if (demanded.has(p.id) && !unsupplied.has(p.id) && !liveSources.some((ps) => ps.product === p.id || list(ps.co_products).some((c) => c.product === p.id))
+      && !liveBuys.some((pu) => pu.product === p.id)) {
       missing++;
       add("supply", "todo", `${prodName(p.id)} is neither made nor bought anywhere.`, "Set up how it is supplied", ["setup", "product", p.id]);
     }
@@ -124,7 +136,12 @@ export function checklist(ds: Rec, found: ReturnType<typeof runRules>, aside: Se
     add("stock", "info", "No stock on hand is entered anywhere, so the plan assumes every place starts empty.", "Count stock on hand", ["execution", "count"]);
   }
 
-  const unpriced = sold.filter((p) => p.price == null && demanded.has(p.id));
+  const cpProducts = new Set(ix.l("customer_prices").filter((cp) => cp.price != null).map((cp) => cp.product));
+  const unpriced = sold.filter((p) => {
+    if (!demanded.has(p.id) || p.price != null || cpProducts.has(p.id)) return false;
+    const posDem = demand.filter((d) => d.product === p.id && d.qty > 0);
+    return !(posDem.length > 0 && posDem.every((d) => d.price != null));
+  });
   if (unpriced.length) {
     const names = unpriced.slice(0, 4).map((p) => prodName(p.id)).join(", ") + (unpriced.length > 4 ? ` and ${unpriced.length - 4} more` : "");
     const one = unpriced.length === 1;
@@ -132,7 +149,7 @@ export function checklist(ds: Rec, found: ReturnType<typeof runRules>, aside: Se
   }
 
   for (const a of aside) {
-    add("unfinished", "check", `${a.rule ? `A rule of ${a.label}` : `${LEFT_OUT[a.collection][1]} ${a.label}`} is left out until it is finished: ${a.reason}.`, "Finish it", ["data", a.collection, a.object_id.replace("/", "|")]);
+    add("unfinished", "check", `${a.rule ? `A rule of ${a.label}` : `${LEFT_OUT[a.collection][1]} ${a.label}`} is left out until it is finished: ${a.reason}.`, "Finish it", ["data", a.collection, a.object_id.replaceAll("/", "|")]);
   }
   return out;
 }

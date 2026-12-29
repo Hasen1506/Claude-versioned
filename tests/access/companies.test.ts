@@ -58,7 +58,7 @@ test("every address of a company is closed to the signed-out, to strangers, and 
     ["GET", "/scenarios/x/publication-preview", "owner"], ["POST", "/scenarios/x/publish", "owner"], ["GET", "/keys", "owner"], ["POST", "/keys", "owner"], ["DELETE", "/keys/x", "owner"],
     ["GET", "/portal-links", "planner"], ["POST", "/portal-links", "planner"], ["DELETE", "/portal-links/x", "planner"], ["GET", "/imports", "planner"], ["POST", "/imports", "planner"], ["PUT", "/imports/x", "planner"],
     ["DELETE", "/imports/x", "planner"], ["POST", "/imports/try", "planner"], ["POST", "/imports/x/run", "planner"], ["POST", "/imports/x/dry-run", "planner"], ["GET", "/messages", "viewer"], ["GET", "/mail", "viewer"],
-    ["GET", "/mail/sent", "viewer"], ["POST", "/mail", "planner"], ["PUT", "/mail/reminders", "planner"], ["POST", "/mail/reminders/send", "planner"], ["GET", "/supplier-payment-instructions/x/export", "owner"],
+    ["GET", "/mail/sent", "viewer"], ["POST", "/mail", "planner"], ["PUT", "/mail/reminders", "planner"], ["POST", "/mail/reminders/send", "planner"], ["POST", "/supplier-payment-instructions/x/export", "owner"],
     ["POST", "/erp/orders", "planner"], ["POST", "/erp/stock", "planner"], ["POST", "/erp/postings", "planner"], ["POST", "/erp/records", "planner"], ["POST", "/erp/records/products", "planner"], ["POST", "/erp/acknowledge", "planner"],
     ["GET", "/erp/records/products", "viewer"], ["GET", "/erp/purchase-orders", "viewer"], ["GET", "/erp/production-orders", "viewer"], ["GET", "/erp/transfer-orders", "viewer"],
   ];
@@ -204,7 +204,7 @@ test("history names who did what, and any kept revision comes back", async () =>
   assert.deepEqual(history.filter((h) => h.revision > 1).map((h) => [h.revision, h.user]), [[3, "Planner"], [2, "Planner"]]);
   const changes = (await owner.do("GET", `/api/companies/${cid}/changes?q=price`)).body as Json[];
   assert.deepEqual([changes[0].old, changes[0].new], [130, 140]);
-  assert.equal((await owner.do("POST", `/api/companies/${cid}/restore`, { revision: 2 })).body.saved, true);
+  assert.equal((await owner.do("POST", `/api/companies/${cid}/restore`, { revision: 2, base_revision: 3 })).body.saved, true);
   const now = await owner.open(cid);
   assert.equal((now.dataset as any).products[0].price, 130);
   assert.equal(now.meta.revision, 4);

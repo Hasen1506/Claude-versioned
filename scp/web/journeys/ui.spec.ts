@@ -80,26 +80,29 @@ test("the shop-floor board shows a team of operators as one row, not one per per
   await expect(page.getByText("shared team")).toHaveCount(1);
 });
 
-for (const theme of ["mono", "classic", "sepia", "noir", "water"]) {
-  test(`every page meets WCAG AA in the ${theme} theme, as far as a machine can tell`, async ({ page }) => {
-    test.setTimeout(240_000);
-    await page.addInitScript((t) => localStorage.setItem("scp.theme", t), theme);
-    await openExample(page, "kitchenware_network", "home");
-    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    await page.addScriptTag({ path: AXE });
-    const found: string[] = [];
-    for (const r of ROUTES) {
-      await go(page, r);
-      const hits = await page.evaluate(async () => {
-        const axe = (window as unknown as { axe: { run: (o: unknown, p: unknown) => Promise<{ violations: { id: string; nodes: { html: string; any: { message: string }[] }[] }[] }> } }).axe;
-        const res = await axe.run(document, { runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] });
-        return res.violations.map((v) => `${v.id} ×${v.nodes.length}: ${v.nodes.slice(0, 4).map((n) => `${n.html.slice(0, 110)} | ${n.any[0]?.message.slice(0, 120) ?? ""}`).join(" || ")}`);
-      });
-      found.push(...hits.map((h) => `${r}: ${h}`));
-    }
-    expect(found).toEqual([]);
-  });
-}
+test.describe("WCAG AA (axe injection)", () => {
+  test.use({ bypassCSP: true });
+  for (const theme of ["mono", "classic", "sepia", "noir", "water"]) {
+    test(`every page meets WCAG AA in the ${theme} theme, as far as a machine can tell`, async ({ page }) => {
+      test.setTimeout(240_000);
+      await page.addInitScript((t) => localStorage.setItem("scp.theme", t), theme);
+      await openExample(page, "kitchenware_network", "home");
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await page.addScriptTag({ path: AXE });
+      const found: string[] = [];
+      for (const r of ROUTES) {
+        await go(page, r);
+        const hits = await page.evaluate(async () => {
+          const axe = (window as unknown as { axe: { run: (o: unknown, p: unknown) => Promise<{ violations: { id: string; nodes: { html: string; any: { message: string }[] }[] }[] }> } }).axe;
+          const res = await axe.run(document, { runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] });
+          return res.violations.map((v) => `${v.id} ×${v.nodes.length}: ${v.nodes.slice(0, 4).map((n) => `${n.html.slice(0, 110)} | ${n.any[0]?.message.slice(0, 120) ?? ""}`).join(" || ")}`);
+        });
+        found.push(...hits.map((h) => `${r}: ${h}`));
+      }
+      expect(found).toEqual([]);
+    });
+  }
+});
 
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });

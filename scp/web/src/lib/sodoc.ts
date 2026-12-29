@@ -2,7 +2,7 @@
 // own to print, save as PDF or download, and the text of an e-mail; and (N124) the statement of account and the payment
 // reminder. Built from the selling view and the company's data; nothing is sent from here.
 import type { Dataset, InvoiceView, OrderView } from "../api/types";
-import { addDays, exactMoney, qty } from "./format";
+import { addDays, exactMoney, hasMoney, qty } from "./format";
 import { namesOf } from "./names";
 import { moneyRounder } from "../../../../server/engine/money";
 import { lineRate, taxParts, taxSplit } from "../../../../server/engine/prices";
@@ -111,9 +111,10 @@ export function invoiceDocument(
 ): string {
   const p = parts(ds, inv.customer);
   const credit = inv.kind === "credit_note";
-  const amt = (x: { qty: number; price: number }) => Math.round(x.qty * x.price * 100) / 100;
+  const round = moneyRounder(p.currency);
+  const amt = (x: { qty: number; price: number }) => round(x.qty * x.price);
   const net = inv.lines.reduce((a, l) => a + amt(l), 0);
-  const ps = taxParts(inv.lines.map((l) => ({ amount: amt(l), rate: l.tax_rate ?? inv.tax_rate ?? 0 })), inv.tax_split, moneyRounder(p.currency));
+  const ps = taxParts(inv.lines.map((l) => ({ amount: amt(l), rate: l.tax_rate ?? inv.tax_rate ?? 0 })), inv.tax_split, round);
   const tax = ps.reduce((a, x) => a + x.amount, 0);
   const rated = new Set(inv.lines.map((l) => l.tax_rate ?? inv.tax_rate ?? 0)).size > 1;
   const paid = (inv.payments ?? []).reduce((a, x) => a + x.amount + (x.discount ?? 0), 0);
@@ -157,8 +158,8 @@ ${noteLine}
 }
 
 /** What a customer owes on a day: their unpaid invoices and credit notes not paid out, and how long overdue. */
-export function openItems(invoices: InvoiceView[], customer: string) {
-  const items = invoices.filter((i) => i.customer === customer && i.status !== "cancelled" && i.open > 0.005)
+export function openItems(invoices: InvoiceView[], customer: string, currency = "INR") {
+  const items = invoices.filter((i) => i.customer === customer && i.status !== "cancelled" && hasMoney(i.open, currency) && i.open > 0)
     .sort((a, b) => a.due_date.localeCompare(b.due_date) || a.id.localeCompare(b.id));
   const sign = (i: InvoiceView) => (i.kind === "credit_note" ? -1 : 1);
   const owed = items.reduce((a, i) => a + sign(i) * i.open, 0);
@@ -173,7 +174,7 @@ export function openItems(invoices: InvoiceView[], customer: string) {
  * of that number for the overdue invoices. */
 export function statementDocument(customer: string, invoices: InvoiceView[], asOf: string, ds: Dataset, reminder = 0): string {
   const p = parts(ds, customer);
-  const o = openItems(invoices, customer);
+  const o = openItems(invoices, customer, p.currency);
   const items = reminder ? o.overdue : o.items;
   const m = (x: number) => esc(exactMoney(x, p.currency));
   const rows = items.map((i) => {

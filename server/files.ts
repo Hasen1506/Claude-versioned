@@ -17,18 +17,82 @@ export interface Files {
   list(prefix: string): string[];
 }
 
+const ensureNdjsonNewline = (prev: Buffer | null, next: string) =>
+  prev && prev.length > 0 && prev[prev.length - 1] !== 0x0a && next.length > 0 && !next.startsWith("\n") ? `\n${next}` : next;
+
 export function memoryFiles(): Files {
   const kept = new Map<string, Buffer>();
   return {
     read: (key) => kept.get(key) ?? null,
     write: (key, data) => { kept.set(key, Buffer.from(data)); },
-    append: (key, text) => { kept.set(key, Buffer.concat([kept.get(key) ?? Buffer.alloc(0), Buffer.from(text)])); },
-    remove: (key) => { for (const k of kept.keys()) if (k === key || k.startsWith(`${key}/`)) kept.delete(k); },
+    append: (key, text) => {
+      const prev = kept.get(key) ?? null;
+      const chunk = key.endsWith(".ndjson") ? ensureNdjsonNewline(prev, text) : text;
+      kept.set(key, Buffer.concat([prev ?? Buffer.alloc(0), Buffer.from(chunk)]));
+    },
+    remove: (key) => { kept.delete(key); },
     list: (prefix) => [...kept.keys()].filter((k) => k.startsWith(prefix) && !k.slice(prefix.length).includes("/")),
   };
 }
 
+const LOCK_NAME = ".scp.lock";
+const LOCK_HEARTBEAT_MS = 15_000;
+const LOCK_STALE_MS = 60_000;
+const heldLocks = new Map<string, () => void>();
+const isPidAlive = (pid: number): boolean => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
+};
+function acquireDiskLock(root: string): void {
+  const dir = path.resolve(root), lockFile = path.join(dir, LOCK_NAME);
+  const stamp = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const payload = () => JSON.stringify({ pid: process.pid, stamp, heartbeatAt: Date.now() });
+  try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { return; }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let fd: number;
+    try {
+      fd = fs.openSync(lockFile, "wx", 0o600);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== "EEXIST") return;   // read-only or non-directory root: storageTrouble() reports 503
+      let existing: { pid?: number; heartbeatAt?: number } | null = null;
+      try { existing = JSON.parse(fs.readFileSync(lockFile, "utf8")) as { pid?: number; heartbeatAt?: number }; } catch { existing = null; }
+      const alive = typeof existing?.pid === "number" && isPidAlive(existing.pid);
+      const fresh = typeof existing?.heartbeatAt === "number" && Date.now() - existing.heartbeatAt < LOCK_STALE_MS;
+      if (alive && fresh) throw new Error(`Another server process (PID ${existing!.pid}) is already using ${dir}.`);
+      try { fs.rmSync(lockFile, { force: true }); } catch { /* retry or report */ }
+      continue;
+    }
+    try {
+      fs.writeFileSync(fd, payload());
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const timer = setInterval(() => {
+      try {
+        const cur = JSON.parse(fs.readFileSync(lockFile, "utf8")) as { stamp?: string };
+        if (cur.stamp === stamp) fs.writeFileSync(lockFile, payload());
+      } catch { /* ignore if removed externally */ }
+    }, LOCK_HEARTBEAT_MS);
+    timer.unref();
+    const release = () => {
+      clearInterval(timer);
+      heldLocks.delete(dir);
+      try {
+        const cur = JSON.parse(fs.readFileSync(lockFile, "utf8")) as { stamp?: string };
+        if (cur.stamp === stamp) fs.rmSync(lockFile, { force: true });
+      } catch { /* already gone */ }
+    };
+    heldLocks.set(dir, release);
+    process.once("exit", release);
+    return;
+  }
+}
+export function releaseDiskLock(root: string): void { heldLocks.get(path.resolve(root))?.(); }
+
 export function diskFiles(root: string): Files {
+  acquireDiskLock(root);
   const at = (key: string) => {
     const file = path.resolve(root, key);
     if (!file.startsWith(path.resolve(root) + path.sep)) throw new Error(`outside the data directory: ${key}`);
@@ -65,12 +129,33 @@ export function diskFiles(root: string): Files {
       const dir = fs.openSync(path.dirname(file), "r");   // the new name itself survives a power cut
       try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
     },
-    append: (key, text) => sync(at(key), "a", text),
-    remove: (key) => fs.rmSync(at(key), { recursive: true, force: true }),
+    append(key, text) {
+      const file = at(key);
+      let chunk = text;
+      if (key.endsWith(".ndjson") && text.length > 0 && !text.startsWith("\n")) {
+        try {
+          const stat = fs.statSync(file);
+          if (stat.size > 0) {
+            const fd = fs.openSync(file, "r");
+            try {
+              const tail = Buffer.alloc(1);
+              fs.readSync(fd, tail, 0, 1, stat.size - 1);
+              if (tail[0] !== 0x0a) chunk = `\n${text}`;
+            } finally {
+              fs.closeSync(fd);
+            }
+          }
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+        }
+      }
+      sync(file, "a", chunk);
+    },
+    remove: (key) => fs.rmSync(at(key), { force: true }),
     list(prefix) {
       const dir = at(`${prefix}x`).slice(0, -1);
       if (!fs.existsSync(dir)) return [];
-      return fs.readdirSync(dir, { withFileTypes: true }).filter((f) => f.isFile() && !f.name.endsWith(".tmp")).map((f) => prefix + f.name);
+      return fs.readdirSync(dir, { withFileTypes: true }).filter((f) => f.isFile() && !f.name.endsWith(".tmp") && f.name !== LOCK_NAME).map((f) => prefix + f.name);
     },
   };
 }

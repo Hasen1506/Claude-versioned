@@ -45,12 +45,13 @@ export function buildResourceClock(
     const day = dayCapacity(r, cal, origin + d, dayStartHour), next = dayCapacity(r, cal, origin + d + 1, dayStartHour).windows[0]?.[0] ?? 24;
     if (d < horizonDays) availReg += day.productiveHours;
     units = Math.max(units, Math.round(day.units));
+    if (day.efficiency <= 0) continue;
     day.windows.forEach(([a, b], n) => {
       const start = d * 24 + a, end = d * 24 + b, before = windows.at(-1), from = before ? Math.max(start, before.end) : start;
       if (before && before.overtimeEnd > from) before.overtimeEnd = Math.max(before.end, from);
       if (end <= from + 1e-9) return;
       const last = n === day.windows.length - 1;
-      windows.push({ start: from, end, overtimeEnd: last ? Math.max(end, Math.min((d + 1) * 24 + next, end + Math.max(0, r.overtime_hours_per_day))) : end, rate: Math.max(0.1, day.efficiency), units: Math.round(day.units) });
+      windows.push({ start: from, end, overtimeEnd: last ? Math.max(end, Math.min((d + 1) * 24 + next, end + Math.max(0, r.overtime_hours_per_day))) : end, rate: day.efficiency, units: Math.round(day.units) });
       if (d < horizonDays) periodEnd = Math.max(periodEnd, windows.at(-1)!.overtimeEnd);
     });
   }

@@ -10,7 +10,11 @@ export function failureOf(err: unknown, where: string): Failure {
   if (detail) return { status: 422, body: { detail } };
   if (err instanceof Refused) return { status: err.status, body: { detail: err.message, ...err.extra } };
   const status = Number((err as { status?: unknown } | null)?.status);
-  if (status === 413) return { status, body: { detail: "That is more than this server takes at once (50 MB)." } };
+  if (status === 413) {
+    const limit = Number((err as { limit?: unknown } | null)?.limit);
+    const mb = Number.isFinite(limit) && limit > 0 ? Math.round((limit / (1024 * 1024)) * 10) / 10 : 50;
+    return { status, body: { detail: `That is more than this server takes at once (${mb} MB).` } };
+  }
   if (status >= 400 && status < 500) return { status, body: { detail: "The request could not be read." } };
   console.error(`${where} failed:`, err);
   return { status: 500, body: { detail: "Something went wrong on the server. Nothing was changed." } };

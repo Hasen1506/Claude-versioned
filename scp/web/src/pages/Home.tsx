@@ -82,7 +82,7 @@ function useKeptHeight(q: string, loading: boolean | undefined) {
     const h = box.current?.offsetHeight;
     if (loading || !h || h === heights()[key]) return;
     try { localStorage.setItem(HEIGHTS, JSON.stringify({ ...heights(), [key]: h })); } catch { /* storage is full or off: it guesses again next time */ }
-  });
+  }, [key, loading]);
   return { ref: box, style: loading && kept ? { minHeight: kept } : undefined };
 }
 
@@ -162,7 +162,13 @@ function byProduct(orders: PlannedOrder[]) {
 }
 
 export function Home({ ds }: { ds: Dataset }) {
-  const s = useStore((x) => x);
+  const runs = useStore((x) => x.runs);
+  const validation = useStore((x) => x.validation);
+  const schemaErrors = useStore((x) => x.schemaErrors);
+  const revision = useStore((x) => x.revision);
+  const touched = useStore((x) => x.touched);
+  const company = useStore((x) => x.company);
+  const freshSnap = { runs, revision, touched } as Parameters<typeof planFreshness>[0];
   const lesson = useSyncExternalStore(onLesson, readLesson);
   const [guideHidden, setGuideHidden] = useState(() => {
     try {
@@ -186,12 +192,13 @@ export function Home({ ds }: { ds: Dataset }) {
     const st = store.get();
     if (!st.planning && planFreshness(st) === "stale" && !st.validation?.blocking && !st.schemaErrors.length) void store.planAll();
   }, []);
-  const planned = planFreshness(s);
-  const loading = (key: RunKey) => !s.runs[key].data;
+  const planned = planFreshness(freshSnap);
+  const loading = (key: RunKey) => !runs[key].data && !runs[key].error;
   const cur = ds.settings.currency;
   const start = ds.settings.planning_start || localToday();
-  const horizonDays = Number(ds.settings.horizon_days) > 0 ? Number(ds.settings.horizon_days) : 84;
-  const end = addDays(start, horizonDays - 1);
+  const rawHorizon = Number(ds.settings.horizon_days);
+  const hasHorizon = Number.isFinite(rawHorizon) && rawHorizon > 0;
+  const end = hasHorizon ? addDays(start, rawHorizon - 1) : start;
   const year = new Date(start + "T00:00:00").getFullYear();
   const locations = ds.locations ?? [];
   const locName = Object.fromEntries(locations.map((l) => [l.id, l.name])) as Record<string, string>;
@@ -200,25 +207,26 @@ export function Home({ ds }: { ds: Dataset }) {
   const byType = new Map<string, number>();
   locations.forEach((l) => byType.set(l.type, (byType.get(l.type) ?? 0) + 1));
   const shape = [...byType].map(([t, n]) => `${n} ${(TYPE_WORDS[t] ?? [t, t])[n === 1 ? 0 : 1]}`).join(", ");
-  const weeks = Math.round(horizonDays / 7);
+  const weeks = hasHorizon ? Math.round(rawHorizon / 7) : null;
 
-  const issues = s.validation?.issues ?? [];
+  const issues = validation?.issues ?? [];
   const errors = issues.filter((i) => i.severity === "error").length;
   const warnings = issues.length - errors;
-  const blocked = !!s.validation?.blocking || s.schemaErrors.length > 0;
-  const todo = setupTodo(s.validation);
+  const blocked = !!validation?.blocking || schemaErrors.length > 0;
+  const todo = setupTodo(validation);
   // still setting up and nothing calculated: show what's missing instead of empty answer cards
   const settingUp = (todo.length > 0 || blocked) && planned === "none";
 
-  const plan = s.runs.plan.data?.ok ? s.runs.plan.data : null;
+  const plan = runs.plan.data?.ok ? runs.plan.data : null;
   const noDemand = !!plan && plan.kpis.independent_demand < 1e-6;
   const noStock = !(ds.location_products ?? []).some((x) => (x.on_hand ?? 0) > 0) && !(ds.movements ?? []).length;
-  const prom = s.runs.promise.data?.ok ? s.runs.promise.data : null;
-  const fin = s.runs.finance.data?.ok ? s.runs.finance.data : null;
-  const inv = s.runs.inventory.data?.ok ? s.runs.inventory.data : null;
-  const tow = s.runs.tower.data?.ok ? s.runs.tower.data : null;
-  const fc = s.runs.forecast.data?.ok ? s.runs.forecast.data : null;
-  const stale = (key: RunKey) => freshness(s, key) === "stale";
+  const prom = runs.promise.data?.ok ? runs.promise.data : null;
+  const fin = runs.finance.data?.ok ? runs.finance.data : null;
+  const inv = runs.inventory.data?.ok ? runs.inventory.data : null;
+  const tow = runs.tower.data?.ok ? runs.tower.data : null;
+  const fc = runs.forecast.data?.ok ? runs.forecast.data : null;
+  const stale = (key: RunKey) => freshness(freshSnap, key) === "stale";
+  const errNote = (err: string | null) => err ? <p className="answer"><em>Could not calculate.</em> <span className="muted small" style={{ display: "block", marginTop: 4 }}>{err}</span></p> : null;
 
   // --- will customers get what they need?
   let serve: ReactNode = null;
@@ -299,7 +307,9 @@ export function Home({ ds }: { ds: Dataset }) {
   // the page's own answer to "what do I do today?", once there is a plan to read it from
   const wkAll = plan ? plan.orders.filter((o) => o.start_date < addDays(start, 7)) : [];
   const now = wkAll.filter((o) => o.start_date <= start).length, isToday = start === localToday();   // a plan read later in its week says the date
-  const range = <>{dayName(start, start.slice(0, 4) !== end.slice(0, 4) ? 0 : year)} to {dayName(end, year)}</>;
+  const range = hasHorizon
+    ? <>{dayName(start, start.slice(0, 4) !== end.slice(0, 4) ? 0 : year)} to {dayName(end, year)}</>
+    : <>from {dayName(start, year)}</>;
   const title = !plan || noDemand || settingUp ? <>Plan for {range}</>
     : wkAll.length === 0 ? <>Nothing to start this week</>
     : isToday && now > 0 ? <>{plural(now, "order")} to start today, {qty(wkAll.length)} this week</>
@@ -348,14 +358,14 @@ export function Home({ ds }: { ds: Dataset }) {
 
   // --- data check
   const dataCard = (
-    <Card q="Is the data good enough to plan?" attn={blocked} loading={!s.validation && !s.schemaErrors.length}
+    <Card q="Is the data good enough to plan?" attn={blocked} loading={!validation && !schemaErrors.length}
       links={[{ to: href("readiness"), label: errors || todo.length ? "See what's missing" : issues.length ? "See the warnings" : "See the data check" }]}>
-      {s.schemaErrors.length ? <p className="answer"><em>No.</em> {plural(s.schemaErrors.length, "value")} can't be read.</p>
+      {schemaErrors.length ? <p className="answer"><em>No.</em> {plural(schemaErrors.length, "value")} can't be read.</p>
         : errors ? <p className="answer"><em>Not yet.</em> {plural(errors, "problem")} stop planning.</p>
         : todo.length ? <p className="answer"><em>Not yet.</em> {plural(todo.length, "thing")} still to set up.</p>
         : <p className="answer">Yes.{warnings ? ` ${plural(warnings, "warning")} worth a look.` : " No problems found."}</p>}
-      {(s.validation?.set_aside?.length ?? 0) > 0 && <p className="muted">{plural(s.validation!.set_aside!.length, "unfinished record")} {s.validation!.set_aside!.length === 1 ? "is" : "are"} left
-        out of the plan until {s.validation!.set_aside!.length === 1 ? "it is" : "they are"} finished.</p>}
+      {(validation?.set_aside?.length ?? 0) > 0 && <p className="muted">{plural(validation!.set_aside!.length, "unfinished record")} {validation!.set_aside!.length === 1 ? "is" : "are"} left
+        out of the plan until {validation!.set_aside!.length === 1 ? "it is" : "they are"} finished.</p>}
       {(() => {
         // two different numbers (R22): against the sales that really happened once weeks were moved forward, and a
         // backtest (the forecast made again for weeks already in the history)
@@ -373,6 +383,8 @@ export function Home({ ds }: { ds: Dataset }) {
   );
 
   const staleNote = (keys: RunKey[]) => keys.some(stale) ? <span className="stale-tag">Out of date</span> : null;
+  const workLoading = loading("purchasing") || loading("sales") || loading("actuals");
+  const workErr = runs.purchasing.error || runs.sales.error || runs.actuals.error;
 
   // the lesson, while it runs, is the guide
   const first = onExample();
@@ -384,7 +396,7 @@ export function Home({ ds }: { ds: Dataset }) {
       <header className="home-head">
         <div>
           <h1>{title}</h1>
-          <p className="muted">{range} · {weeks} weeks · {shape || "No locations yet"}</p>
+          <p className="muted">{range} · {hasHorizon ? `${weeks} weeks` : "—"} · {shape || "No locations yet"}</p>
         </div>
         {locations.length > 0 && !settingUp && guideHidden && (
           <button
@@ -401,10 +413,10 @@ export function Home({ ds }: { ds: Dataset }) {
       {locations.length > 0 && !settingUp && !noDemand && <River plan={plan} ds={ds} />}
       {first && guide}
       <Status />
-      {!!s.company?.pending && <div className="banner info" role="status">
-        <span><b>{plural(s.company.pending, "master data change")} {s.company.pending === 1 ? "waits" : "wait"} for approval.</b>{" "}
-          {s.company.role === "viewer" ? "A planner or owner approves them." : "Someone other than who made each one approves it."}</span>
-        <a href={href("history")}>See {s.company.pending === 1 ? "it" : "them"}</a>
+      {!!company?.pending && <div className="banner info" role="status">
+        <span><b>{plural(company.pending, "master data change")} {company.pending === 1 ? "waits" : "wait"} for approval.</b>{" "}
+          {company.role === "viewer" ? "A planner or owner approves them." : "Someone other than who made each one approves it."}</span>
+        <a href={href("history")}>See {company.pending === 1 ? "it" : "them"}</a>
       </div>}
       {!settingUp && <NewWeek ds={ds} />}
       {locations.length > 0 && !settingUp && <StockAlert />}
@@ -422,7 +434,7 @@ export function Home({ ds }: { ds: Dataset }) {
           <section className="hcard" aria-label="Finish setting up">
             <h2 className="q">Finish setting up</h2>
             <p className="answer">{todo.length ? `${plural(todo.length, "thing")} to do before the plan means something.` : "Fix the data problems first."}</p>
-            <Checklist items={s.validation?.setup ?? []} compact />
+            <Checklist items={validation?.setup ?? []} compact />
           </section>
           {dataCard}
         </div>
@@ -430,28 +442,31 @@ export function Home({ ds }: { ds: Dataset }) {
         <div className="hgrid">
           <Card q="What to do this week" tall attn={weekAttn} loading={loading("plan")}
             links={[{ to: href("plan", "week"), label: "Review this week's orders" }]}>
-            {staleNote(["plan"])}{week}
+            {staleNote(["plan"])}{runs.plan.error && !plan ? errNote(runs.plan.error) : week}
           </Card>
           <Card q="Will customers get what they need?" tall attn={serveAttn} loading={loading("plan")}
             links={[{ to: href("plan"), label: serveAttn && !noDemand ? "See which, and why" : "Open the supply plan" }]}>
-            {staleNote(["plan"])}{serve}
+            {staleNote(["plan"])}{runs.plan.error && !plan ? errNote(runs.plan.error) : serve}
           </Card>
           <Card q="Customer orders" loading={loading("promise")}
             links={[{ to: href("promise"), label: "Open orders" },
               ...(prom && prom.kpis.on_time_orders < prom.kpis.orders ? [{ to: href("promise", "bop"), label: "Try to bring late orders forward" }] : []),
               { to: href("promise", "simulate"), label: "Check a new order" }]}>
-            {staleNote(["promise"])}{orders}
+            {staleNote(["promise"])}{runs.promise.error && !prom ? errNote(runs.promise.error) : orders}
           </Card>
           <Card q="Money" loading={loading("plan")}
             links={[{ to: href("finance"), label: "Cost and margin" }, ...(inv?.totals && inv.totals.saving_vs_current > 0.5 ? [{ to: href("inventory"), label: "Where safety stock should sit" }] : [])]}>
-            {staleNote(["plan", "finance", "inventory"])}{moneyBody}
+            {staleNote(["plan", "finance", "inventory"])}
+            {runs.plan.error && !plan ? errNote(runs.plan.error) : <>{moneyBody}{runs.finance.error && !fin && <p className="muted small">Costing failed: {runs.finance.error}</p>}</>}
           </Card>
-          <Card q="Work waiting, by job" wide tall loading={loading("purchasing") || loading("sales") || loading("actuals")}>
-            {staleNote(["plan", "purchasing", "sales", "actuals"])}<WorkList ds={ds} />
+          <Card q="Work waiting, by job" wide tall loading={workLoading}>
+            {staleNote(["plan", "purchasing", "sales", "actuals"])}
+            {workErr && <p className="muted small" role="alert">Some work lists could not load: {workErr}</p>}
+            <WorkList ds={ds} />
           </Card>
           <Card q="What's off track?" loading={loading("tower")}
             links={[{ to: href("tower"), label: "All measures and the follow-up list" }]}>
-            {staleNote(["tower"])}{track}
+            {staleNote(["tower"])}{runs.tower.error && !tow ? errNote(runs.tower.error) : track}
           </Card>
           {dataCard}
         </div>
@@ -513,12 +528,19 @@ function Elapsed({ since }: { since: number }) {
 
 /** One line under the page title: what "Plan everything" is doing, or whether the results are current. */
 function Status() {
-  const s = useStore((x) => x);
-  const f = planFreshness(s);
-  const blocked = !!s.validation?.blocking || s.schemaErrors.length > 0;
-  if (!s.dataset?.locations?.length) return <div className="status" role="status">Nothing to plan yet: the network is empty.</div>;
-  if (s.planning) {
-    const p = s.planning;
+  const runs = useStore((x) => x.runs);
+  const validation = useStore((x) => x.validation);
+  const schemaErrors = useStore((x) => x.schemaErrors);
+  const revision = useStore((x) => x.revision);
+  const touched = useStore((x) => x.touched);
+  const planning = useStore((x) => x.planning);
+  const engineError = useStore((x) => x.engineError);
+  const hasLocations = useStore((x) => !!x.dataset?.locations?.length);
+  const f = planFreshness({ runs, revision, touched } as Parameters<typeof planFreshness>[0]);
+  const blocked = !!validation?.blocking || schemaErrors.length > 0;
+  if (!hasLocations) return <div className="status" role="status">Nothing to plan yet: the network is empty.</div>;
+  if (planning) {
+    const p = planning;
     return (
       <div className="status running" role="status">
         <div className="progress" aria-hidden><i style={{ width: `${(p.done / p.of) * 100}%` }} /></div>
@@ -526,30 +548,30 @@ function Status() {
       </div>
     );
   }
-  if (s.engineError) return <div className="status bad" role="status">The planning engine isn't answering. Results can't be calculated until it is back.</div>;
+  if (engineError) return <div className="status bad" role="status">The planning engine isn't answering. Results can't be calculated until it is back.</div>;
   if (blocked) return (
     <div className="status bad" role="status">Planning is blocked until the data problems below are fixed.
       <a href={href("readiness")}>Open the data check</a></div>
   );
-  const todo = setupTodo(s.validation);
+  const todo = setupTodo(validation);
   if (f === "none" && todo.length) return (
     <div className="status" role="status">Not ready to plan yet: {plural(todo.length, "thing")} still to set up.
       <a href={href("readiness")}>Open the checklist</a></div>
   );
-  if (f === "none" && Object.values(s.runs).some((r) => r.running)) return (
+  if (f === "none" && Object.values(runs).some((r) => r.running)) return (
     <div className="status" role="status">Calculating the plan from the latest save…</div>
+  );
+  // a step that failed is said as such, not as data that changed or nothing calculated
+  const failed = PLAN_STEPS.filter((p) => runs[p.key].error && !runs[p.key].running);
+  if (failed.length) return (
+    <div className="status bad" role="status">{failed.map((p) => p.label).join(", ")} did not finish: {runs[failed[0].key].error}
+      <button className="btn sm" onClick={() => store.planAll()}>Plan everything again</button></div>
   );
   if (f === "none") return (
     <div className="status" role="status">Nothing calculated yet.
       <button className="btn sm" onClick={() => store.planAll()}>Plan everything</button></div>
   );
-  // a step that failed is said as such, not as data that changed (at scale a failed answer was shown that way)
-  const failed = PLAN_STEPS.filter((p) => s.runs[p.key].error && !s.runs[p.key].running);
-  if (failed.length) return (
-    <div className="status bad" role="status">{failed.map((p) => p.label).join(", ")} did not finish: {s.runs[failed[0].key].error}
-      <button className="btn sm" onClick={() => store.planAll()}>Plan everything again</button></div>
-  );
-  if (f === "stale" && PLAN_STEPS.some((p) => !s.runs[p.key].data)) return (
+  if (f === "stale" && PLAN_STEPS.some((p) => !runs[p.key].data)) return (
     <div className="status warn" role="status">Some answers are not calculated yet.
       <button className="btn sm" onClick={() => store.planAll()}>Plan everything</button></div>
   );
@@ -557,6 +579,6 @@ function Status() {
     <div className="status warn" role="status">The data changed after the last calculation, so some answers are out of date.
       <button className="btn sm" onClick={() => store.planAll()}>Plan everything again</button></div>
   );
-  const at = s.runs.tower.at ?? s.runs.plan.at;
+  const at = runs.tower.at ?? runs.plan.at;
   return <div className="status ok" role="status"><span className="tick" aria-hidden>✓</span>Everything is up to date{at ? `, calculated at ${at.slice(0, 5)}` : ""}.</div>;
 }

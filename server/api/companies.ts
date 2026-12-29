@@ -39,7 +39,7 @@ export function companyRoutes(): Router {
   });
   r.post("/companies/:id/merge", (req, res) => {
     const b = bodyOf(req), preview = b.preview === true, { c, actor, user } = companyOf(req, preview ? "viewer" : "planner"), rev = Number(b.base_revision);
-    const base = isObject(b.base) ? datasetIn(b.base, "keep") : co.datasetAt(c, rev);
+    const base = co.datasetAt(c, rev);
     const mine = isObject(b.patch) ? co.workingCopy(c, { patch: b.patch }, rev) : datasetIn(b.dataset, "keep");
     const choose = (isObject(b.choose) ? b.choose : {}) as Record<string, "mine" | "theirs">;
     const out = co.mergeInto(c, actor, mine, base, rev, { cleanOnly: b.clean_only === true, choose, preview, sent: sentAs(b) });
@@ -50,8 +50,12 @@ export function companyRoutes(): Router {
   r.get("/companies/:id/revisions/:rev", (req, res) => { res.json(co.datasetAt(companyOf(req).c, Number(id(req, "rev")))); });
   r.post("/companies/:id/restore", (req, res) => {
     const { c, actor, user } = companyOf(req, "planner"), b = bodyOf(req), rev = Number(b.revision);
+    const baseRev = Number(b.base_revision);
+    if (b.base_revision == null || !Number.isInteger(baseRev) || baseRev < 1) {
+      throw new Refused("Send base_revision (the revision you have open) to restore an earlier version.", 422);
+    }
     const old = co.datasetAt(c, rev);
-    res.json(saved(c, user, co.commitCompanyDataset(c, actor, old, b.base_revision == null ? c.revision : Number(b.base_revision), { action: "restored", note: `back to revision ${rev}` })));
+    res.json(saved(c, user, co.commitCompanyDataset(c, actor, old, baseRev, { action: "restored", note: `back to revision ${rev}` })));
   });
   r.get("/companies/:id/changes", (req, res) => { res.json(co.changes(companyOf(req).c, text(req.query.q), text(req.query.list), before(req))); });
 
@@ -133,8 +137,16 @@ export function companyRoutes(): Router {
     const { c, actor } = companyOf(req, "planner"), b = bodyOf(req);
     res.json(await msg.tryImport(c, actor, isObject(b.job) ? b.job : {}, typeof b.content === "string" ? b.content : null, text(b.id) || undefined));
   });
-  r.post("/companies/:id/imports", (req, res) => { const { c, actor } = companyOf(req, "planner"); res.json(msg.saveImport(c, actor, bodyOf(req))); });
-  r.put("/companies/:id/imports/:jid", (req, res) => { const { c, actor } = companyOf(req, "planner"); res.json(msg.saveImport(c, actor, bodyOf(req), id(req, "jid"))); });
+  r.post("/companies/:id/imports", (req, res) => {
+    const { c, actor } = companyOf(req, "planner"), b = bodyOf(req);
+    if (b.enabled !== false && actor.role !== "owner") throw new Refused("Only an owner can enable scheduled imports.", 403);
+    res.json(msg.saveImport(c, actor, b));
+  });
+  r.put("/companies/:id/imports/:jid", (req, res) => {
+    const { c, actor } = companyOf(req, "planner"), b = bodyOf(req);
+    if (b.enabled !== false && actor.role !== "owner") throw new Refused("Only an owner can enable scheduled imports.", 403);
+    res.json(msg.saveImport(c, actor, b, id(req, "jid")));
+  });
   r.delete("/companies/:id/imports/:jid", (req, res) => { const { c, actor } = companyOf(req, "planner"); res.json(msg.removeImport(c, actor, id(req, "jid"))); });
   r.post("/companies/:id/imports/:jid/dry-run", async (req, res) => { const { c, actor } = companyOf(req, "planner"); res.json(await msg.dryRunImport(c, actor, id(req, "jid"))); });
   r.post("/companies/:id/imports/:jid/run", async (req, res) => { const { c, actor } = companyOf(req, "planner"); res.json(await msg.runImport(c, actor, id(req, "jid"))); });
@@ -148,7 +160,7 @@ export function companyRoutes(): Router {
   r.get("/companies/:id/mail/sent", (req, res) => { companyOf(req); res.json([]); });
   r.post(["/companies/:id/mail", "/companies/:id/mail/reminders/send", "/companies/:id/mail/:seq/retry"], (req) => { companyOf(req, "planner"); throw new Refused(NO_MAIL, 501); });
   r.put("/companies/:id/mail/reminders", (req) => { companyOf(req, "planner"); throw new Refused(NO_MAIL, 501); });
-  r.get("/companies/:id/supplier-payment-instructions/:iid/export", (req) => { companyOf(req, "owner"); throw new Refused("This server doesn't make bank payment files.", 501); });
+  r.post("/companies/:id/supplier-payment-instructions/:iid/export", (req) => { companyOf(req, "owner"); throw new Refused("This server doesn't make bank payment files.", 501); });
 
   // ---- the page a supplier opens from their link
   const token = (req: Request) => { tooMany(ipOf(req)); return req.get("x-portal-token") ?? ""; };
@@ -161,9 +173,25 @@ export function companyRoutes(): Router {
 }
 
 /** Suppliers' links are unguessable; this only keeps one address from trying all day. */
+const ASKED_MAX = 10_000;
 const asked = new Map<string, { n: number; since: number }>();
 function tooMany(ip: string) {
   const now = Date.now(), a = asked.get(ip);
-  if (!a || now - a.since > 60_000) { if (asked.size > 10_000) asked.clear(); asked.set(ip, { n: 1, since: now }); return; }
-  if (++a.n > 240) throw new Refused("Too many requests. Wait a minute.", 429);
+  if (a) {
+    asked.delete(ip);
+    if (now - a.since <= 60_000) {
+      asked.set(ip, a);
+      if (++a.n > 240) throw new Refused("Too many requests. Wait a minute.", 429);
+      return;
+    }
+  }
+  if (asked.size >= ASKED_MAX) {
+    for (const [k, v] of asked) if (now - v.since > 60_000) asked.delete(k);
+    while (asked.size >= ASKED_MAX) {
+      const oldest = asked.keys().next().value;
+      if (oldest === undefined) break;
+      asked.delete(oldest);
+    }
+  }
+  asked.set(ip, { n: 1, since: now });
 }

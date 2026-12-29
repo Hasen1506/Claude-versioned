@@ -4,7 +4,6 @@ import type { Dataset, FinanceResult, PlanResult, PromiseResult, TowerResult } f
 import type { NavGroup } from "./nav";
 import { coveredOnTime } from "./covered";
 import { earnings } from "./earnings";
-import { safeDiv } from "./safeMath";
 import { COLLECTIONS } from "../model/collections";
 
 export type WorkspaceMode = "msme" | "executive" | "guided" | "expert";
@@ -154,10 +153,11 @@ export function buildExecutiveDigest(
   const lateOrders = promised ? promised.orders - promised.on_time_orders : 0;
 
   const invBuckets = finance?.ok ? (finance.inventory?.buckets ?? []) : [];
+  const validInvBuckets = invBuckets.filter((b) => typeof b.value === "number" && Number.isFinite(b.value));
   const inventoryValue =
-    invBuckets.length > 0
-      ? safeDiv(invBuckets.reduce((acc, b) => acc + (b.value ?? 0), 0), invBuckets.length, 0)
-      : plan?.ok
+    validInvBuckets.length > 0
+      ? validInvBuckets.reduce((acc, b) => acc + b.value!, 0) / validInvBuckets.length
+      : plan?.ok && Number.isFinite(plan.kpis.inventory_value_avg)
         ? plan.kpis.inventory_value_avg
         : null;
 

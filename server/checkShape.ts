@@ -19,12 +19,13 @@ export class DatasetRejected extends Error {
 
 type Spec = {
   type?: string; format?: string; enum?: unknown[]; anyOf?: Spec[]; $ref?: string; items?: Spec;
-  properties?: Record<string, Spec>; required?: string[];
+  properties?: Record<string, Spec>; required?: string[]; additionalProperties?: Spec;
   minimum?: number; maximum?: number; exclusiveMinimum?: number; exclusiveMaximum?: number;
+  "x-also"?: string[]; "x-loss"?: string[]; "x-unit"?: string;
 };
 type Obj = Record<string, unknown>;
 
-/** The dataset's lists, and the definition each record follows ("" when there is none: only "a list of records"). */
+/** The dataset's lists, and the definition each record follows (DATASET_SCHEMA_DEFS or EXTRA_DEFS). */
 const LISTS: Record<string, string> = {
   calendars: "Calendar", locations: "Location", products: "Product", location_products: "LocationProduct",
   mrp_groups: "MrpGroup", resources: "Resource", production_sources: "ProductionSource",
@@ -38,10 +39,13 @@ const LISTS: Record<string, string> = {
   deliveries: "Delivery", invoices: "Invoice", returns: "ReturnOrder", contracts: "PurchaseContract",
   supplier_invoices: "SupplierInvoice", supplier_returns: "SupplierReturn", storage_types: "StorageType", bins: "Bin",
   putaway_rules: "PutawayRule", carriers: "Carrier", entities: "LegalEntity", transfer_prices: "TransferPrice",
-  cancelled_purchase_orders: "", purchase_valuation: "", stock_targets: "", inventory_docs: "", warehouse_tasks: "",
-  waves: "", freight_orders: "", carrier_bank_accounts: "", carrier_bank_lines: "", carrier_bank_periods: "",
-  supplier_payment_instructions: "", third_party_orders: "", challans: "", shipping_notices: "",
-  intercompany_invoices: "", production_cost_postings: "",
+  cancelled_purchase_orders: "CancelledPurchaseOrder", purchase_valuation: "PurchaseValuationBasis",
+  stock_targets: "StockTarget", inventory_docs: "InventoryDoc", warehouse_tasks: "WarehouseTask",
+  waves: "Wave", freight_orders: "FreightOrder", carrier_bank_accounts: "CarrierBankAccount",
+  carrier_bank_lines: "CarrierBankLine", carrier_bank_periods: "CarrierBankPeriod",
+  supplier_payment_instructions: "SupplierPaymentInstruction", third_party_orders: "ThirdPartyOrder",
+  challans: "JobWorkChallan", shipping_notices: "ShippingNotice",
+  intercompany_invoices: "IntercompanyInvoice", production_cost_postings: "ProductionCostPosting",
 };
 
 const GROUPS: Record<string, string> = {
@@ -51,35 +55,306 @@ const GROUPS: Record<string, string> = {
   finance: "FinanceSettings",
 };
 
-// Numbers and dates planning reads that have no field on a form.
+// Reusable specs for fields not on a form and for the 16 collections without a DATASET_SCHEMA_DEFS entry.
+const str: Spec = { type: "string" };
+const nullableStr: Spec = { anyOf: [str, { type: "null" }] };
+const bool: Spec = { type: "boolean" };
+const dateSpec: Spec = { type: "string", format: "date" };
+const nullableDate: Spec = { anyOf: [dateSpec, { type: "null" }] };
+const finiteNum: Spec = { type: "number" };
+const intFinite: Spec = { type: "integer" };
+const nullableIntFinite: Spec = { anyOf: [intFinite, { type: "null" }] };
+const nonNegInt: Spec = { type: "integer", minimum: 0 };
 const num: Spec = { type: "number", minimum: 0 };
+const nullableNum: Spec = { anyOf: [num, { type: "null" }] };
 const positive: Spec = { type: "number", exclusiveMinimum: 0 };
-const share: Spec = { anyOf: [{ type: "number", minimum: 0, maximum: 1 }, { type: "null" }] };
-const lossShare: Spec = { type: "number", minimum: 0, exclusiveMaximum: 1 };
+const nullablePositive: Spec = { anyOf: [positive, { type: "null" }] };
+const minOne: Spec = { type: "number", minimum: 1 };
+const nullableMinOne: Spec = { anyOf: [minOne, { type: "null" }] };
+const lossShare: Spec = { type: "number", minimum: 0, exclusiveMaximum: 1, "x-unit": "fraction" };
+const strArr: Spec = { type: "array", items: str };
+const numRecord: Spec = { type: "object", additionalProperties: num };
+const stockTypeSpec: Spec = { type: "string", enum: ["unrestricted", "quality", "blocked"] };
+const transportModeSpec: Spec = { type: "string", enum: ["truck_ftl", "truck_ltl", "reefer", "rail", "sea", "air", "courier", "pipeline"] };
+
+const SHIFT_SPEC: Spec = {
+  type: "object",
+  properties: {
+    name: str, start: str, end: str, break_minutes: num, break_start: nullableStr,
+    weekdays: { anyOf: [{ type: "array", items: { type: "integer", minimum: 0, maximum: 6 } }, { type: "null" }] },
+  },
+};
+const CAPACITY_CHANGE_SPEC: Spec = {
+  type: "object",
+  required: ["valid_from"],
+  properties: {
+    valid_from: dateSpec, valid_to: nullableDate, units: nullableNum,
+    shifts: { anyOf: [{ type: "array", items: SHIFT_SPEC }, { type: "null" }] },
+    shifts_per_day: nullableNum, efficiency: nullableNum, note: str,
+  },
+};
+const SUBCONTRACT_SPEC: Spec = {
+  anyOf: [{
+    type: "object",
+    required: ["supplier"],
+    properties: { supplier: str, workdays: num, cost_per_unit: num },
+  }, { type: "null" }],
+};
+const CO_PRODUCT_SPEC: Spec = {
+  type: "object",
+  required: ["product", "qty"],
+  properties: { product: str, qty: positive, cost_share: { type: "number", minimum: 0, maximum: 1 } },
+};
+const ORDER_STOCK_SPEC: Spec = {
+  type: "object",
+  required: ["order", "qty"],
+  properties: { order: str, qty: num },
+};
+const BOM_ALT_SPEC: Spec = {
+  type: "object",
+  properties: {
+    id: str, name: str, from_qty: num, to_qty: nullableNum,
+    components: { type: "array", items: { $ref: "#/$defs/BomComponent" } },
+  },
+};
+const RESERVATION_SPEC: Spec = {
+  type: "object",
+  required: ["location", "product", "qty"],
+  properties: { location: str, product: str, date: nullableDate, qty: num, required_qty: nullableNum },
+};
+
+/** Structural/numeric/date checks for collections absent from DATASET_SCHEMA_DEFS. Required lists stay conservative
+ *  so legacy records (e.g. third_party_orders with order_date/wanted) continue to validate. */
+const EXTRA_DEFS: Record<string, Spec> = {
+  CancelledPurchaseOrder: {
+    type: "object",
+    properties: {
+      id: str, supplier: str, location: str, order_date: dateSpec, sent_on: nullableDate, approved: bool, note: str,
+    },
+  },
+  PurchaseValuationBasis: {
+    type: "object",
+    properties: { id: str, supplier: str, location: str, product: str, currency: str, base: num, duty: num, freight: num, handling: num },
+  },
+  StockTarget: {
+    type: "object",
+    properties: { location: str, product: str, date: dateSpec, qty: num, source: str },
+  },
+  InventoryDoc: {
+    type: "object",
+    properties: {
+      id: str, date: dateSpec, status: str, block: bool, note: str, posted_doc: nullableStr,
+      book_basis: { type: "string", enum: ["frozen", "at_count"] }, counted_on: nullableDate,
+      items: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            location: str, product: str, batch: nullableStr, stock_type: stockTypeSpec,
+            book_qty: finiteNum, counted: nullableNum, counted_by: nullableStr,
+          },
+        },
+      },
+    },
+  },
+  WarehouseTask: {
+    type: "object",
+    properties: {
+      id: str, location: str, kind: { type: "string", enum: ["putaway", "pick", "move"] }, product: str,
+      batch: nullableStr, stock_type: stockTypeSpec, qty: num, from_bin: nullableStr, to_bin: nullableStr,
+      wave: nullableStr, delivery: nullableStr, order: nullableStr, created_on: dateSpec, status: str,
+      done_qty: nullableNum, done_on: nullableDate, done_by: str, movements: strArr, note: str,
+    },
+  },
+  Wave: {
+    type: "object",
+    properties: { id: str, location: str, created_on: dateSpec, deliveries: strArr, note: str },
+  },
+  FreightOrder: {
+    type: "object",
+    properties: {
+      id: str, lane: str, mode: transportModeSpec, carrier: nullableStr, ship_from: str, ship_to: str,
+      planned_on: dateSpec, deliveries: strArr, transfers: strArr, purchases: strArr,
+      weight_kg: num, volume_m3: num, weights: numRecord, units: numRecord,
+      capacity_kg: nullableNum, capacity_m3: nullableNum, planned_cost: num, status: str,
+      tendered_on: nullableDate, accepted_on: nullableDate, rejected_by: strArr, shipped_on: nullableDate,
+      bill: str, billed: nullableNum, settled_on: nullableDate, bill_due_on: nullableDate, bill_entered_by: str, note: str,
+      bill_credits: { type: "array" }, bill_payments: { type: "array" }, bill_events: { type: "array" },
+    },
+  },
+  CarrierBankAccount: {
+    type: "object",
+    properties: { id: str, company: str, starts_on: dateSpec, opening_minor: intFinite, currency: str },
+  },
+  CarrierBankLine: {
+    type: "object",
+    properties: {
+      id: str, company: str, account: str, statement_line: str, date: dateSpec, reference: str,
+      amount_minor: intFinite, currency: str, reversal: bool, return_source_checked: bool,
+      trace_ids: strArr, included_fee_minor: nullableIntFinite, unresolved_charges: bool,
+      requires_allocation: bool, history: { type: "array" },
+    },
+  },
+  CarrierBankPeriod: {
+    type: "object",
+    properties: {
+      id: str, account: str, number: str, starts_on: dateSpec, ends_on: dateSpec,
+      opening_minor: intFinite, closing_minor: intFinite, line_count: nonNegInt, file_sha256: str, line_ids: strArr,
+    },
+  },
+  SupplierPaymentInstruction: {
+    type: "object",
+    properties: {
+      id: str, account: str, supplier: str, currency: str, execute_on: dateSpec, proposed_on: dateSpec,
+      proposed_by: str, routing_sha256: str, approved_on: nullableDate, approved_by: str,
+      cancelled_on: nullableDate, cancelled_by: str, statement_line: nullableStr,
+      legs: { type: "array", items: { type: "object", properties: { invoice: str, amount_minor: nonNegInt } } },
+    },
+  },
+  ThirdPartyOrder: {
+    type: "object",
+    properties: {
+      id: str, customer: str, product: str, qty: num, date: dateSpec, order_date: dateSpec, wanted: dateSpec,
+      price: num, supplier: str, cost: num, currency: nullableStr, customer_ref: str, ordered_on: dateSpec,
+      sent_on: nullableDate, cancelled: bool, note: str,
+      shipments: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            date: dateSpec, qty: num, reference: str, final: bool, short: nullableNum,
+            fx_rate: nullablePositive, reversed_on: nullableDate, reversal_reason: str,
+          },
+        },
+      },
+    },
+  },
+  JobWorkChallan: {
+    type: "object",
+    properties: {
+      id: str, job_worker: str, ship_from: str, order: str, sent_on: dateSpec, charge: num, vehicle: str,
+      closed_on: nullableDate, cancelled: bool, note: str,
+      lines: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { product: str, qty: num, value: num, capital_goods: bool, location: str, movements: strArr },
+        },
+      },
+      returns: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            date: dateSpec, kind: { type: "string", enum: ["processed", "unused", "lost"] },
+            product: str, qty: num, reference: str, movements: strArr, used: numRecord,
+          },
+        },
+      },
+    },
+  },
+  ShippingNotice: {
+    type: "object",
+    properties: {
+      id: str, supplier: str, reference: str, shipped_on: dateSpec, arrives_on: dateSpec,
+      source: { type: "string", enum: ["portal", "message", "entered"] }, received_on: nullableDate,
+      cancelled: bool, note: str,
+      lines: {
+        type: "array",
+        items: { type: "object", properties: { order: str, product: str, qty: num, batch: nullableStr, expires_on: nullableDate } },
+      },
+    },
+  },
+  IntercompanyInvoice: {
+    type: "object",
+    properties: {
+      id: str, kind: { type: "string", enum: ["invoice", "credit_note"] }, date: dateSpec, entered_by: str,
+      seller: str, buyer: str, ship_from: str, ship_to: str, split: { type: "string", enum: ["", "cgst_sgst", "igst"] },
+      cancelled: bool, cancelled_on: nullableDate, note: str,
+      lines: {
+        type: "array",
+        items: { type: "object", properties: { movement: str, order: str, product: str, qty: num, price: num, tax_rate: num } },
+      },
+      payments: {
+        type: "array",
+        items: { type: "object", properties: { date: dateSpec, amount: num, reference: str, discount: num, fx_rate: nullablePositive } },
+      },
+    },
+  },
+  ProductionCostPosting: {
+    type: "object",
+    properties: {
+      id: str, order: str, date: dateSpec, location: str, product: str, entity: str,
+      kind: { type: "string", enum: ["conversion", "variance"] }, amount_minor: intFinite,
+      reference: str, reversal_of: nullableStr,
+    },
+  },
+};
+
+// Auto-derive alias and loss fields directly from schema_defs.ts x-also / x-loss annotations so both checkShape
+// and validateDataset always validate every alias even when the primary field is also present.
+function deriveSchemaAliases(): Record<string, Record<string, Spec>> {
+  const out: Record<string, Record<string, Spec>> = {};
+  for (const [def, raw] of Object.entries(DATASET_SCHEMA_DEFS)) {
+    const props = (raw as Spec).properties;
+    if (!props) continue;
+    for (const spec of Object.values(props)) {
+      if (spec["x-also"]?.length) {
+        out[def] ??= {};
+        for (const aliasName of spec["x-also"]) out[def][aliasName] = spec;
+      }
+      if (spec["x-loss"]?.length) {
+        out[def] ??= {};
+        // loss = 1 - yield: yield in (0, 1] maps to loss in [0, 1).
+        const min = spec.maximum !== undefined ? Math.max(0, 1 - spec.maximum) : 0;
+        const lossSpec: Spec = { type: "number", minimum: min, exclusiveMaximum: 1, "x-unit": "fraction" };
+        for (const aliasName of spec["x-loss"]) out[def][aliasName] = lossSpec;
+      }
+    }
+  }
+  return out;
+}
+const DERIVED_ALIASES = deriveSchemaAliases();
+
+// Numbers, dates, and nested records planning reads that have no field (or no x-also/x-loss) on a form.
 const NOT_ON_FORM: Record<string, Record<string, Spec>> = {
   Settings: { week_start: { type: "integer", minimum: 0, maximum: 6 }, default_lot_periods: { type: "integer", minimum: 1 } },
   Location: { handling_cost_per_unit: num, storage_capacity_m3: num },
+  LocationProduct: { order_stock: { type: "array", items: ORDER_STOCK_SPEC } },
   Product: { planning_factor: positive },
-  Resource: { cost_per_hour: num },
+  Resource: {
+    cost_per_hour: num,
+    shifts: { type: "array", items: SHIFT_SPEC },
+    capacity_changes: { type: "array", items: CAPACITY_CHANGE_SPEC },
+  },
   ProductionSource: {
-    output_qty: positive, assembly_scrap: lossShare, fixed_lead_time_workdays: num, max_lot: positive,
-    conversion_cost_per_unit: num, quota: share,
+    output_qty: positive, max_lot: positive,
+    bom_alternatives: { type: "array", items: BOM_ALT_SPEC },
+    co_products: { type: "array", items: CO_PRODUCT_SPEC },
   },
-  RoutingOp: { labor_hours_per_unit: num, queue_workdays: num, scrap: lossShare },
+  RoutingOp: { labor_hours_per_unit: num, queue_workdays: num, scrap: lossShare, subcontract: SUBCONTRACT_SPEC },
   PurchasingSource: {
-    moq: num, rounding_qty: positive, lead_time_std_days: num, duty_rate: num, ordering_cost: num,
-    capacity_per_week: positive, quota: share,
+    lead_time_std_days: num, duty_rate: num, ordering_cost: num, capacity_per_week: positive,
   },
-  TransportLane: { quota: share },
   LaneMode: {
-    transit_std_days: num, cost_per_kg: num, cost_per_m3: num, cost_per_shipment: num, vehicle_capacity_kg: positive,
-    vehicle_capacity_m3: positive,
+    transit_std_days: num, cost_per_kg: num, cost_per_m3: num, cost_per_shipment: num,
+    vehicle_capacity_kg: positive, vehicle_capacity_m3: positive,
   },
-  DemandRecord: { period_days: num },
-  ScheduledReceipt: { start_date: { type: "string", format: "date" } },
+  DemandRecord: {
+    period_days: minOne, original_date: nullableDate, original_period_days: nullableMinOne,
+    original_qty: nullableNum, ordered_qty: nullableNum, made_on: nullableDate, complete_delivery: bool,
+  },
+  ScheduledReceipt: {
+    start_date: dateSpec, reservations: { type: "array", items: RESERVATION_SPEC },
+    ordered_qty: nullableNum, delivery_target_qty: nullableNum, start_hour: nullableNum,
+    confirmed_date: nullableDate, confirmed_qty: nullableNum,
+  },
+  GoodsMovement: {
+    reversal_of: nullableStr, serials: strArr, from_bin: nullableStr, to_bin: nullableStr, sales_order: nullableStr,
+  },
 };
 
-/** A second name a saved record may use for a field, checked like the field itself. */
+/** A second name a saved record may use for a field lacking x-also in schema_defs.ts, checked like the field itself. */
 const SPELLINGS: Record<string, string> = { labour: "labor" };
 const ALIASES: Record<string, Record<string, string>> = { BomComponent: { qty: "qty_per", scrap: "scrap_rate" } };
 
@@ -111,6 +386,24 @@ const pct = (s: Spec & { "x-unit"?: string }, n: number) => (s["x-unit"] === "fr
 
 type Report = (type: string, loc: (string | number)[], words: string) => void;
 
+function checkObject(v: Obj, spec: Spec, loc: (string | number)[], report: Report): void {
+  if (spec.properties) {
+    for (const [key, prop] of Object.entries(spec.properties)) {
+      const x = v[key];
+      const required = spec.required?.includes(key);
+      if (x === undefined || x === null || (required && x === "")) {
+        if (required) report("missing", [...loc, key], "is not filled in");
+      } else checkValue(x, prop, [...loc, key], report);
+    }
+  }
+  if (spec.additionalProperties) {
+    for (const [key, x] of Object.entries(v)) {
+      if (x === undefined || x === null || spec.properties?.[key]) continue;
+      checkValue(x, spec.additionalProperties, [...loc, key], report);
+    }
+  }
+}
+
 function checkValue(v: unknown, spec: Spec, loc: (string | number)[], report: Report): void {
   if (spec.anyOf) {
     const inner = spec.anyOf.find((s) => s.type !== "null") as Spec;
@@ -124,7 +417,8 @@ function checkValue(v: unknown, spec: Spec, loc: (string | number)[], report: Re
       if (spec.items) v.forEach((x, i) => checkValue(x, spec.items as Spec, [...loc, i], report));
       return;
     case "object":
-      if (!isRecord(v)) report("model_type", loc, "must be a record");
+      if (!isRecord(v)) return report("model_type", loc, "must be a record");
+      checkObject(v, spec, loc, report);
       return;
     case "number":
     case "integer": {
@@ -153,15 +447,22 @@ function checkValue(v: unknown, spec: Spec, loc: (string | number)[], report: Re
 function checkRecord(v: unknown, def: string, loc: (string | number)[], report: Report): void {
   if (!isRecord(v)) return report("model_type", loc, "must be a record");
   if (!def) return;
-  const schema = DATASET_SCHEMA_DEFS[def] as Spec;
+  const schema = (DATASET_SCHEMA_DEFS[def] ?? EXTRA_DEFS[def]) as Spec | undefined;
+  if (!schema) return;
   const alias = ALIASES[def] ?? {};
-  for (const [key, spec] of Object.entries({ ...schema.properties, ...NOT_ON_FORM[def] })) {
-    const name = v[key] === undefined && alias[key] && v[alias[key]] !== undefined ? alias[key] : key;
-    const x = v[name];
+  const specs: Record<string, Spec> = { ...schema.properties, ...DERIVED_ALIASES[def], ...NOT_ON_FORM[def] };
+  for (const [key, spec] of Object.entries(specs)) {
+    const alt = alias[key];
+    const x = v[key];
     const required = schema.required?.includes(key);
+    const hasAlt = alt !== undefined && v[alt] !== undefined && v[alt] !== null && v[alt] !== "";
     if (x === undefined || x === null || (required && x === "")) {
-      if (required) report("missing", [...loc, key], "is not filled in");
-    } else checkValue(x, spec, [...loc, name], report);
+      if (required && !hasAlt) report("missing", [...loc, key], "is not filled in");
+    } else checkValue(x, spec, [...loc, key], report);
+    // Validate manual aliases (e.g. BomComponent.qty_per / scrap_rate) even when the primary field is also set.
+    if (alt !== undefined && v[alt] !== undefined && v[alt] !== null) {
+      checkValue(v[alt], spec, [...loc, alt], report);
+    }
   }
 }
 

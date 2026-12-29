@@ -1,20 +1,58 @@
 // Who supplies whom, circles in that, and lead times for the shelf-life check.
-import { type Rec, type Index, list, key } from "./lookup.ts";
+import { type Rec, type Index, list, key, unkey, tupleKey } from "./lookup.ts";
 
 // ---------------- the supply network --------------------------------------------------------------------------------
 type Node = { loc: string; prod: string };
-type Option = { kind: "make" | "buy" | "transfer"; source: Rec; ups: string[]; priority: number; quota?: number | null };
+type Need = { product: string; location?: string };
+type Option = { kind: "make" | "buy" | "transfer"; source: Rec; ups: string[]; priority: number; quota?: number | null; explicitQuota?: boolean };
 
-/** The parts a production source draws, phantoms passed through (every alternative's lines). */
-export function needs(ix: Index, ps: Rec, seen: string[] = []): { product: string; location?: string }[] {
+const needsMemo = new WeakMap<Index, WeakMap<Rec, Need[]>>();
+
+/** The parts a production source draws, phantoms passed through (every alternative's lines). Memoized O(V+E) per index. */
+export function needs(ix: Index, ps: Rec, seen: Set<string> = new Set(), onCycle?: { hit: boolean }): Need[] {
+  let cache = needsMemo.get(ix);
+  if (!cache) { cache = new WeakMap(); needsMemo.set(ix, cache); }
+  const cached = cache.get(ps);
+  if (cached && seen.size === 0) return cached;
+
   const lines = [...list(ps.components), ...list(ps.bom_alternatives).flatMap((a) => list(a.components))];
-  return lines.flatMap((c) => {
-    const lp = ix.lps.get(key(ps.location, c.product));
-    const phantom = lp?.phantom && !seen.includes(c.product)
-      ? [...(ix.makesAt.get(key(ps.location, c.product)) ?? [])].sort((a, b) => (a.priority ?? 1) - (b.priority ?? 1))[0]
-      : undefined;
-    return phantom ? needs(ix, phantom, [...seen, c.product]) : [{ product: String(c.product), location: lp?.withdraw_from || undefined }];
-  });
+  const out: Need[] = [];
+  const emitted = new Set<string>();
+  const emit = (n: Need) => {
+    const tk = tupleKey(n.location ?? null, n.product);
+    if (!emitted.has(tk)) { emitted.add(tk); out.push(n); }
+  };
+  let localCycle = false;
+  for (const c of lines) {
+    const ck = key(ps.location, c.product);
+    const lp = ix.lps.get(ck);
+    if (lp?.phantom) {
+      const phantom = [...(ix.makesAt.get(ck) ?? [])].sort((a, b) => (a.priority ?? 1) - (b.priority ?? 1))[0];
+      if (phantom) {
+        if (seen.has(ck)) {
+          localCycle = true;
+          if (onCycle) onCycle.hit = true;
+          emit({ product: String(c.product), location: lp?.withdraw_from || undefined });
+          continue;
+        }
+        const subCached = cache.get(phantom);
+        if (subCached) {
+          for (const n of subCached) emit(n);
+          continue;
+        }
+        seen.add(ck);
+        const subCycle = { hit: false };
+        const sub = needs(ix, phantom, seen, subCycle);
+        seen.delete(ck);
+        if (subCycle.hit) { localCycle = true; if (onCycle) onCycle.hit = true; }
+        for (const n of sub) emit(n);
+        continue;
+      }
+    }
+    emit({ product: String(c.product), location: lp?.withdraw_from || undefined });
+  }
+  if (!localCycle) cache.set(ps, out);
+  return out;
 }
 
 const KIND_RANK = { make: 0, transfer: 1, buy: 2 };
@@ -23,21 +61,23 @@ export const carries = (ln: Rec, prod: string) => !ln.products?.length || ln.pro
 export function supplyOptions(ix: Index, loc: string, prod: string): Option[] {
   const proc = ix.lps.get(key(loc, prod))?.procurement ?? "any";
   const out: Option[] = [];
-  const option = (kind: Option["kind"], source: Rec, ups: string[], quota: number | null | undefined) =>
-    out.push({ kind, source, ups, priority: source.priority ?? 1, quota });
+  const option = (kind: Option["kind"], source: Rec, ups: string[]) => {
+    const quota = source.quota ?? source.share ?? null;
+    const explicitQuota = source.quota != null || (source.share != null && source.share < 1);
+    out.push({ kind, source, ups, priority: source.priority ?? 1, quota, explicitQuota });
+  };
   if (proc !== "external") {
     for (const ps of ix.makesAt.get(key(loc, prod)) ?? []) {
-      option("make", ps, needs(ix, ps).map((n) => key(n.location || loc, n.product)), ps.quota);
+      option("make", ps, needs(ix, ps).map((n) => key(n.location || loc, n.product)));
     }
   }
   if (proc !== "make") {
     for (const pu of ix.buysAt.get(key(loc, prod)) ?? []) {
-      // a share of 1 is the form's "all of it", not a quota
-      if (!ix.blocked(pu)) option("buy", pu, [], pu.quota ?? (pu.share < 1 ? pu.share : null));
+      if (!ix.blocked(pu)) option("buy", pu, []);
     }
     for (const ln of ix.lanesInto.get(loc) ?? []) {
       const from = ix.type(ln.origin);
-      if (carries(ln, prod) && from !== "supplier" && from !== "customer") option("transfer", ln, [key(ln.origin, prod)], ln.quota);
+      if (carries(ln, prod) && from !== "supplier" && from !== "customer") option("transfer", ln, [key(ln.origin, prod)]);
     }
   }
   return out.sort((a, b) => a.priority - b.priority || KIND_RANK[a.kind] - KIND_RANK[b.kind] || String(a.source.id).localeCompare(String(b.source.id)));
@@ -76,7 +116,7 @@ export function buildGraph(ix: Index) {
         for (const co of list(o.source.co_products)) if (ix.products.has(co.product)) edge(add(loc, co.product), k);
       }
       for (const up of o.ups) {
-        const [l, p] = up.split("\u0000");
+        const [l, p] = unkey(up);
         add(l, p);
         consumers.add(up);
         edge(k, up);
@@ -127,7 +167,8 @@ function cycles(nodes: Map<string, Node>, next: Map<string, Set<string>>): Node[
 function workdaysPerWeek(ix: Index, loc: string): number {
   const id = ix.locations.get(loc)?.calendar || ix.settings.default_calendar;
   const cal = ix.l("calendars").find((c) => c.id === id);
-  return Math.max(1, cal?.workdays?.length ?? 7);
+  const uniq = Array.isArray(cal?.workdays) ? new Set(cal.workdays.filter((d: unknown) => typeof d === "number" && d >= 0 && d <= 6)) : null;
+  return Math.max(1, uniq?.size ?? 7);
 }
 
 export function leadTimeDays(ix: Index, loc: string, prod: string, o: Option): number {

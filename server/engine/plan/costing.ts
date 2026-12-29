@@ -83,12 +83,14 @@ export function productionOrderCost(ds: Data, srcId: string, good: number,
   for (const op of ps.operations) {
     const qty = good * enter.get(op.seq)!;
     if (op.subcontract) conversion += qty * op.subcontract.cost_per_unit;
+    const opHours = runHours(op, qty);
     const machine = ds.resourceById.get(stepResources[op.seq] ?? op.resource ?? "");
     if (machine) {
-      conversion += runHours(op, qty) * machine.cost_per_hour;
+      conversion += opHours * machine.cost_per_hour;
       setup += op.setup_hours * machine.cost_per_hour;
     }
     if (op.labor_resource) conversion += qty * op.labor_hours_per_unit * (ds.resourceById.get(op.labor_resource)?.cost_per_hour ?? 0);
+    for (const t of op.tools) conversion += opHours * (ds.resourceById.get(t)?.cost_per_hour ?? 0);
   }
   return [conversion, setup];
 }
@@ -134,7 +136,7 @@ export interface Valuation { unitValue: Map<Node, number>; basis: Map<Node, stri
 
 const UNKNOWN = "No cost is known";
 
-/** Unit value per node: the node's own, else the product's standard cost, else rolled up from its first source. */
+/** Unit value per node: the node's own, else the product's standard cost, else rolled up from its first source (including co-product producers before consumers). */
 export function rollUp(ds: Data, g: NetworkGraph): Valuation {
   const value = new Map<Node, number>();
   const basis = new Map<Node, string>();
@@ -142,17 +144,61 @@ export function rollUp(ds: Data, g: NetworkGraph): Valuation {
     value.set(n, v);
     basis.set(n, b);
   };
-  for (const node of [...g.order].sort((a, b) => g.llc.get(b)! - g.llc.get(a)!)) {
+  const derived: Node[] = [];
+  for (const node of g.order) {
     const lp = ds.locationProductByKey.get(node);
     const p = ds.productById.get(nodeProd(node));
-    if (lp && lp.unit_cost !== null) {
-      set(node, lp.unit_cost, "Entered for this place");
-      continue;
+    if (lp && lp.unit_cost !== null) set(node, lp.unit_cost, "Entered for this place");
+    else if (p && p.standard_cost !== null) set(node, p.standard_cost, "The product's standard cost");
+    else derived.push(node);
+  }
+  const derivedSet = new Set(derived);
+  const indeg = new Map<Node, number>(derived.map((n) => [n, 0]));
+  const next = new Map<Node, Set<Node>>();
+  const addEdge = (from: Node, to: Node) => {
+    if (from === to || !derivedSet.has(from) || !derivedSet.has(to)) return;
+    const list = next.get(from) ?? next.set(from, new Set()).get(from)!;
+    if (!list.has(to)) {
+      list.add(to);
+      indeg.set(to, (indeg.get(to) ?? 0) + 1);
     }
-    if (p && p.standard_cost !== null) {
-      set(node, p.standard_cost, "The product's standard cost");
-      continue;
+  };
+  for (const node of derived) {
+    const opt = g.options.get(node)?.[0];
+    if (!opt) continue;
+    for (const up of opt.upstream) if (derivedSet.has(up)) addEdge(up, node);
+    if (opt.kind === "make") {
+      const ps = ds.productionSourceById.get(opt.source_id)!;
+      for (const co of ps.co_products) {
+        const cn = nodeKey(nodeLoc(node), co.product);
+        if (derivedSet.has(cn) && !g.options.get(cn)?.[0]) addEdge(node, cn);
+      }
     }
+  }
+  const byLlc = (a: Node, b: Node) => g.llc.get(b)! - g.llc.get(a)! || (a < b ? -1 : a > b ? 1 : 0);
+  const ready = derived.filter((n) => (indeg.get(n) ?? 0) === 0).sort(byLlc);
+  const ordered: Node[] = [];
+  const emitted = new Set<Node>();
+  while (ready.length) {
+    const node = ready.shift()!;
+    ordered.push(node);
+    emitted.add(node);
+    const outs = next.get(node);
+    if (!outs) continue;
+    let added = false;
+    for (const to of outs) {
+      const d = (indeg.get(to) ?? 0) - 1;
+      indeg.set(to, d);
+      if (d === 0) {
+        ready.push(to);
+        added = true;
+      }
+    }
+    if (added) ready.sort(byLlc);
+  }
+  for (const node of derived.filter((n) => !emitted.has(n)).sort(byLlc)) ordered.push(node);
+  for (const node of ordered) {
+    if (value.has(node)) continue; // already valued as a co-product of its producer
     const opt = g.options.get(node)?.[0];
     if (!opt) {
       set(node, 0, UNKNOWN);
@@ -165,7 +211,7 @@ export function rollUp(ds: Data, g: NetworkGraph): Valuation {
     const run = runCost(ds, ps, value);
     for (const co of ps.co_products) {
       const cn = nodeKey(nodeLoc(node), co.product);
-      if (g.llc.has(cn) && basis.get(cn) === UNKNOWN) {
+      if (g.llc.has(cn) && (!basis.has(cn) || basis.get(cn) === UNKNOWN)) {
         const per = co.qty / ps.output_qty;
         set(cn, per > 0 ? (run * co.cost_share) / per : 0, "Its share of the run it comes out of");
       }

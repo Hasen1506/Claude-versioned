@@ -105,6 +105,11 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           <input
             ref={inputRef}
             autoFocus
+            role="combobox"
+            aria-expanded="true"
+            aria-autocomplete="list"
+            aria-controls="cmdk-listbox"
+            aria-activedescendant={results[idx] ? `cmdk-opt-${results[idx].id}` : undefined}
             className="cmdk-input"
             value={q}
             onChange={(e) => {
@@ -120,10 +125,18 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                 onClose();
               } else if (e.key === "ArrowDown") {
                 e.preventDefault();
-                setIdx((i) => (results.length ? (i + 1) % results.length : 0));
+                setIdx((i) => {
+                  const next = results.length ? (i + 1) % results.length : 0;
+                  if (results[next]) document.getElementById(`cmdk-opt-${results[next].id}`)?.scrollIntoView({ block: "nearest" });
+                  return next;
+                });
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
-                setIdx((i) => (results.length ? (i - 1 + results.length) % results.length : 0));
+                setIdx((i) => {
+                  const next = results.length ? (i - 1 + results.length) % results.length : 0;
+                  if (results[next]) document.getElementById(`cmdk-opt-${results[next].id}`)?.scrollIntoView({ block: "nearest" });
+                  return next;
+                });
               } else if (e.key === "Enter" && results[idx]) {
                 e.preventDefault();
                 execute(results[idx]);
@@ -135,13 +148,14 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           </button>
         </div>
 
-        <div className="cmdk-list" role="listbox">
+        <div id="cmdk-listbox" className="cmdk-list" role="listbox">
           {results.length === 0 ? (
             <div className="cmdk-empty">No matching pages, products, or actions for “{q}”.</div>
           ) : (
             results.map((item, i) => (
               <button
                 key={item.id}
+                id={`cmdk-opt-${item.id}`}
                 type="button"
                 role="option"
                 aria-selected={i === idx}

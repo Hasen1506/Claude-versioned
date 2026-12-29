@@ -4,12 +4,17 @@
  */
 import type { Dataset } from "../types.ts";
 import { isWorkday, isWorkingWeekday } from "./core.ts";
+import { tupleKey } from "./reversals.ts";
+import { isDay } from "./say.ts";
 
 export type Grain = "week" | "month";
 export type Cadence = "daily" | "weekly" | "monthly";
 
-/** Days since 1970-01-01. */
-export const dayNum = (iso: string): number => Math.floor(Date.parse(`${iso.slice(0, 10)}T00:00:00Z`) / 86_400_000);
+/** Days since 1970-01-01, or NaN for invalid calendar dates (e.g. "2026-02-30"). */
+export const dayNum = (iso: string): number => {
+  const day = typeof iso === "string" ? iso.slice(0, 10) : "";
+  return isDay(day) ? Math.floor(Date.parse(`${day}T00:00:00Z`) / 86_400_000) : NaN;
+};
 export const isoOf = (day: number): string => new Date(day * 86_400_000).toISOString().slice(0, 10);
 
 const monthNo = (day: number): number => {
@@ -37,6 +42,8 @@ export function grid(grain: Grain, planStart: number): Grid {
 
 /** Share out a quantity held over [from, to) across the periods of a grid, evenly by day, or by the days that count. */
 export function spread(g: Grid, from: number, to: number, qty: number, counts?: (day: number) => boolean): [number, number][] {
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return [];
+  if (to === from) return [[g.index(from), qty]];
   const out: [number, number][] = [];
   if (counts) {
     const days = Array.from({ length: to - from }, (_, k) => from + k), open = days.filter(counts), used = open.length ? open : days;
@@ -100,7 +107,7 @@ export interface SeriesHistory {
 export function buildHistory(ds: Dataset, period: Grain, planStart: number): SeriesHistory[] {
   const byKey = new Map<string, Row[]>();
   for (const h of ds.history ?? []) {
-    const k = `${h.location}|${h.product}`;
+    const k = tupleKey(h.location, h.product);
     const list = byKey.get(k);
     if (list) list.push(h);
     else byKey.set(k, [h]);
@@ -110,8 +117,9 @@ export function buildHistory(ds: Dataset, period: Grain, planStart: number): Ser
   // a series with a single date cannot say how often it reports: it reports like the rest of the file
   const usual = (["weekly", "monthly", "daily"] as Cadence[]).reduce((a, b) => (count(b) > count(a) ? b : a));
 
-  const spans = [...byKey].map(([key, rows]) => {
-    const cadence = own.get(key) ?? usual;
+  const spans = [...byKey].map(([internalKey, rows]) => {
+    const key = `${rows[0].location}|${rows[0].product}`; // kept for existing forecast.ts callers (Wave 2 may migrate to tupleKey)
+    const cadence = own.get(internalKey) ?? usual;
     const g = grid(cadence === "monthly" ? "month" : period, planStart);
     const cal = (ds.locations ?? []).find((l) => l.id === rows[0].location)?.calendar;
     const works = (d: number) => isWorkday(ds, cal, isoOf(d));
@@ -126,16 +134,19 @@ export function buildHistory(ds: Dataset, period: Grain, planStart: number): Ser
     const spanOf = (r: Row): [number, number] => {
       const d = dayNum(r.date);
       if (dayRow(r)) return [d, d + 1];
+      const pDays = r.period_days != null && Number.isFinite(r.period_days) && r.period_days > 0
+        ? Math.max(1, Math.round(r.period_days))
+        : null;
       if (cadence === "monthly") {
-        if (r.period_days && r.period_days > 1) return [d, d + r.period_days];
+        if (pDays && pDays > 1) return [d, d + pDays];
         const m = monthNo(d);
         return [monthDay(m), monthDay(m + 1)];
       }
       if (cadence === "daily") return [d, d + 1];
-      if (g.grain === "week" && (r.period_days ?? 7) === 7) return [weekOf(d), weekOf(d) + 7];
-      return [d, d + (r.period_days ?? 7)];
+      if (g.grain === "week" && (pDays ?? 7) === 7) return [weekOf(d), weekOf(d) + 7];
+      return [d, d + (pDays ?? 7)];
     };
-    return { key, rows, cadence, g, works, parts: rows.map((r) => ({ r, span: spanOf(r) })) };
+    return { internalKey, key, rows, cadence, g, works, parts: rows.map((r) => ({ r, span: spanOf(r) })) };
   });
 
   // Sales files run to a common date: a series without rows up to there sold nothing.
@@ -146,22 +157,30 @@ export function buildHistory(ds: Dataset, period: Grain, planStart: number): Ser
     }
   }
 
-  // a week closed here with sales posted in it is on record to its end, whatever day the last of them left
-  const posted = (ds.history ?? []).filter((h) => h.from_journal).map((h) => dayNum(h.date));
-  for (const w of posted.length ? ds.rolled_weeks ?? [] : []) {
-    const stop = Math.min(dayNum(w.end), planStart);
-    for (let d = dayNum(w.start); d < stop; d += 7) {
+  // A rolled week with journal sales extends only the matching non-monthly series that posted in that week (ED-9, EP-29).
+  const seriesEnd = new Map<string, number>();
+  const journalSpans = spans.filter((s) => s.cadence !== "monthly" && s.parts.some((p) => p.r.from_journal));
+  for (const w of journalSpans.length ? ds.rolled_weeks ?? [] : []) {
+    const wStart = dayNum(w.start), wEnd = dayNum(w.end);
+    if (!Number.isFinite(wStart) || !Number.isFinite(wEnd)) continue;
+    const stop = Math.min(wEnd, planStart);
+    for (let d = wStart; d < stop; d += 7) {
       const end = Math.min(d + 7, stop);
-      if (posted.some((x) => x >= d && x < end)) for (const [c, was] of dataEnd) dataEnd.set(c, Math.max(was, end));
+      for (const s of journalSpans) {
+        if (s.parts.some((p) => p.r.from_journal && p.span[0] >= d && p.span[0] < end)) {
+          const prev = seriesEnd.get(s.internalKey) ?? dataEnd.get(s.cadence)!;
+          seriesEnd.set(s.internalKey, Math.max(prev, end));
+        }
+      }
     }
   }
 
   const out: SeriesHistory[] = [];
-  for (const { key, rows, cadence, g, works, parts } of spans) {
+  for (const { internalKey, key, rows, cadence, g, works, parts } of spans) {
     const used = parts.filter((p) => p.span[0] < planStart);
     const sold = used.filter((p) => (p.r.qty ?? 0) + (p.r.lost_qty ?? 0) > 0);
     if (!sold.length) continue;
-    const end = dataEnd.get(cadence)!;
+    const end = seriesEnd.get(internalKey) ?? dataEnd.get(cadence)!;
     const from = Math.min(...sold.map((p) => p.span[0]));
     let first = g.index(from);
     let last = g.index(end - 1);

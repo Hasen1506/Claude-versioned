@@ -114,16 +114,34 @@ interface Part { id: string; key: string; of: number; raw: Buffer }
 interface Op { parts: Part[]; gone: string[]; forget?: string }
 interface Doc { name: string; updateTime: string; fields: Record<string, any> }
 
-function split(key: string, data: Buffer): Part[] {
-  // text packs to a fraction; one that does not is cut smaller
-  let size = packedAlready(key) ? PART : 4 * PART;
-  if (!packedAlready(key) && data.length > PART) {
-    const ratio = zlib.gzipSync(data, { level: 1 }).length / data.length;
-    size = Math.min(size, Math.floor((PART * 0.8) / Math.max(ratio, 0.05)));
-    if (data.length * ratio > MOST) throw new Refused("That is more than this server can keep in one piece.", 413);
-  } else if (data.length > MOST) throw new Refused("That is more than this server can keep in one piece.", 413);
+export const APPEND_PART = /~a([0-9a-z]{10})$/;
+
+export function split(key: string, data: Buffer): Part[] {
+  const packed = packedAlready(key);
+  if (packed) {
+    if (data.length > MOST) throw new Refused("That is more than this server can keep in one piece.", 413);
+    const cut: Buffer[] = [];
+    for (let at = 0; at < data.length || !cut.length; at += PART) cut.push(data.subarray(at, at + PART));
+    return cut.map((raw, i) => ({ id: docId(key, numbered(i)), key, of: cut.length, raw }));
+  }
+  const wholeGz = zlib.gzipSync(data, { level: 1 }).length;
+  if (wholeGz > MOST) throw new Refused("That is more than this server can keep in one piece.", 413);
+  if (data.length === 0 || (data.length <= PART && wholeGz <= PART)) {
+    return [{ id: docId(key, numbered(0)), key, of: 1, raw: data }];
+  }
+  const ratio = wholeGz / data.length;
+  const guess = Math.max(PART, Math.min(4 * PART, Math.floor((PART * 0.9) / Math.max(ratio, 0.05))));
   const cut: Buffer[] = [];
-  for (let at = 0; at < data.length || !cut.length; at += size) cut.push(data.subarray(at, at + size));
+  for (let at = 0; at < data.length;) {
+    let take = Math.min(guess, data.length - at);
+    while (take > 1) {
+      const gzLen = zlib.gzipSync(data.subarray(at, at + take), { level: 1 }).length;
+      if (gzLen <= PART) break;
+      take = Math.max(1, Math.min(take - 1, Math.floor((take * PART * 0.9) / gzLen)));
+    }
+    cut.push(data.subarray(at, at + take));
+    at += take;
+  }
   return cut.map((raw, i) => ({ id: docId(key, numbered(i)), key, of: cut.length, raw }));
 }
 
@@ -177,7 +195,7 @@ export async function openFirestore(c: FirebaseConfig, password: string | undefi
     }
     return () => {
       for (const [key, all] of found) {
-        const added = all.filter((p) => /~a/.test(p.id)), whole = all.filter((p) => !/~a/.test(p.id));
+        const added = all.filter((p) => APPEND_PART.test(p.id)), whole = all.filter((p) => !APPEND_PART.test(p.id));
         const real = whole.filter((_, i) => i < whole[0].of);     // a shorter version may have left parts behind
         if (real.length && real.length !== real[0].of) throw new Error(`${key} is incomplete in the database. The server did not start, so nothing is overwritten.`);
         kept.set(key, Buffer.concat([...real, ...added].map((p) => p.raw)));
@@ -286,14 +304,16 @@ export async function openFirestore(c: FirebaseConfig, password: string | undefi
     },
     append(key, text) {
       if (!text) return;
-      const more = Buffer.from(text), parts: Part[] = [];
       let last = tails.get(key);
+      const prev = last?.raw ?? (opened.has(folderOf(key)) ? kept.get(key) : undefined);
+      const chunk = key.endsWith(".ndjson") && prev && prev.length > 0 && prev[prev.length - 1] !== 0x0a && !text.startsWith("\n") ? `\n${text}` : text;
+      const more = Buffer.from(chunk), parts: Part[] = [];
       for (let at = 0; at < more.length; at += PART) {
         const piece = more.subarray(at, at + PART);
         if (last && last.raw.length + piece.length <= TAIL) last = { id: last.id, raw: Buffer.concat([last.raw, piece]) };
         else {
           // later than every part before it, even when this server's clock is behind the last one's
-          const before = parseInt(last?.id.split("~a")[1] ?? "0", 36), next = Math.max(Date.now(), before + 1);
+          const before = parseInt(APPEND_PART.exec(last?.id ?? "")?.[1] ?? "0", 36), next = Math.max(Date.now(), before + 1);
           last = { id: docId(key, `a${next.toString(36).padStart(10, "0")}`), raw: piece };
         }
         parts.push({ id: last.id, key, of: 1, raw: last.raw });

@@ -45,7 +45,9 @@ export interface HistoryQualityReport {
   zeroCount: number;
   stockoutCount: number;
   outlierCount: number;
-  healthScore: number; // 0..100
+  issueCount: number;
+  healthFormula: string;
+  healthScore: number; // 0..100, exact unweighted ratio documented in healthFormula
   issues: HistoryAuditIssue[];
 }
 
@@ -325,9 +327,10 @@ export function auditHistoryQuality(ds: Dataset): HistoryQualityReport {
     }
   }
 
+  const issueCount = missingCount + duplicateCount + negativeCount + stockoutCount + outlierCount;
   const denom = Math.max(1, rows.length + missingCount);
-  const weightedProblems = missingCount * 2 + duplicateCount * 2 + negativeCount * 3 + stockoutCount * 1.5 + outlierCount * 1.5;
-  const healthScore = rows.length === 0 ? 0 : Math.max(0, Math.min(100, Math.round(100 - (weightedProblems / denom) * 100)));
+  const healthFormula = "100 × (1 − min(1, (missing + duplicate + negative + stockout + outlier) / (rows + missing)))";
+  const healthScore = rows.length === 0 ? 0 : Math.max(0, Math.min(100, Math.round((1 - Math.min(1, issueCount / denom)) * 100)));
 
   return {
     totalRows: rows.length,
@@ -339,6 +342,8 @@ export function auditHistoryQuality(ds: Dataset): HistoryQualityReport {
     zeroCount,
     stockoutCount,
     outlierCount,
+    issueCount,
+    healthFormula,
     healthScore,
     issues,
   };

@@ -3,7 +3,7 @@
  * pages, and the company a planning call is about when the browser sends only what changed since its last save.
  */
 import crypto from "node:crypto";
-import type { IncomingHttpHeaders } from "node:http";
+import http, { type IncomingHttpHeaders } from "node:http";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { requireSignIn, sessionOf, type SignedIn } from "../accounts.ts";
 import { companyFor, datasetAt, workingCopy, type Actor, type Company, type Role } from "../company/records.ts";
@@ -17,8 +17,69 @@ import { makePatch, patchIsSmall } from "../../scp/web/src/lib/patch.ts";
 import type { Dataset, User } from "../types.ts";
 
 type Json = Record<string, unknown>;
+export type TrustProxy = boolean | number | string;
+export type TrustFn = (addr: string, i: number) => boolean;
 export { datasetIn, isObject, text };
 export const bodyOf = (req: Request): Json => (isObject(req.body) ? req.body : {});
+export const notNow = () => new Refused("This app can't reach the place where it keeps accounts and shared companies, so that is not available right now.", 503);
+
+// ---- proxy & route policy -----------------------------------------------------------------------------------------
+/** Parse `SCP_TRUST_PROXY`. Defaults to `false` so spoofed forwarding headers are ignored unless explicitly opted in. */
+export function parseTrustProxy(raw = process.env.SCP_TRUST_PROXY): TrustProxy {
+  const v = (raw ?? "").trim();
+  if (!v || v === "0" || /^false$/i.test(v)) return false;
+  if (/^true$/i.test(v)) return true;
+  if (/^-\d+$/.test(v)) throw new Error(`Invalid SCP_TRUST_PROXY "${raw}": hop count must be a non-negative integer.`);
+  if (/^\d+$/.test(v)) {
+    const n = Number(v);
+    if (Number.isSafeInteger(n) && n >= 0) return n === 0 ? false : n;
+    throw new Error(`Invalid SCP_TRUST_PROXY "${raw}": hop count is out of range.`);
+  }
+  return v;
+}
+const fallbackTrustFn = (trust: TrustProxy): TrustFn =>
+  trust === true ? () => true : typeof trust === "number" ? (_a, i) => i < trust : () => false;
+export function trustsProxyHost(req: http.IncomingMessage, trustFn?: TrustFn, trust: TrustProxy = parseTrustProxy()): boolean {
+  return (trustFn ?? fallbackTrustFn(trust))(req.socket?.remoteAddress ?? "", 0);
+}
+/** Derive client IP using the same trust-proxy semantics as Express `req.ip` (never unconditionally trusting XFF). */
+export function clientIp(req: http.IncomingMessage, trustFn?: TrustFn, trust: TrustProxy = parseTrustProxy()): string {
+  const remote = req.socket?.remoteAddress ?? "";
+  const fn = trustFn ?? fallbackTrustFn(trust);
+  if (!fn(remote, 0)) return remote;
+  const xff = req.headers["x-forwarded-for"];
+  const raw = Array.isArray(xff) ? xff.join(",") : (xff ?? "");
+  const hops = raw.split(",").map((s) => s.trim()).filter(Boolean).reverse();
+  const addrs = [remote, ...hops];
+  for (let i = 0; i < addrs.length; i++) if (!fn(addrs[i], i)) return addrs[i];
+  return addrs.at(-1) ?? remote;
+}
+
+export function normalizedPath(raw: string): string {
+  const p = raw.split("?", 1)[0];
+  try { return decodeURIComponent(p).toLowerCase(); } catch { return p.toLowerCase(); }
+}
+const STORED = /^\/(auth|companies|portal|versions|sop\/cycles|whatif\/keep|tower\/items)(\/|$)/;
+const WORKSPACE = /^\/(versions|whatif|sop\/cycles|tower|cycles)(\/|$)/;
+/** With `SCP_REQUIRE_SIGNIN=1` only signing in, the server's health and a supplier's own link work signed out. */
+const OPEN = /^\/(health|auth\/|portal$|portal\/(respond|dispatch|message|order)$)|^\/companies\/[^/]+\/erp\//;
+const NO_COMPRESS = /^\/(?:auth(?:\/|$)|portal(?:\/|$)|companies\/[^/]+\/(?:keys|portal-links|invites|members|reset)(?:\/|$)|companies\/[^/]+\/[^/]+\/[^/]+\/reset(?:\/|$))/;
+export function routePolicy(apiPath: string) {
+  const raw = apiPath.split("?", 1)[0], path = normalizedPath(raw);
+  return {
+    path,
+    compress: !NO_COMPRESS.test(path),
+    stored: STORED.test(path),
+    workspace: WORKSPACE.test(path),
+    openUnauth: OPEN.test(raw),   // fail-closed on non-canonical case (e.g. /api/HEALTH -> 401)
+    skipOpen: /^\/(health|auth\/(config|csrf))$/.test(path),
+  };
+}
+export function shouldCompress(originalUrl: string): boolean {
+  const p = normalizedPath(originalUrl);
+  return p === "/api" || p.startsWith("/api/") ? routePolicy(p.slice(4) || "/").compress : true;
+}
+
 // ---- cookies ------------------------------------------------------------------------------------------------------
 export function cookie(raw: string | undefined, name: string): string | null {
   for (const part of (raw ?? "").split(";")) {
@@ -74,7 +135,7 @@ export function who(req: Request): Who {
   }
   return w;
 }
-export const ipOf = (req: Request) => req.ip ?? "";
+export const ipOf = (req: Request) => req.ip ?? req.socket?.remoteAddress ?? "";
 
 export function userOf(req: Request): User {
   const { user } = who(req);
@@ -95,7 +156,8 @@ const alike = (a: string, b: string) => a.length === b.length && crypto.timingSa
 /** Another site's page cannot act with this browser's sign-in, nor sign it in to somebody else's account. */
 export function fromOurPages(req: Request, _res: Response, next: NextFunction) {
   if (SAFE.has(req.method)) return next();
-  if (!sameSite(req.headers)) throw new Refused("This request came from another site, so it was not carried out.", 403);
+  const trustFn = req.app?.get("trust proxy fn") as TrustFn | undefined;
+  if (!sameSite(req.headers, trustsProxyHost(req, trustFn))) throw new Refused("This request came from another site, so it was not carried out.", 403);
   const w = who(req);
   if (w.user && w.byCookie && !alike(req.get("x-csrf-token") ?? "", w.csrf!)) {
     throw new Refused("This page is out of date. Reload it and try again.", 403, { csrf: true });
@@ -105,36 +167,77 @@ export function fromOurPages(req: Request, _res: Response, next: NextFunction) {
 const hostOf = (origin: string): string | null => { try { return new URL(origin).host.toLowerCase(); } catch { return null; } };
 /** Whether a request comes from a page this server sent, or from no page at all. The browser itself says so where it can
  *  (no page can set `Sec-Fetch-Site`); by address only an older one is judged, because behind a proxy this server may see
- *  another host name than the browser does. */
-export function sameSite(h: IncomingHttpHeaders): boolean {
+ *  another host name than the browser does. `X-Forwarded-Host` is only honored when `trustForwardedHost` is true. */
+export function sameSite(h: IncomingHttpHeaders, trustForwardedHost = parseTrustProxy() !== false): boolean {
   const said = h["sec-fetch-site"], origin = h.origin;
   if (said === "same-origin") return true;
   if (said === "cross-site") return false;
   if (origin === undefined) return true;
-  const ours = [h.host, String(h["x-forwarded-host"] ?? "").split(",")[0], hostOf(process.env.SCP_PUBLIC_URL ?? "")];
+  const ours = [h.host, trustForwardedHost ? String(h["x-forwarded-host"] ?? "").split(",")[0] : "", hostOf(process.env.SCP_PUBLIC_URL ?? "")];
   return ours.some((x) => !!x && x.trim().toLowerCase() === hostOf(origin));
 }
 
-/** With `SCP_REQUIRE_SIGNIN=1` only signing in, the server's health and a supplier's own link work signed out. */
-const OPEN = /^\/(health|auth\/|portal$|portal\/(respond|dispatch|message|order)$)|^\/companies\/[^/]+\/erp\//;
 export function signInFirst(req: Request, _res: Response, next: NextFunction) {
-  if (requireSignIn() && !OPEN.test(req.path)) userOf(req);
+  if (requireSignIn() && !routePolicy(req.path).openUnauth) {
+    if (storesElsewhere && storageTrouble()) throw notNow();
+    userOf(req);
+  }
   next();
 }
 
-export function headers(_req: Request, res: Response, next: NextFunction) {
-  res.set({
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "strict-origin-when-cross-origin",
-    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
-    "Content-Security-Policy": `frame-ancestors 'self' ${frames()}`.trim() + "; object-src 'none'; base-uri 'self'",
+export function inlineScriptHashes(html: string): string[] {
+  const out = new Set<string>();
+  const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  for (const m of html.matchAll(re)) {
+    const attrs = m[1], body = m[2];
+    if (/\bsrc\s*=/i.test(attrs) || !body) continue;
+    const type = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs)?.[1]?.toLowerCase();
+    if (type && type !== "text/javascript" && type !== "application/javascript" && type !== "module") continue;
+    out.add(`'sha256-${crypto.createHash("sha256").update(body, "utf8").digest("base64")}'`);
+  }
+  return [...out];
+}
+export function cspFor(scriptHashes: string[] = []): string {
+  return [
+    "default-src 'self'",
+    `script-src ${["'self'", ...scriptHashes].join(" ")}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "connect-src 'self' ws: wss: https:",
+    "font-src 'self' data:",
+    "frame-src 'self'",
+    `frame-ancestors 'self' ${frames()}`.trim(),
+    "object-src 'none'",
+    "base-uri 'self'",
+  ].join("; ");
+}
+export function makeHeaders(getScriptHashes: () => string[] = () => []) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const set: Record<string, string> = {
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "strict-origin-when-cross-origin",
+      "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+      "Content-Security-Policy": cspFor(getScriptHashes()),
+    };
+    if (req.secure) set["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";
+    res.set(set);
+    next();
+  };
+}
+export const headers = makeHeaders();
+
+function withLimit(mw: express.RequestHandler, limitMb: number): express.RequestHandler {
+  return (req, res, next) => mw(req, res, (err?: unknown) => {
+    if (err && typeof err === "object" && (err as { status?: unknown }).status === 413 && !(err as { limit?: unknown }).limit) {
+      (err as { limit: number }).limit = limitMb * 1024 * 1024;
+    }
+    next(err);
   });
-  next();
 }
 /** Read bodies only once the request has been let through; a company's data is the only thing that is large. */
 export const readBody = [
-  express.json({ limit: "50mb" }),
-  express.text({ type: ["application/xml", "text/xml", "text/plain", "text/csv"], limit: "10mb" }),
+  withLimit(express.json({ limit: "50mb" }), 50),
+  withLimit(express.text({ type: ["application/xml", "text/xml", "text/plain", "text/csv"], limit: "10mb" }), 10),
 ];
 
 // ---- the company in a request ---------------------------------------------------------------------------------------
@@ -155,7 +258,7 @@ export function resolveRefs(req: Request, res: Response, next: NextFunction) {
   } catch (e) {
     throw e instanceof Refused ? new Refused(e.message, 409, { ...e.extra, patch: "unfit" }) : e;   // send it whole
   }
-  if (Object.hasOwn(CALLS, req.path)) {   // its thread reads the data and says what changed
+  if (Object.hasOwn(CALLS, normalizedPath(req.path))) {   // its thread reads the data and says what changed
     res.locals.kept = true;
     req.body = whole ? ds : { ...(b as Json), dataset: ds };
     return next();

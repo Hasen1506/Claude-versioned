@@ -54,8 +54,10 @@ export function HistoryCleanPanel({
       title={
         <div className="row wrap" style={{ gap: 8 }}>
           <h3>Clean the sales history</h3>
-          <Badge sev={audit.healthScore >= 90 ? "ok" : audit.healthScore >= 70 ? "warning" : "error"}>
-            Health {audit.healthScore}/100
+          <Badge sev={audit.issueCount === 0 ? "ok" : audit.negativeCount > 0 ? "error" : "warning"}>
+            <span title={audit.healthFormula}>
+              {audit.issueCount === 0 ? "No issues found" : `${audit.issueCount} issue${audit.issueCount === 1 ? "" : "s"} found`}
+            </span>
           </Badge>
           <span className="faint small">
             {qty(audit.totalRows)} rows · {plural(audit.seriesCount, "product at a place", "products at places")} · read as {audit.cadence === "day" ? "daily" : `${audit.cadence}ly`}

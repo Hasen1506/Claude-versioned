@@ -100,8 +100,12 @@ function ServiceCost({ res, ds }: { res: InventoryResult; ds: Dataset }) {
   asked.current = ds;
   useEffect(() => {
     let live = true;
+    setPoints(null);
     setErr(null);
-    api.inventoryFrontier(asked.current).then((r) => { if (live) setPoints(r.points); }, (e) => { if (live) setErr(e instanceof Error ? e.message : String(e)); });
+    api.inventoryFrontier(asked.current).then(
+      (r) => { if (live) setPoints(r.points); },
+      (e) => { if (live) { setPoints(null); setErr(e instanceof Error ? e.message : String(e)); } },
+    );
     return () => { live = false; };
   }, [res]);
 

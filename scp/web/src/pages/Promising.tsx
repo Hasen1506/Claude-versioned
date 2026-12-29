@@ -43,17 +43,19 @@ export function Promising({ route }: { route: string[] }) {
   const [done, setDone] = useState<string | null>(null);
 
   const commitPromises = async (mode: "entry" | "bop") => {
+    const epoch = store.getLoadEpoch();
     setBusy(true);
     setErr(null);
     try {
       const out = await api.promiseCommit(ds, mode);
+      if (store.getLoadEpoch() !== epoch) return;
       store.replace(out.dataset, ds);
-      store.put("promise", out.result, store.get().revision);
+      if (!store.put("promise", out.result, store.get().revision, epoch)) return;
       if (mode === "bop") bopRun = null;
       setNote(`${out.dataset.confirmations?.length ?? 0} schedule lines committed for ${out.result.kpis.orders} orders. ` +
         "Later checks treat them as promised supply; undo reverts the commit.");
     } catch (e) {
-      setErr(String(e));
+      if (store.getLoadEpoch() === epoch) setErr(String(e));
     } finally {
       setBusy(false);
     }

@@ -21,7 +21,12 @@ type Movement = NonNullable<Dataset["movements"]>[number];
 type Inspection = { id: string; location: string; product: string; batch?: string | null; order_ref?: string | null; remaining_qty: number; status: string };
 
 const EPS = 1e-6;
-export const r3 = (x: number) => Math.round((x + Number.EPSILON) * 1000) / 1000;
+export const r3 = (x: number) => {
+  if (!Number.isFinite(x)) return x;
+  const scaled = Math.abs(x) * 1000;
+  const rounded = (Math.sign(x) * Math.round(scaled + Math.max(Number.EPSILON, scaled * 8 * Number.EPSILON))) / 1000;
+  return rounded === 0 ? 0 : rounded;
+};
 const KINDS: Kind[] = ["unrestricted", "quality", "blocked"];
 const IS: Record<Kind, string> = { unrestricted: "free to use", quality: "in inspection", blocked: "blocked" };
 const isAre = (n: number) => (n === 1 ? "is" : "are");
@@ -80,11 +85,11 @@ export function lotsAt(ds: Dataset, location: string, product: string, on: strin
 const firstOut = (a: StockLot, b: StockLot) => (a.expires_on ?? "9999").localeCompare(b.expires_on ?? "9999") || +!a.batch - +!b.batch || (a.batch ?? "").localeCompare(b.batch ?? "") || KINDS.indexOf(a.stock_type) - KINDS.indexOf(b.stock_type);
 
 /** What stands at a place: all of it, what waits for inspection, is blocked or has expired, and what is ready to use or sell. */
-export function readyStock(ds: Dataset, location: string, product: string, balances?: Balances) {
+export function readyStock(ds: Dataset, location: string, product: string, balances?: Balances, on: string = today(ds)) {
   const lp = (ds.location_products ?? []).find((x) => x.location === location && x.product === product) as Place | undefined;
   const stock = Math.max(0, lp?.on_hand ?? 0), blocked = r3(Math.min(stock, Math.max(0, Number(lp?.blocked_qty) || 0)));
   const inspection = r3(Math.min(stock - blocked, openAt(ds, location, product).reduce((s, l) => s + l.remaining_qty, 0)));
-  const expired = ds.batches?.length ? r3(lotsAt(ds, location, product, today(ds), balances).filter((l) => l.expired && l.stock_type === "unrestricted").reduce((s, l) => s + l.qty, 0)) : 0;
+  const expired = ds.batches?.length ? r3(lotsAt(ds, location, product, on, balances).filter((l) => l.expired && l.stock_type === "unrestricted").reduce((s, l) => s + l.qty, 0)) : 0;
   return { stock, inspection, blocked, expired, ready: r3(stock - blocked - inspection - expired) };
 }
 
@@ -117,6 +122,8 @@ export interface TakeOptions {
   /** Which stock: one kind, or several in the order they are tried. */
   from?: Kind[];
   batch?: string | null;
+  /** When true and `batch === null`, match only unbatched stock (`l.batch === null`) rather than any batch. */
+  strictBatch?: boolean;
   on?: string;
   /** The day they are there: a batch still good then goes before one that isn't. */
   until?: string;
@@ -132,11 +139,12 @@ export interface TakeOptions {
 export function takeOut(ds: Dataset, location: string, product: string, qty: number, o: TakeOptions = {}): Piece[] {
   if (!o.counting) notCounted(ds, location, product);
   const lp = placeOf(ds, location, product), need = r3(qty), from = o.from ?? ["unrestricted"], before = lp.on_hand ?? 0;
-  const all = lotsAt(ds, location, product, o.on), mine = all.filter((l) => from.includes(l.stock_type) && (o.expired || !l.expired) && (o.batch == null || l.batch === o.batch));
+  const matchBatch = o.batch !== undefined && (o.batch !== null || !!o.strictBatch);
+  const all = lotsAt(ds, location, product, o.on), mine = all.filter((l) => from.includes(l.stock_type) && (o.expired || !l.expired) && (!matchBatch || l.batch === o.batch));
   const have = r3(mine.reduce((s, l) => s + l.qty, 0));
   if (have + EPS < need) {
     if (before + EPS < need) throw new PostingRefused(`Only ${before} of ${product} ${isAre(before)} in stock at ${location}, and this needs ${need}. Nothing was posted: receive or count the stock first, or enter less.`);
-    if (o.batch != null) throw new PostingRefused(`Batch ${o.batch} of ${product} at ${location} has ${have} ${from.length === 1 ? IS[from[0]] : "in stock"}, and this needs ${need}. Nothing was posted.`);
+    if (matchBatch) throw new PostingRefused(`${o.batch === null ? "Unbatched stock" : `Batch ${o.batch}`} of ${product} at ${location} has ${have} ${from.length === 1 ? IS[from[0]] : "in stock"}, and this needs ${need}. Nothing was posted.`);
     const held = r3(all.filter((l) => l.stock_type !== "unrestricted").reduce((s, l) => s + l.qty, 0)), old = r3(all.filter((l) => l.expired && l.stock_type === "unrestricted").reduce((s, l) => s + l.qty, 0));
     if (from.length === 1 && from[0] !== "unrestricted") throw new PostingRefused(`Only ${have} of ${product} at ${location} ${isAre(have)} ${IS[from[0]]}, and this needs ${need}. Nothing was posted.`);
     const why = [held > 0 ? `${held} ${isAre(held)} in inspection or blocked` : "", old > 0 ? `${old} ${isAre(old)} past the expiry date` : ""].filter(Boolean).join(" and ");
@@ -199,21 +207,33 @@ export function dayIn(zone: string | null | undefined): string | null {
   try { return zone ? new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(Date.now()) : null; } catch { return null; }
 }
 /** Where the person is whose request is being worked out: their device says so with each one. */
-let readersZone = "";
+type ZoneStore = { run<T>(store: string, work: () => T): T; getStore(): string | undefined };
+const nodeProc = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown; env?: Record<string, string | undefined> } }).process;
+const asyncHooks = typeof nodeProc?.getBuiltinModule === "function"
+  ? nodeProc.getBuiltinModule("node:async_hooks") as { AsyncLocalStorage?: new () => ZoneStore } | undefined
+  : undefined;
+const zoneStore: ZoneStore | null = asyncHooks?.AsyncLocalStorage ? new asyncHooks.AsyncLocalStorage() : null;
+let browserZone = "";
 export function readFrom<T>(zone: string, work: () => T): T {
-  const was = readersZone, back = () => { readersZone = was; };
-  readersZone = zone;
-  let out: T;
-  try { out = work(); } catch (e) { back(); throw e; }
-  if (out instanceof Promise) return out.finally(back) as T;
-  back();
-  return out;
+  if (zoneStore) return zoneStore.run(zone, work);
+  const prev = browserZone;
+  browserZone = zone;
+  try {
+    const out = work();
+    if (out instanceof Promise) return out.finally(() => { browserZone = prev; }) as T;
+    browserZone = prev;
+    return out;
+  } catch (e) {
+    browserZone = prev;
+    throw e;
+  }
 }
 
 /** The day it is where the company works. Without a time zone in its settings, the day it is for whoever asks; and where
  *  that isn't known either, the latest day it is anywhere, so nobody's today is refused. */
 export function dayNow(ds: Dataset): string {
-  return dayIn(ds.settings?.timezone) ?? dayIn(readersZone) ?? dayIn(process.env.SCP_TIMEZONE) ?? new Date(Date.now() + 14 * 3_600_000).toISOString().slice(0, 10);
+  const z = zoneStore ? (zoneStore.getStore() ?? "") : browserZone;
+  return dayIn(ds.settings?.timezone) ?? dayIn(z) ?? dayIn(nodeProc?.env?.SCP_TIMEZONE) ?? new Date(Date.now() + 14 * 3_600_000).toISOString().slice(0, 10);
 }
 
 /** A posting says what happened, so its day can't be still to come: not after today, nor after the week the plan starts
@@ -281,6 +301,7 @@ export function serialsIn(ds: Dataset, product: string, qty: number, given?: str
 /** The numbers of units that leave: those given, or the first that came. Units from before numbers were kept have none and go first. */
 export function serialsOut(ds: Dataset, location: string, product: string, qty: number, before: number, given?: string[] | null): string[] {
   if (!serialised(ds, product)) return [];
+  if (Math.abs(qty - Math.round(qty)) > EPS) throw new PostingRefused(`${product} has a serial number per unit, so ${qty} can't leave: enter whole units. Nothing was posted.`);
   const here = serialsAt(ds, location, product), named = (given ?? []).map((x) => String(x).trim()).filter(Boolean), stranger = named.find((x) => !here.includes(x));
   if (stranger) throw new PostingRefused(`Serial number ${stranger} of ${product} is not in stock at ${location}. Nothing was posted.`);
   if (named.length > qty + EPS || (named.length && named.length < qty - EPS)) throw new PostingRefused(`${named.length} serial numbers for ${qty} units of ${product}: give one per unit. Nothing was posted.`);

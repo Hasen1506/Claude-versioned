@@ -49,25 +49,63 @@ export function baseLot(ls: LotSizing, shortage: number,
   }
 }
 
-/** Raise to the largest minimum, round up to each rounding value, then split by the smallest maximum. Every lot of a
- *  split stays within the maximum; a minimum above the maximum loses. */
+function gcdBig(a: bigint, b: bigint): bigint {
+  let x = a < 0n ? -a : a;
+  let y = b < 0n ? -b : b;
+  while (y !== 0n) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x;
+}
+
+/** Least common multiple of active positive rounding multiples (handles decimals up to 6 places). */
+export function roundingStep(roundings: (number | null | undefined)[]): number | null {
+  const vals = [...new Set(roundings.filter((r): r is number => typeof r === "number" && Number.isFinite(r) && r > 1e-12))];
+  if (vals.length === 0) return null;
+  if (vals.length === 1) return vals[0];
+  let scale = 1;
+  for (let d = 0; d <= 6; d++, scale *= 10) {
+    if (vals.every((v) => Math.abs(v * scale - Math.round(v * scale)) <= 1e-7 * Math.max(1, v * scale))) {
+      let lcm = BigInt(Math.round(vals[0] * scale));
+      const maxScaled = BigInt(1e15) * BigInt(scale);
+      for (let i = 1; i < vals.length; i++) {
+        const bi = BigInt(Math.round(vals[i] * scale));
+        lcm = (lcm / gcdBig(lcm, bi)) * bi;
+        if (lcm > maxScaled) {
+          throw new RangeError(`Rounding multiples overflow LCM: ${vals.join(", ")}`);
+        }
+      }
+      const res = Number(lcm) / scale;
+      if (!Number.isFinite(res) || res <= 0) {
+        throw new RangeError(`Invalid rounding LCM for multiples: ${vals.join(", ")}`);
+      }
+      return res;
+    }
+  }
+  throw new RangeError(`Incompatible non-integer rounding multiples: ${vals.join(", ")}`);
+}
+
+/** Raise to the largest minimum, round up to the LCM of all active rounding values, then split by the smallest maximum.
+ *  Every lot of a split stays within the maximum; a minimum above the maximum loses. */
 export function applyModifiers(qty: number, m: { mins: number[]; roundings: (number | null)[]; maxes: (number | null)[] }): number[] {
   const { mins, roundings, maxes } = m;
+  const step = roundingStep(roundings);
   let q = Math.max(qty, ...mins);
-  for (const r of roundings) if (r) q = Math.ceil(q / r - 1e-9) * r;
+  if (step) q = Math.ceil(q / step - 1e-9) * step;
   const caps = maxes.filter((x): x is number => !!x);
   const cap = caps.length ? Math.min(...caps) : null;
   if (cap === null || q <= cap + 1e-9) return [q];
-  let full = cap;
-  for (const r of roundings) if (r) full = Math.floor(full / r + 1e-9) * r;
-  if (full <= 1e-9) full = (roundings.filter((r): r is number => !!r).sort((a, b) => b - a)[0]) ?? cap;
+  let full = step ? Math.floor(cap / step + 1e-9) * step : cap;
+  if (full <= 1e-9) full = step ?? cap;
   const nFull = Math.floor(q / full + 1e-9);
   let rest = q - nFull * full;
   const lots: number[] = Array(nFull).fill(full);
   if (rest > 1e-9) {
     const least = mins.length ? Math.max(...mins) : 0;
     if (least <= full + 1e-9) rest = Math.max(rest, least);
-    for (const r of roundings) if (r) rest = Math.ceil(rest / r - 1e-9) * r;
+    if (step) rest = Math.ceil(rest / step - 1e-9) * step;
     lots.push(Math.min(rest, full));
   }
   return lots;

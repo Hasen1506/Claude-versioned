@@ -2,11 +2,13 @@
 import crypto from "node:crypto";
 import { applyPortalAction, buildPortalView, generateUblOrderXml, type PortalActionBody, type SupplierView } from "../engine/portal.ts";
 import { Refused } from "../refused.ts";
-import { allCompanies, change, commitCompanyDataset, hashSecret, newId, type Actor, type Company, type PortalLink } from "./records.ts";
+import { allCompanies, applyLinkUsage, change, commitCompanyDataset, hashSecret, newId, sameHash, touchLinkUsage, type Actor, type Company, type PortalLink } from "./records.ts";
 
+const MAX_SHIPPING_NOTICES = 5000;
+const MAX_OPEN_NOTICES_PER_SUPPLIER = 500;
 const live = (l: PortalLink) => !l.revoked_at && Date.parse(l.expires_at) > Date.now();
 const publicLink = ({ token_hash: _hash, ...l }: PortalLink, token: string | null = null) => ({ ...l, status: l.revoked_at ? "revoked" : live({ ...l, token_hash: "" }) ? "live" : "expired", token });
-export const listLinks = (c: Company) => c.portalLinks.map((l) => publicLink(l));
+export const listLinks = (c: Company) => applyLinkUsage(c, c.portalLinks).map((l) => publicLink(l));
 
 export function makeLink(c: Company, actor: Actor, supplier: string, days: number) {
   const place = c.dataset.locations?.find((l) => l.id === supplier && l.type === "supplier");
@@ -29,14 +31,29 @@ export function revokeLink(c: Company, actor: Actor, id: string) {
 function open(token: string, used = true): { c: Company; link: PortalLink } {
   const hash = token ? hashSecret(token.trim()) : "";
   for (const c of allCompanies()) {
-    const link = c.portalLinks.find((l) => l.token_hash === hash);
+    const link = c.portalLinks.find((l) => sameHash(l.token_hash, hash));
     if (!link || !live(link)) continue;
-    if (used && (!link.last_used || Date.now() - Date.parse(link.last_used) > 60_000)) change(c, () => { c.portalLinks = c.portalLinks.map((l) => (l.id === link.id ? { ...l, last_used: new Date().toISOString(), uses: l.uses + 1 } : l)); });
+    if (used) touchLinkUsage(c, link);
     return { c, link };
   }
   throw new Refused("This supplier link has expired or was revoked. Ask your customer for a new one.", 401);
 }
 const viewOf = (c: Company, link: PortalLink): SupplierView => ({ ...buildPortalView(c.dataset, link.supplier), link: link.id, expires_at: link.expires_at });
+
+function sanitizeRespondBody(body: Omit<PortalActionBody, "action" | "supplier" | "source">): Omit<PortalActionBody, "action" | "supplier" | "source"> {
+  if (!Array.isArray(body.lines)) return body;
+  const lines = body.lines.map((raw) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+    const line = raw as Record<string, unknown>;
+    if (Object.hasOwn(line, "price") && line.price != null) {
+      throw new Refused("A supplier can't change a purchase order's price through this link. Ask your customer to update the price.", 422);
+    }
+    const clean: Record<string, unknown> = {};
+    for (const k of ["order", "date", "qty", "parts"] as const) if (Object.hasOwn(line, k)) clean[k] = line[k];
+    return clean;
+  });
+  return { ...body, lines: lines as PortalActionBody["lines"] };
+}
 
 export function supplierView(token: string): SupplierView {
   const { c, link } = open(token);
@@ -44,10 +61,22 @@ export function supplierView(token: string): SupplierView {
 }
 export function supplierAct(token: string, action: "respond" | "dispatch" | "message", body: Omit<PortalActionBody, "action" | "supplier" | "source">) {
   const { c, link } = open(token);
-  const r = applyPortalAction(c.dataset, { ...body, action, supplier: link.supplier, source: action === "message" ? "message" : "portal" });
+  if (action === "dispatch" || action === "message") {
+    const notices = c.dataset.shipping_notices ?? [];
+    if (notices.length >= MAX_SHIPPING_NOTICES) {
+      throw new Refused(`This company has reached the maximum of ${MAX_SHIPPING_NOTICES} shipping notices. Ask your customer to archive old notices first.`, 422);
+    }
+    const openMine = notices.filter((n) => n.supplier === link.supplier && !n.received_on && !n.cancelled).length;
+    if (openMine >= MAX_OPEN_NOTICES_PER_SUPPLIER) {
+      throw new Refused(`You already have ${MAX_OPEN_NOTICES_PER_SUPPLIER} open shipping notices. Wait for some to be received or cancelled.`, 422);
+    }
+  }
+  const safeBody = action === "respond" ? sanitizeRespondBody(body) : body;
+  const r = applyPortalAction(c.dataset, { ...safeBody, action, supplier: link.supplier, source: action === "message" ? "message" : "portal" });
   const actor: Actor = { id: `link:${link.id}`, email: "", name: `${link.supplier_name} (supplier link)`, role: "planner", via: "supplier", places: [], families: [], client: "" };
-  commitCompanyDataset(c, actor, r.dataset, c.revision, { action: "supplier", note: r.message });
-  return { message: r.message, id: r.id, view: viewOf(c, link) };
+  const done = commitCompanyDataset(c, actor, r.dataset, c.revision, { action: "supplier", note: r.message });
+  const message = done.saved ? r.message : done.held ? `Waiting for approval: ${done.held.summary}` : "Nothing changed: this already matches what is recorded.";
+  return { message, id: done.saved ? r.id : null, view: viewOf(c, link) };
 }
 export function supplierOrder(token: string, po: string): string {
   const { c, link } = open(token);

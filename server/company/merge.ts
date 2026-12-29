@@ -106,13 +106,13 @@ function withNumbers(base: Doc, mine: Doc, moved: NewNumbers): Doc {
       else if (k === "id") out[k] = owner === "batches" ? moved.get(`batches\n${String(v.product)}\n${x}`) ?? x : at([owner], x);
       else if (k === "batch") out[k] = moved.get(`batches\n${String(of)}\n${x}`) ?? x;
       else if (k === "note" && owner === "movements" && REVERSAL.test(x)) out[k] = x.replace(REVERSAL, (_, words: string, id: string) => words + at(["movements"], id));
-      else out[k] = at(POINTS_AT[k] ?? [], x);
+      else out[k] = at(Object.hasOwn(POINTS_AT, k) ? POINTS_AT[k] : [], x);
     }
     return out;
   };
   return Object.fromEntries(Object.entries(mine).map(([name, rows]) => {
     if (SINGLE.includes(name) || !Array.isArray(rows)) return [name, rows];
-    const fields = KEYS[name] ?? ["id"], before = index(list(base[name]), fields), was = new Map([...index(rows, fields)].map(([k, r]) => [r, before.get(k)]));
+    const fields = Object.hasOwn(KEYS, name) ? KEYS[name] : ["id"], before = index(list(base[name]), fields), was = new Map([...index(rows, fields)].map(([k, r]) => [r, before.get(k)]));
     return [name, rows.map((r) => (was.get(r) !== undefined && same(was.get(r), r) ? r : follow(r, name, was.get(r), undefined)))];
   }));
 }
@@ -133,6 +133,7 @@ function onOneDay(docs: { base: Doc; mine: Doc; theirs: Doc }): { base: Doc; min
 }
 /** Read from the sales each time it is shown (`engine/accuracy.ts`), so there is nothing here to ask a person about. */
 const READ_ANEW: Record<string, string[]> = { accuracy: ["actual"], rolled_weeks: ["waiting"] };
+const isReadAnew = (name: string, field: string) => Object.hasOwn(READ_ANEW, name) && READ_ANEW[name].includes(field);
 
 /** `who` saved first; the reasons name them. `others`: nothing that was saved since the base is by the person merging. */
 export function merge(asBase: Doc, asMine: Doc, asTheirs: Doc, choose: Record<string, Side> = {}, preferMine = false, who = "Somebody else", others = false): { merged: Doc; report: MergeReport; moved: NewNumbers } {
@@ -169,8 +170,8 @@ export function merge(asBase: Doc, asMine: Doc, asTheirs: Doc, choose: Record<st
       const joined: Rec = {};
       const both: string[] = [];
       for (const k of new Set([...Object.keys(t), ...Object.keys(m), ...Object.keys(b)])) {
-        const v = same(m[k], b[k]) || READ_ANEW[name]?.includes(k) ? t[k] : m[k];
-        if (!same(m[k], b[k]) && !same(t[k], b[k]) && !same(m[k], t[k]) && !READ_ANEW[name]?.includes(k)) both.push(k);
+        const v = same(m[k], b[k]) || isReadAnew(name, k) ? t[k] : m[k];
+        if (!same(m[k], b[k]) && !same(t[k], b[k]) && !same(m[k], t[k]) && !isReadAnew(name, k)) both.push(k);
         if (v !== undefined) joined[k] = v;
       }
       if (!both.length) { report.mine++; report.theirs++; return joined; }
@@ -186,7 +187,7 @@ export function merge(asBase: Doc, asMine: Doc, asTheirs: Doc, choose: Record<st
     const [b, m, t] = [base[name], mine[name], theirs[name]];
     const present = [b, m, t].filter((x) => x !== undefined && x !== null);
     if (present.every(Array.isArray) && !SINGLE.includes(name)) {
-      const fields = KEYS[name] ?? ["id"];
+      const fields = Object.hasOwn(KEYS, name) ? KEYS[name] : ["id"];
       const typed = (x: unknown) => (name === "history" ? list(x).filter((r) => !(isRec(r) && r.from_journal)) : list(x));
       const ib = index(typed(b), fields), im = index(typed(m), fields), it = index(typed(t), fields);
       merged[name] = [...new Set([...it.keys(), ...im.keys()])].map((k) => {

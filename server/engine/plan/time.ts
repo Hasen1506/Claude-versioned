@@ -149,14 +149,28 @@ function hoursOf(hhmm: string): number {
   return +h + +m / 60;
 }
 
-function shiftWindows(s: Shift): [number, number][] {
+export function shiftWindows(s: Shift): [number, number][] {
   const a = hoursOf(s.start);
   const length = (((hoursOf(s.end) - a) % 24) + 24) % 24 || 24;
   const b = a + length;
   const brk = s.break_minutes / 60;
   if (brk <= 0) return [[a, b]];
+  if (brk >= length - 1e-9) return [];
   const bs = s.break_start === null ? a + (length - brk) / 2 : a + ((((hoursOf(s.break_start) - a) % 24) + 24) % 24);
   return ([[a, bs], [bs + brk, b]] as [number, number][]).filter(([x, y]) => y > x + 1e-9);
+}
+
+/** Merge overlapping or touching [start, end) hour intervals. */
+export function mergeIntervals(wins: [number, number][]): [number, number][] {
+  const sorted = [...wins].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: [number, number][] = [];
+  for (const [a, b] of sorted) {
+    if (b <= a + 1e-9) continue;
+    const last = merged[merged.length - 1];
+    if (last && a <= last[1] + 1e-9) last[1] = Math.max(last[1], b);
+    else merged.push([a, b]);
+  }
+  return merged;
 }
 
 export function dayCapacity(r: Resource, cal: WorkCalendar, d: Day, dayStart = 6): DayCapacity {
@@ -177,15 +191,8 @@ export function dayCapacity(r: Resource, cal: WorkCalendar, d: Day, dayStart = 6
   const wd = weekday(d);
   const wins: [number, number][] = shifts.length
     ? shifts.filter((s) => !s.weekdays?.length || s.weekdays.includes(wd)).flatMap(shiftWindows)
-        .sort((a, b) => a[0] - b[0] || a[1] - b[1])
     : [[dayStart, dayStart + span]];
-  const merged: [number, number][] = [];
-  for (const [a, b] of wins) {
-    const last = merged[merged.length - 1];
-    if (last && a <= last[1] + 1e-9) last[1] = Math.max(last[1], b);
-    else merged.push([a, b]);
-  }
-  return make(merged, units);
+  return make(mergeIntervals(wins), units);
 }
 
 /** Productive hours of all units in [start, end). */

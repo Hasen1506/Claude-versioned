@@ -35,7 +35,7 @@ async function list(who: Who | null, parent: string, collectionId: string) {
   const r = await post(`http://${process.env.FIRESTORE_EMULATOR_HOST}/v1/${root}${parent}:runQuery`, { structuredQuery: { from: [{ collectionId }] } }, who?.token);
   return r.ok;
 }
-const profile = (uid: string, more = {}) => ({ uid: s(uid), email: s("a@example.com"), displayName: s("A"), theme: s("light"), font: s("inter"), ...more });
+const profile = (uid: string, more = {}) => ({ uid: s(uid), email: s(`alice.${run}@example.com`), displayName: s("A"), theme: s("light"), font: s("inter"), ...more });
 const company = (owner: string, id: string, more = {}) => ({ id: s(id), ownerId: s(owner), name: s("Plant"), currency: s("INR"), locationsCount: i(1), productsCount: i(1), dataset: { mapValue: { fields: {} } }, ...more });
 
 let server: Who, alice: Who, bob: Who, unproven: Who;
@@ -43,8 +43,9 @@ before(async () => {
   if (skip) return;
   await loadRules();
   const email = `server@${CONFIG.projectId}.firebaseapp.com`;
-  await auth("signUp", { email, password: PASSWORD });
-  server = { uid: "", token: (await auth("signInWithPassword", { email, password: PASSWORD, returnSecureToken: true })).body.idToken };
+  const { localId } = (await auth("signUp", { email, password: PASSWORD })).body;
+  await auth("update", { localId, emailVerified: true }, "owner");
+  server = { uid: localId, token: (await auth("signInWithPassword", { email, password: PASSWORD, returnSecureToken: true })).body.idToken };
   [alice, bob, unproven] = [await person("alice"), await person("bob"), await person("unproven", false)];
 });
 

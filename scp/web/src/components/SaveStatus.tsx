@@ -65,9 +65,11 @@ export function NotTaken() {
   const at = useStore((s) => s.save.refused), why = useStore((s) => s.save.refusedWhy);
   const [shown, setShown] = useState(0);
   useEffect(() => {
-    if (!at || !why || Date.now() - at > 1000) return;
+    if (!at || !why) return;
+    const remaining = 12_000 - (Date.now() - at);
+    if (remaining <= 0) return;
     setShown(at);
-    const t = setTimeout(() => setShown(0), 12000);
+    const t = setTimeout(() => setShown(0), remaining);
     return () => clearTimeout(t);
   }, [at, why]);
   return shown && shown === at && why ? <div className="banner warning save-banner" role="alert"><span><b>Nothing was changed.</b> {why}</span></div> : null;
@@ -146,11 +148,14 @@ function SavingBanner() {
   };
   const download = () => {
     const blob = new Blob([JSON.stringify(ds, null, 1)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = `${(ds.settings.company_name || "company").replace(/[^\w-]+/g, "_")}-my-changes.json`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(a.href);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
   };
 
   if (!company) {
@@ -238,7 +243,11 @@ function SavingBanner() {
             confirmLabel: "Replace theirs",
             tone: "danger",
           }))) return;
-          setBusy(true); try { await store.keepMine(); } finally { setBusy(false); }
+          setBusy(true);
+          setActionError(null);
+          try { await store.keepMine(); }
+          catch (e) { setActionError(e instanceof Error ? e.message : String(e)); }
+          finally { setBusy(false); }
         }}>Replace theirs with mine</button>}
       <button className="btn sm ghost" onClick={download}>Download mine</button>
     </div>;
@@ -284,7 +293,10 @@ function SavingBanner() {
       <span><b>Not saved.</b> {save.error}. Your changes are still here.</span>
       <span className="spacer" />
       {ended ? <button className="btn sm" onClick={() => go("account")}>Sign in</button>
-        : <button className="btn sm" onClick={() => { void store.saveNow(); }}>Try again</button>}
+        : <button className="btn sm" disabled={busy} onClick={async () => {
+          setBusy(true);
+          try { await store.saveNow(); } finally { setBusy(false); }
+        }}>Try again</button>}
       <button className="btn sm ghost" onClick={download}>Download a copy</button>
     </div>;
   }
@@ -338,7 +350,7 @@ function ClashChooser({ by, clashes, busy, onMerge, onCancel }: {
   const nMine = Object.values(pick).filter((w) => w === "mine").length;
   const choose = () => Object.fromEntries(clashes.map((c) => [c.id, pick[c.group || c.id]]));
   const pretty = (r: string) => r.replace(/ \| /g, " · ").replace(/_/g, " ");
-  return <div className="banner warning save-banner clash-chooser" role="alertdialog" aria-label="Choose whose change to keep">
+  return <div className="banner warning save-banner clash-chooser" role="region" aria-label="Choose whose change to keep">
     <div className="clash-head">
       <b>You and {by} both changed {groups.length === 1 ? "one record" : `${groups.length} records`}.</b> Everything
       else is merged. Choose whose version to keep for each:

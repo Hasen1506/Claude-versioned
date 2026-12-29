@@ -79,9 +79,14 @@ export function toCsv(rows: (string | number | null | undefined)[][]): string {
   return rows.map((r) => r.map(esc).join(",")).join("\r\n") + "\r\n";
 }
 
+/** Prepend UTF-8 BOM only for CSV so Excel detects UTF-8 without breaking JSON or XML parsers. */
+export function formatDownloadText(text: string, type = "text/csv"): string {
+  return type === "text/csv" ? "\uFEFF" + text : text;
+}
+
 /** Save text as a file (the browser's download). */
 export function download(name: string, text: string, type = "text/csv") {
-  const url = URL.createObjectURL(new Blob(["﻿" + text], { type: `${type};charset=utf-8` }));
+  const url = URL.createObjectURL(new Blob([formatDownloadText(text, type)], { type: `${type};charset=utf-8` }));
   const a = document.createElement("a");
   a.href = url;
   a.download = name;
@@ -92,44 +97,98 @@ export function download(name: string, text: string, type = "text/csv") {
 }
 
 // ---- xlsx --------------------------------------------------------------------------------------------------------------
-interface ZipEntry { name: string; method: number; size: number; offset: number }
+export const MAX_ZIP_ENTRIES = 10_000;
+export const MAX_ENTRY_COMPRESSED_BYTES = 20 * 1024 * 1024;
+export const MAX_ENTRY_UNCOMPRESSED_BYTES = 50 * 1024 * 1024;
+export const MAX_WORKBOOK_UNCOMPRESSED_BYTES = 100 * 1024 * 1024;
+export const MAX_XLSX_COL_INDEX = 16_383; // Excel XFD (0-indexed)
 
-function zipEntries(buf: ArrayBuffer): ZipEntry[] {
+interface ZipEntry { name: string; method: number; size: number; uncompSize: number; offset: number }
+
+function zipEntries(buf: ArrayBuffer, maxEntryUncompressed = MAX_ENTRY_UNCOMPRESSED_BYTES): ZipEntry[] {
   const v = new DataView(buf);
   let eocd = -1;
   for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 65557); i--) {
     if (v.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
   }
-  if (eocd < 0) throw new Error("This is not an Excel (.xlsx) file.");
+  if (eocd < 0 || eocd + 22 > buf.byteLength) throw new Error("This is not an Excel (.xlsx) file.");
   const count = v.getUint16(eocd + 10, true);
+  if (count > MAX_ZIP_ENTRIES) throw new Error("This .xlsx file contains too many zip entries.");
   let p = v.getUint32(eocd + 16, true);
   const dec = new TextDecoder();
   const out: ZipEntry[] = [];
   for (let n = 0; n < count; n++) {
+    if (p < 0 || p + 46 > buf.byteLength) throw new Error("Corrupted .xlsx zip directory.");
     if (v.getUint32(p, true) !== 0x02014b50) break;
-    const method = v.getUint16(p + 10, true), size = v.getUint32(p + 20, true);
+    const method = v.getUint16(p + 10, true);
+    const size = v.getUint32(p + 20, true);
+    const uncompSize = v.getUint32(p + 24, true);
     const nameLen = v.getUint16(p + 28, true), extra = v.getUint16(p + 30, true), comment = v.getUint16(p + 32, true);
     const offset = v.getUint32(p + 42, true);
-    out.push({ name: dec.decode(new Uint8Array(buf, p + 46, nameLen)), method, size, offset });
+    if (method !== 0 && method !== 8) throw new Error(`Unsupported .xlsx zip compression method (${method}).`);
+    if (size > MAX_ENTRY_COMPRESSED_BYTES) throw new Error("An .xlsx entry exceeds the maximum compressed size.");
+    if (uncompSize > maxEntryUncompressed) throw new Error("An .xlsx entry exceeds the maximum uncompressed size.");
+    if (p + 46 + nameLen + extra + comment > buf.byteLength) throw new Error("Corrupted .xlsx zip entry header.");
+    out.push({ name: dec.decode(new Uint8Array(buf, p + 46, nameLen)), method, size, uncompSize, offset });
     p += 46 + nameLen + extra + comment;
   }
   return out;
 }
 
-async function zipRead(buf: ArrayBuffer, e: ZipEntry): Promise<string> {
+async function zipRead(buf: ArrayBuffer, e: ZipEntry, maxBytes = MAX_ENTRY_UNCOMPRESSED_BYTES): Promise<{ text: string; bytes: number }> {
   const v = new DataView(buf);
+  if (e.offset < 0 || e.offset + 30 > buf.byteLength || v.getUint32(e.offset, true) !== 0x04034b50) {
+    throw new Error("Corrupted .xlsx local file header.");
+  }
   const nameLen = v.getUint16(e.offset + 26, true), extra = v.getUint16(e.offset + 28, true);
-  const data = new Uint8Array(buf, e.offset + 30 + nameLen + extra, e.size);
-  if (e.method === 0) return new TextDecoder().decode(data);
+  const start = e.offset + 30 + nameLen + extra;
+  if (start < 0 || e.size < 0 || start + e.size > buf.byteLength) {
+    throw new Error("Corrupted .xlsx zip entry bounds.");
+  }
+  const data = new Uint8Array(buf, start, e.size);
+  if (e.method === 0) {
+    if (data.byteLength > maxBytes) throw new Error("This .xlsx entry expands past the maximum safe size.");
+    return { text: new TextDecoder().decode(data), bytes: data.byteLength };
+  }
+  if (e.method !== 8) throw new Error(`Unsupported .xlsx zip compression method (${e.method}).`);
   const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-  return await new Response(stream).text();
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error("This .xlsx entry expands past the maximum safe size.");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const ch of chunks) {
+    out.set(ch, pos);
+    pos += ch.byteLength;
+  }
+  return { text: new TextDecoder().decode(out), bytes: total };
 }
 
-const colIndex = (ref: string) => {
+/** Convert an OOXML cell reference (e.g. "AB12") to a 0-based column index. Rejects invalid, lowercase, or oversized refs (>16383). */
+export function colIndex(ref: string): number {
+  const m = /^([A-Z]+)(?:[1-9]\d*)?$/.exec(ref.trim());
+  if (!m) throw new Error(`Invalid spreadsheet cell reference "${ref}".`);
   let n = 0;
-  for (const ch of ref.replace(/\d+/g, "")) n = n * 26 + (ch.charCodeAt(0) - 64);
+  for (const ch of m[1]) {
+    n = n * 26 + (ch.charCodeAt(0) - 64);
+    if (n - 1 > MAX_XLSX_COL_INDEX) throw new Error(`Spreadsheet cell reference "${ref}" exceeds maximum column limit.`);
+  }
   return n - 1;
-};
+}
 
 export interface WorkbookSheet {
   name: string;
@@ -137,19 +196,32 @@ export interface WorkbookSheet {
 }
 
 /** Read ALL worksheets of an .xlsx workbook (for Universal Multi-Sheet ERP Onboarding). */
-export async function readXlsxWorkbook(buf: ArrayBuffer): Promise<WorkbookSheet[]> {
-  const entries = zipEntries(buf);
+export async function readXlsxWorkbook(
+  buf: ArrayBuffer,
+  limits?: { maxEntryBytes?: number; maxTotalBytes?: number },
+): Promise<WorkbookSheet[]> {
+  const maxEntryBytes = limits?.maxEntryBytes ?? MAX_ENTRY_UNCOMPRESSED_BYTES;
+  const maxTotalBytes = limits?.maxTotalBytes ?? MAX_WORKBOOK_UNCOMPRESSED_BYTES;
+  let totalInflated = 0;
+  const entries = zipEntries(buf, maxEntryBytes);
   const get = (name: string) => entries.find((e) => e.name === name);
+  const readEntry = async (e: ZipEntry) => {
+    const remaining = maxTotalBytes - totalInflated;
+    if (remaining <= 0) throw new Error("This .xlsx workbook expands past the maximum safe size.");
+    const res = await zipRead(buf, e, Math.min(maxEntryBytes, remaining));
+    totalInflated += res.bytes;
+    return res.text;
+  };
   const parse = (s: string) => new DOMParser().parseFromString(s, "application/xml");
   const shared: string[] = [];
   const ss = get("xl/sharedStrings.xml");
-  if (ss) for (const si of Array.from(parse(await zipRead(buf, ss)).getElementsByTagName("si")))
+  if (ss) for (const si of Array.from(parse(await readEntry(ss)).getElementsByTagName("si")))
     shared.push(Array.from(si.getElementsByTagName("t")).map((t) => t.textContent ?? "").join(""));
 
   const dateStyles = new Set<number>(), percentStyles = new Set<number>();
   const st = get("xl/styles.xml");
   if (st) {
-    const doc = parse(await zipRead(buf, st));
+    const doc = parse(await readEntry(st));
     const custom = new Map<number, string>();
     for (const f of Array.from(doc.getElementsByTagName("numFmt"))) custom.set(Number(f.getAttribute("numFmtId")), f.getAttribute("formatCode") ?? "");
     const xfs = doc.getElementsByTagName("cellXfs")[0];
@@ -165,9 +237,9 @@ export async function readXlsxWorkbook(buf: ArrayBuffer): Promise<WorkbookSheet[
   const targets: { name: string; path: string }[] = [];
   const wb = get("xl/workbook.xml"), rels = get("xl/_rels/workbook.xml.rels");
   if (wb && rels) {
-    const book = parse(await zipRead(buf, wb));
+    const book = parse(await readEntry(wb));
     date1904 = ["1", "true"].includes(book.getElementsByTagName("workbookPr")[0]?.getAttribute("date1904") ?? "");
-    const relList = Array.from(parse(await zipRead(buf, rels)).getElementsByTagName("Relationship"));
+    const relList = Array.from(parse(await readEntry(rels)).getElementsByTagName("Relationship"));
     for (const sh of Array.from(book.getElementsByTagName("sheet"))) {
       const name = sh.getAttribute("name") ?? `Sheet ${targets.length + 1}`;
       const rid = sh.getAttribute("r:id") ?? sh.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
@@ -190,7 +262,7 @@ export async function readXlsxWorkbook(buf: ArrayBuffer): Promise<WorkbookSheet[
   for (const t of targets) {
     const sheet = get(t.path);
     if (!sheet) continue;
-    const doc = parse(await zipRead(buf, sheet));
+    const doc = parse(await readEntry(sheet));
     const rows: Grid = [], numbers: number[] = [];
     for (const r of Array.from(doc.getElementsByTagName("row"))) {
       numbers.push(Number(r.getAttribute("r")) || (numbers.at(-1) ?? 0) + 1);
@@ -198,6 +270,7 @@ export async function readXlsxWorkbook(buf: ArrayBuffer): Promise<WorkbookSheet[
       for (const c of Array.from(r.getElementsByTagName("c"))) {
         const ref = c.getAttribute("r") ?? "";
         const i = ref ? colIndex(ref) : out.length;
+        if (i < 0 || i > MAX_XLSX_COL_INDEX) throw new Error(`Spreadsheet column index out of bounds (${i}).`);
         const type = c.getAttribute("t"), s = Number(c.getAttribute("s") ?? -1);
         const raw = c.getElementsByTagName("v")[0]?.textContent ?? "";
         let val = raw;

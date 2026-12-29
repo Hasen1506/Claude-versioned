@@ -52,7 +52,7 @@ export function SignInPage({ route, onSignOut }: { route: string[]; onSignOut: (
               <h1 tabIndex={-1}>{title}</h1>
               {answers === "slow" && <p className="signin-note" role="status">The server sleeps when nobody uses it and is starting now. That can take a minute. You can fill this in meanwhile.</p>}
               {answers === "away" && <p className="signin-note" role="status">The server is not answering. This page keeps trying, and what you type stays here.</p>}
-              {route[1] === "sso-failed" && <div className="banner error" role="alert">Signing in with the company account did not work: {decodeURIComponent(route[2] ?? "")}</div>}
+              {route[1] === "sso-failed" && <div className="banner error" role="alert">Signing in with the company account did not work: {route[2] ?? ""}</div>}
               {route[1] === "verify" && route[2] && <VerifyEmail token={route[2]} />}
               {reset ? <ResetPassword token={route[2]} /> : sso ? <SsoDone /> : <>
                 {session && <p>Your sign-in as {session.user.email} has ended. {company && dirty

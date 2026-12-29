@@ -5,7 +5,12 @@ import { HEADLINE, LEAD, PLANS, QUESTIONS } from "./src/lib/frontText.ts";
 /** The first page's words in the HTML itself: for search engines and link previews that run no scripts, and on screen
  *  before the app has loaded. The page shows the same words from the same file, in the same places. */
 function frontWords() {
-  const text = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+  const text = (s: string) =>
+    s.replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
   const data = [
     { "@context": "https://schema.org", "@type": "SoftwareApplication", name: "SAPINAXIS 67", applicationCategory: "BusinessApplication", operatingSystem: "Web",
       description: LEAD, featureList: PLANS.map(([what]) => what) },

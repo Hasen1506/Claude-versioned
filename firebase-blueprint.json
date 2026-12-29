@@ -15,9 +15,10 @@
         "email": {
           "type": "string",
           "format": "email",
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",
           "minLength": 3,
           "maxLength": 254,
-          "description": "Verified Google account email address."
+          "description": "Verified Google account email address matching request.auth.token.email."
         },
         "displayName": {
           "type": "string",
@@ -27,7 +28,7 @@
         },
         "theme": {
           "type": "string",
-          "enum": ["light", "classic", "noir", "sepia"],
+          "enum": ["light", "classic", "noir", "sepia", "water"],
           "description": "Preferred UI color theme."
         },
         "font": {
@@ -36,17 +37,16 @@
           "description": "Preferred UI font family."
         },
         "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when the profile was created."
+          "type": "timestamp",
+          "description": "Firestore server timestamp when the profile was created (must equal request.time)."
         },
         "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of the latest profile update."
+          "type": "timestamp",
+          "description": "Firestore server timestamp of the latest profile update (must equal request.time)."
         }
       },
-      "required": ["uid", "email", "displayName", "theme", "font", "createdAt", "updatedAt"]
+      "required": ["uid", "email", "displayName", "theme", "font", "createdAt", "updatedAt"],
+      "additionalProperties": false
     },
     "CloudCompany": {
       "title": "CloudCompany",
@@ -81,31 +81,44 @@
         },
         "locationsCount": {
           "type": "integer",
+          "minimum": 0,
+          "maximum": 50000,
           "description": "Number of locations in the saved dataset."
         },
         "productsCount": {
           "type": "integer",
+          "minimum": 0,
+          "maximum": 50000,
           "description": "Number of products in the saved dataset."
         },
         "dataset": {
           "type": "object",
-          "description": "Native Firestore Map representation of the company supply chain dataset."
+          "maxProperties": 200,
+          "description": "Native Firestore Map representation of the company supply chain dataset (bounded to 200 top-level keys; Firestore enforces the 1 MiB document size cap)."
         },
         "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when this cloud company was created."
+          "type": "timestamp",
+          "description": "Firestore server timestamp when this cloud company was created (must equal request.time)."
         },
         "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of the latest cloud save."
+          "type": "timestamp",
+          "description": "Firestore server timestamp of the latest cloud save (must equal request.time)."
         }
       },
-      "required": ["id", "ownerId", "name", "currency", "locationsCount", "productsCount", "dataset", "createdAt", "updatedAt"]
+      "required": ["id", "ownerId", "name", "currency", "locationsCount", "productsCount", "dataset", "createdAt", "updatedAt"],
+      "additionalProperties": false
+    },
+    "ServerPart": {
+      "title": "ServerPart",
+      "description": "Server-owned state document managed exclusively by the verified server Firebase Auth user.",
+      "type": "object"
     }
   },
   "firestore": {
+    "/server/{part}": {
+      "schema": { "$ref": "#/entities/ServerPart" },
+      "description": "Server-managed accounts and company storage, accessible exclusively to the verified server Firebase Auth account (email_verified == true and sign_in_provider == 'password')."
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user profile and appearance preferences, strictly accessible only to the owning verified UID."

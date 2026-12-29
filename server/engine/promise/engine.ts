@@ -99,26 +99,41 @@ const SIGN: Record<string, number> = {
   opening: 1, receipt: 1, issue: -1, sale: -1, transfer_out: -1, scrap: -1, adjustment: 1, status: 1, return: -1,
 };
 
-/** Unexpired stock in quality inspection at planning start, per node. */
+/** Inspection stock at planning start, per node: open quality_lots only (single source of truth matching stocklots.ts/input.ts). */
 function qualityStock(data: Data): Map<Node, number> {
-  const start = data.settings.planning_start;
-  const expiry = new Map(data.batches.map((b) => [nodeKey(b.product, b.id), b.expires_on]));
-  const lots = new Map<Node, Map<string, number>>();
-  for (const m of data.movements) {
-    if (m.date >= start || m.stock_type !== "quality" || m.sales_order !== null) continue;
-    const node = nodeKey(m.location, m.product);
-    const by = lots.get(node) ?? new Map<string, number>();
-    by.set(m.batch ?? "", (by.get(m.batch ?? "") ?? 0) + (SIGN[m.type] ?? 0) * m.qty);
-    lots.set(node, by);
-  }
   const out = new Map<Node, number>();
-  for (const l of data.inspection ?? []) out.set(nodeKey(l.location, l.product), (out.get(nodeKey(l.location, l.product)) ?? 0) + l.qty);
-  for (const [node, by] of lots) {
-    for (const [batch, q] of by) {
-      const exp = batch ? expiry.get(nodeKey(nodeProd(node), batch)) : undefined;
-      if (q > EPS && !(exp != null && exp < start)) out.set(node, (out.get(node) ?? 0) + q);
+  for (const l of data.inspection ?? []) {
+    const node = nodeKey(l.location, l.product);
+    out.set(node, (out.get(node) ?? 0) + l.qty);
+  }
+  return out;
+}
+
+/** Batch quantities held for each (location, product, sales_order), soonest to expire first (including already-expired lots). */
+function heldExpiringLots(data: Data, quality: boolean): Map<string, Lot[]> {
+  const out = new Map<string, Lot[]>();
+  if (!data.batches.length) return out;
+  const batches = new Map(data.batches.map((b) => [nodeKey(b.product, b.id), b]));
+  const have = new Map<string, Map<string, { batch: string; type: string; qty: number }>>();
+  for (const m of data.movements) {
+    if (m.sales_order === null || !m.batch) continue;
+    const heldKey = nodeKey(m.location, m.product) + "\u0001" + m.sales_order;
+    const by = have.get(heldKey) ?? have.set(heldKey, new Map()).get(heldKey)!;
+    const k = nodeKey(m.batch, m.stock_type);
+    const lot = by.get(k) ?? by.set(k, { batch: m.batch, type: m.stock_type, qty: 0 }).get(k)!;
+    lot.qty += (SIGN[m.type] ?? 0) * m.qty;
+  }
+  for (const [heldKey, by] of have) {
+    const prod = nodeProd(heldKey.slice(0, heldKey.lastIndexOf("\u0001")));
+    for (const { batch, type, qty } of by.values()) {
+      if (qty <= EPS) continue;
+      if (type === "blocked" || (type === "quality" && !quality)) continue;
+      const exp = batches.get(nodeKey(prod, batch))?.expires_on ?? Infinity;
+      const list = out.get(heldKey) ?? out.set(heldKey, []).get(heldKey)!;
+      list.push([exp, qty, batch]);
     }
   }
+  for (const v of out.values()) v.sort((a, b) => (a[0] === b[0] ? 0 : a[0] - b[0]) || a[1] - b[1] || (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0));
   return out;
 }
 
@@ -158,7 +173,8 @@ interface CtpPlan {
 type Source = [day: number, kind: "stock" | "receipt" | "planned", ref: string, qty: number];
 export type Snapshot = [
   Map<Node, AtpSnapshot>, Map<Node, number[]>, Map<string, number>, Map<string, number[]>,
-  Map<string, AtpSnapshot>,
+  Map<string, AtpSnapshot>, Map<string, [Day, number][]>,
+  { node: Node; day: number; qty: number; priority: number; keep: number; line: ScheduleLine }[],
 ];
 
 export class Promiser {
@@ -179,12 +195,15 @@ export class Promiser {
   private sources = new Map<Node, Source[]>(); // what flows into each node and when, for "why this date"
   private quality: Map<Node, number> | null = null;
   private lots: Map<Node, Lot[]> | null = null;
+  private heldLots: Map<string, Lot[]> | null = null;
   private batched: Set<Node> | null = null;
   // sales-order stock (S/4 §16.2): held for one order, kept out of the shared supply picture
   private lotsLeft = new Map<string, [Day, number][]>(); // what is not on a series yet of the batches each transfer brings
   private held = new Map<string, AtpSeries>();
   private heldSources = new Map<string, Source[]>();
   private heldBuilt = false;
+  private linePool = new WeakMap<ScheduleLine, { key: string | null; held: number }>();
+  private ctpUndo: ({ kind: "out"; node: Node; snap: AtpSnapshot } | { kind: "cap"; resource: string; day: number; prev: number })[] = [];
   private registered: { node: Node; day: number; qty: number; priority: number; keep: number; line: ScheduleLine }[] = [];
   // free finite capacity per resource and day over the plan horizon (productive hours less the plan's load), for CTP
   private free = new Map<string, number[]>();
@@ -315,7 +334,9 @@ export class Promiser {
     const inPlan = this.data.quality_in_planning;
     if (inPlan !== this.cfg.quality_in_promise) {
       this.quality ??= qualityStock(this.data);
-      const qi = this.quality.get(node) ?? 0;
+      const rawLp = this.ds.location_products?.find((x) => x.location === nodeLoc(node) && x.product === nodeProd(node)) as Raw | undefined;
+      const cap = rawLp ? Math.max(0, Math.max(0, rawLp.on_hand ?? 0) - Math.max(0, Number(rawLp.blocked_qty) || 0)) : Infinity;
+      const qi = Math.min(this.quality.get(node) ?? 0, cap);
       q += inPlan ? -qi : qi;
     }
     return Math.max(0, q);
@@ -333,6 +354,11 @@ export class Promiser {
     return this.batched.has(node);
   }
 
+  private lastsFor(node: Node): (k: number) => number | null {
+    const shelf = this.data.batchManaged(nodeProd(node)) ? this.data.productById.get(nodeProd(node))?.shelf_life_days ?? null : null;
+    return (k: number) => (shelf === null ? null : Math.max(k, 0) + shelf);
+  }
+
   seriesFor(node: Node): AtpSeries {
     const hit = this.series.get(node);
     if (hit) return hit;
@@ -340,8 +366,7 @@ export class Promiser {
     const rlt = this.cfg.confirm_beyond_rlt && !this.machineBound(node) ? this.rlt(node) : Infinity;
     const s = new AtpSeries(this.days, rlt < Infinity ? Math.ceil(rlt - 1e-9) : null);
     const stock = this.onHand(node);
-    const shelf = this.data.batchManaged(nodeProd(node)) ? this.data.productById.get(nodeProd(node))?.shelf_life_days ?? null : null;
-    const lasts = (k: number) => (shelf === null ? null : Math.max(k, 0) + shelf);
+    const lasts = this.lastsFor(node);
     let undated = stock;
     for (const [last, qty] of [...this.expiring(node)].reverse()) { // more in batches than there is: the first to expire are the ones gone
       const there = Math.min(qty, undated);
@@ -387,43 +412,76 @@ export class Promiser {
     return s;
   }
 
-  /** What is held for `order` at `node`: its sales-order stock, the firm receipts made or bought for it and, with
-   *  planned orders in scope, the planned orders made for it. */
-  private heldFor(node: Node, order: string | null): AtpSeries | null {
-    if (!this.heldBuilt) {
-      this.heldBuilt = true;
-      const at = (key: string): [AtpSeries, Source[]] => {
-        if (!this.held.has(key)) {
-          this.held.set(key, new AtpSeries(this.days));
-          this.heldSources.set(key, []);
-        }
-        return [this.held.get(key)!, this.heldSources.get(key)!];
-      };
-      for (const lp of this.data.location_products) {
-        for (const os of lp.order_stock) {
-          if (os.qty <= EPS) continue;
-          const [s, src] = at(nodeKey(lp.location, lp.product) + "\u0001" + os.order);
-          s.addIn(0, os.qty);
-          src.push([0, "stock", "", os.qty]);
-        }
+  /** Populate held sales-order stock series once so snapshots capture all held pools. */
+  ensureHeld(): void {
+    if (this.heldBuilt) return;
+    this.heldBuilt = true;
+    const at = (key: string): [AtpSeries, Source[]] => {
+      if (!this.held.has(key)) {
+        this.held.set(key, new AtpSeries(this.days));
+        this.heldSources.set(key, []);
       }
-      for (const r of this.data.receipts) {
-        if (!r.sales_order) continue;
-        const [s, src] = at(nodeKey(r.location, r.product) + "\u0001" + r.sales_order);
-        for (const [d, q] of this.planned.arrivals.get(r.id) ?? expectedParts(r)) {
-          const k = this.day(grAfter(this.data, r.location, r.product, d));
-          s.addIn(k, q);
-          src.push([Math.max(k, 0), "receipt", r.id, q]);
+      return [this.held.get(key)!, this.heldSources.get(key)!];
+    };
+    this.heldLots ??= heldExpiringLots(this.data, this.cfg.quality_in_promise);
+    const heldRem = new Map<string, [Day, number, string][]>();
+    for (const lp of this.data.location_products) {
+      const node = nodeKey(lp.location, lp.product);
+      const lasts = this.lastsFor(node);
+      for (const os of lp.order_stock) {
+        if (os.qty <= EPS) continue;
+        const heldKey = node + "\u0001" + os.order;
+        const [s, src] = at(heldKey);
+        let lots = heldRem.get(heldKey);
+        if (!lots) {
+          lots = (this.heldLots.get(heldKey) ?? []).map(([exp, q, b]): [Day, number, string] => [exp, q, b]);
+          heldRem.set(heldKey, lots);
         }
-      }
-      if (this.cfg.include_planned_orders) {
-        for (const o of this.plan.orders) {
-          if (!o.sales_order) continue;
-          const [s, src] = at(nodeKey(o.location, o.product) + "\u0001" + o.sales_order);
-          this.addPlanned(s, o, src);
+        let undated = os.qty;
+        // More in batches than order_stock holds: the earliest to expire are already gone.
+        for (let i = lots.length - 1; i >= 0 && undated > EPS; i--) {
+          const [last, qty] = lots[i];
+          const there = Math.min(qty, undated);
+          if (there > EPS) {
+            if (last >= this.origin) {
+              s.addIn(0, there, last === Infinity ? null : this.day(last));
+              src.push([0, "stock", "", there]);
+            }
+            lots[i][1] -= there;
+            undated -= there;
+          }
+        }
+        if (undated > EPS) {
+          s.addIn(0, undated, this.tracked(node) ? null : lasts(0));
+          src.push([0, "stock", "", undated]);
         }
       }
     }
+    for (const r of this.data.receipts) {
+      if (!r.sales_order) continue;
+      const node = nodeKey(r.location, r.product);
+      const lasts = this.lastsFor(node);
+      const [s, src] = at(node + "\u0001" + r.sales_order);
+      for (const [d, q] of this.planned.arrivals.get(r.id) ?? expectedParts(r)) {
+        const k = this.day(grAfter(this.data, r.location, r.product, d));
+        const added = this.addLots(s, k, q, r.id, lasts, r.kind === "production" && k === this.day(d), true);
+        if (added > EPS) src.push([Math.max(k, 0), "receipt", r.id, added]);
+      }
+    }
+    if (this.cfg.include_planned_orders) {
+      for (const o of this.plan.orders) {
+        if (!o.sales_order) continue;
+        const node = nodeKey(o.location, o.product);
+        const [s, src] = at(node + "\u0001" + o.sales_order);
+        this.addPlanned(s, o, src, this.lastsFor(node));
+      }
+    }
+  }
+
+  /** What is held for `order` at `node`: its sales-order stock, the firm receipts made or bought for it and, with
+   *  planned orders in scope, the planned orders made for it. */
+  private heldFor(node: Node, order: string | null): AtpSeries | null {
+    this.ensureHeld();
     return order ? (this.held.get(node + "\u0001" + order) ?? null) : null;
   }
 
@@ -435,14 +493,19 @@ export class Promiser {
       const i = this.shipDay(sh, d.product, d.date);
       let days = [...new Set([i, ...this.heldSources.get(sh.node + "\u0001" + key)!.map((x) => x[0]).filter((k) => k > i)])]
         .sort((a, b) => a - b);
-      if (d.complete_delivery) days = days.filter((k) => hs.available(k) >= qty - EPS).slice(0, 1);
+      const keepAt = (k: number) => (sh.lane === null || (!hs.expires && !this.mayExpire(sh.node)) ? 0
+        : Math.max(0, this.day(Math.max(d.date, this.outbound(sh, d.product, k)[1])) - k));
+      if (d.complete_delivery) days = days.filter((k) => this.canLeave(hs, sh, k, keepAt(k)) >= qty - EPS).slice(0, 1);
       for (const k of days) {
-        const take = this.takeable(d.product, hs.available(k), qty);
+        const keep = keepAt(k);
+        const take = this.takeable(d.product, this.canLeave(hs, sh, k, keep), qty);
         if (take <= EPS) continue;
-        hs.addOut(k, take);
+        hs.addOut(k, take, keep, sh.lane !== null);
         this.addPromised(sh.node, k, take);
         const [gi, delivery] = this.outbound(sh, d.product, k);
-        res.lines.push(this.line(sh, k, Math.max(delivery, d.date), take, "atp", gi, d.date));
+        const line = this.line(sh, k, Math.max(delivery, d.date), take, "atp", gi, d.date);
+        this.linePool.set(line, { key, held: take });
+        res.lines.push(line);
         res.held = true;
         qty -= take;
         if (qty <= EPS) break;
@@ -481,16 +544,29 @@ export class Promiser {
   }
 
   /** What an order or a transfer brings, with its last day of use: goods from another place keep the day their batch has. */
-  private addLots(s: AtpSeries, k: number, qty: number, id: string, lasts: (k: number) => number | null, during = false): void {
+  private addLots(s: AtpSeries, k: number, qty: number, id: string, lasts: (k: number) => number | null, during = false, skipExpired = false): number {
     let parts = this.lotsLeft.get(id);
     if (!parts) this.lotsLeft.set(id, (parts = (this.planned.lasts.get(id) ?? []).map(([on, q]) => [on, q])));
+    let added = 0;
+    const minDay = Math.max(k, 0);
     while (qty > EPS && parts.length) {
       const n = Math.min(qty, parts[0][1]);
-      s.addIn(k, n, parts[0][0] === Infinity ? null : this.day(parts[0][0]), during);
+      const last = parts[0][0] === Infinity ? null : this.day(parts[0][0]);
+      if (!skipExpired || last === null || last >= minDay) {
+        s.addIn(k, n, last, during);
+        added += n;
+      }
       qty -= n;
       if ((parts[0][1] -= n) <= EPS) parts.shift();
     }
-    if (qty > EPS) s.addIn(k, qty, lasts(k), during);
+    if (qty > EPS) {
+      const last = lasts(k);
+      if (!skipExpired || last === null || last >= minDay) {
+        s.addIn(k, qty, last, during);
+        added += qty;
+      }
+    }
+    return added;
   }
 
   /** What an order can have on a day: fetched where it is made, it can be of what is finished that day. */
@@ -561,7 +637,9 @@ export class Promiser {
     this.useAlloc(allocs, shipDay, qty);
     // goods that can arrive early (the ship date snaps back to a working day) are delivered on the requested date
     const [gi, delivery] = this.outbound(sh, d.product, shipDay);
-    return this.line(sh, shipDay, Math.max(delivery, d.date), qty, method, gi, d.date);
+    const out = this.line(sh, shipDay, Math.max(delivery, d.date), qty, method, gi, d.date);
+    this.linePool.set(out, { key: d.id, held: 0 });
+    return out;
   }
 
   /** One delivery for a whole order (S/4 §7.2, complete delivery on the header): every line is confirmed in full and
@@ -596,13 +674,17 @@ export class Promiser {
 
   /** `qty` of a line delivered on a later day instead. */
   private moved(d: Order, sh: Ship, x: ScheduleLine, to: Day, qty: number): ScheduleLine {
-    this.release(d, { ...x, qty });
+    const info = this.linePool.get(x);
+    const heldOverride = info ? (Math.abs(qty - x.qty) <= EPS ? info.held : Math.min(qty, info.held * (qty / Math.max(x.qty, EPS)))) : undefined;
+    this.release(d, x, qty, heldOverride, info?.key);
     const day = Math.max(this.shipDay(sh, d.product, to), this.day(toDay(x.ship_date))), node = nodeKey(x.ship_from, d.product);
     const [gi, delivery] = this.outbound(sh, d.product, day), when = Math.max(delivery, to);
-    this.claim(d, node, day, qty, this.keepOf({ ship_from: x.ship_from, ship_date: this.iso(day), date: toIso(when) }, d.product));
+    const shared = this.claim(d, node, day, qty, this.keepOf({ ship_from: x.ship_from, ship_date: this.iso(day), date: toIso(when) }, d.product));
     this.addPromised(node, day, qty);
     this.useAlloc(this.allocations(d), day, qty);
-    return { ...x, qty, ship_date: this.iso(day), date: toIso(when), goods_issue: gi === null ? null : toIso(gi), on_time: when <= d.date };
+    const out: ScheduleLine = { ...x, qty, ship_date: this.iso(day), date: toIso(when), goods_issue: gi === null ? null : toIso(gi), on_time: when <= d.date };
+    this.linePool.set(out, { key: info?.key ?? d.id, held: Math.max(0, qty - shared) });
+    return out;
   }
 
   /** When the plan brings what it plans for an order, by the day the customer has it; null when it doesn't know the
@@ -630,8 +712,21 @@ export class Promiser {
         parts.clear();
         parts.set(last, all);
       }
-      for (const [on, q] of parts) out.push(on <= toDay(x.date) ? { ...x, qty: q } : this.moved(d, sh, x, on, q));
-      if (need > EPS) out.push({ ...x, qty: need }); // the plan ends before it comes
+      const info = this.linePool.get(x);
+      for (const [on, q] of parts) {
+        if (on <= toDay(x.date)) {
+          const copy = { ...x, qty: q };
+          if (info) this.linePool.set(copy, { key: info.key, held: Math.min(q, info.held * (q / Math.max(x.qty, EPS))) });
+          out.push(copy);
+        } else {
+          out.push(this.moved(d, sh, x, on, q));
+        }
+      }
+      if (need > EPS) {
+        const copy = { ...x, qty: need };
+        if (info) this.linePool.set(copy, { key: info.key, held: Math.min(need, info.held * (need / Math.max(x.qty, EPS))) });
+        out.push(copy); // the plan ends before it comes
+      }
     }
     return out;
   }
@@ -647,7 +742,9 @@ export class Promiser {
     s.addOut(day, q, keep, sh.lane !== null);
     this.addPromised(sh.node, day, q);
     this.useAlloc(allocs, day, q);
-    return this.line(sh, day, when, q, "atp", gi, d.date);
+    const out = this.line(sh, day, when, q, "atp", gi, d.date);
+    this.linePool.set(out, { key: d.id, held: 0 });
+    return out;
   }
 
   /** Promise the orders the plan was made for, each what the plan brings it first; only then is it seen who can have more, or
@@ -699,8 +796,9 @@ export class Promiser {
     res.lines = res.lines.filter((x) => !late.includes(x));
     let open = this.onDate(d, res, rest + late.reduce((s, x) => s + x.qty, 0));
     if (open === null) return;
-    const upTo = Math.max(...late.map((x) => toDay(x.date))), until = this.rejectUntil(this.allocations(d), this.shipDay(this.ships(d)[0], d.product, d.date));
-    for (let on = d.date + 1; on <= upTo && open > EPS && (until === null || on < until); on++) {
+    const sh = this.ships(d)[0];
+    const upTo = Math.max(...late.map((x) => toDay(x.date))), until = this.rejectUntil(this.allocations(d), this.shipDay(sh, d.product, d.date));
+    for (let on = d.date + 1; on <= upTo && open > EPS && (until === null || this.date(this.shipDay(sh, d.product, on)) < until); on++) {
       const x = this.lineOn(d, on, open, d.complete_delivery);
       if (!x) continue;
       res.lines.push(x);
@@ -784,13 +882,26 @@ export class Promiser {
     return x && [...lines.filter((l) => !later.includes(l)), x];
   }
 
-  /** Give a committed line's supply (and allocation) back. */
-  release(d: Order, line: ScheduleLine): void {
+  /** Give a committed line's supply (and allocation) back to the exact pool(s) it was drawn from. */
+  release(d: Order, line: ScheduleLine, qty = line.qty, heldOverride?: number, heldKey?: string | null): void {
     const node = nodeKey(line.ship_from, d.product);
     const day = this.day(toDay(line.ship_date));
-    this.claim(d, node, day, -line.qty, this.keepOf(line, d.product));
-    this.addPromised(node, day, -line.qty);
-    this.useAlloc(this.allocations(d), day, -line.qty);
+    const keep = this.keepOf(line, d.product);
+    const info = this.linePool.get(line);
+    const knownHeld = heldOverride ?? info?.held;
+    if (knownHeld === undefined) {
+      this.claim(d, node, day, -qty, keep);
+    } else {
+      const heldQty = Math.max(0, Math.min(qty, knownHeld));
+      const sharedQty = Math.max(0, qty - heldQty);
+      if (heldQty > EPS) {
+        const hs = this.heldFor(node, heldKey ?? info?.key ?? d.id);
+        if (hs) hs.addOut(day, -heldQty, keep, nodeLoc(node) !== d.location);
+      }
+      if (sharedQty > EPS) this.seriesFor(node).addOut(day, -sharedQty, keep, nodeLoc(node) !== d.location);
+    }
+    this.addPromised(node, day, -qty);
+    this.useAlloc(this.allocations(d), day, -qty);
   }
 
   /** The registered lines the supply does not cover on the day they ship. The lines are gone through by ship date, the
@@ -837,28 +948,39 @@ export class Promiser {
     this.useAlloc(this.allocations(d), day, c.qty);
     const line: ScheduleLine = { ship_from: c.ship_from, ship_date: c.ship_date, date: c.date, qty: c.qty, method: c.method ?? "atp",
       on_time: toDay(c.date) <= d.date, goods_issue: c.goods_issue ?? null };
+    this.linePool.set(line, { key: d.id, held: Math.max(0, c.qty - shared) });
     if (shared > EPS) this.registered.push({ node, day, qty: shared, priority: d.priority, keep, line });
     return line;
   }
 
   snapshot(): Snapshot {
+    this.ensureHeld();
     const copy = <V>(m: Map<string, V>, f: (v: V) => V) => new Map([...m].map(([k, v]) => [k, f(v)]));
     const series = (m: Map<string, AtpSeries>) => new Map([...m].map(([k, s]) => [k, s.snapshot()]));
     return [series(this.series), copy(this.promised, (v) => v.slice()), new Map(this.limits.used),
-      copy(this.free, (v) => v.slice()), series(this.held)];
+      copy(this.free, (v) => v.slice()), series(this.held),
+      copy(this.lotsLeft, (v) => v.map(([d, q]) => [d, q])), this.registered.slice()];
   }
 
-  restore([series, promised, alloc, free, held]: Snapshot): void {
-    for (const [k, h] of held) this.held.get(k)!.restore(h);
+  restore([series, promised, alloc, free, held, lotsLeft, registered]: Snapshot): void {
+    for (const [k, h] of [...this.held]) {
+      const snap = held.get(k);
+      if (snap) h.restore(snap);
+      else {
+        this.held.delete(k);
+        this.heldSources.delete(k);
+      }
+    }
     for (const [n, s] of [...this.series]) {
       const snap = series.get(n);
       if (snap) s.restore(snap);
       else {
         this.series.delete(n);
         this.sources.delete(n); // rebuilt with the series
-        this.lotsLeft.clear();
       }
     }
+    this.lotsLeft = new Map([...lotsLeft].map(([k, v]) => [k, v.map(([d, q]) => [d, q])]));
+    this.registered = registered.slice();
     this.promised = new Map([...promised].map(([k, v]) => [k, v.slice()]));
     this.limits.used = new Map(alloc);
     this.free = new Map([...free].map(([k, v]) => [k, v.slice()]));
@@ -1184,70 +1306,147 @@ export class Promiser {
     const product = nodeProd(node);
     const steps: CtpStep[] = [];
     const actions: Action[] = [];
-    let start = 0;
-    for (const part of needs(data, ps, this.origin, [], qty)) {
-      const cnode = nodeKey(part.location || location, part.product);
-      const cq = needQty(part, qty);
-      let k = this.seriesFor(cnode).firstFirm(cq, 0);
-      // stock or receipts that free the part only months out must not hide a part that can be bought or made sooner
-      const sub = k === null || k > 0 ? this.ctp(cnode, cq, 0, depth + 1, path) : null;
-      if (sub && (k === null || sub.day < k)) {
-        k = sub.day;
-        steps.push(...sub.steps);
-        actions.push(...sub.actions);
-      } else if (k !== null) {
-        steps.push(step("component", location, part.product, cq, this.date(k), null, "component available-to-promise"));
-        actions.push({ kind: "out", node: cnode, day: k, qty: cq, keep: 0 });
-      } else {
-        return null;
-      }
-      start = Math.max(start, k);
-    }
-    // finite capacity: step by step, each in the free hours of its machine (or the alternative that finishes it
-    // first) from the day the step before finishes
-    const enter = entering(ps);
-    let finishDay = start;
-    let t = start;
-    let last: { takes: [number, number][]; setup: number; hours: number } | null = null;
-    for (const op of [...ps.operations].sort((a, b) => a.seq - b.seq)) {
-      last = null;
-      if (!op.resource || op.subcontract !== null) continue;
-      const h = op.setup_hours + runHours(op, qty * enter.get(op.seq)!);
-      const machines = [op.resource, ...op.alternatives].filter((m) => data.resourceById.has(m));
-      if (machines.some((m) => !this.free.has(m))) continue; // a machine without a capacity limit can run it
-      let best: { rid: string; last: number; takes: [number, number][] } | null = null;
-      for (const rid of machines) {
-        const got = this.capacity(rid, t, h);
-        if (got && (!best || got.last < best.last)) best = { rid, ...got };
-      }
-      if (!best) return null;
-      for (const [day, hours] of best.takes) actions.push({ kind: "cap", resource: best.rid, day, hours });
-      steps.push(step("capacity", location, product, h, this.date(t), this.date(best.last + 1),
-        `step ${op.seq}: ${h.toFixed(1)} h on ${best.rid}` + (best.rid !== op.resource ? ` (alternative to ${op.resource})` : "")));
-      t = best.last;
-      if (!op.batch_qty) last = { takes: best.takes, setup: op.setup_hours, hours: h };
-      finishDay = Math.max(finishDay, best.last + 1);
-    }
-    let available: Day;
+    const mark = this.ctpUndo.length;
     try {
-      available = scheduleMake(data, ps, qty, { start: this.date(start) }).available_date;
-    } catch (e) {
-      if (e instanceof NoWorkingTime) return null;
-      throw e;
+      let start = 0;
+      for (const part of needs(data, ps, this.origin, [], qty)) {
+        const cnode = nodeKey(part.location || location, part.product);
+        const cq = needQty(part, qty);
+        let k = this.seriesFor(cnode).firstFirm(cq, 0);
+        // stock or receipts that free the part only months out must not hide a part that can be bought or made sooner
+        const sub = k === null || k > 0 ? this.ctp(cnode, cq, 0, depth + 1, path) : null;
+        if (sub && (k === null || sub.day < k)) {
+          k = sub.day;
+          steps.push(...sub.steps);
+          actions.push(...sub.actions);
+          for (const act of sub.actions) this.applyOverlay(act);
+        } else if (k !== null) {
+          steps.push(step("component", location, part.product, cq, this.date(k), null, "component available-to-promise"));
+          const act: Action = { kind: "out", node: cnode, day: k, qty: cq, keep: 0 };
+          actions.push(act);
+          this.applyOverlay(act);
+        } else {
+          return null;
+        }
+        start = Math.max(start, k);
+      }
+      // finite capacity: step by step, each in the free hours of its machine (or the alternative that finishes it
+      // first) plus any finite crew/tools, from the day the step before finishes
+      const enter = entering(ps);
+      let finishDay = start;
+      let t = start;
+      let last: { takes: [number, number][]; setup: number; hours: number } | null = null;
+      for (const op of [...ps.operations].sort((a, b) => a.seq - b.seq)) {
+        last = null;
+        if (op.subcontract !== null) continue;
+        const opQty = qty * enter.get(op.seq)!;
+        const h = op.setup_hours + runHours(op, opQty);
+        const lh = op.labor_hours_per_unit * opQty;
+        const machines = op.resource ? [op.resource, ...op.alternatives].filter((m) => data.resourceById.has(m)) : [];
+        const finiteMachine = machines.length > 0 && machines.every((m) => this.free.has(m));
+        const labor = op.labor_resource && this.free.has(op.labor_resource) && lh > EPS ? op.labor_resource : null;
+        const tools = h > EPS ? [...new Set(op.tools)].filter((tool) => this.free.has(tool)) : [];
+        if (!finiteMachine && !labor && !tools.length) continue;
+        if (finiteMachine) {
+          let best: { rid: string; last: number; takes: [number, number][]; extra: [string, number, number][] } | null = null;
+          for (const rid of machines) {
+            const got = this.capacityJoint(rid, t, h, labor, lh, tools);
+            if (got && (!best || got.last < best.last)) best = { rid, ...got };
+          }
+          if (!best) return null;
+          const capActs: Action[] = [
+            ...best.takes.map(([day, hours]): Action => ({ kind: "cap", resource: best!.rid, day, hours })),
+            ...best.extra.map(([resource, day, hours]): Action => ({ kind: "cap", resource, day, hours })),
+          ];
+          for (const act of capActs) {
+            actions.push(act);
+            this.applyOverlay(act);
+          }
+          steps.push(step("capacity", location, product, h, this.date(t), this.date(best.last + 1),
+            `step ${op.seq}: ${h.toFixed(1)} h on ${best.rid}` + (best.rid !== op.resource ? ` (alternative to ${op.resource})` : "")));
+          t = best.last;
+          if (!op.batch_qty) last = { takes: best.takes, setup: op.setup_hours, hours: h };
+          finishDay = Math.max(finishDay, best.last + 1);
+        } else {
+          let lastIdx: number;
+          let capActs: Action[];
+          if (h > EPS) {
+            const got = this.capacityJoint(null, t, h, labor, lh, tools);
+            if (!got) return null;
+            lastIdx = got.last;
+            capActs = got.extra.map(([resource, day, hours]): Action => ({ kind: "cap", resource, day, hours }));
+          } else {
+            const got = this.capacity(labor!, t, lh);
+            if (!got) return null;
+            lastIdx = got.last;
+            capActs = got.takes.map(([day, hours]): Action => ({ kind: "cap", resource: labor!, day, hours }));
+          }
+          for (const act of capActs) {
+            actions.push(act);
+            this.applyOverlay(act);
+          }
+          const label = [labor, ...tools].filter(Boolean).join(", ");
+          const hrs = h > EPS ? h : lh;
+          steps.push(step("capacity", location, product, hrs, this.date(t), this.date(lastIdx + 1),
+            `step ${op.seq}: ${hrs.toFixed(1)} h on ${label}`));
+          t = lastIdx;
+          finishDay = Math.max(finishDay, lastIdx + 1);
+        }
+      }
+      let available: Day;
+      try {
+        available = scheduleMake(data, ps, qty, { start: this.date(start) }).available_date;
+      } catch (e) {
+        if (e instanceof NoWorkingTime) return null;
+        throw e;
+      }
+      const finished = (k: number) => {
+        const ready = this.day(grAfter(data, location, product, this.date(k)));
+        return direct ? this.day(finishedOn(data, ps, this.origin, this.date(ready))) : ready;
+      };
+      const done = Math.max(direct ? this.day(finishedOn(data, ps, this.date(start), available)) : this.day(available), finished(finishDay));
+      let early = 0;
+      if (last && depth === 0 && done > need && ps.fixed_lead_time_workdays === null) {
+        const hours = last.takes.reduce((s, [k, h]) => (finished(k + 1) <= need ? s + h : s), 0);
+        early = (qty * Math.max(0, hours - last.setup)) / Math.max(EPS, last.hours - last.setup);
+        if (data.whole(product)) early = Math.floor(early + 1e-6);
+      }
+      steps.push(step("make", location, product, qty, this.date(start), this.date(done), `new production via ${psId}`));
+      return { day: done, early, steps, actions };
+    } finally {
+      this.rollbackCtp(mark);
     }
-    const finished = (k: number) => {
-      const ready = this.day(grAfter(data, location, product, this.date(k)));
-      return direct ? this.day(finishedOn(data, ps, this.origin, this.date(ready))) : ready;
-    };
-    const done = Math.max(direct ? this.day(finishedOn(data, ps, this.date(start), available)) : this.day(available), finished(finishDay));
-    let early = 0;
-    if (last && depth === 0 && done > need && ps.fixed_lead_time_workdays === null) {
-      const hours = last.takes.reduce((s, [k, h]) => (finished(k + 1) <= need ? s + h : s), 0);
-      early = (qty * Math.max(0, hours - last.setup)) / Math.max(EPS, last.hours - last.setup);
-      if (data.whole(product)) early = Math.floor(early + 1e-6);
+  }
+
+  /** Joint free hours for a machine (optional), a crew (optional), and tools running simultaneously from `start`. */
+  private capacityJoint(rid: string | null, start: number, hours: number, labor: string | null, laborHours: number,
+    tools: string[]): { last: number; takes: [number, number][]; extra: [string, number, number][] } | null {
+    const extraTools = rid ? tools.filter((t) => t !== rid) : tools;
+    const extraLabor = labor && labor !== rid ? labor : null;
+    if (rid && !extraLabor && !extraTools.length) {
+      const got = this.capacity(rid, start, hours);
+      return got ? { ...got, extra: [] } : null;
     }
-    steps.push(step("make", location, product, qty, this.date(start), this.date(done), `new production via ${psId}`));
-    return { day: done, early, steps, actions };
+    const mFree = rid ? this.free.get(rid)! : null;
+    const lFree = extraLabor ? this.free.get(extraLabor)! : null;
+    const lRatio = extraLabor && hours > EPS ? laborHours / hours : 0;
+    const tFrees = extraTools.map((tool) => [tool, this.free.get(tool)!] as const);
+    let need = hours;
+    const takes: [number, number][] = [];
+    const extra: [string, number, number][] = [];
+    for (let i = Math.max(0, start); i < this.days; i++) {
+      let avail = mFree ? mFree[i] : Infinity;
+      for (const [, tf] of tFrees) avail = Math.min(avail, tf[i]);
+      if (lFree && lRatio > EPS) avail = Math.min(avail, lFree[i] / lRatio);
+      if (avail <= EPS) continue;
+      const take = Math.min(avail, need);
+      if (mFree) takes.push([i, take]);
+      for (const [tool] of tFrees) extra.push([tool, i, take]);
+      if (extraLabor && lRatio > EPS) extra.push([extraLabor, i, take * lRatio]);
+      need -= take;
+      if (need <= EPS) return { last: i, takes, extra };
+    }
+    return null;
   }
 
   /** The free hours a step takes on a machine from `start`, or null when the plan horizon has not enough. */
@@ -1263,6 +1462,26 @@ export class Promiser {
       if (need <= EPS) return { last: i, takes };
     }
     return null;
+  }
+
+  private applyOverlay(act: Action): void {
+    if (act.kind === "out") {
+      const s = this.seriesFor(act.node);
+      this.ctpUndo.push({ kind: "out", node: act.node, snap: s.snapshot() });
+      s.addOut(act.day, act.qty, act.keep);
+    } else {
+      const free = this.free.get(act.resource)!;
+      this.ctpUndo.push({ kind: "cap", resource: act.resource, day: act.day, prev: free[act.day] });
+      free[act.day] = Math.max(0, free[act.day] - act.hours);
+    }
+  }
+
+  private rollbackCtp(mark: number): void {
+    while (this.ctpUndo.length > mark) {
+      const u = this.ctpUndo.pop()!;
+      if (u.kind === "out") this.series.get(u.node)!.restore(u.snap);
+      else this.free.get(u.resource)![u.day] = u.prev;
+    }
   }
 
   private apply(act: Action): void {

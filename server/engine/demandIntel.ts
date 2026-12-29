@@ -1,6 +1,7 @@
 // The forecast at every level (company, region, place, family, product) made to add up: each level is forecast on
 // its own, and the levels are brought together weighted by how far each forecast usually misses (WLS-MinT).
 import { forecastTotal, runForecast } from "./forecast.ts";
+import { tupleKey } from "./reversals.ts";
 import type { Dataset, ForecastSeries } from "../types.ts";
 
 // ---------------------------------------------------------------------------
@@ -117,17 +118,30 @@ export function runHierarchicalForecast(
       sourceRows.push({ location: s.location, product: s.product, qty: s.forecast.reduce((a, p) => a + p.released_qty, 0), series: s });
     }
   } else {
-    const byPair = new Map<string, number>();
+    const byPair = new Map<string, { location: string; product: string; qty: number }>();
     for (const d of ds.demand ?? []) {
-      const k = `${d.location}|${d.product}`;
-      byPair.set(k, (byPair.get(k) ?? 0) + Math.max(0, d.qty ?? 0));
+      const k = tupleKey(d.location, d.product);
+      const cur = byPair.get(k);
+      if (cur) cur.qty += Math.max(0, d.qty ?? 0);
+      else byPair.set(k, { location: d.location, product: d.product, qty: Math.max(0, d.qty ?? 0) });
     }
-    for (const [k, q] of byPair.entries()) {
-      const [location, product] = k.split("|");
-      sourceRows.push({ location, product, qty: q, series: null });
+    for (const entry of byPair.values()) {
+      sourceRows.push({ location: entry.location, product: entry.product, qty: entry.qty, series: null });
     }
   }
-  const horizonSigma = (sigmaOne: number | null) => (sigmaOne ?? 0) * Math.sqrt(Math.max(1, fc.periods.length));
+  const modelGrainOf = (s: ForecastSeries | null): "week" | "month" =>
+    fc.period === "month" || (s !== null && (s.basis.startsWith("Monthly sales") || s.notes.some((nt) => nt.includes("monthly totals"))))
+      ? "month"
+      : "week";
+  const horizonDays = ds.settings?.horizon_days ?? (fc.period === "month" ? fc.periods.length * (365.25 / 12) : fc.periods.length * 7);
+  const horizonSigma = (sigmaOne: number | null, grain: "week" | "month") => {
+    const count = grain === fc.period
+      ? Math.max(1, fc.periods.length)
+      : grain === "month"
+        ? Math.max(1, horizonDays / (365.25 / 12))
+        : Math.max(1, horizonDays / 7);
+    return (sigmaOne ?? 0) * Math.sqrt(count);
+  };
 
   const attrVal = (lvl: HierarchyLevelKey, locId: string, prodId: string): { code: string; label: string } => {
     const loc = locById.get(locId);
@@ -137,17 +151,17 @@ export function runHierarchicalForecast(
     if (lvl === "channel") return { code: loc?.type || "dc", label: PLACES[loc?.type ?? "dc"] ?? "Other places" };
     if (lvl === "location") return { code: locId, label: loc?.name || locId };
     if (lvl === "family") return { code: prod?.family?.trim() || "-", label: prod?.family?.trim() || "No family entered" };
-    return { code: `${locId}::${prodId}`, label: `${prod?.name || prodId}, ${loc?.name || locId}` };
+    return { code: tupleKey(locId, prodId), label: `${prod?.name || prodId}, ${loc?.name || locId}` };
   };
 
   for (const r of sourceRows) {
     const path: string[] = [];
     const labels: string[] = [];
-    let prefix = "";
+    const codes: string[] = [];
     for (const lvl of levels) {
       const a = attrVal(lvl, r.location, r.product);
-      prefix = prefix ? `${prefix}/${a.code}` : a.code;
-      path.push(prefix);
+      codes.push(a.code);
+      path.push(tupleKey(...codes));
       labels.push(a.label);
     }
     leaves.push({
@@ -155,7 +169,7 @@ export function runHierarchicalForecast(
       path,
       labels,
       qty: r.qty,
-      sigma: horizonSigma(r.series?.sigma_one_step ?? null),
+      sigma: horizonSigma(r.series?.sigma_one_step ?? null, modelGrainOf(r.series)),
       members: r.series ? [r.series] : [],
     });
   }
@@ -235,7 +249,7 @@ export function runHierarchicalForecast(
     const members = under.flatMap((lf) => lf.members);
     const own = members.length > 1 ? forecastTotal(ds, members) : null;
     yHat[i] = own ? own.qty : bottomUpQty[i];
-    const sigma = own ? horizonSigma(own.sigma) : Math.sqrt(under.reduce((s, lf) => s + lf.sigma ** 2, 0));
+    const sigma = own ? horizonSigma(own.sigma, fc.period) : Math.sqrt(under.reduce((s, lf) => s + lf.sigma ** 2, 0));
     invVar[i] = 1 / Math.max(1, sigma) ** 2;
   }
 

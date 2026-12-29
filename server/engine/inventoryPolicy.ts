@@ -2,7 +2,8 @@
 // ABC-XYZ class, its rule, its service target, the safety stock it holds and the service it achieved. The numbers come
 // from the functions the plan uses, so the table never shows a safety stock the plan does not hold.
 import { Refused } from "../refused.ts";
-import { arrivals } from "./execution.ts";
+import { arrivals, reversedMoves } from "./execution.ts";
+import { reversalTarget } from "./reversals.ts";
 import { memoizeEngine } from "./cache.ts";
 import { rollUp } from "./plan/costing.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
@@ -53,15 +54,35 @@ function view(raw: Dataset): PolicyView {
   // what customers got from each place, counted as the performance page counts it
   const asOf = toIso(s.planning_start);
   const since = toIso(s.planning_start - windowDays);
-  const sales = (raw.closed_orders ?? []).filter((c) => c.kind === "sales" && c.counterparty && c.closed_on >= since && c.closed_on <= asOf
-    && !(c.cancelled && c.delivered_qty <= EPS));
+  const isStocking = (loc: string) => {
+    const t = ds.locationById.get(loc)?.type;
+    return !!t && t !== "customer" && t !== "supplier";
+  };
+  const back = reversedMoves(raw);
+  const saleFrom = new Map<string, string>();
+  for (const m of raw.movements ?? []) {
+    if (m.type === "sale" && m.reference && !reversalTarget(m) && !back.has(m.id) && isStocking(m.location)) {
+      saleFrom.set(m.reference, m.location);
+    }
+  }
+  const shipFromOf = (c: Closed): string | null => {
+    const sf = (c as Closed & { ship_from?: string | null }).ship_from;
+    if (sf) return sf;
+    if (c.counterparty && isStocking(c.counterparty)) return c.counterparty;
+    return saleFrom.get(c.id) ?? null;
+  };
+  const sales = (raw.closed_orders ?? []).flatMap((c) => {
+    if (c.kind !== "sales" || c.closed_on < since || c.closed_on > asOf || (c.cancelled && c.delivered_qty <= EPS)) return [];
+    const from = shipFromOf(c);
+    return from ? [{ c, from }] : [];
+  });
   const tolerance = raw.execution?.delivery_tolerance ?? 0;
   const came = arrivals(raw), lastOf = (c: Closed): string | null => came.get(c.id)?.at(-1)?.on ?? c.last_delivery ?? null;
   const onTime = (c: Closed) => (c.cancelled || c.delivered_qty >= c.ordered_qty * (1 - tolerance) - EPS) && lastOf(c) !== null && lastOf(c)! <= c.due_date;
   const unitsInTime = (c: Closed) => Math.min(c.ordered_qty, came.get(c.id)?.reduce((t, x) => t + (x.on <= c.due_date ? x.qty : 0), 0) ?? (c.last_delivery && c.last_delivery <= c.due_date ? c.delivered_qty : 0));
   const shipped = new Map<Node, Closed[]>();
-  for (const c of sales) {
-    const n = nodeKey(c.counterparty!, c.product);
+  for (const { c, from } of sales) {
+    const n = nodeKey(from, c.product);
     if (shipped.has(n)) shipped.get(n)!.push(c);
     else shipped.set(n, [c]);
   }
@@ -179,7 +200,7 @@ function view(raw: Dataset): PolicyView {
   const count = (f: (r: Row) => boolean) => out.rows.filter(f).length;
   out.safety_stock_value = out.rows.reduce((t, r) => t + r.safety_stock_value, 0);
   out.below_suggestion = count((r) => r.target_kind === "cycle" && r.suggested !== null && r.target !== null && r.target < r.suggested - EPS);
-  out.reorder_off = count((r) => r.reorder_point !== null && !!r.suggested_reorder_point
+  out.reorder_off = count((r) => r.reorder_point !== null && r.suggested_reorder_point !== null
     && Math.abs(r.reorder_point - r.suggested_reorder_point) > 0.1 * r.suggested_reorder_point);
   out.short_of_target = count((r) => r.achieved !== null && r.target !== null && r.achieved < r.target - EPS);
   out.not_measured = count((r) => r.target !== null && r.orders > 0 && r.achieved === null);

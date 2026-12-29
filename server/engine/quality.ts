@@ -270,13 +270,26 @@ export function buildQmView(ds: Dataset): QmView {
     totalScrapped += l.scrapped_qty;
     totalReturned += l.returned_qty;
 
-    const failedQty = l.rework_qty + l.scrapped_qty + l.returned_qty;
-    if (failedQty > 0) {
-      const code = l.defect_code || l.decisions.find((d) => d.defect_code)?.defect_code || "UNSPECIFIED";
-      const cur = defectMap.get(code) ?? { qty: 0, lots: 0 };
-      cur.qty = round3(cur.qty + failedQty);
-      cur.lots += 1;
-      defectMap.set(code, cur);
+    if (l.decisions.length) {
+      const seenCodes = new Set<string>();
+      for (const d of l.decisions) {
+        const failed = round3(d.rework_qty + d.scrap_qty + d.return_qty);
+        if (failed <= 0) continue;
+        const code = d.defect_code || l.defect_code || "UNSPECIFIED";
+        const cur = defectMap.get(code) ?? { qty: 0, lots: 0 };
+        cur.qty = round3(cur.qty + failed);
+        if (!seenCodes.has(code)) { cur.lots += 1; seenCodes.add(code); }
+        defectMap.set(code, cur);
+      }
+    } else {
+      const failedQty = round3(l.rework_qty + l.scrapped_qty + l.returned_qty);
+      if (failedQty > 0) {
+        const code = l.defect_code || "UNSPECIFIED";
+        const cur = defectMap.get(code) ?? { qty: 0, lots: 0 };
+        cur.qty = round3(cur.qty + failedQty);
+        cur.lots += 1;
+        defectMap.set(code, cur);
+      }
     }
   }
 
@@ -340,8 +353,8 @@ export function createQmLot(ds: Dataset, input: QmCreateInput): QmActionResult {
     } else {
       const s = readyStock(next, location, product);
       if (s.stock + 1e-6 < qty) return refused(`Only ${s.stock} of ${nameOf(next, product)} are in stock at ${nameOf(next, location)}.`);
-      const known = lotsAt(next, location, product, asOf).some((l) => l.batch && l.batch === input.batch);
-      pieces.push(...changeKind(next, location, product, qty, "unrestricted", "quality", { batch: known ? input.batch : null, on: asOf }));
+      const wantedBatch = input.batch ? (lotsAt(next, location, product, asOf).some((l) => l.batch && l.batch === input.batch) ? input.batch : undefined) : undefined;
+      pieces.push(...changeKind(next, location, product, qty, "unrestricted", "quality", { batch: wantedBatch, on: asOf }));
       movements.push(...recordKind(next, pieces, "quality", { ...line, note: `Held for inspection${input.note ? `: ${input.note}` : ""}` }));
     }
   } catch (e) {
@@ -349,7 +362,7 @@ export function createQmLot(ds: Dataset, input: QmCreateInput): QmActionResult {
     return refused(e.message);
   }
   // a lot is one batch: stock of several batches gets a lot for each
-  const lots = pieces.map((p) => attachQmLotInPlace(next, { ...input, batch: p.batch ?? input.batch, qty: p.qty, date: asOf })), lot = lots[0];
+  const lots = pieces.map((p) => attachQmLotInPlace(next, { ...input, batch: p.batch ?? null, qty: p.qty, date: asOf })), lot = lots[0];
   return {
     ok: true,
     message: `${qty} of ${nameOf(next, product)} at ${nameOf(next, location)} are held for a check: ${lots.map((l) => l.id).join(", ")}.`,
@@ -442,7 +455,7 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
   const reworkReady = input.rework_ready || addDays(asOf, 3);
   if (reworkQty > 0 && (!isDay(reworkReady) || addDays(reworkReady, 0) !== reworkReady || reworkReady < asOf)) return { ok: false, message: `Say on which day the rework is ready, ${asOf} or later.`, lot, movements: [], dataset: ds, view: buildQmView(ds) };
   const line = { date: asOf, location, product, reference: lot.id };
-  const from = (): TakeOptions => ({ from: ["quality"], lot: lot.id, expired: true, on: asOf, batch: lotsAt(next, location, product, asOf).some((l) => l.stock_type === "quality" && l.batch && l.batch === lot.batch) ? lot.batch : null });
+  const from = (): TakeOptions => ({ from: ["quality"], lot: lot.id, expired: true, on: asOf, batch: lotsAt(next, location, product, asOf).some((l) => l.stock_type === "quality" && l.batch && l.batch === lot.batch) ? lot.batch : undefined });
   const held = (kind: Kind, qty: number, note: string): Piece[] => {
     // stock typed lower than the lot: only what is there changes
     const n = Math.min(qty, readyStock(next, location, product).inspection);
@@ -461,10 +474,25 @@ export function recordQmDecision(ds: Dataset, input: QmDecisionInput): QmActionR
       for (const p of held("blocked", reworkQty, `To be reworked (${id}), from inspection ${lot.id}`)) byBatch.set(p.batch, round3((byBatch.get(p.batch) ?? 0) + p.qty));
       const missing = round3(reworkQty - [...byBatch.values()].reduce((t, q) => t + q, 0));
       if (missing > 1e-6) byBatch.set(null, round3((byBatch.get(null) ?? 0) + missing));
-      for (const [batch, qty] of byBatch) (next.receipts ??= []).push({
-        id: nextReworkId(next), kind: "production", location, product, qty, ordered_qty: qty, due_date: reworkReady, start_date: asOf, source: lot.order_ref ?? null, ...(batch ? { batch } : {}),
-        note: `Rework from inspection ${lot.id}${input.defect_code ? ` [${input.defect_code}]` : ""}`,
-      } as unknown as NonNullable<Dataset["receipts"]>[number]);
+      const createdReworkIds: string[] = [];
+      let firstRwk = true;
+      for (const [batch, qty] of byBatch) {
+        const rwkId = firstRwk ? id : nextReworkId(next);
+        firstRwk = false;
+        createdReworkIds.push(rwkId);
+        (next.receipts ??= []).push({
+          id: rwkId, kind: "production", location, product, qty, ordered_qty: qty, due_date: reworkReady, start_date: asOf, source: lot.order_ref ?? null, ...(batch ? { batch } : {}),
+          note: `Rework from inspection ${lot.id}${input.defect_code ? ` [${input.defect_code}]` : ""}`,
+        } as unknown as NonNullable<Dataset["receipts"]>[number]);
+      }
+      if (createdReworkIds.length > 1) {
+        for (const mid of movements) {
+          const mv = next.movements.find((x) => x.id === mid);
+          if (mv && mv.note?.includes(`To be reworked (${id})`)) {
+            mv.note = mv.note.replace(`(${id})`, `(${createdReworkIds.join(", ")})`);
+          }
+        }
+      }
     }
     if (scrapQty > 0) leaves("scrap", scrapQty, `Scrapped in inspection ${lot.id}${input.defect_code ? ` · ${input.defect_code}` : ""}`);
     const could = returnQty > 0 ? boughtOn(next, lot) : [], chosen = lot.order_ref || (input.return_order ?? (could.length === 1 && purchaseLines(next).get(could[0])!.received >= returnQty - 1e-6 ? could[0] : could.length > 1 ? null : ""));

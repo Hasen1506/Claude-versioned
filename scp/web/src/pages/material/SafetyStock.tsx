@@ -1,5 +1,5 @@
 // How the safety stock of a product at a place is set.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Dataset, LocationProduct } from "../../api/types";
 import { Badge, Edits, Panel } from "../../components/ui";
 import { qty } from "../../lib/format";
@@ -51,8 +51,8 @@ export function formatSafetyStock(lp?: LocationProduct | null): string {
   if (!ss || !ss.method || ss.method === "none") return "No buffer";
   if (ss.method === "fixed") return `Fixed ${qty(ss.qty ?? 0)}`;
   if (ss.method === "days_of_supply") return `${qty(ss.days ?? 0)} days cover`;
-  if (ss.method === "service_level") return `Service level ${Math.round((ss.service_level ?? 0.95) * 100)}%`;
-  if (ss.method === "fill_rate") return `Fill rate ${Math.round((ss.service_level ?? 0.98) * 100)}%`;
+  if (ss.method === "service_level") return ss.service_level != null ? `Service level ${Math.round(ss.service_level * 100)}%` : "Service level (not set)";
+  if (ss.method === "fill_rate") return ss.service_level != null ? `Fill rate ${Math.round(ss.service_level * 100)}%` : "Fill rate (not set)";
   return String(ss.method).replace(/_/g, " ");
 }
 
@@ -95,11 +95,24 @@ export function SafetyStockEditor({
   const unitCost = lp?.unit_value || lp?.unit_cost || prodRec?.standard_cost || null;
   const cents = (v: number) => Math.round(v * 100) / 100;
   const defaultCu = ss?.underage_cost ?? (unitCost !== null && (prodRec?.price ?? 0) > unitCost ? cents(prodRec!.price! - unitCost) : null);
-  const annualHold = lp?.holding_rate ?? (ds.settings?.wacc ?? 0.12) + (ds.settings?.holding_spread ?? 0.08);
-  const defaultCo = ss?.overage_cost ?? (unitCost !== null ? cents(unitCost * annualHold * ((leadTimeDays + (ss?.review_period_days ?? 7)) / 365)) : null);
+  const annualHold = lp?.holding_rate ?? (ds.settings?.wacc != null && ds.settings?.holding_spread != null
+    ? ds.settings.wacc + ds.settings.holding_spread
+    : null);
+  const reviewDays = ss?.review_period_days ?? null;
+  const defaultCo = ss?.overage_cost ?? (unitCost !== null && annualHold !== null && reviewDays !== null
+    ? cents(unitCost * annualHold * ((leadTimeDays + reviewDays) / 365))
+    : null);
 
   const [cuInput, setCuInput] = useState<string>(String(defaultCu ?? ""));
   const [coInput, setCoInput] = useState<string>(String(defaultCo ?? ""));
+  const [targetErr, setTargetErr] = useState<string | null>(null);
+  const [reviewErr, setReviewErr] = useState<string | null>(null);
+  useEffect(() => {
+    setCuInput(String(defaultCu ?? ""));
+    setCoInput(String(defaultCo ?? ""));
+    setTargetErr(null);
+    setReviewErr(null);
+  }, [loc, prod, defaultCu, defaultCo]);
   const crRes = useMemo(() => computeCriticalRatio(Number(cuInput), Number(coInput)), [cuInput, coInput]);
 
   const setMethod = (nextMethod: SafetyMethod) => {
@@ -216,13 +229,32 @@ export function SafetyStockEditor({
                   max={99.9}
                   step={0.5}
                   className="input num"
-                  defaultValue={Math.round((ss?.service_level ?? ds.settings.default_service_level ?? 0.95) * 1000) / 10}
-                  key={`${method}-sl-${ss?.service_level ?? ""}`}
+                  placeholder="Not set"
+                  aria-invalid={targetErr ? true : undefined}
+                  defaultValue={
+                    ss?.service_level != null
+                      ? Math.round(ss.service_level * 1000) / 10
+                      : ds.settings.default_service_level != null
+                        ? Math.round(ds.settings.default_service_level * 1000) / 10
+                        : ""
+                  }
+                  key={`${method}-sl-${ss?.service_level ?? ""}-${ds.settings.default_service_level ?? ""}`}
                   onBlur={(e) => {
-                    const n = Number(e.target.value);
-                    if (Number.isFinite(n) && n >= 50 && n <= 99.99) patchSs({ service_level: n / 100 });
+                    const raw = e.target.value.trim();
+                    if (raw === "") {
+                      setTargetErr("Enter a percentage between 50% and 99.9%.");
+                      return;
+                    }
+                    const n = Number(raw);
+                    if (!Number.isFinite(n) || n < 50 || n > 99.9) {
+                      setTargetErr("Enter a value between 50% and 99.9%.");
+                      return;
+                    }
+                    setTargetErr(null);
+                    patchSs({ service_level: n / 100 });
                   }}
                 />
+                {targetErr && <span className="safety-param-hint" role="alert" style={{ color: "var(--critical-text)" }}>{targetErr}</span>}
                 <span className="safety-param-hint">
                   {method === "fill_rate"
                     ? "Of every 100 units asked for, how many should ship at once."
@@ -274,13 +306,27 @@ export function SafetyStockEditor({
                   type="number"
                   min={0}
                   className="input num"
-                  defaultValue={ss?.review_period_days ?? 7}
-                  key={`${method}-rev-${ss?.review_period_days ?? 7}`}
+                  placeholder="Not set"
+                  aria-invalid={reviewErr ? true : undefined}
+                  defaultValue={ss?.review_period_days ?? ""}
+                  key={`${method}-rev-${ss?.review_period_days ?? ""}`}
                   onBlur={(e) => {
-                    const n = Number(e.target.value);
-                    if (Number.isFinite(n) && n >= 0) patchSs({ review_period_days: n });
+                    const raw = e.target.value.trim();
+                    if (raw === "") {
+                      setReviewErr(null);
+                      patchSs({ review_period_days: null });
+                      return;
+                    }
+                    const n = Number(raw);
+                    if (!Number.isFinite(n) || n < 0) {
+                      setReviewErr("Enter 0 or more days.");
+                      return;
+                    }
+                    setReviewErr(null);
+                    patchSs({ review_period_days: n });
                   }}
                 />
+                {reviewErr && <span className="safety-param-hint" role="alert" style={{ color: "var(--critical-text)" }}>{reviewErr}</span>}
                 <span className="safety-param-hint">How often this stock is checked and ordered: 7 = weekly, 1 = daily.</span>
               </div>
               <div className="safety-param-field">

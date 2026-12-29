@@ -5,6 +5,7 @@
 // the group view; nothing is sent from here.
 import type { Dataset, IcInvoiceRow } from "../api/types";
 import { exactMoney, qty } from "./format";
+import { moneyRounder } from "../../../../server/engine/money";
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 const long = (iso: string | null | undefined) =>
@@ -15,14 +16,18 @@ const pct = (r: number) => `${Math.round(r * 10000) / 100} %`;
 /** The invoice or credit note as a stand-alone HTML page: three copies, one to a printed page. */
 export function icInvoiceDocument(inv: IcInvoiceRow, ds: Dataset): string {
   const cur = ds.settings.currency;
+  const round = moneyRounder(cur);
   const credit = inv.kind === "credit_note";
   const title = credit ? "Credit note" : "Tax invoice";
   const split = inv.split === "cgst_sgst";
   const addr = (t?: string | null) => t ? `<div>${esc(t).replace(/\n/g, "<br>")}</div>` : "";
-  const taxCells = (rate: number, tax: number) => split
-    ? `<td class="num">${pct(rate / 2)}</td><td class="num">${esc(exactMoney(Math.round(tax * 50) / 100, cur))}</td>
-       <td class="num">${pct(rate / 2)}</td><td class="num">${esc(exactMoney(tax - Math.round(tax * 50) / 100, cur))}</td>`
-    : `<td class="num">${pct(rate)}</td><td class="num">${esc(exactMoney(tax, cur))}</td>`;
+  const taxCells = (rate: number, tax: number) => {
+    if (!split) return `<td class="num">${pct(rate)}</td><td class="num">${esc(exactMoney(tax, cur))}</td>`;
+    const half = round(tax / 2);
+    const other = round(tax - half);
+    return `<td class="num">${pct(rate / 2)}</td><td class="num">${esc(exactMoney(half, cur))}</td>
+       <td class="num">${pct(rate / 2)}</td><td class="num">${esc(exactMoney(other, cur))}</td>`;
+  };
   const head = split ? "<th class=\"num\">CGST</th><th class=\"num\">Amount</th><th class=\"num\">SGST</th><th class=\"num\">Amount</th>"
     : `<th class="num">${inv.split === "igst" ? "IGST" : "Tax"}</th><th class="num">Amount</th>`;
   const rows = inv.lines.map((l, i) => `<tr><td>${i + 1}</td><td><b>${esc(l.product_name)}</b><div class="id">${esc(l.product)} · ${esc(l.order)}</div></td>

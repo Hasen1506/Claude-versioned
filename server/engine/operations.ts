@@ -11,9 +11,15 @@ import type {
   WarehouseView,
 } from "../types.ts";
 import { moneyRounder } from "./money.ts";
+import { reversalTarget, signedQty, tupleKey } from "./reversals.ts";
 import { ACCOUNT, entityOfLocation, stockLedger } from "./stockbooks.ts";
 
-const round4 = (n: number) => Math.round((n + Number.EPSILON) * 10000) / 10000;
+const round4 = (n: number) => {
+  if (!Number.isFinite(n)) return n;
+  const scaled = Math.abs(n) * 10000;
+  const rounded = (Math.sign(n) * Math.round(scaled + Math.max(Number.EPSILON, scaled * 8 * Number.EPSILON))) / 10000;
+  return rounded === 0 ? 0 : rounded;
+};
 
 function cloneDs(ds: Dataset): Dataset {
   return JSON.parse(JSON.stringify(ds)) as Dataset;
@@ -45,9 +51,9 @@ export function runValuationEngine(ds: Dataset, books: "entity" | "group" = "ent
   const names = new Map<string, string>([["", ds.settings?.company_name ?? "Entity"]]);
   for (const e of ((ds as unknown as Record<string, unknown>).entities as { id: string; name?: string }[] | undefined) ?? []) names.set(e.id, e.name || e.id);
   const to = (account: string, sales = false) => round(ledger.postings.filter((p) => !sales || !p.rest.some((r) => r.account === ACCOUNT.transit)).reduce((s, p) => s + p.rest.reduce((t, r) => t + (r.account === account ? r.amount : 0), 0), 0));
-  const rows: ValuationView["rows"] = (ds.location_products ?? []).map((lp) => {
-    const b = ledger.stock.get(`${lp.location}\u0001${lp.product}`)!, entity = entityOfLocation(ds, lp.location);
-    return { location: lp.location, entity: names.get(entity) ?? entity, product: lp.product, control: b.control, qty: b.qty, value: b.value, price: round4(b.price), standard: round4(b.standard), changes: b.changes };
+  const rows: ValuationView["rows"] = [...ledger.stock.values()].map((b) => {
+    const entity = entityOfLocation(ds, b.location);
+    return { location: b.location, entity: names.get(entity) ?? entity, product: b.product, control: b.control, qty: b.qty, value: b.value, price: round4(b.price), standard: round4(b.standard), changes: b.changes };
   });
   const differences = ledger.postings.flatMap((p) => p.rest.filter((r) => r.account === ACCOUNT.price).map((r) => ({ date: p.date, location: p.location, product: p.product, reference: p.movement ? p.reference : p.doc, amount: r.amount, why: p.why ?? "" })));
   return {
@@ -86,38 +92,83 @@ function computeBinBalances(ds: Dataset, location: string): {
   const entries = new Map<string, BinStockEntry>();
   const lotExpiry = new Map<string, string | null>();
   for (const b of (ds.batches ?? []) as unknown as Record<string, unknown>[]) {
-    if (b.id) lotExpiry.set(String(b.id), (b.expires_on as string) ?? null);
+    if (b.id) lotExpiry.set(tupleKey(String(b.product ?? ""), String(b.id)), (b.expires_on as string) ?? null);
   }
   const add = (bin: string, product: string, batch: string | null, stockType: StockKind, delta: number, date: string) => {
-    const k = `${bin}|${product}|${batch ?? ""}|${stockType}`;
+    const k = tupleKey(bin, product, batch ?? "", stockType);
     const cur = entries.get(k);
     if (!cur) {
-      if (delta <= 1e-9) return;
       entries.set(k, {
         bin,
         product,
         batch,
         stock_type: stockType,
         qty: round4(delta),
-        since: date,
-        expires_on: batch ? (lotExpiry.get(batch) ?? null) : null,
+        since: delta > 1e-9 ? date : null,
+        expires_on: batch ? (lotExpiry.get(tupleKey(product, batch)) ?? null) : null,
       });
     } else {
       cur.qty = round4(cur.qty + delta);
-      if (cur.qty <= 1e-9) entries.delete(k);
+      if (delta > 1e-9 && (!cur.since || (date && date < cur.since))) cur.since = date;
     }
   };
 
-  for (const m of (ds.movements ?? []) as unknown as Record<string, unknown>[]) {
+  const allMoves = (ds.movements ?? []) as unknown as Record<string, unknown>[];
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const m of allMoves) if (m.id) byId.set(String(m.id), m);
+
+  for (const m of allMoves) {
     if (m.location !== location) continue;
-    const qty = Math.abs(Number(m.qty ?? 0));
-    if (qty <= 1e-9) continue;
+    const rawQty = Number(m.qty ?? 0);
+    if (Math.abs(rawQty) <= 1e-9) continue;
     const prod = String(m.product ?? "");
     const batch = (m.batch as string | null) ?? null;
     const st = asStockKind(m.stock_type);
     const dt = String(m.date ?? ds.settings?.planning_start ?? "");
-    if (m.from_bin) add(String(m.from_bin), prod, batch, st, -qty, dt);
-    if (m.to_bin) add(String(m.to_bin), prod, batch, st, qty, dt);
+    const type = String(m.type ?? "");
+    const revOf = (m.reversal_of as string | null | undefined) ?? null;
+    const fromBin = m.from_bin ? String(m.from_bin) : "";
+    const toBin = m.to_bin ? String(m.to_bin) : "";
+
+    if (fromBin || toBin) {
+      if (type === "status" || (fromBin && toBin)) {
+        // Warehouse task / bin-to-bin transfer move: signed raw qty leaves from_bin and enters to_bin.
+        const q = (revOf ? -1 : 1) * rawQty;
+        if (fromBin) add(fromBin, prod, batch, st, -q, dt);
+        if (toBin) add(toBin, prod, batch, st, q, dt);
+      } else {
+        const s = signedQty({ type, qty: rawQty, reversal_of: revOf });
+        if (fromBin) add(fromBin, prod, batch, st, s, dt);
+        if (toBin) add(toBin, prod, batch, st, s, dt);
+      }
+    } else {
+      // Reversal written without bin fields: invert the referenced movement's bin delta proportionally.
+      const target = reversalTarget({ reversal_of: revOf, note: m.note as string | null | undefined });
+      const orig = target ? byId.get(target) : undefined;
+      if (!orig || orig.location !== location) continue;
+      const origQty = Math.abs(Number(orig.qty ?? 0));
+      if (origQty <= 1e-9) continue;
+      const origFrom = orig.from_bin ? String(orig.from_bin) : "";
+      const origTo = orig.to_bin ? String(orig.to_bin) : "";
+      if (!origFrom && !origTo) continue;
+      const ratio = Math.min(1, Math.abs(rawQty) / origQty);
+      const origType = String(orig.type ?? "");
+      const origBatch = (orig.batch as string | null) ?? batch;
+      const origSt = asStockKind(orig.stock_type);
+      if (origType === "status" || (origFrom && origTo)) {
+        const q = Number(orig.qty ?? 0) * ratio;
+        if (origFrom) add(origFrom, prod, origBatch, origSt, q, dt);
+        if (origTo) add(origTo, prod, origBatch, origSt, -q, dt);
+      } else {
+        const s = signedQty({ type: origType, qty: Number(orig.qty ?? 0), reversal_of: (orig.reversal_of as string | null | undefined) ?? null }) * ratio;
+        if (origFrom) add(origFrom, prod, origBatch, origSt, -s, dt);
+        if (origTo) add(origTo, prod, origBatch, origSt, -s, dt);
+      }
+    }
+  }
+
+  for (const [k, e] of entries) {
+    if (e.qty <= 1e-9) entries.delete(k);
   }
 
   const byBin = new Map<string, BinStockEntry[]>();
@@ -271,8 +322,16 @@ export function proposePutaway(ds: Dataset, location: string) {
 
 export function proposeRefill(ds: Dataset, location: string) {
   const loc = location || (ds.bins ?? [])[0]?.location || "";
+  const today = ds.settings?.planning_start ?? new Date().toISOString().slice(0, 10);
   const { byBin } = computeBinBalances(ds, loc);
   const locBins = (ds.bins ?? []).filter((b) => b.location === loc && !b.blocked);
+  const blockedBinIds = new Set((ds.bins ?? []).filter((b) => b.location === loc && b.blocked).map((b) => b.id));
+  const isUsable = (e: BinStockEntry) =>
+    e.stock_type === "unrestricted" && (!e.expires_on || e.expires_on >= today) && !blockedBinIds.has(e.bin);
+  const remaining = new Map<string, BinStockEntry[]>();
+  for (const [bid, list] of byBin.entries()) {
+    remaining.set(bid, list.map((e) => ({ ...e })));
+  }
 
   const bins: { bin: string; product: string; level: number; min_qty: number; max_qty: number; refill: number }[] = [];
   const moves: { product: string; batch: string | null; qty: number; from_bin: string; to_bin: string }[] = [];
@@ -284,20 +343,22 @@ export function proposeRefill(ds: Dataset, location: string) {
     const prod = b.product;
     if (minQ == null || !prod) continue;
     const maxQ = typeof rec.max_qty === "number" && rec.max_qty > minQ ? rec.max_qty : minQ * 2;
-    const held = (byBin.get(b.id) ?? []).filter((x) => x.product === prod).reduce((s, x) => s + x.qty, 0);
+    const held = (byBin.get(b.id) ?? []).filter((x) => x.product === prod && isUsable(x)).reduce((s, x) => s + x.qty, 0);
     if (held > minQ) continue;
     let need = round4(maxQ - held);
     bins.push({ bin: b.id, product: prod, level: held, min_qty: minQ, max_qty: maxQ, refill: need });
 
     const sources: BinStockEntry[] = [];
-    for (const [bid, list] of byBin.entries()) {
+    for (const [bid, list] of remaining.entries()) {
       if (bid === b.id) continue;
-      for (const e of list) if (e.product === prod && e.qty > 1e-6) sources.push({ ...e });
+      for (const e of list) if (e.product === prod && e.qty > 1e-6 && isUsable(e)) sources.push(e);
     }
     sources.sort((a, x) => (a.expires_on ?? "9999").localeCompare(x.expires_on ?? "9999") || (a.since ?? "9999").localeCompare(x.since ?? "9999"));
     for (const s of sources) {
       if (need <= 1e-6) break;
       const take = round4(Math.min(need, s.qty));
+      if (take <= 1e-6) continue;
+      s.qty = round4(s.qty - take);
       moves.push({ product: prod, batch: s.batch, qty: take, from_bin: s.bin, to_bin: b.id });
       need = round4(need - take);
     }
@@ -352,7 +413,7 @@ export function buildPickList(ds: Dataset, waveId: string) {
     g.tasks.push(String(t.id));
     const delId = String(t.delivery ?? t.reference ?? "");
     const del = deliveries.get(delId);
-    const firstOrder = del?.lines?.find((l) => l.product === prod)?.order ?? del?.lines?.[0]?.order ?? "";
+    const firstOrder = String(t.order ?? "") || del?.lines?.find((l) => l.product === prod)?.order || del?.lines?.[0]?.order || "";
     g.deliveries.push({
       delivery: delId,
       order: firstOrder,
@@ -437,7 +498,10 @@ export function executeWarehouseAction(ds: Dataset, action: string, input: Recor
     const waveId = nextId("WAV", waves.map((w) => String((w as unknown as Record<string, unknown>).id ?? "")));
     waves.push({ id: waveId, location: loc, created_on: start, deliveries: targetDeliveries.map((d) => d.id), status: "open" } as never);
     const { entries } = computeBinBalances(next, loc);
-    const avail = [...entries.values()].sort((a, b) => (a.expires_on ?? "9999").localeCompare(b.expires_on ?? "9999") || (a.since ?? "9999").localeCompare(b.since ?? "9999"));
+    const blockedBinIds = new Set((next.bins ?? []).filter((b) => b.location === loc && b.blocked).map((b) => b.id));
+    const avail = [...entries.values()]
+      .filter((e) => e.stock_type === "unrestricted" && (!e.expires_on || e.expires_on >= start) && !blockedBinIds.has(e.bin))
+      .sort((a, b) => (a.expires_on ?? "9999").localeCompare(b.expires_on ?? "9999") || (a.since ?? "9999").localeCompare(b.since ?? "9999"));
     // stock an open task is about to take from a bin is spoken for
     for (const t of tasks) {
       const slot = t.status === "open" && t.location === loc ? avail.find((x) => x.bin === t.from_bin && x.product === t.product && (x.batch ?? null) === (t.batch ?? null)) : undefined;

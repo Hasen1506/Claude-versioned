@@ -144,22 +144,27 @@ export function demandFlows(ds: Data, g: NetworkGraph, lo: Day, hi: Day): Flow {
   for (const node of g.order) {
     const cv = ds.locationProductByKey.get(node)?.safety_stock.demand_cv ?? null;
     const own = direct.get(node) ?? 0;
-    let mean = own + (inMean.get(node) ?? 0);
     const fcast = forecast.get(node) ?? 0;
-    if (fcast > 0 && ds.planningLp(node).strategy === "ASSEMBLY") mean = own - fcast + Math.max(fcast, inMean.get(node) ?? 0);
+    const isAssembly = fcast > 0 && ds.planningLp(node).strategy === "ASSEMBLY";
+    const depMean = inMean.get(node) ?? 0;
+    const mean = isAssembly ? own - fcast + Math.max(fcast, depMean) : own + depMean;
     let variance: number;
     let source: string;
     if (cv !== null) {
       variance = (cv * mean * SQRT7) ** 2;
       source = "policy";
     } else {
-      variance = (defaultCv * own * SQRT7) ** 2 + (inVar.get(node) ?? 0);
-      source = (inVar.get(node) ?? 0) > 0 ? "pooled" : own > 0 ? "default" : "none";
+      const directOwn = isAssembly ? own - fcast + Math.max(0, fcast - depMean) : own;
+      variance = (defaultCv * directOwn * SQRT7) ** 2 + (inVar.get(node) ?? 0);
+      source = (inVar.get(node) ?? 0) > 0 ? "pooled" : directOwn > 0 ? "default" : "none";
     }
     f.mean.set(node, mean);
     f.var.set(node, variance);
     f.cvSource.set(node, source);
-    for (const [up, k] of upstreamMix(ds, g, node)) {
+    // Quota splits from the same parent are 100% correlated: aggregate weights per upstream node before squaring.
+    const byUp = new Map<Node, number>();
+    for (const [up, k] of upstreamMix(ds, g, node)) byUp.set(up, (byUp.get(up) ?? 0) + k);
+    for (const [up, k] of byUp) {
       inMean.set(up, (inMean.get(up) ?? 0) + k * mean);
       inVar.set(up, (inVar.get(up) ?? 0) + k * k * variance);
     }
