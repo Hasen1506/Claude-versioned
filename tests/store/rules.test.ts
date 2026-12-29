@@ -43,9 +43,8 @@ before(async () => {
   if (skip) return;
   await loadRules();
   const email = `server@${CONFIG.projectId}.firebaseapp.com`;
-  const { localId } = (await auth("signUp", { email, password: PASSWORD })).body;
-  await auth("update", { localId, emailVerified: true }, "owner");
-  server = { uid: localId, token: (await auth("signInWithPassword", { email, password: PASSWORD, returnSecureToken: true })).body.idToken };
+  await auth("signUp", { email, password: PASSWORD });    // as the console makes it: never proven, there is no mailbox
+  server = { uid: "", token: (await auth("signInWithPassword", { email, password: PASSWORD, returnSecureToken: true })).body.idToken };
   [alice, bob, unproven] = [await person("alice"), await person("bob"), await person("unproven", false)];
 });
 
@@ -56,6 +55,9 @@ test("what the server keeps is open to the server's own user and to nobody else"
     assert.deepEqual([await read(who, "server/x"), await list(who, "", "server"), await write(who, "server/x", { f: s("mine") }, { now: [] })], [false, false, false]);
   }
   assert.equal(await read(server, `users/${alice.uid}`), false, "nor may it look at people's private copies");
+  // the address is taken, so nobody can sign up as the server and reach what it keeps
+  const twice = await auth("signUp", { email: `server@${CONFIG.projectId}.firebaseapp.com`, password: "somebody else's password" });
+  assert.deepEqual([twice.ok, twice.body.error?.message], [false, "EMAIL_EXISTS"]);
 });
 
 test("a person's profile and cloud companies are theirs alone, and only a proven address may write", { skip }, async () => {

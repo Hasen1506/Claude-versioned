@@ -12,13 +12,17 @@ import { Google } from "./fake.ts";
 const root = path.resolve(import.meta.dirname, "../.."), PASSWORD = "correct horse battery", BROWSER = { "x-browser-key": "a browser's own random key", "x-scp-session": "cookie" };
 let google: Google, port = 5100 + Math.floor(Math.random() * 200);
 before(async () => { google = await new Google().start(); });
-after(() => google.stop());
+/** Every server a test started. One left running by a test that failed would hold the whole run open. */
+const running = new Set<ReturnType<typeof spawn>>();
+after(() => { for (const child of running) child.kill("SIGKILL"); google.stop(); });
 
 interface Server { url: string; exit: Promise<number | null>; stop(): Promise<number | null> }
 /** All of the server except building the web client first. */
 const RUN = `import("./server.ts").then((m) => m.run())`;
 async function serve(env: Record<string, string> = {}, ...args: string[]): Promise<Server> {
   const p = ++port, child = spawn(process.execPath, ["-e", RUN, "--", ...args], { cwd: root, stdio: "pipe", env: { PATH: process.env.PATH!, HOME: process.env.HOME ?? "", PORT: String(p), SCP_THREADS: "1", ...google.env(env) } });
+  running.add(child);
+  child.once("exit", () => running.delete(child));
   let said = "";
   for (const s of [child.stderr!, child.stdout!]) s.on("data", (d) => { said += d; });
   const exit = new Promise<number | null>((done) => child.once("exit", done)), url = `http://127.0.0.1:${p}`;

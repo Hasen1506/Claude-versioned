@@ -17,9 +17,11 @@ env:
   # Note (RT-8): @firebase/* packages declare node>=24.12.0; keep aligned with docker/Dockerfile until Node 24 LTS is verified.
   NODE_VERSION: "22.23.4"
 
+# Every job has a time limit of about three times its usual length: a run that hangs says so the same hour.
 jobs:
   check:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       # Note (RT-13): pin GitHub Actions to verified commit SHAs when updating workflow references.
       - uses: actions/checkout@v6
@@ -37,6 +39,7 @@ jobs:
 
   browser:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -52,6 +55,7 @@ jobs:
 
   store:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -64,6 +68,7 @@ jobs:
 
   container:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     needs: check
     steps:
       - uses: actions/checkout@v6
