@@ -77,7 +77,7 @@ function withVariant(ds: Dataset, req: VariantRequest): { dataset: Dataset; prod
     .map((cp) => ({
       ...cp,
       product: id,
-      ...(cp.price == null ? {} : { price: r2(cp.price + priceDelta) }),
+      ...(!cp.price ? {} : { price: r2(cp.price + priceDelta) }),
       ...(cp.scales?.length ? { scales: cp.scales.map((sc) => ({ ...sc, price: r2(sc.price + priceDelta) })) } : {}),
     }));
   const same = (x: { id: string }) => x.id !== id && x.id !== mine.id;

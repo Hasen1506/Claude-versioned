@@ -18,6 +18,7 @@ import { settleRework } from "./rework.ts";
 import { dayNow, pieceFields, readyStock, record, takeOut, type TakeOptions } from "./stocklots.ts";
 import { count, currencyOf, EPS, isDay, money, nameOf, no, numbered, r6, says, sum, today } from "./say.ts";
 import { suggested } from "./suggestions.ts";
+import { buyingRate, taxOf } from "./prices.ts";
 
 export type BuyingRequest = Partial<S["PoActionRequest"]>;
 export type LineInput = Partial<S["PoLineInput"]>;
@@ -395,15 +396,8 @@ function enterInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   if (twice) no(`${nameOf(ds, supplier)}'s number ${reference} is entered already, as ${twice.id} of ${twice.date}.`);
   const freight = req.delivery_costs == null ? 0 : numberOf(req.delivery_costs, "The delivery cost"), round = moneyRounder(currency);
   if (freight < 0) no("Delivery costs can't be less than 0.");
-  const vendorRate = vendorOf(ds, supplier)?.tax_rate ?? ds.purchasing?.tax_rate ?? 0;
-  const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
-  const taxByRate = new Map<number, number>();
-  for (const x of lines) {
-    const r = prodById.get(x.line.product)?.tax_rate ?? vendorRate;
-    taxByRate.set(r, (taxByRate.get(r) ?? 0) + x.line.qty * x.line.price);
-  }
-  if (freight > 0) taxByRate.set(vendorRate, (taxByRate.get(vendorRate) ?? 0) + freight);
-  const tax = req.tax == null ? round(sum([...taxByRate], ([r, base]) => round(base * r))) : numberOf(req.tax, "The tax");
+  const taxed = [...lines.map((x) => ({ amount: x.line.qty * x.line.price, rate: buyingRate(ds, supplier, x.line.product) })), { amount: freight, rate: buyingRate(ds, supplier, null) }];
+  const tax = req.tax == null ? taxOf(taxed, round) : numberOf(req.tax, "The tax");
   if (tax < 0) no("Tax can't be less than 0.");
   const terms = supplierTerms(ds, supplier), credit = isCredit(kind), id = numbered((ds.supplier_invoices ?? []).map((i) => i.id), PREFIX[kind]);
   const inv: SupplierInvoice = { id, kind, supplier, reference, date: day, due_date: credit ? day : addDays(day, terms.net), discount_date: !credit && terms.discount > 0 ? addDays(day, terms.discountDays) : null, discount: credit ? 0 : terms.discount, currency, ...booked,

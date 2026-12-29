@@ -69,8 +69,6 @@ const num: Spec = { type: "number", minimum: 0 };
 const nullableNum: Spec = { anyOf: [num, { type: "null" }] };
 const positive: Spec = { type: "number", exclusiveMinimum: 0 };
 const nullablePositive: Spec = { anyOf: [positive, { type: "null" }] };
-const minOne: Spec = { type: "number", minimum: 1 };
-const nullableMinOne: Spec = { anyOf: [minOne, { type: "null" }] };
 const lossShare: Spec = { type: "number", minimum: 0, exclusiveMaximum: 1, "x-unit": "fraction" };
 const strArr: Spec = { type: "array", items: str };
 const numRecord: Spec = { type: "object", additionalProperties: num };
@@ -341,12 +339,13 @@ const NOT_ON_FORM: Record<string, Record<string, Spec>> = {
     vehicle_capacity_kg: positive, vehicle_capacity_m3: positive,
   },
   DemandRecord: {
-    period_days: minOne, original_date: nullableDate, original_period_days: nullableMinOne,
+    period_days: num, original_date: nullableDate, original_period_days: nullableNum,   // less than a day is read as one day
     original_qty: nullableNum, ordered_qty: nullableNum, made_on: nullableDate, complete_delivery: bool,
   },
   ScheduledReceipt: {
     start_date: dateSpec, reservations: { type: "array", items: RESERVATION_SPEC },
-    ordered_qty: nullableNum, delivery_target_qty: nullableNum, start_hour: nullableNum,
+    ordered_qty: nullableNum, delivery_target_qty: nullableNum,
+    start_hour: { anyOf: [finiteNum, { type: "null" }] },   // counted from midnight of start_date: a changeover the evening before is below 0
     confirmed_date: nullableDate, confirmed_qty: nullableNum,
   },
   GoodsMovement: {

@@ -232,23 +232,25 @@ export function runRules(ds: Rec): { issues: Found[]; ix: Index; graph: ReturnTy
   for (const [k, v] of Object.entries(isRecord(s.fx_rates) ? s.fx_rates : {})) {
     if (typeof v === "number" && Number.isFinite(v) && v > 0) fxRates.set(k.toUpperCase(), v);
   }
-  const checkFx = (rawCur: unknown, type: string, id: unknown) => {
+  const checkFx = (rawCur: unknown, type: string, id: unknown, extra: Partial<Found> = {}) => {
     const cur = String(rawCur ?? "").trim().toUpperCase();
     if (cur && cur !== baseCur && !fxRates.has(cur)) {
-      add("FX_MISSING", type, id, `No exchange rate for ${cur}`, `Enter what one ${cur} costs in ${baseCur} (company settings → exchange rates)`, "currency");
+      add("FX_MISSING", type, id, `No exchange rate for ${cur}`, `Enter what one ${cur} costs in ${baseCur} (company settings → exchange rates)`, "currency", extra);
     }
   };
   for (const pu of ix.l("purchasing_sources")) {
     if (ix.blocked(pu) || (pu.valid_to && pu.valid_to < start)) continue;
     checkFx(pu.currency || ix.vendors.get(pu.supplier)?.currency, "purchasing_source", pu.id);
   }
+  // What is bought in the currency can't be valued without its rate (above). A supplier or a contract nothing is planned
+  // from is only told: one record nobody uses must not stop the plan of everything else.
   for (const v of ix.l("vendors")) {
     if (v.blocked) continue;
-    checkFx(v.currency, "vendor", v.supplier);
+    checkFx(v.currency, "vendor", v.supplier, { severity: "warning" });
   }
   for (const k of ix.l("contracts")) {
     if (k.valid_to && k.valid_to < start) continue;
-    checkFx(k.currency || ix.vendors.get(k.supplier)?.currency, "contract", k.id);
+    checkFx(k.currency || ix.vendors.get(k.supplier)?.currency, "contract", k.id, { severity: "warning" });
   }
 
   // ---- calendars ----
@@ -564,9 +566,10 @@ export function runRules(ds: Rec): { issues: Found[]; ix: Index; graph: ReturnTy
   }
 
   // ---- cross-field invariants ----
+  // Warnings: such a record is never in force (or, for a batch, is expired stock), and the plan reads the rest as it is.
   const checkOrder = (a: unknown, b: unknown, type: string, id: unknown, fieldA: string, fieldB: string) => {
     if (isDate(a) && isDate(b) && (a as string) > (b as string)) {
-      add("INVALID_VALUE", type, id, `${words(fieldA)} (${a}) must be on or before ${words(fieldB)} (${b})`, "Correct the dates", fieldB);
+      add("INVALID_VALUE", type, id, `${words(fieldA)} (${a}) must be on or before ${words(fieldB)} (${b})`, "Correct the dates", fieldB, { severity: "warning" });
     }
   };
   for (const ps of ix.l("production_sources")) {
@@ -590,12 +593,12 @@ export function runRules(ds: Rec): { issues: Found[]; ix: Index; graph: ReturnTy
     const abcA = typeof ds.forecasting.abc_a === "number" ? ds.forecasting.abc_a : 0.8;
     const abcB = typeof ds.forecasting.abc_b === "number" ? ds.forecasting.abc_b : 0.95;
     if (Number.isFinite(abcA) && Number.isFinite(abcB) && abcA >= abcB) {
-      add("INVALID_VALUE", "forecasting", "forecasting", `abc_a (${abcA}) must be less than abc_b (${abcB})`, "Set abc_a lower than abc_b", "abc_a");
+      add("INVALID_VALUE", "forecasting", "forecasting", `abc_a (${abcA}) must be less than abc_b (${abcB})`, "Set abc_a lower than abc_b", "abc_a", { severity: "warning" });
     }
     const xyzX = typeof ds.forecasting.xyz_x === "number" ? ds.forecasting.xyz_x : 0.5;
     const xyzY = typeof ds.forecasting.xyz_y === "number" ? ds.forecasting.xyz_y : 1;
     if (Number.isFinite(xyzX) && Number.isFinite(xyzY) && xyzX >= xyzY) {
-      add("INVALID_VALUE", "forecasting", "forecasting", `xyz_x (${xyzX}) must be less than xyz_y (${xyzY})`, "Set xyz_x lower than xyz_y", "xyz_x");
+      add("INVALID_VALUE", "forecasting", "forecasting", `xyz_x (${xyzX}) must be less than xyz_y (${xyzY})`, "Set xyz_x lower than xyz_y", "xyz_x", { severity: "warning" });
     }
   }
 
@@ -660,11 +663,16 @@ export function runRules(ds: Rec): { issues: Found[]; ix: Index; graph: ReturnTy
   return { issues, ix, graph };
 }
 
+/** Kept twice, these are only told: the plan comes out the same (documents it doesn't read), or it uses one of the two.
+ *  A forecast row's number is not among them: two rows sharing one lose track of what is late. */
+const TOLD_TWICE = new Set(["sales_order", "quotation", "delivery", "invoice", "return", "contract", "supplier_invoice", "supplier_return",
+  "payment_terms", "allocation", "event", "customer", "substitution", "variant_option", "override", "closed_order"]);
+
 /** Duplicates are looked for in every record, also the unfinished ones. */
 export function duplicates(ds: Rec): Found[] {
   const out: Found[] = [];
   const add = (code: string, object_type: string, object_id: string, message: string, hint: string) =>
-    out.push({ code, severity: RULE_TABLE[code][0], object_type, object_id, message, hint, field: null });
+    out.push({ code, severity: TOLD_TWICE.has(object_type) ? "warning" : RULE_TABLE[code][0], object_type, object_id, message, hint, field: null });
   const l = (k: string) => list(ds[k]);
   const twice = (rows: Rec[], k: (r: Rec) => string | null) => [...counts(rows.map(k).filter((x): x is string => x !== null))].filter(([, n]) => n > 1);
   const byId = (r: Rec) => (r.id ? String(r.id) : null);
