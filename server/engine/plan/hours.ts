@@ -273,6 +273,11 @@ export class Machines {
     blocks.splice(i, 1);
     this.changeover(slot.resource, hours, blocks, i);
   }
+  /** Remembers the changeovers on some machines. What it returns puts them back as they were, once the same runs are there again. */
+  keep(resources: Set<string>): () => void {
+    const had = [...resources].flatMap((id) => this.unitsOf(id).flatMap(({ blocks }) => blocks.map((b): [Block, number, number] => [b, b.start, b.setup])));
+    return () => { for (const [b, start, setup] of had) Object.assign(b, { start, setup }); };
+  }
   /** The changeover of a run after another one came or went before it. */
   private changeover(resource: string, hours: Hours, blocks: Block[], i: number): void {
     const next = blocks[i], before = blocks[i - 1];
