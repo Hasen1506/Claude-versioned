@@ -2,21 +2,32 @@
 import type { Request, Response } from "express";
 import type { Ask } from "./calls.ts";
 import { pool } from "./pool.ts";
-import { text, who } from "./request.ts";
+import { ipOf, text, who } from "./request.ts";
 import { Refused } from "../refused.ts";
 import type { ItemRecords } from "../engine/tower.ts";
 
 type Kept = Ask["kept"];
 
 const asking = (req: Request) => {
-  const user = who(req).user, address = req.ip ?? "";
+  const user = who(req).user, address = ipOf(req);
   return { by: user?.email ?? "", zone: text(req.get("x-time-zone")).slice(0, 64), who: user?.id ?? address, about: text(req.get("x-company")) || text(req.get("x-browser-key")) || user?.id || address };
 };
 
 export async function answer(req: Request, res: Response, path: string, b: Ask["b"], kept?: Kept, saw?: (records: ItemRecords) => void): Promise<void> {
   const { by, zone, ...from } = asking(req);
-  const reply = await pool.run(from, { path, ask: { b, q: { ...req.query, ...req.params }, by, zone, kept }, kept: !!res.locals.kept, gzip: !!req.acceptsEncodings("gzip") },
-    (stop) => res.on("close", stop));
+  let onClose: (() => void) | null = null;
+  let reply;
+  try {
+    reply = await pool.run(from, { path, ask: { b, q: { ...req.query, ...req.params }, by, zone, kept }, kept: !!res.locals.kept, gzip: !!req.acceptsEncodings("gzip") }, (stop) => {
+      onClose = () => { if (!res.writableEnded) stop(); };
+      res.on("close", onClose);
+    });
+  } catch (e) {
+    if (e instanceof Refused && e.status === 499 && (res.destroyed || !res.writableEnded)) return;
+    throw e;
+  } finally {
+    if (onClose) res.off("close", onClose);
+  }
   if (reply.status < 300 && reply.records) saw?.(reply.records);
   if (res.destroyed) return;
   res.status(reply.status).vary("Accept-Encoding").type(reply.type);

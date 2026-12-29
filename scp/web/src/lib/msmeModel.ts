@@ -13,6 +13,7 @@ import type {
   SalesView,
 } from "../api/types";
 import { addDays } from "./firm";
+import { exactMoney, hasMoney } from "./format";
 
 export interface MsmeBuyItem {
   id: string;
@@ -86,18 +87,42 @@ const BANK_KEY_PREFIX = "scp.bank_prefs.v1:";
 
 const bankKey = (companyName: string, whose: string) => BANK_KEY_PREFIX + (whose ? `${whose}:` : "") + (companyName || "default").toLowerCase();
 
+export const clearBankDetails = (userId?: string): void => {
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(BANK_KEY_PREFIX)) continue;
+      const rest = k.slice(BANK_KEY_PREFIX.length);
+      if (!userId) {
+        keys.push(k);
+        continue;
+      }
+      // Match `${userId}:...`, `${companyId}:${userId}:...`, or unnamespaced legacy keys (no colon).
+      const parts = rest.split(":");
+      if (parts.length === 1 || parts[0] === userId || (parts.length >= 3 && parts[1] === userId)) {
+        keys.push(k);
+      }
+    }
+    for (const k of keys) localStorage.removeItem(k);
+  } catch {
+    /* ignore storage errors */
+  }
+};
+
 /** The bank details printed on invoices, kept in this browser. `whose`: the company on the server and the person signed in
  *  ("" for a company of this browser), so the next person here does not get another's account number. */
 export function loadBankDetails(companyName: string, whose = ""): CompanyBankDetails {
   try {
     let raw = localStorage.getItem(bankKey(companyName, whose));
     if (!raw && whose && !whose.includes(":")) {   // a person's own copy of a company on the server: what they entered there
-      const same = new Set(Object.keys(localStorage).filter((k) => k.startsWith(BANK_KEY_PREFIX) && k.endsWith(`:${whose}:${(companyName || "default").toLowerCase()}`)).map((k) => localStorage.getItem(k)));
+      const suffix = `:${whose}:${(companyName || "default").toLowerCase()}`;
+      const same = new Set<string | null>();
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(BANK_KEY_PREFIX) && k.endsWith(suffix)) same.add(localStorage.getItem(k));
+      }
       if (same.size === 1) raw = [...same][0];
-    }
-    if (!raw && whose) {   // kept under the name alone before: it goes to the first who opens the company, and to nobody after
-      raw = localStorage.getItem(bankKey(companyName, ""));
-      if (raw) { localStorage.setItem(bankKey(companyName, whose), raw); localStorage.removeItem(bankKey(companyName, "")); }
     }
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<CompanyBankDetails>;
@@ -286,8 +311,8 @@ export function buildWhatsAppInvoiceMessage(
     `Here are the details for Invoice ${inv.id} from ${company}:`,
     `• Invoice Date: ${inv.date}`,
     `• Due Date: ${inv.due_date}`,
-    `• Total Amount: ${cur} ${inv.total.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-    inv.open > 0.01 ? `• Balance Due: ${cur} ${inv.open.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : `• Status: Paid`,
+    `• Total Amount: ${exactMoney(inv.total, cur)}`,
+    hasMoney(inv.open, cur) ? `• Balance Due: ${exactMoney(inv.open, cur)}` : `• Status: Paid`,
   ];
   if (bank?.upiId) lines.push(`• Pay via UPI: ${bank.upiId}`);
   if (bank?.bankName && bank?.accountNo) {

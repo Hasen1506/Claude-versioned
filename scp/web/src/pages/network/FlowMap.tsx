@@ -27,7 +27,8 @@ export interface Layout { placed: Map<string, Placed>; width: number; height: nu
 
 const colName = (types: string[]) => {
   const t = [...new Set(types)];
-  return t.length === 1 ? `${TYPE_LABEL[t[0]]}s` : t.map((x) => TYPE_LABEL[x]).join(" / ");
+  const labelOf = (x: string) => TYPE_LABEL[x] ?? x;
+  return t.length === 1 ? `${labelOf(t[0])}s` : t.map(labelOf).join(" / ");
 };
 
 /** Columns from supplier to customer, empty ones left out, sorted so that few lines cross. */
@@ -137,7 +138,21 @@ export function FlowMap({ net, lay, selected, active, edgeActive, flows, words, 
             {moving && on && flow && (water && w > 8 ? [-0.26, 0.04, 0.3] : [0]).map((at, i) => (
               <path key={i} className={`edge-flow s${i}`} d={d} transform={`translate(0,${at * w})`} />
             ))}
-            <path className="edge-hit" d={d} style={{ strokeWidth: Math.max(14, w) }} onMouseMove={(ev) => tip.show(ev, edgeTip(e))} onMouseLeave={tip.hide} />
+            <path
+              className="edge-hit"
+              d={d}
+              style={{ strokeWidth: Math.max(14, w) }}
+              tabIndex={0}
+              role="img"
+              aria-label={`Lane from ${lay.placed.get(e.origin)?.loc.name || e.origin} to ${lay.placed.get(e.destination)?.loc.name || e.destination}`}
+              onMouseMove={(ev) => tip.show(ev, edgeTip(e))}
+              onMouseLeave={tip.hide}
+              onFocus={(ev) => {
+                const r = ev.currentTarget.getBoundingClientRect();
+                tip.show({ clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }, edgeTip(e));
+              }}
+              onBlur={tip.hide}
+            />
           </g>
         );
       })}
@@ -154,8 +169,13 @@ export function FlowMap({ net, lay, selected, active, edgeActive, flows, words, 
         const bad = more || !!word?.bad, one = name.length === 1;
         return (
           <g key={loc.id} transform={`translate(${x},${y})`}><a href={sel ? href("network") : href("network", loc.id)} className={`node ${sel ? "sel" : ""} ${active(loc) ? "" : "dim"}`}
-            aria-label={`${name.join(" ")} ${text}, ${TYPE_LABEL[loc.type].toLowerCase()}`} aria-current={sel ? "true" : undefined}
-            onMouseMove={(ev) => tip.show(ev, nodeTip(loc))} onMouseLeave={tip.hide}>
+            aria-label={`${name.join(" ")} ${text}, ${(TYPE_LABEL[loc.type] ?? loc.type).toLowerCase()}`} aria-current={sel ? "true" : undefined}
+            onMouseMove={(ev) => tip.show(ev, nodeTip(loc))} onMouseLeave={tip.hide}
+            onFocus={(ev) => {
+              const r = ev.currentTarget.getBoundingClientRect();
+              tip.show({ clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }, nodeTip(loc));
+            }}
+            onBlur={tip.hide}>
             <rect className="shape" width={NODE_W} height={NODE_H} rx={water ? 16 : 8} />
             {word?.load !== undefined && <g clipPath="url(#place-shape)" aria-hidden>
               {water ? <path className="node-water" d={fill(NODE_W, NODE_H, Math.min(1, word.load))} />

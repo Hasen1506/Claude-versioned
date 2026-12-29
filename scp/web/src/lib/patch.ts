@@ -60,8 +60,26 @@ function recordKeys(rows: unknown[], fields: string[]): unknown[][] | null {
   return out;
 }
 
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const checkKey = (name: string) => {
+  if (UNSAFE_KEYS.has(name)) throw new Error(`unsafe key in patch: ${name}`);
+};
+function assertSafeValue(v: unknown, seen = new Set<object>()): void {
+  if (v === null || typeof v !== "object") return;
+  if (seen.has(v)) return;
+  seen.add(v);
+  if (Array.isArray(v)) {
+    for (const item of v) assertSafeValue(item, seen);
+    return;
+  }
+  for (const k of Object.keys(v as Rec)) {
+    checkKey(k);
+    assertSafeValue((v as Rec)[k], seen);
+  }
+}
+
 function listChange(name: string, a: unknown[], b: unknown[]): ListChange | null {
-  const fields = KEYS[name] ?? ["id"];
+  const fields = Object.hasOwn(KEYS, name) ? KEYS[name] : ["id"];
   const ka = recordKeys(a, fields), kb = recordKeys(b, fields);
   if (!ka || !kb) return null;
   const ia = new Map(ka.map((k, i) => [JSON.stringify(k), a[i]] as const));
@@ -107,12 +125,21 @@ export const patchIsSmall = (p: Patch, whole: Doc) => {
  *  so records the patch does not name (one the checks set aside, say) stay as they are. Throws when it does not fit. */
 export function applyPatch<T extends object>(doc: T, patch: Patch): T {
   if (patch.v !== 1) throw new Error("not a patch this client understands");
+  for (const k of Object.keys(patch.sizes ?? {})) checkKey(k);
   const out = { ...(doc as Doc) };
-  for (const name of patch.drop ?? []) delete out[name];
-  for (const [name, v] of Object.entries(patch.set ?? {})) out[name] = v;
+  for (const name of patch.drop ?? []) {
+    checkKey(name);
+    delete out[name];
+  }
+  for (const [name, v] of Object.entries(patch.set ?? {})) {
+    checkKey(name);
+    assertSafeValue(v);
+    out[name] = v;
+  }
   for (const [name, ch] of Object.entries(patch.lists ?? {})) {
+    checkKey(name);
     const rows = (out[name] ?? []) as unknown[];
-    const fields = KEYS[name] ?? ["id"];
+    const fields = Object.hasOwn(KEYS, name) ? KEYS[name] : ["id"];
     const keys = recordKeys(rows, fields);
     if (!keys) throw new Error(`the records of ${name} cannot be told apart here`);
     const pos = new Map(keys.map((k, i) => [JSON.stringify(k), i] as const));
@@ -124,6 +151,7 @@ export function applyPatch<T extends object>(doc: T, patch: Patch): T {
       gone.add(i);
     }
     for (const r of ch.upsert ?? []) {
+      assertSafeValue(r);
       const s = JSON.stringify(fields.map((f) => r[f] ?? null));
       const i = pos.get(s);
       if (i !== undefined) next[i] = r;

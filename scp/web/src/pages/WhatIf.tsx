@@ -1,13 +1,14 @@
 // What-if: up to three changes next to today's plan. Every scenario is planned again on a copy; the company's data stay.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useDraft } from "../lib/draft";
 import { chipLabel } from "../../../../server/engine/changeLabel";
 import { api } from "../api/client";
 import type { CaseInfo, Dataset, VersionMeta, WhatIfChip, WhatIfResult, WhatIfScenarioOut } from "../api/types";
-import { Badge, CardTable, Empty, Panel, Reading, StageHeader, Tabs } from "../components/ui";
+import { Badge, CardTable, Empty, Panel, Reading, StageHeader, TabPanel, Tabs } from "../components/ui";
 import { money, pct, qty } from "../lib/format";
 import { namesOf, useNames } from "../lib/names";
 import { go, href, useRoute } from "../lib/router";
+import { useEngineQuery } from "../lib/useEngineQuery";
 import { store, useReadOnly, useStore } from "../state/store";
 import { RiskOverTime, Sweep } from "./WhatIfSweep";
 import { RiskTwin } from "./RiskTwin";
@@ -55,55 +56,84 @@ export function WhatIf() {
   const presets = useMemo(() => starts(ds, (id) => Math.max(0, ...(plan?.resources.find((r) => r.resource === id)?.buckets.map((b) => b.utilization) ?? []))), [ds, plan]);
   const [scen, setScen] = useDraft<Scenario[]>("whatif.scenarios", [{ label: TODAY, chips: [] }, { label: "Scenario 1", chips: [] }]);
   const [active, setActive] = useDraft("whatif.active", 1);
-  const [res, setRes] = useState<WhatIfResult | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const pendingScenRef = useRef<Scenario[] | null>(null);
+  const compareQuery = useEngineQuery(
+    () => {
+      const target = pendingScenRef.current ?? scen;
+      return api.whatif(ds, target.map((s) => ({ label: s.label.trim(), chips: s.chips, version: s.version ?? null })));
+    },
+    [ds],
+  );
+  const res = compareQuery.data;
+  const err = compareQuery.error;
+  const busy = compareQuery.loading;
   const sub = useRoute()[1];
   const view = sub === "sweep" || sub === "risk" ? sub : "side";
   // stored versions of this company, each can be a column (read on the server, chips go on top)
   const [versions, setVersions] = useState<VersionMeta[]>([]);
-  useEffect(() => { api.versions().then((v) => setVersions(v.filter((x) => x.status !== "discarded"))).catch(() => setVersions([])); }, []);
+  useEffect(() => {
+    let live = true;
+    api.versions().then(
+      (v) => { if (live) setVersions(v.filter((x) => x.status !== "discarded")); },
+      () => { if (live) setVersions([]); },
+    );
+    return () => { live = false; };
+  }, []);
   // a scenario kept as a stored version (its chips written into a branch of the working copy's version)
   const ro = useReadOnly();
   const [kept, setKept] = useState<Record<string, VersionMeta>>({});
   const [keepErr, setKeepErr] = useState<string | null>(null);
+  const keepBusyRef = useRef(false);
   const keep = async (label: string) => {
+    if (keepBusyRef.current) return;
     const s = scen.find((x) => x.label.trim() === label);
     if (!s) return;
+    keepBusyRef.current = true;
     setKeepErr(null);
+    let before: ReturnType<typeof store.captureWorking> | null = null;
     try {
-      const before = store.captureWorking();
+      before = store.captureWorking();
       const out = await api.keepWhatIf(before.dataset, label, s.chips, before.version?.id ?? null);
+      if (!store.currentContext(before)) return;
       if (out.base) store.saved(out.base, before);       // the working copy is that base now
       setKept((k) => ({ ...k, [label]: out.version }));
     } catch (e) {
-      setKeepErr(e instanceof Error ? e.message : String(e));
+      if (!before || store.currentContext(before)) setKeepErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      keepBusyRef.current = false;
     }
   };
 
   // an example case (roadmap H) brings its own scenarios: offered when its data is the one open
   const [cases, setCases] = useState<CaseInfo[]>([]);
-  useEffect(() => { api.cases().then(setCases).catch(() => setCases([])); }, []);
+  useEffect(() => {
+    let live = true;
+    api.cases().then(
+      (c) => { if (live) setCases(c); },
+      () => { if (live) setCases([]); },
+    );
+    return () => { live = false; };
+  }, []);
   const kase = cases.find((c) => c.company_name === ds.settings.company_name);
   const loadCase = (c: CaseInfo) => {
     setScen(c.scenarios.map((x) => ({ label: x.label, chips: [...(x.chips ?? [])] })));
     setActive(Math.min(1, c.scenarios.length - 1));
-    setRes(null);
+    compareQuery.clear();
   };
 
   const applyPreset = (pack: Start) => {
     setScen(pack.scenarios.map((s) => ({ label: s.label, chips: [...s.chips] })));
     setActive(1);
-    setRes(null);
+    compareQuery.clear();
   };
 
-  const edit = (i: number, f: (s: Scenario) => Scenario) => { setScen(scen.map((s, j) => (j === i ? f(s) : s))); setRes(null); setKept({}); };
+  const edit = (i: number, f: (s: Scenario) => Scenario) => { setScen(scen.map((s, j) => (j === i ? f(s) : s))); compareQuery.clear(); setKept({}); };
   const addScenario = () => {
     if (scen.length >= MAX) return;
     const n = scen.length;
     setScen([...scen, { label: `Scenario ${n}`, chips: [] }]);
     setActive(n);
-    setRes(null);
+    compareQuery.clear();
   };
   const addVersion = (id: string) => {
     const v = versions.find((x) => x.id === id);
@@ -113,28 +143,19 @@ export function WhatIf() {
     if (taken.has(label)) label = `${v.name.slice(0, 50)} (${v.id})`;
     setScen([...scen, { label, chips: [], version: v.id }]);
     setActive(scen.length);
-    setRes(null);
+    compareQuery.clear();
   };
   const remove = (i: number) => {
     setScen(scen.filter((_, j) => j !== i));
     setActive(Math.max(1, Math.min(active, scen.length - 2)));
-    setRes(null);
+    compareQuery.clear();
   };
   const labels = scen.map((s) => s.label.trim());
   const dup = new Set(labels).size !== labels.length || labels.some((n) => !n);
 
-  const run = async (overrideScen?: Scenario[]) => {
-    const target = overrideScen ?? scen;
-    setBusy(true);
-    setErr(null);
-    try {
-      setRes(await api.whatif(ds, target.map((s) => ({ label: s.label.trim(), chips: s.chips, version: s.version ?? null }))));
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
-      setRes(null);
-    } finally {
-      setBusy(false);
-    }
+  const run = (overrideScen?: Scenario[]) => {
+    pendingScenRef.current = overrideScen ?? scen;
+    void compareQuery.run();
   };
 
   return (
@@ -143,6 +164,8 @@ export function WhatIf() {
         how={<>Every scenario is a copy of your data with the changes made, planned again in full. To go on with one, keep it as a version and open it under <a href={href("versions")}>Versions</a>.</>} />
       <div className="content">
         <Tabs
+          idPrefix="whatif"
+          label="What-if views"
           tabs={[
             { id: "side", label: "Side by side" },
             { id: "sweep", label: "Sweep one change" },
@@ -151,6 +174,7 @@ export function WhatIf() {
           value={view}
           onChange={(v) => go("whatif", v === "side" ? null : v)}
         />
+        <TabPanel idPrefix="whatif" tab={view}>
         {view === "sweep" ? <Sweep ds={ds} /> : view === "risk" ? <RiskTwin ds={ds} /> : <>
         {kase && <Panel title={kase.title} actions={<Badge sev="info">Example case</Badge>}>
           <p className="small muted" style={{ marginTop: 0 }}>{kase.label}</p>
@@ -208,6 +232,7 @@ export function WhatIf() {
         {res && <Reading formula="Cost of one more point of service = extra plan cost ÷ points of on-time service gained. Shown only when a scenario costs more and delivers more, or saves money and delivers less."
           soWhat="Compare that price with what a late order costs you." />}
         </>}
+        </TabPanel>
       </div>
     </div>
   );

@@ -23,7 +23,12 @@ const add = (to: Costs, v: Costs, f = 1) => {
   for (const [k, x] of Object.entries(v)) if (x) to[k] = (to[k] ?? 0) + x * f;
 };
 const total = (v: Costs) => PLAN_COSTS.reduce((s, c) => s + (v[c] ?? 0), 0);
-const cent = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+const cent = (n: number) => {
+  if (!Number.isFinite(n)) return n;
+  const scaled = Math.abs(n) * 100;
+  const rounded = (Math.sign(n) * Math.round(scaled + Math.max(Number.EPSILON, scaled * 8 * Number.EPSILON))) / 100;
+  return rounded === 0 ? 0 : rounded;
+};
 const days = (from: string, to: string) => Math.max(1, Math.round((Date.parse(to) - Date.parse(from)) / 86400000));
 const push = <K, V>(m: Map<K, V[]>, k: K, v: V) => { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]); };
 
@@ -69,6 +74,15 @@ export function costToServe(ds: Dataset, { plan, requirements, pegs }: PlanBundl
   for (const r of requirements) push(reqsAt, `${r.location}|${r.product}`, r);
   const receiptsAt = new Map<string, typeof plan.receipts>();
   for (const r of plan.receipts) push(receiptsAt, `${r.location}|${r.product}`, r);
+  const coProductsAt = new Map<string, [string, string, number, string][]>();
+  for (const o of plan.orders) {
+    if (o.kind !== "make") continue;
+    const src = data.productionSourceById.get(o.source_id);
+    for (const c of src?.co_products ?? []) {
+      const made = (o.qty * c.qty) / src!.output_qty;
+      if (made > 1e-9) push(coProductsAt, `${o.location}|${c.product}`, [o.id, c.product, made, o.available_date]);
+    }
+  }
   const arrives = (p: Peg) => p.supply_kind === "order" || p.supply_kind === "co_product" ? orders.get(p.supply_id)!.available_date
     : p.supply_kind === "receipt" ? receiptDate.get(p.supply_id) ?? begin : begin;
   for (const [key, n] of nodes) {
@@ -80,6 +94,7 @@ export function costToServe(ds: Dataset, { plan, requirements, pegs }: PlanBundl
       [`on_hand|OH:${n.location}:${n.product}`, n.on_hand, begin],
       ...(receiptsAt.get(key) ?? []).map((r): [string, number, string] => [`receipt|${r.id}`, r.qty, r.date]),
       ...n.order_ids.map((id): [string, number, string] => [`order|${id}`, orders.get(id)!.qty, orders.get(id)!.available_date]),
+      ...(coProductsAt.get(key) ?? []).map(([id, prod, made, avail]): [string, number, string] => [`co_product|${id}|${prod}`, made, avail]),
     ];
     for (const [k, qty, from] of supply) {
       const left = pegsLeft(k, qty);

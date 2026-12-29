@@ -312,7 +312,7 @@ export function buildOrderSpecs(
       }
       return known.get(on)!;
     } : null;
-    const frozen = ord.firm && frozenDays > 0 && releaseDay <= frozenDays;
+    const frozen = ord.firm && frozenDays > 0 && releaseDay < frozenDays;
 
     specs.push({
       id: ord.id,

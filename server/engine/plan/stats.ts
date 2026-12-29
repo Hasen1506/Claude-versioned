@@ -53,6 +53,9 @@ export function normalCdf(x: number): number {
 
 /** Wichura's AS241, as CPython's NormalDist.inv_cdf. */
 export function normalInv(p: number): number {
+  if (!Number.isFinite(p) || p <= 0 || p >= 1) {
+    throw new RangeError(`normalInv probability must be strictly between 0 and 1, got ${p}`);
+  }
   const q = p - 0.5;
   if (Math.abs(q) <= 0.425) {
     const r = 0.180625 - q * q;

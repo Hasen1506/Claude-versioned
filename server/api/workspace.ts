@@ -8,6 +8,8 @@ import { changeItem, ItemRefused } from "../engine/tower.ts";
 import { storageTrouble, storesElsewhere } from "../files.ts";
 import { answer, workedOut } from "./answer.ts";
 import { notNow } from "./keeping.ts";
+import zlib from "node:zlib";
+import { guestKept } from "../company/guests.ts";
 import { bodyOf, companyOf, datasetIn, ipOf, isObject, text } from "./request.ts";
 
 /** The company named in `X-Company` (for its members), or what this browser keeps for itself. */
@@ -62,6 +64,7 @@ export function workspaceRoutes(): Router {
     const n = `${chips.length} ${chips.length === 1 ? "change" : "changes"}`;
     // the plan it starts from is saved by now, so the scenario is too: half of it would be of no use
     const version = space.branch(parent ? { ...s, guest: undefined } : s, parent?.id ?? text(b.parent), text(b.label) || "What-if scenario", `Kept from What-if with ${n}`, changed);
+    if (parent && s.guest !== undefined) guestKept(s.guest, Buffer.byteLength(zlib.gzipSync(JSON.stringify(changed))));
     res.json({ version, base: parent, notes: [`Saved "${version.name}" with ${n}.`] });
   });
 

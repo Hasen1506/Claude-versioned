@@ -14,7 +14,7 @@ export const POSTED: Record<string, Kind> = {
   intercompany_invoices: { name: "inter-company invoice", id: (r) => String(r.id ?? ""), how: "Cancel it under Group companies.", to: ["group", "invoices"],
     book: ["kind", "seller", "buyer", "ship_from", "ship_to", "date", "lines", "split"], once: [] },
   movements: { name: "goods movement", id: (r) => String(r.id ?? ""), how: "Reverse it in the movement journal.", to: ["execution", "journal"],
-    book: ["type", "date", "location", "product", "qty", "reference", "reversal_of"], once: ["unit_cost", "fx_rate", "standard_price", "opening_standards"] },
+    book: ["type", "date", "location", "product", "qty", "reference", "reversal_of", "note", "batch", "stock_type", "serials", "counterparty"], once: ["unit_cost", "fx_rate", "standard_price", "opening_standards"] },
 };
 
 const empty = (v: unknown) => v === null || v === undefined || v === "" || v === 0 || v === false;

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import type { CapacityAppraisal, CashView, Dataset, FinanceResult, ServeRow } from "../api/types";
 import { BucketChart } from "../components/charts";
 import {
-  Badge, CardTable, Empty, Panel, Provenance, Reading, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, Tabs, RunButton, Term, PickRow } from "../components/ui";
+  Badge, CardTable, Empty, Panel, Provenance, Reading, SectionBand, SolverIO, StageHeader, StaleMark, StatTile, TabPanel, Tabs, RunButton, Term, PickRow } from "../components/ui";
 import { day, KIND_OF_PRODUCT, TYPE_LABEL, money, pct, plural, qty, unitMoney } from "../lib/format";
 import { earnings, listNames, uncosted } from "../lib/earnings";
 import { Loc, Res, useNames } from "../lib/names";
@@ -48,7 +48,7 @@ export function Finance({ route }: { route: string[] }) {
   );
   const body = (children: React.ReactNode) => <div>{head}<div className="content">{children}</div></div>;
   const nav = (
-    <Tabs<View> value={view} onChange={(v) => go("finance", v)} tabs={[
+    <Tabs<View> idPrefix="finance" label="Money views" value={view} onChange={(v) => go("finance", v)} tabs={[
       { id: "overview", label: "Summary" },
       { id: "cash", label: "Cash by week" },
       { id: "serve", label: "Cost to serve & margin", count: res?.serve.length },
@@ -58,7 +58,7 @@ export function Finance({ route }: { route: string[] }) {
     ]} />
   );
   // the books read the journal, not the plan: no costing needed
-  if (view === "books") return body(<>{nav}<Books ds={ds} /></>);
+  if (view === "books") return body(<>{nav}<TabPanel idPrefix="finance" tab="books"><Books ds={ds} /></TabPanel></>);
   if (run.error) return body(<div className="banner error" role="alert"><Badge sev="error">Could not cost the plan</Badge>{run.error}</div>);
   if (!res) {
     return body(<>
@@ -66,7 +66,7 @@ export function Finance({ route }: { route: string[] }) {
         from="The supply plan (orders, pegging, projected stock), unit values and carrying rate, selling prices, and for extra capacity the capacity plan."
         feeds="Pricing and customer decisions, the case for extra capacity, and Performance." />
       <div style={{ height: 14 }} />
-      {view === "capacity" ? <>{nav}<OptionsEditor ds={ds} cur={cur} onReappraise={() => store.run("finance")} running={run.running} /></> : <Panel><Empty title="Not costed yet">
+      {view === "capacity" ? <>{nav}<TabPanel idPrefix="finance" tab="capacity"><OptionsEditor ds={ds} cur={cur} onReappraise={() => store.run("finance")} running={run.running} /></TabPanel></> : <Panel><Empty title="Not costed yet">
         <p>Costing runs the supply plan and follows its pegging. {ds.finance?.capacity_options?.length ?? 0} options for extra capacity are entered.</p>
       </Empty></Panel>}
     </>);
@@ -77,11 +77,13 @@ export function Finance({ route }: { route: string[] }) {
   return body(<>
     {stale && <StaleMark what="costing" onRerun={() => store.run("finance")} busy={run.running} />}
     {nav}
-    {view === "overview" && <Overview res={res} cur={cur} ds={ds} />}
-    {view === "cash" && res.cash && <Cash c={res.cash} cur={cur} />}
-    {view === "serve" && <Serve res={res} cur={cur} />}
-    {view === "inventory" && <Inventory res={res} cur={cur} />}
-    {view === "capacity" && <Capacity res={res} cur={cur} ds={ds} sel={route[2]} />}
+    <TabPanel idPrefix="finance" tab={view}>
+      {view === "overview" && <Overview res={res} cur={cur} ds={ds} />}
+      {view === "cash" && res.cash && <Cash c={res.cash} cur={cur} />}
+      {view === "serve" && <Serve res={res} cur={cur} />}
+      {view === "inventory" && <Inventory res={res} cur={cur} />}
+      {view === "capacity" && <Capacity res={res} cur={cur} ds={ds} sel={route[2]} />}
+    </TabPanel>
   </>);
 }
 
@@ -138,10 +140,13 @@ function Cash({ c, cur }: { c: CashView; cur: string }) {
 function Overview({ res, cur, ds }: { res: FinanceResult; cur: string; ds: Dataset }) {
   const rec = res.reconciliation!;
   const inv = res.inventory!;
+  const blind = uncosted(ds);
   const { revenue, margin, unpriced } = earnings(res.serve);
   const servedCost = res.serve.reduce((a, r) => a + r.total_cost, 0);
   const used = res.serve.reduce((a, r) => a + (r.price == null ? 0 : (r.costs.stock ?? 0) + (r.costs.firm ?? 0)), 0);
-  const turns = inv.avg > 0 ? (servedCost * 365) / ds.settings.horizon_days / inv.avg : null;
+  const horizon = Number(ds.settings.horizon_days);
+  const hasHorizon = Number.isFinite(horizon) && horizon > 0;
+  const turns = !blind.length && inv.avg > 0 && hasHorizon ? (servedCost * 365) / horizon / inv.avg : null;
   const maxPlan = Math.max(1, ...rec.lines.map((l) => l.plan));
   const reasons = Object.entries(rec.unabsorbed_reasons).sort((a, b) => b[1] - a[1]);
   return (
@@ -150,13 +155,22 @@ function Overview({ res, cur, ds }: { res: FinanceResult; cur: string; ds: Datas
         <WorkList ds={ds} only={["accounts"]} />
       </Panel>
       <div className="grid-auto">
-        <StatTile label="Plan cost" value={money(rec.total_plan, cur)} sub={`${ds.settings.horizon_days} days`} tone="ink" />
-        <StatTile label="Spent on demand" value={money(rec.total_served, cur)} sub={`${pct(rec.total_plan ? rec.total_served / rec.total_plan : 0, 1)} of plan cost`} />
-        <StatTile label="Serves no demand yet" value={money(rec.total_unabsorbed, cur)} sub="larger batches, safety stock, stock left at the end" />
+        <StatTile label="Plan cost" value={blind.length ? "not known" : money(rec.total_plan, cur)}
+          sub={blind.length ? `${plural(blind.length, "product")} without a cost` : hasHorizon ? `${horizon} days` : "—"} tone="ink" />
+        <StatTile label="Spent on demand" value={blind.length ? "not known" : money(rec.total_served, cur)}
+          sub={blind.length ? "cost incomplete" : rec.total_plan > 0 ? `${pct(rec.total_served / rec.total_plan, 1)} of plan cost` : "—"} />
+        <StatTile label="Serves no demand yet" value={blind.length ? "not known" : money(rec.total_unabsorbed, cur)}
+          sub={blind.length ? "cost incomplete" : "larger batches, safety stock, stock left at the end"} />
         <StatTile label="Sales delivered" value={revenue > 0 || !unpriced.length ? money(revenue, cur) : "—"}
           sub={unpriced.length ? `${plural(unpriced.length, "product")} without a price left out` : `${res.serve.length} demand points`} />
-        <StatTile label="Margin" value={revenue > 0 || !unpriced.length ? money(margin, cur) : "—"} sub={revenue > 0 ? `${pct(margin / revenue, 1)} of revenue${used >= 1 ? `, after ${money(used, cur)} of stock and open orders used` : ""}` : "no prices set"} />
-        <StatTile label="Avg inventory value" value={money(inv.avg, cur)} sub={turns !== null ? `${turns.toFixed(1)} turns a year` : "—"} />
+        <StatTile label="Margin"
+          value={blind.length ? "not known" : revenue > 0 || !unpriced.length ? money(margin, cur) : "—"}
+          sub={blind.length ? "cost incomplete"
+            : revenue > 0 ? `${pct(margin / revenue, 1)} of revenue${used >= 1 ? `, after ${money(used, cur)} of stock and open orders used` : ""}`
+            : unpriced.length > 0 ? "no prices set"
+            : "no sales delivered"} />
+        <StatTile label="Avg inventory value" value={blind.length ? "not known" : money(inv.avg, cur)}
+          sub={turns !== null && Number.isFinite(turns) ? `${turns.toFixed(1)} turns a year` : "—"} />
       </div>
       {rec.reconciled
         ? <div className="banner ok"><Badge sev="ok">Books balance</Badge>Every cost in the plan is accounted for, either against the demand it serves or as serving no demand yet.</div>
@@ -169,7 +183,9 @@ function Overview({ res, cur, ds }: { res: FinanceResult; cur: string; ds: Datas
                 <th className="num">No demand yet</th><th className="num">Difference</th><th style={{ width: "30%" }}>For demand, then the rest</th></tr></thead>
               <tbody>
                 {rec.lines.map((l) => {
-                  const c = CATS.find((x) => x.id === l.category)!;
+                  const c = CATS.find((x) => x.id === l.category) ?? { id: l.category, label: l.category, color: "var(--text-3)" };
+                  const diffText = Math.abs(l.difference) < 0.005 ? "0" : l.difference.toFixed(2);
+                  const diffBad = diffText !== "0" && Math.abs(l.difference) > 1e-6 * Math.max(1, l.plan);
                   return (
                     <tr key={l.category}>
                       <td style={{ whiteSpace: "nowrap" }}><span className="key-sq" style={{ background: c.color }} />{c.label}</td>
@@ -177,9 +193,9 @@ function Overview({ res, cur, ds }: { res: FinanceResult; cur: string; ds: Datas
                       <td className="num">{money(l.sources, cur)}</td>
                       <td className="num">{money(l.served, cur)}</td>
                       <td className="num">{money(l.unabsorbed, cur)}</td>
-                      <td className={`num ${Math.abs(l.difference) > 1e-6 * Math.max(1, l.plan) ? "neg" : "faint"}`}>{Math.abs(l.difference) < 0.005 ? "0" : l.difference.toFixed(2)}</td>
+                      <td className={`num ${diffBad ? "neg" : "faint"}`}>{diffText}</td>
                       <td>
-                        <div className="split-bar" style={{ width: `${(l.plan / maxPlan) * 100}%` }} title={`${pct(l.plan ? l.served / l.plan : 0, 1)} served`}>
+                        <div className="split-bar" style={{ width: `${(l.plan / maxPlan) * 100}%` }} title={`${pct(l.plan > 0 ? l.served / l.plan : 0, 1)} served`}>
                           <span style={{ flex: Math.max(0, l.served), background: c.color }} />
                           <span style={{ flex: Math.max(0, l.unabsorbed), background: c.color, opacity: 0.35 }} />
                         </div>

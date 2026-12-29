@@ -85,6 +85,14 @@ function analyse(raw: Dataset, level?: number, placed?: Placement): InventoryRes
     cumulative.set(n, at.get(n)!.lt + Math.max(0, ...suppliers.get(n)!.map((u) => cumulative.get(u) ?? 0)));
   }
 
+  const effLtStd = new Map<Node, number>();
+  for (const n of [...g.order].reverse()) {
+    const x = at.get(n)!;
+    // Any unbuffered upstream stage (tau <= 0) passes its lead-time variability downstream to the covering stage.
+    const upVar = sum(suppliers.get(n)!, (u) => ((place.net.get(u) ?? 0) <= 0 ? (effLtStd.get(u) ?? 0) ** 2 : 0));
+    effLtStd.set(n, Math.sqrt(x.ltStd ** 2 + upVar));
+  }
+
   const nodes: NodeInventory[] = g.order.map((n) => {
     const x = at.get(n)!;
     const sd = Math.sqrt(x.variance);
@@ -92,7 +100,7 @@ function analyse(raw: Dataset, level?: number, placed?: Placement): InventoryRes
     const single = x.role === "stocking" ? cover(n, x.lt + x.review, x.ltStd) : 0;
     const spread = Math.sqrt((x.lt + x.review) * x.variance + (x.mean * x.ltStd) ** 2);
     const tau = place.net.get(n) ?? 0;
-    const meio = x.role === "stocking" && tau > 0 ? cover(n, exposure(n, tau) + x.review, x.ltStd) : 0;
+    const meio = x.role === "stocking" && tau > 0 ? cover(n, exposure(n, tau) + x.review, effLtStd.get(n)!) : 0;
     const yearly = x.unitValue * x.rate;
     return {
       location: nodeLoc(n), product: nodeProd(n), role: x.role, demand_facing: facing.has(n),
@@ -129,8 +137,7 @@ function analyse(raw: Dataset, level?: number, placed?: Placement): InventoryRes
     "A fill-rate target is sized against the lot the place usually orders.",
     `Products with no measured variability use the company's default, ${ds.inventory.default_demand_cv * 100}% of a week's demand.`,
     `Customers are promised delivery within ${customerDays} day${customerDays === 1 ? "" : "s"}, so a place that serves them holds the stock for it.`,
-    "The placement is chosen on how demand varies, over whole-day lead times. What the lead time itself varies by is added to " +
-      "every place that holds stock.",
+    "The placement is chosen on how demand varies, over whole-day lead times. Lead-time variability is added at each buffered stage, including unbuffered upstream stages.",
     "Holding cost is unit cost × the yearly holding rate.",
   ];
   if (place.status === "time_limit" || place.status === "infeasible") out.notes.push(place.message);
@@ -172,8 +179,15 @@ function bufferStatus(ds: Data, g: NetworkGraph, value: Map<Node, number>, leadT
   const rows = g.order.filter((n) => kept.has(n)).map((n): DdmrpRow => {
     const b = buffers.get(n)!;
     const end = start + Math.max(1, Math.ceil(b.dlt - 1e-9));
-    const qualified = sum(leaves.get(n) ?? [], ([day, qty]) =>
-      (day <= start || (day < end && qty > ds.inventory.spike_factor * b.tor) ? qty : 0));
+    const spikeThreshold = ds.inventory.spike_factor * b.tor;
+    const futureByDay = new Map<Day, number>();
+    let dueNow = 0;
+    for (const [day, qty] of leaves.get(n) ?? []) {
+      if (day <= start) dueNow += qty;
+      else if (day < end) futureByDay.set(day, (futureByDay.get(day) ?? 0) + qty);
+    }
+    let qualified = dueNow;
+    for (const qty of futureByDay.values()) if (qty > spikeThreshold) qualified += qty;
     const on_hand = ds.locationProductByKey.get(n)?.on_hand ?? 0;
     const open_supply = coming.get(n) ?? 0;
     const nfp = on_hand + open_supply - qualified;
@@ -189,7 +203,6 @@ function bufferStatus(ds: Data, g: NetworkGraph, value: Map<Node, number>, leadT
 
 /** What one shared stock would need, against a stock at each place that serves customers. */
 function pooling(nodes: NodeInventory[], service: number): PoolingRow[] {
-  const z = Math.max(0, normalInv(service));
   const by = new Map<string, NodeInventory[]>();
   for (const x of nodes) {
     if (x.role !== "stocking" || !x.demand_facing || x.mean_daily <= 0) continue;
@@ -201,8 +214,11 @@ function pooling(nodes: NodeInventory[], service: number): PoolingRow[] {
     if (xs.length < 2) continue;
     const total = sum(xs, (x) => x.mean_daily);
     const days = sum(xs, (x) => x.lead_time_days * x.mean_daily) / total;
-    const separate = sum(xs, (x) => z * x.sd_daily * Math.sqrt(x.lead_time_days));
-    const pooled = z * Math.sqrt(sum(xs, (x) => x.sd_daily ** 2)) * Math.sqrt(days);
+    const varOf = (x: NodeInventory) => x.lead_time_days * x.sd_daily ** 2 + (x.mean_daily * x.lead_time_std_days) ** 2;
+    const zOf = (sl: number) => Math.max(0, normalInv(sl));
+    const separate = sum(xs, (x) => zOf(x.service_level || service) * Math.sqrt(varOf(x)));
+    const pooledService = sum(xs, (x) => (x.service_level || service) * x.mean_daily) / total;
+    const pooled = zOf(pooledService) * Math.sqrt(sum(xs, (x) => varOf(x)));
     const unit = sum(xs, (x) => x.unit_value * x.mean_daily) / total;
     rows.push({ product, locations: xs.map((x) => x.location), lead_time_days: days, separate_ss: separate, pooled_ss: pooled,
       saving_qty: separate - pooled, saving_value: (separate - pooled) * unit, saving_pct: separate > 0 ? 1 - pooled / separate : 0, unit_value: unit });

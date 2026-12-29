@@ -108,6 +108,9 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
   }
 
   const seconds = Math.max(0.001, Math.round(((Date.now() - t0) / 1000) * 1000) / 1000), hours = result.otHoursByRes, used = Object.keys(hours).length > 0;
+  const planRes = new Map(plan.ops.map((o) => [o.key, o.resource]));
+  const machinesChanged = result.ops.filter((o) => planRes.has(o.key) && planRes.get(o.key) !== o.resource).length;
+  const missingViolations = result.orders.filter((o) => o.missing_parts.length > 0).map((o) => `${o.id} (${o.product}) missing components: ${o.missing_parts.join(", ")}`);
   return {
     ok: true,
     origin,
@@ -127,16 +130,16 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
       moves_accepted: accepted,
       passes,
       seconds,
-      stopped: "converged",
+      stopped: mode === "optimized" ? "converged" : "off",
       trace,
       optimizer: opts?.forceOptimize
         ? {
-            status: "best_found",
+            status: accepted > 0 ? "improved" : "no_improvement",
             seconds,
             model_objective: result.kpis.objective,
             model_bound: null, // a search proves no bound
             steps: result.ops.length,
-            machines_changed: 0,
+            machines_changed: machinesChanged,
             kept: accepted > 0,
             note: accepted ? `Better order found: ${tried} tried, ${accepted} improvement${accepted === 1 ? "" : "s"}` : `No better order found in ${tried} tries: the plan's own stays`,
           }
@@ -144,7 +147,7 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
     },
     profile,
     holds,
-    violations: result.orders.filter((o) => o.missing_parts.length > 0).map((o) => `${o.id} (${o.product}) missing components: ${o.missing_parts.join(", ")}`),
+    violations: [...missingViolations, ...result.violations],
     beyond_horizon: 0,
     without_routing: withoutRouting,
     overtime: {
@@ -166,7 +169,7 @@ function whenSent<R extends Pick<ScheduleResult, "ops" | "orders" | "kpis" | "re
   const after = runSchedule(dataset), then = new Map(after.orders.map((o) => [o.id, o])), as = new Map(report.applied.map((a) => [a.order, a.receipt]));
   const orders = result.orders.map((o) => {
     const x = then.get(as.get(o.id) ?? "");
-    if (!x) return o;
+    if (!x || o.finish_date === null) return o;
     return { ...o, due: x.due, tardy: x.tardy, late_qty: x.late_qty, lateness_hours: x.lateness_hours, completion: x.completion, finish_date: x.finish_date, available_date: x.available_date, days_late: Math.max(0, diffDays(o.mrp_due_date, x.finish_date ?? o.mrp_due_date)) };
   });
   const tardy = new Set(orders.filter((o) => o.tardy).map((o) => o.id)), { late_qty, objective, tardiness_hours } = after.kpis;
@@ -272,7 +275,8 @@ function send(ds: Dataset, sched: Pick<ScheduleResult, "ops" | "orders"> & { ok?
     const orderOps = opsByOrder.get(ord.id) ?? [];
     const firstStartHr = orderOps.length > 0 ? Math.min(...orderOps.map((o) => o.setup_start)) : ord.release;
     const newStartDate = addDays(origin, dayOf(firstStartHr)), start_hour = Math.round((firstStartHr - dayOf(firstStartHr) * 24) * 1e4) / 1e4;
-    const newDueDate = ord.finish_date ?? ord.mrp_due_date;
+    if (ord.finish_date === null) { skipped[ord.id] = "could not be scheduled: crew or tool unavailable"; continue; }
+    const newDueDate = ord.finish_date;
 
     const existing = next.receipts.find((r) => r.id === ord.id), proposal = planned.get(ord.id);
     const source = data.productionSourceById.get(existing?.source ?? proposal?.source_id ?? "");

@@ -155,8 +155,10 @@ function solveGroup(stages: Stage[], out: Placement, seconds: number): void {
   out.constraints += m.rows.length;
   const chosen = stages.map((s) => taus.get(s.id)!.find(([, j]) => sol.x[j] === 1)?.[0]);
   if (chosen.includes(undefined)) {
-    out.status = "infeasible";
-    out.message = sol.status;
+    out.status = sol.status === "time limit reached" ? "time_limit" : "infeasible";
+    out.message = sol.status === "time limit reached"
+      ? "The solver ran out of time before finding a feasible placement"
+      : sol.status;
     return;
   }
   if (sol.status !== "optimal") {

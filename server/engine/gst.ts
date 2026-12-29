@@ -6,26 +6,32 @@ const STATES: Record<string, string[]> = {
   "09": ["Uttar Pradesh", "UP"], "10": ["Bihar", "BR"], "11": ["Sikkim", "SK"], "12": ["Arunachal Pradesh", "AR"], "13": ["Nagaland", "NL"],
   "14": ["Manipur", "MN"], "15": ["Mizoram", "MZ"], "16": ["Tripura", "TR"], "17": ["Meghalaya", "ML"], "18": ["Assam", "AS"],
   "19": ["West Bengal", "WB"], "20": ["Jharkhand", "JH"], "21": ["Odisha", "OD", "OR", "Orissa"], "22": ["Chhattisgarh", "CG", "CT"],
-  "23": ["Madhya Pradesh", "MP"], "24": ["Gujarat", "GJ"], "25": ["Daman and Diu", "DD"],
-  "26": ["Dadra and Nagar Haveli", "DN", "Dadra and Nagar Haveli and Daman and Diu"], "27": ["Maharashtra", "MH"],
+  "23": ["Madhya Pradesh", "MP"], "24": ["Gujarat", "GJ"],
+  "26": ["Dadra and Nagar Haveli and Daman and Diu", "Dadra and Nagar Haveli", "DN", "Daman and Diu", "DD", "25"], "27": ["Maharashtra", "MH"],
   "28": ["Andhra Pradesh (old)"], "29": ["Karnataka", "KA"], "30": ["Goa", "GA"], "31": ["Lakshadweep", "LD"], "32": ["Kerala", "KL"],
   "33": ["Tamil Nadu", "TN"], "34": ["Puducherry", "PY", "Pondicherry"], "35": ["Andaman and Nicobar Islands", "AN"],
   "36": ["Telangana", "TS", "TG"], "37": ["Andhra Pradesh", "AP"], "38": ["Ladakh", "LA"], "97": ["Other Territory"],
 };
 const plain = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 const CODE = new Map(Object.entries(STATES).flatMap(([code, names]) => [...names, code].map((n) => [plain(n), code] as const)));
+const normCode = (c: string) => (c === "25" ? "26" : c);
+const knownCode = (c: string) => {
+  const n = normCode(c);
+  return Object.hasOwn(STATES, n) ? n : "";
+};
 
-/** The state code of a place: its region when one is written, else the first two digits of its GSTIN; "" when neither says. */
+/** The state code of a place: its region when it names an Indian GST state/UT, else the first two digits of its GSTIN if valid; "" when neither says. Merged UT 25 (Daman and Diu) aliases to 26 (DNHDD). */
 export function supplyPlace(taxId?: string | null, region?: string | null): string {
   const r = (region ?? "").trim(), t = (taxId ?? "").trim(), named = CODE.get(plain(r));
-  return named ?? (/^\d\d/.test(t) ? t.slice(0, 2) : plain(r));   // "West" is no state: the GSTIN says it better
+  if (named) return normCode(named);
+  return /^\d\d/.test(t) ? knownCode(t.slice(0, 2)) : "";   // "West" is no state: the GSTIN says it better
 }
 
 interface Place { tax_id?: string | null; region?: string | null }
-/** CGST and SGST when both places are known to be in one state; IGST when they differ or either is unknown. */
+/** CGST and SGST when both places are known to be in one Indian GST state/UT; IGST when they differ or either is unknown. */
 export function splitBetween(ours: Place, theirs: Place | undefined): "cgst_sgst" | "igst" {
-  const a = supplyPlace(ours.tax_id, ours.region);
-  return a && a === supplyPlace(theirs?.tax_id, theirs?.region) ? "cgst_sgst" : "igst";
+  const a = supplyPlace(ours.tax_id, ours.region), b = supplyPlace(theirs?.tax_id, theirs?.region);
+  return a && b && a === b ? "cgst_sgst" : "igst";
 }
 
 /** A product's HSN code. Forms and imports call it `hsn_code`; older companies keep it as `hsn`. */

@@ -14,7 +14,7 @@ service cloud.firestore {
     }
 
     function isServer() {
-      return isSignedIn()
+      return isVerified()
         && request.auth.token.email == 'server@gen-lang-client-0028713952.firebaseapp.com'
         && request.auth.token.firebase.sign_in_provider == 'password';
     }
@@ -55,11 +55,14 @@ service cloud.firestore {
         && data.email is string
         && data.email.size() >= 3
         && data.email.size() <= 254
+        && data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && request.auth.token.email is string
+        && data.email == request.auth.token.email
         && data.displayName is string
         && data.displayName.size() >= 1
         && data.displayName.size() <= 120
         && data.theme is string
-        && data.theme in ['light', 'classic', 'noir', 'sepia']
+        && data.theme in ['light', 'classic', 'noir', 'sepia', 'water']
         && data.font is string
         && data.font in ['jakarta', 'inter']
         && data.createdAt is timestamp
@@ -90,6 +93,7 @@ service cloud.firestore {
         && data.productsCount >= 0
         && data.productsCount <= 50000
         && data.dataset is map
+        && data.dataset.size() <= 200
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -119,8 +123,8 @@ service cloud.firestore {
 
       // Cloud-persisted Supply Chain Companies subcollection (Master Gate checks parent profile)
       match /companies/{companyId} {
-        allow get: if isValidId(userId) && isValidId(companyId) && isOwner(userId) && existing().ownerId == request.auth.uid;
-        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(companyId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
         allow create: if isVerified()
           && isValidId(userId)
           && isValidId(companyId)

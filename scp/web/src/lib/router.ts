@@ -3,9 +3,21 @@ import { useEffect, useState } from "react";
 
 export type Route = string[];
 
+export function safeDecode(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part;
+  }
+}
+
+export function parseHash(hash: string): Route {
+  const h = hash.replace(/^#\/?/, "");
+  return h ? h.split("/").map(safeDecode) : [];
+}
+
 function parse(): Route {
-  const h = window.location.hash.replace(/^#\/?/, "");
-  return h ? h.split("/").map(decodeURIComponent) : [];
+  return parseHash(window.location.hash);
 }
 
 // BACK-01: a value typed into a field is kept when the field loses focus (every grid and form commits on blur). Moving to

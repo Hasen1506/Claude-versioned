@@ -5,6 +5,7 @@ import { canonicalPlanInput, HOLDING_SPREAD } from "./plan/input.ts";
 import { weekLoad } from "./roughcut.ts";
 import { type Placed, planData, type Coverage } from "./plan/mrp.ts";
 import { trace } from "./plan/trace.ts";
+import { tupleKey } from "./reversals.ts";
 import type {
   BucketOut,
   Dataset,
@@ -79,14 +80,37 @@ export function leftOfForecast(ds: Dataset, d: { location: string; date: string;
   return Math.abs(left - d.qty) < 0.002 ? left : d.qty;
 }
 
-export function fxRateOf(ds: Dataset, currency: string | null | undefined): number {
+/** Case-insensitive FX lookup: returns 1 for base currency, positive finite rate if configured, null if missing, and throws RangeError if an explicit rate is non-positive or non-finite. */
+export function fxRateLookup(ds: Dataset, currency: string | null | undefined): number | null {
   const base = (ds.settings?.currency ?? "INR").toUpperCase();
   const c = (currency || base).toUpperCase();
   if (c === base) return 1;
   const rates = ds.settings?.fx_rates ?? {};
-  const direct = rates[c] ?? rates[c.toLowerCase()];
-  if (direct && direct > 0) return direct;
-  return 1;
+  const entry = Object.entries(rates).find(([k]) => k.toUpperCase() === c);
+  if (!entry) return null;
+  const direct = entry[1];
+  if (typeof direct !== "number" || !Number.isFinite(direct) || direct <= 0) {
+    throw new RangeError(`Invalid exchange rate for ${c}: ${String(direct)}`);
+  }
+  return direct;
+}
+
+/** Strict FX lookup that never falls back to 1 when a foreign currency rate is missing or invalid. */
+export function requireFxRate(ds: Dataset, currency: string | null | undefined): number {
+  const base = (ds.settings?.currency ?? "INR").toUpperCase();
+  const c = (currency || base).toUpperCase();
+  const rate = fxRateLookup(ds, c);
+  if (rate === null) throw new RangeError(`Missing exchange rate for ${c}`);
+  return rate;
+}
+
+/**
+ * FX rate to company currency. Throws RangeError on explicit non-positive/non-finite entries.
+ * TODO(ED-41 Wave 2): purchases.ts:rateKnown() currently calls `fxRateOf(ds, c) !== 1` on missing rates
+ * (tests BUY-21, BOOKS-82b); once Wave 2 migrates callers to `fxRateLookup`/`requireFxRate`, delegate directly to `requireFxRate`.
+ */
+export function fxRateOf(ds: Dataset, currency: string | null | undefined): number {
+  return fxRateLookup(ds, currency) ?? 1;
 }
 
 export function toCompanyCurrency(ds: Dataset, amount: number, currency: string | null | undefined): number {
@@ -100,21 +124,21 @@ export function bookedRate(ds: Dataset, doc: { currency?: string | null; fx_rate
 }
 
 /** What one unit sells for: the order's own price, else the customer's, else the product's, less the customer's
- *  discounts (null = no price). */
+ *  discounts (null = no price). Preserves explicit 0 prices and applies customer_prices.discount even when price is null. */
 export function sellingPriceOf(ds: Dataset, location: string, product: string, orderPrice: number | null = null): number | null {
-  if (orderPrice !== null) return orderPrice;
+  if (orderPrice != null) return orderPrice;
   const all = (ds.customers ?? []).find((c) => c.customer === location)?.discount ?? 0;
   const own = (ds.customer_prices ?? []).find((c) => c.customer === location && c.product === product);
-  const list = own?.price || (ds.products ?? []).find((p) => p.id === product)?.price;
-  if (!list) return null;
-  return Math.round(list * (1 - (own?.price ? own.discount ?? 0 : 0)) * (1 - all) * 1e6) / 1e6;
+  const list = own?.price ?? (ds.products ?? []).find((p) => p.id === product)?.price ?? null;
+  if (list === null) return null;
+  return Math.round(list * (1 - (own?.discount ?? 0)) * (1 - all) * 1e6) / 1e6;
 }
 
 /** The price of what the plan has to deliver: its own order's price first. A part of an order ("D:SO-1~2") and a line
  *  without a number ("D:#3") belong to their line all the same. */
 export function requirementPrice(ds: Dataset): (r: { id: string; location: string; product: string }) => number | null {
   const own = new Map((ds.demand ?? []).map((d, i) => [d.id || `#${i}`, d.price]));
-  return (r) => sellingPriceOf(ds, r.location, r.product, (own.get(r.id.replace(/^D:/, "")) ?? own.get(r.id.replace(/^D:/, "").replace(/~\d+$/, ""))) || null);
+  return (r) => sellingPriceOf(ds, r.location, r.product, own.get(r.id.replace(/^D:/, "")) ?? own.get(r.id.replace(/^D:/, "").replace(/~\d+$/, "")) ?? null);
 }
 
 const dayMonth = (d: string) => `${Number(d.slice(8))} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(d.slice(5, 7)) - 1]}`;
@@ -258,14 +282,14 @@ export function buildNetworkView(ds: Dataset): NetworkView {
     });
   }
 
-  const nodeKeys = new Set<string>();
+  const nodeMap = new Map<string, [string, string]>();
   for (const [loc, set] of prodsByLoc) {
-    for (const prod of set) nodeKeys.add(`${loc}|${prod}`);
+    for (const prod of set) nodeMap.set(tupleKey(loc, prod), [loc, prod]);
   }
+  const sortedNodes = [...nodeMap.entries()].sort((a, b) => a[1][0].localeCompare(b[1][0]) || a[1][1].localeCompare(b[1][1]));
 
   const nodes: NetNode[] = [];
-  for (const nk of [...nodeKeys].sort()) {
-    const [loc, prod] = nk.split("|");
+  for (const [, [loc, prod]] of sortedNodes) {
     const options: NetOption[] = [];
     for (const ps of (ds.production_sources ?? []).filter((p) => p.location === loc && p.product === prod)) {
       options.push({
@@ -305,7 +329,79 @@ export function buildNetworkView(ds: Dataset): NetworkView {
     });
   }
 
-  return { locations, edges, nodes, cycles: [] };
+  // Iterative Tarjan SCC over node option.upstream edges (matches validate/network.ts cycle definition).
+  const adj = new Map<string, string[]>();
+  for (const n of nodes) {
+    const k = tupleKey(n.location, n.product);
+    const seenEdge = new Set<string>();
+    const ups: string[] = [];
+    for (const o of n.options) {
+      for (const [ul, up] of o.upstream) {
+        const uk = tupleKey(ul, up);
+        if (nodeMap.has(uk) && !seenEdge.has(uk)) {
+          seenEdge.add(uk);
+          ups.push(uk);
+        }
+      }
+    }
+    adj.set(k, ups);
+  }
+  const index = new Map<string, number>();
+  const low = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  const cycles: [string, string][][] = [];
+  let nextIdx = 0;
+  for (const [start] of sortedNodes) {
+    if (index.has(start)) continue;
+    const frames: { v: string; i: number }[] = [{ v: start, i: 0 }];
+    index.set(start, nextIdx);
+    low.set(start, nextIdx);
+    nextIdx += 1;
+    stack.push(start);
+    onStack.add(start);
+    while (frames.length) {
+      const f = frames[frames.length - 1];
+      const ups = adj.get(f.v) ?? [];
+      if (f.i < ups.length) {
+        const w = ups[f.i++];
+        if (!index.has(w)) {
+          index.set(w, nextIdx);
+          low.set(w, nextIdx);
+          nextIdx += 1;
+          stack.push(w);
+          onStack.add(w);
+          frames.push({ v: w, i: 0 });
+        } else if (onStack.has(w)) {
+          low.set(f.v, Math.min(low.get(f.v)!, index.get(w)!));
+        }
+      } else {
+        frames.pop();
+        if (frames.length) {
+          const parent = frames[frames.length - 1].v;
+          low.set(parent, Math.min(low.get(parent)!, low.get(f.v)!));
+        }
+        if (low.get(f.v) === index.get(f.v)) {
+          const comp: string[] = [];
+          while (true) {
+            const w = stack.pop()!;
+            onStack.delete(w);
+            comp.push(w);
+            if (w === f.v) break;
+          }
+          if (comp.length > 1 || (adj.get(f.v) ?? []).includes(f.v)) {
+            cycles.push(
+              comp
+                .map((k) => nodeMap.get(k)!)
+                .sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1])),
+            );
+          }
+        }
+      }
+    }
+  }
+
+  return { locations, edges, nodes, cycles };
 }
 
 /**

@@ -39,7 +39,7 @@ export function accountRoutes(): Router {
   });
   r.post("/email", async (req, res) => {
     const b = bodyOf(req);
-    res.json(await accounts.changeEmail(userOf(req), ipOf(req), text(b.password), text(b.email), text(b.code)));
+    res.json(await accounts.changeEmail(userOf(req), ipOf(req), text(b.password), text(b.email), text(b.code), who(req).token));
   });
   // no mail goes out, so the answer never says one did; a reset link comes from an owner of the company
   r.post("/reset/request", (_req, res) => { res.json({ ok: true, mail: false }); });
@@ -55,7 +55,7 @@ export function accountRoutes(): Router {
   r.post("/two-step/begin", async (req, res) => { res.json(await accounts.twoStepBegin(userOf(req), ipOf(req), text(bodyOf(req).password))); });
   r.post("/two-step/enable", (req, res) => { res.json(accounts.twoStepEnable(userOf(req), text(bodyOf(req).code))); });
   r.post("/two-step/disable", async (req, res) => {
-    await accounts.twoStepDisable(userOf(req), ipOf(req), text(bodyOf(req).password), text(bodyOf(req).code));
+    await accounts.twoStepDisable(userOf(req), ipOf(req), text(bodyOf(req).password), text(bodyOf(req).code), who(req).token);
     res.json({ ok: true });
   });
   r.post("/two-step/recovery", async (req, res) => {

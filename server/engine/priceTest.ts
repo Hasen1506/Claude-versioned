@@ -6,6 +6,7 @@
 import { computePlanBundle, sellingPriceOf } from "./core.ts";
 import { runForecast } from "./forecast.ts";
 import type { PriceTestAsk, PriceTestResult, PriceTestRow } from "./priceTestTypes.ts";
+import { tupleKey } from "./reversals.ts";
 import { currencyOf, no } from "./say.ts";
 import { unitValues } from "./unitvalue.ts";
 import type { Dataset } from "../types.ts";
@@ -33,12 +34,12 @@ export function slopeWithin(points: { group: string; x: number; y: number }[]): 
 /** How much a product sold in periods when another was on promotion against the other periods, per place; 0 when the
  *  difference could be chance. null: too few periods to tell. */
 function sideEffect(history: NonNullable<Dataset["history"]>, product: string, promoted: string): number | null {
-  const promo = new Set(history.filter((h) => h.product === promoted && h.promo).map((h) => `${h.location}|${h.date}`));
+  const promo = new Set(history.filter((h) => h.product === promoted && h.promo).map((h) => tupleKey(h.location, h.date)));
   const byPlace = new Map<string, { during: number[]; outside: number[] }>();
   for (const h of history) {
     if (h.product !== product || h.promo) continue;
     const g = byPlace.get(h.location) ?? { during: [], outside: [] };
-    (promo.has(`${h.location}|${h.date}`) ? g.during : g.outside).push(Math.max(0, h.qty ?? 0));
+    (promo.has(tupleKey(h.location, h.date)) ? g.during : g.outside).push(Math.max(0, h.qty ?? 0));
     byPlace.set(h.location, g);
   }
   // each period as a share of the place's usual period
@@ -111,7 +112,10 @@ export function runPriceTest(ds: Dataset, ask: PriceTestAsk = {}): PriceTestResu
       side = seen === null ? "not_measured" : seen === 0 ? "no_effect" : "measured";
       if (discount > 0) rate = seen ?? 0;
     }
-    const factor = Math.max(0, 1 + priceEffect + rate + otherEffect), qty = total(id);
+    const priceFactor = Math.max(0, 1 + priceEffect);
+    const sideFactor = Math.max(0, 1 + rate);
+    const otherFactor = Math.max(0, 1 + otherEffect);
+    const factor = priceFactor * sideFactor * otherFactor, qty = total(id);
     let revenue: number | null = 0, margin: number | null = 0, listed = 0, cost = 0;
     for (const [location, q] of byProduct.get(id)!) {
       const price = sellingPriceOf(ds, location, id), unit = worth(location, id);
@@ -123,12 +127,15 @@ export function runPriceTest(ds: Dataset, ask: PriceTestAsk = {}): PriceTestResu
     }
     if (revenue === null) withoutPrice++;
     else if (margin === null) withoutCost++;
+    const fromPrice = qty * (priceFactor - 1);
+    const fromSide = qty * priceFactor * (sideFactor - 1);
+    const fromOther = qty * priceFactor * sideFactor * (otherFactor - 1);
     return {
       product: id, name: products.get(id)?.name || id, family: familyOf(id),
       price: revenue === null ? null : r2(listed / qty), unit_cost: revenue === null || margin === null ? null : r2(cost / qty),
       qty: r2(qty), new_qty: r2(qty * factor), response: r2(response), response_basis: measured ? "measured" : "assumed",
       fit: measured ? r2(f.fit) : null, points: priced.length, side, side_rate: Math.round(rate * 1000) / 1000,
-      from_price: r2(qty * priceEffect), from_side: r2(qty * rate), from_other: r2(qty * otherEffect),
+      from_price: r2(fromPrice), from_side: r2(fromSide), from_other: r2(fromOther),
       revenue_change: revenue === null ? null : r2(revenue), margin_change: margin === null ? null : r2(margin),
     };
   });
@@ -137,7 +144,7 @@ export function runPriceTest(ds: Dataset, ask: PriceTestAsk = {}): PriceTestResu
   const add = (f: (r: PriceTestRow) => number) => r2(rows.reduce((s, r) => s + f(r), 0));
   return {
     ok: true, currency: currencyOf(ds), promo_product: promoted, other, other_effect_pct: Math.round(otherEffect * 1000) / 10,
-    break_even_pct: earns !== null && earnsThen !== null && earnsThen > 0 ? Math.round((earns / earnsThen - 1) * 1000) / 10 : null,
+    break_even_pct: earns !== null && earns > 0 && earnsThen !== null && earnsThen > 0 ? Math.round((earns / earnsThen - 1) * 1000) / 10 : null,
     asked: { price_change_pct: priceChange, promo_discount_pct: discount, other_change_pct: otherChange, other_name: otherName, assumed_response: assumed },
     totals: {
       qty: add((r) => r.qty), new_qty: add((r) => r.new_qty), revenue_change: add((r) => r.revenue_change ?? 0), margin_change: add((r) => r.margin_change ?? 0),

@@ -133,7 +133,6 @@ export class Fit {
   private shelves = new Map<Node, { lots: Lot[]; jobs: Job[] }>();
   private held = new Map<string, Lot[]>();
   private under = new Set<string>();
-  private given = new Map<string, Draw[]>();
   private lastly: Job[] = [];
   private group: Map<string, string>;
 

@@ -54,6 +54,7 @@ export async function signOutGoogle(): Promise<void> {
 }
 
 export const listCloudCompanies = async (uid: string): Promise<CloudCompanyMeta[]> => (await core()).listCloudCompanies(uid);
+export const listCloudCompaniesPage = async (uid: string, maxItems?: number): Promise<{ companies: CloudCompanyMeta[]; hasMore: boolean }> => (await core()).listCloudCompaniesPage(uid, maxItems);
 
 export async function saveCloudCompany(user: User, ds: Dataset, existingId?: string): Promise<CloudCompanyMeta> {
   const saved = await (await core()).saveCloudCompany(user, ds, existingId, existingId ? seenCopy(existingId) : null);

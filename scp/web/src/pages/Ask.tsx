@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { AskAnswer, AskCite, AskProposal, Dataset, FixResult, VersionMeta, WhatIfChip } from "../api/types";
 import { Empty, Panel } from "../components/ui";
 import { money } from "../lib/format";
 import { buildAskPlaceholder, resolveIndustryProfile } from "../lib/industryProfile";
 import { href } from "../lib/router";
+import { useEngineQuery } from "../lib/useEngineQuery";
 import { store, useReadOnly } from "../state/store";
 import { FixOutcome, keepEdits } from "./Tower";
 
@@ -14,17 +15,21 @@ const EXAMPLES = ["What is at risk?", "Why is anything late?", "Who owns the ope
  *  sentence cites the records it rests on; what it proposes is tried on a copy and kept by a person. */
 export function Ask({ ds }: { ds: Dataset }) {
   const [q, setQ] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [res, setRes] = useState<AskAnswer | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+  const pendingQRef = useRef("");
+  const askQuery = useEngineQuery(
+    () => api.ask(store.get().dataset ?? ds, pendingQRef.current),
+    [ds],
+  );
+  const busy = askQuery.loading;
+  const res = askQuery.data;
+  const err = askQuery.error;
   const cur = ds.settings.currency;
   const run = (question: string) => {
     const text = question.trim();
     if (!text) return;
-    setQ(text); setBusy(true); setErr(null);
-    // the data as it is now (after a kept fix, the store's newest copy)
-    api.ask(store.get().dataset ?? ds, text).then(setRes)
-      .catch((e) => setErr(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+    pendingQRef.current = text;
+    setQ(text);
+    void askQuery.run();
   };
   return (
     <div className="stack">
@@ -92,21 +97,40 @@ function Answer({ a, cur, ds, onAgain }: { a: AskAnswer; cur: string; ds: Datase
 function ProposalRow({ p, cur, ds, onKept }: { p: AskProposal; cur: string; ds: Dataset; onKept: () => void }) {
   const ro = useReadOnly();
   const [state, setState] = useState<{ busy?: boolean; fix?: FixResult; error?: string; kept?: VersionMeta }>({});
+  const reqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reqRef.current += 1;
+    };
+  }, []);
   const tryIt = () => {
+    const req = ++reqRef.current;
+    const epoch = store.getLoadEpoch();
     setState({ busy: true });
-    api.towerFix(store.get().dataset ?? ds, p.key).then((fix) => setState({ fix }))
-      .catch((e) => setState({ error: e instanceof Error ? e.message : String(e) }));
+    api.towerFix(store.get().dataset ?? ds, p.key).then(
+      (fix) => { if (mountedRef.current && req === reqRef.current && store.getLoadEpoch() === epoch) setState({ fix }); },
+      (e) => { if (mountedRef.current && req === reqRef.current && store.getLoadEpoch() === epoch) setState({ error: e instanceof Error ? e.message : String(e) }); },
+    );
   };
   const keepScenario = async () => {
+    if (state.busy) return;
+    const req = ++reqRef.current;
     setState({ busy: true });
+    let before: ReturnType<typeof store.captureWorking> | null = null;
     try {
-      const before = store.captureWorking();
+      before = store.captureWorking();
       const out = await api.keepWhatIf(before.dataset, p.name,
         p.chips as WhatIfChip[], before.version?.id ?? null);
+      if (!mountedRef.current || req !== reqRef.current || !store.currentContext(before)) return;
       if (out.base) store.saved(out.base, before);
       setState({ kept: out.version });
     } catch (e) {
-      setState({ error: e instanceof Error ? e.message : String(e) });
+      if (mountedRef.current && req === reqRef.current && (!before || store.currentContext(before))) {
+        setState({ error: e instanceof Error ? e.message : String(e) });
+      }
     }
   };
   return (

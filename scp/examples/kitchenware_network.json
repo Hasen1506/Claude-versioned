@@ -4,7 +4,7 @@
   "industry": "discrete_mfg",
   "company_name": "Kaveri Kitchenware Pvt Ltd (fictional)",
   "currency": "INR",
-  "company_tax_id": "27AAJCK4821M1Z3",
+  "company_tax_id": "27AAJCK4821M1Z5",
   "company_address": "Kaveri House, 3rd floor, Baner road\nPune 411045, Maharashtra",
   "planning_start": "2026-09-28",
   "horizon_days": 182,
@@ -47,7 +47,7 @@
    "region": "West",
    "address": "Plot 21, MIDC Chakan Phase II\nPune 410501, Maharashtra",
    "calendar": "CAL-IN-6D",
-   "tax_id": "27AAJCK4821M1Z3",
+   "tax_id": "27AAJCK4821M1Z5",
    "lat": 18.76,
    "lon": 73.86,
    "storage_capacity_m3": 2500,
@@ -162,7 +162,7 @@
    "type": "supplier",
    "region": "West",
    "address": "Shed 9, S block, Bhosari MIDC\nPune 411026, Maharashtra",
-   "tax_id": "27AAKFB4417M1Z5",
+   "tax_id": "27AAKFB4417M1Z7",
    "lat": 18.63,
    "lon": 73.83
   },
@@ -172,7 +172,7 @@
    "type": "supplier",
    "region": "West",
    "address": "Gala 17, Sativali industrial estate\nVasai East 401208, Maharashtra",
-   "tax_id": "27AAGCV2290Q1ZK",
+   "tax_id": "27AAGCV2290Q1ZM",
    "lat": 19.42,
    "lon": 72.87
   }
@@ -1345,7 +1345,7 @@
   {
    "id": "KAN",
    "name": "Kaveri Appliances North Pvt Ltd (fictional)",
-   "tax_id": "06AAJCK7716N1Z8",
+   "tax_id": "06AAJCK7716N1ZZ",
    "address": "Unit 1104, Tower B, Global Business Park\nGurugram 122002, Haryana",
    "invoice_prefix": "KAN/"
   }

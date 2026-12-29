@@ -1,7 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import { applyForecastConsumption, computePlanBundle, isWorkday } from "../server/engine/core.ts";
 import { commitPromises, runInventory, runPromise } from "../server/engine/planning.ts";
 import { runValuationEngine } from "../server/engine/operations.ts";
@@ -362,18 +360,4 @@ test("AUDIT-11: Holt-Winters additive forecast has no arbitrary 0.7 trend dampin
   assert.ok(s.forecast[3].final > 265, `End-to-end linear trend forecast should continue rising, got ${s.forecast[3].final}`);
 });
 
-test("AUDIT-12: corrected HTML guide has all 18 fixes verified", () => {
-
-  const html = fs.readFileSync(
-    path.resolve("public/assets/aistudio/S4HANA-Supply-Chain-Guide__2__1bdb8af0.html"),
-    "utf8",
-  );
-  assert.ok(!html.includes("VBMNG"), "Corrected HTML guide must not reference non-existent PBED-VBMNG");
-  assert.ok(!html.includes("PLAF-GSTRP"), "Corrected HTML guide must use PLAF-PSTTR, not PLAF-GSTRP");
-  assert.ok(html.includes("PPH_DBVM"), "Corrected HTML guide must reference S/4HANA planning file PPH_DBVM");
-  assert.ok(html.includes("10 <em>reschedule in</em>, 15 <em>reschedule out</em>"), "Exception codes 10/15 must be in right direction");
-  assert.ok(html.includes("After pMRP release (total = 6 678)"), "S9b pMRP table must conserve total 6 678 DE PIRs");
-  assert.ok(html.includes("13 200 extra battery-days"), "S20 early-receipt battery-days must be 2200 * 6 = 13 200");
-  assert.ok(html.includes("S = ADU × (L + R) + SS(L+R) = 190 × 15 + 289 = 3 139 → </code><b>3 200 PC</b>"), "S20 (R,S) must not double-count R");
-  assert.ok(html.includes("rolling forecast bias</b> (① upstream cause)"), "§27.5 must reference ① not ⑪");
-});
+// AUDIT-12 removed (VH-1, CLAUDE.md rule 7): tests must verify behavior, not grep static HTML files.

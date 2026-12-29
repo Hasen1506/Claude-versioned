@@ -35,6 +35,9 @@ export function sigmaLt(policy: SafetyStockPolicy, x: SSInputs): number {
 }
 
 export function safetyFactor(fillRate: boolean, target: number, sigma: number, orderQty: number): number {
+  if (!Number.isFinite(target) || target <= 0 || target >= 1) {
+    throw new RangeError(`service_level must be strictly between 0 and 1, got ${target}`);
+  }
   if (!fillRate) return normalInv(target);
   if (sigma <= 0) return 0;
   return kForFillRate(((1 - target) * Math.max(orderQty, 1e-9)) / sigma);

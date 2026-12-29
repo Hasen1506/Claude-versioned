@@ -67,6 +67,7 @@ export const RULE_TABLE: Record<string, [Severity, string]> = {
   OPEN_PO_BLOCKED_SUPPLIER: ["warning", "Open purchase order with a blocked supplier"],
   PLANNING_MATERIAL_CHAIN: ["warning", "A planning material that is itself a variant: nothing is planned through it"],
   VARIANT_FORECAST: ["warning", "Forecast on a variant forecast through its planning material: both are planned"],
+  GSTIN_CHECKSUM: ["warning", "Indian GSTIN check digit does not match mod-36 verification"],
 };
 
 export const RULES: RuleInfo[] = Object.entries(RULE_TABLE).map(([code, [severity, description]]) => ({ code, severity, description }));

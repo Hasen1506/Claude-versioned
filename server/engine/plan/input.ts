@@ -18,6 +18,8 @@ import { finishedRules } from "../validate/unfinished.ts";
 import { NoWorkingTime, toDay, type Day } from "./time.ts";
 import { isRework, reworkBatches } from "../rework.ts";
 import { batchBalances, readyStock } from "../stocklots.ts";
+import { reversalTarget } from "../reversals.ts";
+import { heldExpiringLots } from "./lots.ts";
 
 /** What holding stock costs a year on top of the cost of capital, when the settings don't say. */
 export const HOLDING_SPREAD = 0.08;
@@ -73,8 +75,29 @@ const shift = (s: Raw): Shift => ({
   weekdays: s.weekdays?.length ? s.weekdays : null,
 });
 
+function checkScrap(raws: unknown[], picked: number, label: string): number {
+  for (const r of raws) {
+    if (typeof r === "number" && !Number.isFinite(r)) {
+      throw new RangeError(`${label} must be a finite number in [0, 1), got ${r}`);
+    }
+  }
+  if (!Number.isFinite(picked) || picked < 0 || picked >= 1) {
+    throw new RangeError(`${label} must be in [0, 1), got ${picked}`);
+  }
+  return picked;
+}
+
+function checkYield(raw: unknown, label: string): number | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0 || raw > 1) {
+    throw new RangeError(`${label} must be in (0, 1], got ${String(raw)}`);
+  }
+  return raw;
+}
+
 const bomItem = (c: Raw) => ({
-  product: c.product, qty: pick(1, c.qty_per, c.qty) ?? 1, scrap: pick(0, c.scrap_rate, c.scrap) ?? 0,
+  product: c.product, qty: pick(1, c.qty_per, c.qty) ?? 1,
+  scrap: checkScrap([c.scrap_rate, c.scrap], pick(0, c.scrap_rate, c.scrap) ?? 0, `component ${c.product} scrap`),
   operation: num(c.operation), fixed_qty: !!c.fixed_qty, valid_from: day(c.valid_from), valid_to: day(c.valid_to),
 });
 
@@ -93,7 +116,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
   // blocked stock can't be used; stock in inspection counts unless the company says it doesn't
   const inspected = d.execution?.quality_in_planning ?? true;
   const balances = ds.batches?.length ? batchBalances(ds) : undefined;
-  const undone = new Set(list(d.movements).map((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1]));
+  const undone = new Set(list(d.movements).map((m) => reversalTarget(m)).filter((id): id is string => id !== null));
   const usable = (lp: Raw): number => {
     const s = readyStock(ds, lp.location, lp.product, balances);   // batches past their last day are not planned with
     return s.blocked || s.inspection || s.expired ? s.ready + (inspected ? s.inspection : 0) : Math.max(0, or(lp.on_hand, 0));
@@ -174,7 +197,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
       overtime_cost_per_hour: or(r.overtime_cost_per_hour, 0), finite: r.finite ?? true,
     })),
     production_sources: list(d.production_sources).map((p) => {
-      const yieldRate = num(p.yield_rate);
+      const yieldRate = checkYield(p.yield_rate, `production_source ${p.id} yield_rate`);
       return {
         id: p.id, location: p.location, product: p.product, output_qty: positive(num(p.output_qty)) ?? 1,
         components: list(p.components).map(bomItem),
@@ -186,14 +209,19 @@ export function canonicalPlanInput(ds: Dataset): Data {
           run_hours_per_unit: or(o.run_hours_per_unit, 0), batch_qty: positive(num(o.batch_qty)),
           batch_hours: or(o.batch_hours, 0), labor_resource: str(o.labor_resource),
           labor_hours_per_unit: or(o.labor_hours_per_unit, 0), queue_workdays: or(o.queue_workdays, 0),
-          parallel_units: positive(num(o.parallel_units)), scrap: or(o.scrap, 0),
+          parallel_units: positive(num(o.parallel_units)),
+          scrap: checkScrap([o.scrap], or(o.scrap, 0), `operation ${p.id}:${or(o.seq, (i + 1) * 10)} scrap`),
           send_ahead_qty: positive(num(o.send_ahead_qty)), alternatives: o.alternatives ?? [], tools: o.tools ?? [],
           subcontract: o.subcontract
             ? { supplier: o.subcontract.supplier, workdays: or(o.subcontract.workdays, 0), cost_per_unit: or(o.subcontract.cost_per_unit, 0) }
             : null,
         })).sort((a, b) => a.seq - b.seq),
         co_products: list(p.co_products).map((c) => ({ product: c.product, qty: c.qty, cost_share: or(c.cost_share, 0) })),
-        assembly_scrap: Math.min(0.99, pick(0, p.scrap_rate, yieldRate !== null && yieldRate > 0 ? 1 - yieldRate : null, p.assembly_scrap) ?? 0),
+        assembly_scrap: checkScrap(
+          [p.scrap_rate, p.assembly_scrap],
+          pick(0, p.scrap_rate, yieldRate !== null ? 1 - yieldRate : null, p.assembly_scrap) ?? 0,
+          `production_source ${p.id} scrap`,
+        ),
         fixed_lead_time_workdays: num(p.fixed_lead_time_workdays) ?? num(p.lead_time_days),
         min_lot: or(p.min_lot, 0), max_lot: positive(num(p.max_lot)), full_batches: p.full_batches ?? true,
         conversion_cost_per_unit: pick(0, p.unit_cost, p.conversion_cost_per_unit) ?? 0,
@@ -276,6 +304,36 @@ export function canonicalPlanInput(ds: Dataset): Data {
     quality_in_planning: inspected,
     inspection: list((ds as unknown as Raw).quality_lots).filter((l) => l.status !== "closed" && l.remaining_qty > 0).map((l) => ({ location: l.location, product: l.product, qty: l.remaining_qty })),
   });
+  if (data.batches.length) {
+    const start = data.settings.planning_start;
+    const heldLots = heldExpiringLots(data, inspected);
+    for (const lp of data.location_products) {
+      if (!lp.order_stock.length) continue;
+      const node = `${lp.location}\u0001${lp.product}`;
+      const rem = new Map<string, [Day, number, string][]>();
+      for (const os of lp.order_stock) {
+        if (os.qty <= 1e-9) continue;
+        const heldKey = `${node}\u0001${os.order}`;
+        let lots = rem.get(heldKey);
+        if (!lots) {
+          lots = (heldLots.get(heldKey) ?? []).map(([exp, q, b]): [Day, number, string] => [exp, q, b]);
+          rem.set(heldKey, lots);
+        }
+        let undated = os.qty;
+        let expired = 0;
+        for (let i = lots.length - 1; i >= 0 && undated > 1e-9; i--) {
+          const [last, qty] = lots[i];
+          const take = Math.min(qty, undated);
+          if (take > 1e-9) {
+            if (last < start) expired += take;
+            lots[i][1] -= take;
+            undated -= take;
+          }
+        }
+        if (expired > 1e-9) os.qty = Math.max(0, os.qty - expired);
+      }
+    }
+  }
   drawsToCome(data, d);
   return data;
 }
@@ -285,13 +343,21 @@ export function canonicalPlanInput(ds: Dataset): Data {
 function drawsToCome(data: Data, d: Raw): void {
   const silent = new Set(list(d.receipts).filter((r) => r.kind !== "purchase" && !r.reservations && !/^RWK-/.test(r.id ?? "")).map((r) => r.id));
   if (!silent.size) return;
-  const undone = new Set(list(d.movements).map((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1]));
+  const rawMoves = list(d.movements);
+  const moveIds = new Set(rawMoves.map((m) => m.id).filter(Boolean));
+  const undone = new Set(rawMoves.map((m) => reversalTarget(m)).filter((id): id is string => id !== null));
   for (const rc of data.receipts) {
     if (!silent.has(rc.id) || rc.qty <= 0) continue;
     if (rc.kind === "transfer") {
       const lane = data.laneById.get(rc.source ?? ""), from = lane?.origin ?? (data.locationById.has(rc.source ?? "") ? rc.source! : null);
       if (!from || from === rc.location) continue;
-      const moved = (type: string, at: string) => list(d.movements).filter((m) => m.reference === rc.id && m.type === type && m.location === at && m.product === rc.product && !undone.has(m.id)).reduce((t, m) => t + or(m.qty, 0), 0);
+      const moved = (type: string, at: string) => rawMoves.reduce((t, m) => {
+        if (m.reference !== rc.id || m.type !== type || m.location !== at || m.product !== rc.product) return t;
+        if (undone.has(m.id)) return t;
+        const rev = reversalTarget(m);
+        if (rev !== null && moveIds.has(rev)) return t;
+        return t + (rev !== null ? -or(m.qty, 0) : or(m.qty, 0));
+      }, 0);
       const left = rc.qty + moved("receipt", rc.location) - moved("transfer_out", from);
       if (left > 1e-6) rc.reservations = [{ location: from, product: rc.product, qty: left, date: rc.start_date ?? rc.due_date - (lane ? transitWholeDays(planningMode(lane).transit_days) : 0) }];
       continue;

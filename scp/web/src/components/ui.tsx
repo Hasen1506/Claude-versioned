@@ -83,17 +83,43 @@ export function useKeepInView(bar: RefObject<HTMLElement>, chosen: string, value
 }
 
 /** `more` marks the tabs used now and then: they wait under "More", and the open one of them stands in the row. */
-export function Tabs<T extends string>({ tabs, value, onChange }: {
-  tabs: { id: T; label: string; count?: number; more?: boolean }[]; value: T; onChange: (v: T) => void;
+export function Tabs<T extends string>({ tabs, value, onChange, idPrefix, label }: {
+  tabs: { id: T; label: string; count?: number; more?: boolean }[];
+  value: T;
+  onChange: (v: T) => void;
+  /** When set, attaches `id` and `aria-controls={`${idPrefix}-panel-${t.id}`}` matching `<TabPanel idPrefix={idPrefix} tab={t.id} />`. */
+  idPrefix?: string;
+  label?: string;
 }) {
   const bar = useRef<HTMLDivElement>(null);
   useKeepInView(bar, "[aria-selected=true]", value);
+  const visible = tabs.filter((t) => !t.more || t.id === value);
   const later = tabs.filter((t) => t.more && t.id !== value);
+  const onTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let next = -1;
+    if (e.key === "ArrowRight") next = (idx + 1) % visible.length;
+    else if (e.key === "ArrowLeft") next = (idx - 1 + visible.length) % visible.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = visible.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    const target = visible[next];
+    if (!target) return;
+    onChange(target.id);
+    bar.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+  };
   const row = (
-    <div ref={bar} className="tabs" role="tablist">
-      {tabs.filter((t) => !t.more || t.id === value).map((t) => (
+    <div ref={bar} className="tabs" role="tablist" aria-label={label}>
+      {visible.map((t, idx) => (
         // a page's settings tab sits apart at the end, so the tabs for the work itself read first
-        <button key={t.id} role="tab" aria-selected={t.id === value} className={`tab ${t.id === value ? "active" : ""} ${t.id === "settings" ? "aside" : ""}`}
+        <button key={t.id}
+          id={idPrefix ? `${idPrefix}-tab-${t.id}` : undefined}
+          role="tab"
+          aria-selected={t.id === value}
+          aria-controls={idPrefix ? `${idPrefix}-panel-${t.id}` : undefined}
+          tabIndex={t.id === value ? 0 : -1}
+          className={`tab ${t.id === value ? "active" : ""} ${t.id === "settings" ? "aside" : ""}`}
+          onKeyDown={(e) => onTabKeyDown(e, idx)}
           onClick={() => onChange(t.id)}>
           {t.label}
           {!!t.count && <span className="count">{t.count}</span>}
@@ -113,11 +139,25 @@ export function Tabs<T extends string>({ tabs, value, onChange }: {
   );
 }
 
-/** A button that opens a short list of choices. Escape, a click outside or a choice closes it. */
+/** Companion panel for `<Tabs idPrefix={...} />` providing `role="tabpanel"` and `aria-labelledby`. */
+export function TabPanel({ idPrefix, tab, active = true, className, children }: {
+  idPrefix: string; tab: string; active?: boolean; className?: string; children: ReactNode;
+}) {
+  if (!active) return null;
+  return (
+    <div id={`${idPrefix}-panel-${tab}`} role="tabpanel" aria-labelledby={`${idPrefix}-tab-${tab}`} className={className} tabIndex={0}>
+      {children}
+    </div>
+  );
+}
+
+/** A button that opens a short list of choices. Escape, arrows, Home/End, a click outside or a choice navigates/closes it. */
 export function MenuButton({ label, name = label, className = "btn", children }: { label: string; name?: string; className?: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const items = () => [...(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? [])];
   useEffect(() => {
     if (!open) return;
     const off = (e: Event) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
@@ -126,10 +166,36 @@ export function MenuButton({ label, name = label, className = "btn", children }:
     document.addEventListener("keydown", esc);
     return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
   }, [open]);
+  const onTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      setOpen(true);
+      requestAnimationFrame(() => {
+        const list = items();
+        (e.key === "ArrowUp" ? list.at(-1) : list[0])?.focus();
+      });
+    }
+  };
+  const onMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const list = items();
+    if (!list.length) return;
+    const i = list.indexOf(document.activeElement as HTMLElement);
+    let next = -1;
+    if (e.key === "ArrowDown") next = (i + 1) % list.length;
+    else if (e.key === "ArrowUp") next = (i - 1 + list.length) % list.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = list.length - 1;
+    if (next >= 0) {
+      e.preventDefault();
+      list[next]?.focus();
+    }
+  };
   return (
     <div className="menu-wrap" ref={ref}>
-      <button ref={button} type="button" className={className} aria-label={name} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>{label} <span aria-hidden>▾</span></button>
-      {open && <div className="menu" role="menu" aria-label={name} onClick={(e) => { if ((e.target as HTMLElement).closest("[data-close]")) setOpen(false); }}>{children}</div>}
+      <button ref={button} type="button" className={className} aria-label={name} aria-haspopup="menu" aria-expanded={open}
+        onKeyDown={onTriggerKeyDown} onClick={() => setOpen(!open)}>{label} <span aria-hidden>▾</span></button>
+      {open && <div ref={menuRef} className="menu" role="menu" aria-label={name} onKeyDown={onMenuKeyDown}
+        onClick={(e) => { if ((e.target as HTMLElement).closest("[data-close]")) setOpen(false); }}>{children}</div>}
     </div>
   );
 }
@@ -195,8 +261,17 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
 /** Cursor-following tooltip for SVG marks. Hit targets are the caller's job (bigger than marks). */
 export function useTooltip() {
   const [tip, setTip] = useState<{ x: number; y: number; content: ReactNode } | null>(null);
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 768;
   const node = tip ? (
-    <div className="tooltip" style={{ left: Math.min(tip.x + 14, window.innerWidth - 330), top: tip.y + 14 }}>
+    <div
+      className="tooltip"
+      role="tooltip"
+      style={{
+        left: Math.max(8, Math.min(tip.x + 14, vw - 330)),
+        top: Math.max(8, tip.y + 14 + 120 > vh ? tip.y - 96 : tip.y + 14),
+      }}
+    >
       {tip.content}
     </div>
   ) : null;

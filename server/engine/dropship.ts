@@ -2,7 +2,7 @@
  *  them. The supplier's dispatch note is at once our receipt from them and our delivery to the customer: it is billed to
  *  the customer with the other shipped lines, and the supplier's invoice is matched with it. */
 import type { Dataset, S } from "../types.ts";
-import { fxRateOf, toCompanyCurrency } from "./core.ts";
+import { bookedRate, fxRateOf, toCompanyCurrency } from "./core.ts";
 import { moneyRounder } from "./money.ts";
 import { dispatchKey, shippedOn, standing, thirdPartyOf, toDispatch, type ThirdParty } from "./outsideRecords.ts";
 import { lineRate, priceLine } from "./prices.ts";
@@ -85,9 +85,14 @@ export const DROPSHIP = { order, send_order: sendOrder, dispatch, reverse_dispat
 export function dropShipView(ds: Dataset, asOf = today(ds)): S["DropShipView"] {
   const round = moneyRounder(currencyOf(ds)), billed = new Set((ds.invoices ?? []).filter((i) => !i.cancelled && i.kind !== "credit_note").flatMap((i) => (i.lines ?? []).flatMap((l) => l.movements ?? []))), invoiced = invoicedOn(ds).net;
   const orders = thirdPartyOf(ds).map((o): S["ThirdPartyRow"] => {
-    const shipped = shippedOn(o), done = r6(sum(standing(o).filter((s) => billed.has(dispatchKey(o.id, s.n))), (s) => s.qty)), left = toDispatch(o), count = shipped > 0 && left <= EPS ? shipped : o.qty, currency = o.currency || currencyOf(ds);
+    const live = standing(o), shipped = shippedOn(o), done = r6(sum(live.filter((s) => billed.has(dispatchKey(o.id, s.n))), (s) => s.qty)), left = toDispatch(o), count = shipped > 0 && left <= EPS ? shipped : o.qty, currency = o.currency || currencyOf(ds);
+    const allBooked = live.length > 0 && live.every((s) => !!s.fx_rate && s.fx_rate > 0);
+    const known = rateKnown(ds, currency) || (left <= EPS && allBooked);
+    const costBase = live.length
+      ? sum(live, (s) => s.qty * o.cost * bookedRate(ds, { currency, fx_rate: s.fx_rate })) + (shipped > 0 && left <= EPS ? 0 : left * toCompanyCurrency(ds, o.cost, currency))
+      : count * toCompanyCurrency(ds, o.cost, currency);
     return { id: o.id, customer: o.customer, customer_name: nameOf(ds, o.customer), product: o.product, product_name: nameOf(ds, o.product), supplier: o.supplier, supplier_name: nameOf(ds, o.supplier), qty: o.qty, date: o.date, price: o.price, cost: o.cost, currency,
-      margin: rateKnown(ds, currency) ? round(count * (o.price - toCompanyCurrency(ds, o.cost, currency))) : null, ordered_on: o.ordered_on, sent_on: o.sent_on ?? null, shipped, billed: done, supplier_invoiced: r6(invoiced.get(o.id) ?? 0),
+      margin: known ? round(count * o.price - costBase) : null, ordered_on: o.ordered_on, sent_on: o.sent_on ?? null, shipped, billed: done, supplier_invoiced: r6(invoiced.get(o.id) ?? 0),
       status: o.cancelled ? "cancelled" : !shipped ? (o.sent_on ? "sent" : "to send") : left > EPS ? "partly dispatched" : done >= shipped - EPS ? "billed" : "dispatched",
       late: left > EPS && o.date < asOf, shipments: o.shipments!, customer_ref: o.customer_ref ?? "", note: o.note ?? "" };
   }).sort((a, b) => b.id.localeCompare(a.id));

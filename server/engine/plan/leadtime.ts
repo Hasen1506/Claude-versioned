@@ -6,7 +6,7 @@ import { cmp, nodeKey, nodeLoc, nodeProd, type Calendar, type Data, type Locatio
   type ProductionSource, type TransportLane } from "./model.ts";
 import type { SupplyOption } from "./network.ts";
 import { entering, needs } from "./structure.ts";
-import { dayCapacity, NoWorkingTime, toIso, WorkCalendar, type Day } from "./time.ts";
+import { dayCapacity, mergeIntervals, NoWorkingTime, shiftWindows, toIso, WorkCalendar, type Day } from "./time.ts";
 
 const DEFAULT_CALENDAR: Calendar = { id: "SYS-MON-FRI", workdays: [0, 1, 2, 3, 4], holidays: [] };
 const cals = new WeakMap<Calendar, WorkCalendar>();
@@ -117,17 +117,17 @@ function opWorkdays(ds: Data, ps: ProductionSource, good: number): Dur[] {
 }
 
 /** Productive hours one unit delivers on a usual working day (the average over the weekdays shifts run). */
-export function hoursPerWorkdayPerUnit(r: { shifts: { start: string; end: string; break_minutes: number; weekdays: number[] | null }[];
+export function hoursPerWorkdayPerUnit(r: { shifts: { start: string; end: string; break_minutes: number; break_start?: string | null; weekdays: number[] | null }[];
   shifts_per_day: number; hours_per_shift: number; efficiency: number }): number {
   if (!r.shifts.length) return r.shifts_per_day * r.hours_per_shift * r.efficiency;
-  const mins = (s: string) => +s.slice(0, s.indexOf(":")) * 60 + +s.slice(s.indexOf(":") + 1);
   const worked: number[] = [];
   for (let d = 0; d < 7; d++) {
-    let h = 0;
-    for (const s of r.shifts) {
-      if (s.weekdays?.length && !s.weekdays.includes(d)) continue;
-      h += ((((mins(s.end) - mins(s.start)) % 1440) + 1440) % 1440 || 1440) / 60 - s.break_minutes / 60;
-    }
+    const wins = mergeIntervals(
+      r.shifts
+        .filter((s) => !s.weekdays?.length || s.weekdays.includes(d))
+        .flatMap((s) => shiftWindows({ ...s, break_start: s.break_start ?? null })),
+    );
+    const h = wins.reduce((sum, [a, b]) => sum + (b - a), 0);
     if (h > 0) worked.push(h);
   }
   return worked.length ? (worked.reduce((a, b) => a + b, 0) / worked.length) * r.efficiency : 0;

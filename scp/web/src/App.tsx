@@ -32,7 +32,7 @@ import {
   type IndustryProfile,
 } from "./lib/industryProfile";
 import { closestFromTarget, isEditableTarget, pageDocumentTitle } from "./lib/domGuards";
-import { freshness, isModified, planFreshness, store, useStore, NO_ISSUES } from "./state/store";
+import { freshness, isModified, planFreshness, store, useStore, NO_ISSUES, type Freshness, type RunKey } from "./state/store";
 
 /** Retry a dynamic chunk once and perform a single guarded reload if a server rebuild rotated hashed asset filenames. */
 function lazyWithRetry<T extends ComponentType<any>>(factory: () => Promise<{ default: T }>) {
@@ -149,7 +149,7 @@ export function App() {
   // the S&OP cycle moved out of the capacity plan's tabs (N351): its old link opens it where it is now
   const page = route[0] === "sop" && route[1] === "cycle" ? "cycle" : route[0] || "home";
   const companyId = useStore((s) => s.company?.id);
-  const signedIn = useStore((s) => !!s.session);
+  const signedIn = useStore((s) => !!s.session && !s.session.ended);
   const signedOut = useStore((s) => !s.session || !!s.session.ended);
   useEffect(() => { if (ds) markVisited(page); }, [page, ds]);
   useEffect(() => {
@@ -224,7 +224,9 @@ export function App() {
   if (supplier) {
     return (
       <>
-        <Suspense fallback={<p className="faint">Opening your orders…</p>}><SupplierPortal token={route[1]} /></Suspense>
+        <PageErrorBoundary resetKey={route.join("/")}>
+          <Suspense fallback={<p className="faint">Opening your orders…</p>}><SupplierPortal token={route[1]} /></Suspense>
+        </PageErrorBoundary>
         <ConfirmDialogHost />
         <PrintPreviewHost />
       </>
@@ -235,7 +237,9 @@ export function App() {
   if (isRootRoute || (!ds && page !== "proof" && page !== "privacy" && page !== "account" && page !== "start" && page !== "new")) {
     return (
       <>
-        <LandingPage />
+        <PageErrorBoundary resetKey={route.join("/")}>
+          <LandingPage />
+        </PageErrorBoundary>
         <ConfirmDialogHost />
         <PrintPreviewHost />
       </>
@@ -244,7 +248,9 @@ export function App() {
   if (signInCovers(route, signedOut)) {
     return (
       <>
-        <SignInPage route={route} onSignOut={() => void signOut()} />
+        <PageErrorBoundary resetKey={route.join("/")}>
+          <SignInPage route={route} onSignOut={() => void signOut()} />
+        </PageErrorBoundary>
         <ConfirmDialogHost />
       </>
     );
@@ -752,11 +758,14 @@ function TopBar({
   const exportJson = () => {
     if (!ds) return;
     const blob = new Blob([JSON.stringify(ds, null, 1)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = `${(ds.settings.company_name || "network").replace(/[^\w-]+/g, "_")}.json`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(a.href);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
   };
 
   return (
@@ -891,16 +900,22 @@ function Rail({
   route: string[];
   profile: IndustryProfile;
 }) {
-  const s = useStore((x) => x);
   const [mode, setMode] = useWorkspaceMode();
-  const issues = s.validation?.issues ?? NO_ISSUES;
-  const errors = issues.filter((i) => i.severity === "error").length + s.schemaErrors.length;
-  const tower = s.runs.tower.data;
-  const offTrack = tower?.ok ? tower.kpis.filter((k) => k.status === "critical").length : 0;
+  const { groups: navGroups } = adaptNavForIndustry(filterNavForMode(NAV, mode), profile, true); // the industry's words, never fewer pages
+  const errors = useStore((s) => (s.validation?.issues ?? NO_ISSUES).filter((i) => i.severity === "error").length + s.schemaErrors.length);
+  const offTrack = useStore((s) => {
+    const tower = s.runs.tower.data;
+    return tower?.ok && freshness(s, "tower") !== "none" ? tower.kpis.filter((k) => k.status === "critical").length : 0;
+  });
+  const planning = useStore((s) => !!s.planning);
+  const hasLocs = useStore((s) => !!s.dataset?.locations?.length);
+  const live = useStore((s) => !!s.company?.live);
+  const hasSession = useStore((s) => !!s.session);
+  const runItems = navGroups.flatMap((g) => g.items).filter((it): it is NavItem & { run: RunKey } => !!it.run);
+  const freshSig = useStore((s) => runItems.map((it) => `${it.id}:${freshness(s, it.run)}`).join("|"));
+  const freshMap = new Map(freshSig ? freshSig.split("|").map((p) => { const i = p.lastIndexOf(":"); return [p.slice(0, i), p.slice(i + 1) as Freshness] as const; }) : []);
   const active = navItemFor(page);
   const fullRoute = route.slice(0, 2).join("/") || "home";
-  const live = !!s.company?.live;
-  const { groups: navGroups } = adaptNavForIndustry(filterNavForMode(NAV, mode), profile, true); // the industry's words, never fewer pages
   const isItemActive = (id: string) => {
     if (id.includes("/")) return fullRoute === id;
     if (id === "msme") return (page === "msme" && !route[1]) || (mode === "msme" && (page === "home" || !page));
@@ -909,9 +924,9 @@ function Rail({
   };
   const right = (it: NavItem) => {
     if (it.id === "setup" && errors) return <Badge sev="error">{errors}</Badge>;
-    if (it.id === "tower" && offTrack && freshness(s, "tower") !== "none") return <span className="rail-count" title={`${offTrack} measures off target`}>{offTrack}</span>;
-    if (!it.run || s.planning || !s.dataset?.locations?.length) return null;
-    const f = freshness(s, it.run);
+    if (it.id === "tower" && offTrack) return <span className="rail-count" title={`${offTrack} measures off target`}>{offTrack}</span>;
+    if (!it.run || planning || !hasLocs) return null;
+    const f = freshMap.get(it.id) ?? "none";
     if (f === "fresh") return null;
     return <span className={`rail-dot ${f}`} title={f === "stale" ? "Out of date: the data changed after this was calculated" : "Not calculated yet"}>
       <span className="sr">{f === "stale" ? "out of date" : "not calculated"}</span></span>;
@@ -925,7 +940,7 @@ function Rail({
             const on = isItemActive(it.id);
             return (
               <a key={it.id} className={`rail-item ${on ? "active" : ""}`} href={href(...it.id.split("/"))} title={it.question}
-                aria-current={on ? "page" : undefined} data-fresh={it.run ? freshness(s, it.run) : undefined}>
+                aria-current={on ? "page" : undefined} data-fresh={it.run ? (freshMap.get(it.id) ?? "none") : undefined}>
                 <RailIcon id={it.id} />
                 <span className="rail-text">{it.label}</span>{right(it)}
               </a>
@@ -938,7 +953,7 @@ function Rail({
           onClick={() => setMode(mode === "guided" ? "expert" : "guided")}>{mode === "guided" ? "Show all pages" : "Show fewer pages"}</button>
       </div>}
       <div className="rail-foot">
-        <a className={page === "account" || page === "history" ? "active" : ""} href={href("account")}>{s.session ? "Account" : "Sign in"}</a>
+        <a className={page === "account" || page === "history" ? "active" : ""} href={href("account")}>{hasSession ? "Account" : "Sign in"}</a>
         {live && <a className={page === "connections" ? "active" : ""} href={href("connections")}>Connections</a>}
         <a className={page === "proof" ? "active" : ""} href={href("proof")}>Proof</a>
       </div>
@@ -948,20 +963,24 @@ function Rail({
 
 /** Tabs across the top of a section with more than one page (Supply, Customer orders, Set up). */
 function SectionTabs({ item, page }: { item: NavItem; page: string }) {
-  const s = useStore((x) => x);
-  const errors = (s.validation?.issues ?? NO_ISSUES).filter((i) => i.severity === "error").length + s.schemaErrors.length;
+  const errors = useStore((s) => (s.validation?.issues ?? NO_ISSUES).filter((i) => i.severity === "error").length + s.schemaErrors.length);
+  const planning = useStore((s) => !!s.planning);
+  const tabs = item.tabs!;
+  const freshSig = useStore((s) => tabs.map((t) => `${t.id}:${t.run ? freshness(s, t.run) : ""}`).join("|"));
+  const freshMap = new Map(freshSig ? freshSig.split("|").map((p) => { const i = p.lastIndexOf(":"); return [p.slice(0, i), p.slice(i + 1) as Freshness | ""] as const; }) : []);
   const bar = useRef<HTMLElement>(null);
   useKeepInView(bar, "a.on", page);
   return (
     <nav ref={bar} className="section-tabs" aria-label={`${item.label} pages`}>
-      {item.tabs!.map((t) => {
-        const f = t.run ? freshness(s, t.run) : undefined;
+      {tabs.map((t) => {
+        const rawF = freshMap.get(t.id);
+        const f = rawF ? (rawF as Freshness) : undefined;
         return (
           <a key={t.id} href={href(t.id)} className={t.id === page ? "on" : ""} aria-current={t.id === page ? "page" : undefined}
             title={t.question} data-fresh={f}>
             {t.label}
             {t.id === "readiness" && errors > 0 && <Badge sev="error">{errors}</Badge>}
-            {f === "stale" && !s.planning && <span className="rail-dot stale" title="Out of date: the data changed after this was calculated"><span className="sr">out of date</span></span>}
+            {f === "stale" && !planning && <span className="rail-dot stale" title="Out of date: the data changed after this was calculated"><span className="sr">out of date</span></span>}
           </a>
         );
       })}

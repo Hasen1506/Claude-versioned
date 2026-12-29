@@ -26,8 +26,30 @@ export class SalesLimits {
     const family = this.ds.productById.get(product)?.family, levels: Allocation[][] = [];
     for (const scope of [this.limits.filter((a) => family && a.family === family), this.limits.filter((a) => a.product === product)]) {
       const mine = scope.filter((a) => a.customers.includes(location));
-      const level = mine.length ? mine : scope.filter((a) => !a.customers.length);
-      if (level.length) levels.push([...level].sort((a, b) => a.start - b.start));
+      if (!mine.length) {
+        const general = scope.filter((a) => !a.customers.length);
+        if (general.length) levels.push([...general].sort((a, b) => a.start - b.start));
+        continue;
+      }
+      const merged: Allocation[] = [...mine];
+      for (const g of scope) {
+        if (g.customers.length) continue;
+        let parts: [Day, Day][] = [[g.start, g.end]];
+        for (const m of mine) {
+          const next: [Day, Day][] = [];
+          for (const [s, e] of parts) {
+            if (m.end <= s || m.start >= e) next.push([s, e]);
+            else {
+              if (s < m.start) next.push([s, m.start]);
+              if (m.end < e) next.push([m.end, e]);
+            }
+          }
+          parts = next;
+          if (!parts.length) break;
+        }
+        for (const [s, e] of parts) if (e > s) merged.push({ ...g, start: s, end: e });
+      }
+      levels.push(merged.sort((a, b) => a.start - b.start));
     }
     return levels;
   }

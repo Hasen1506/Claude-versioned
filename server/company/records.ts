@@ -90,7 +90,47 @@ const dir = (id: string) => `companies/${id}`;
 const nowIso = () => new Date().toISOString();
 const copy = <T>(x: T): T => structuredClone(x);
 export const hashSecret = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
+export function sameHash(a: string, b: string): boolean {
+  const ba = Buffer.from(a, "utf8"), bb = Buffer.from(b, "utf8");
+  return ba.length > 0 && ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
 export const newId = (prefix: string) => `${prefix}-${crypto.randomBytes(8).toString("hex")}`;
+
+interface UsageStats {
+  links?: Record<string, { last_used: string; uses: number }>;
+  keys?: Record<string, { last_used: string }>;
+}
+const usageFile = (c: Company) => `${dir(c.id)}/usage.json`;
+const readUsage = (c: Company): UsageStats => readJson<UsageStats>(usageFile(c)) ?? {};
+const newerIso = (a: string | null, b: string | undefined) => (!b ? a : !a || b > a ? b : a);
+export function applyLinkUsage(c: Company, links: PortalLink[]): PortalLink[] {
+  const stats = readUsage(c).links;
+  if (!stats) return links;
+  return links.map((l) => {
+    const u = Object.hasOwn(stats, l.id) ? stats[l.id] : undefined;
+    return u ? { ...l, last_used: newerIso(l.last_used, u.last_used), uses: Math.max(l.uses, u.uses) } : l;
+  });
+}
+export function touchLinkUsage(c: Company, link: PortalLink): void {
+  const u = readUsage(c), prev = u.links && Object.hasOwn(u.links, link.id) ? u.links[link.id] : undefined;
+  const lastUsed = newerIso(link.last_used, prev?.last_used), uses = Math.max(link.uses, prev?.uses ?? 0), now = Date.now();
+  if (lastUsed && now - Date.parse(lastUsed) <= 60_000) return;
+  files.write(usageFile(c), JSON.stringify({ ...u, links: { ...u.links, [link.id]: { last_used: new Date(now).toISOString(), uses: uses + 1 } } }));
+}
+export function applyKeyUsage(c: Company, keys: ApiKey[]): ApiKey[] {
+  const stats = readUsage(c).keys;
+  if (!stats) return keys;
+  return keys.map((k) => {
+    const u = Object.hasOwn(stats, k.id) ? stats[k.id] : undefined;
+    return u ? { ...k, last_used: newerIso(k.last_used, u.last_used) } : k;
+  });
+}
+export function touchKeyUsage(c: Company, key: ApiKey): void {
+  const u = readUsage(c), prev = u.keys && Object.hasOwn(u.keys, key.id) ? u.keys[key.id] : undefined;
+  const lastUsed = newerIso(key.last_used, prev?.last_used), now = Date.now();
+  if (lastUsed && now - Date.parse(lastUsed) <= 3_600_000) return;
+  files.write(usageFile(c), JSON.stringify({ ...u, keys: { ...u.keys, [key.id]: { last_used: new Date(now).toISOString() } } }));
+}
 
 for (const key of files.list("companies/")) {
   const { id } = readJson<{ id: string }>(key)!;
@@ -131,14 +171,59 @@ function readLog<T extends { seq: number; user: string; user_id: string }>(key: 
     } catch { /* cut short */ }
   }
   return [...bySeq.values()].sort((a, b) => b.seq - a.seq)
-    .map(({ user_id, ...row }) => (forgotten.has(user_id) ? { ...row, user: "Deleted account" } : row));
+    .map(({ user_id, ...row }) => {
+      if (!forgotten.has(user_id)) return row;
+      const oldName = row.user;
+      const out = { ...row, user: "Deleted account" } as Omit<T, "user_id"> & { summary?: string };
+      if (oldName && oldName !== "Deleted account" && typeof out.summary === "string" && out.summary.includes(oldName)) {
+        out.summary = out.summary.replaceAll(oldName, "Deleted account");
+      }
+      return out;
+    });
 }
 
 /** Accounts that were deleted: what they did stays in the histories, without their name. */
 const forgotten = new Set(readJson<string[]>("forgotten.json") ?? []);
+export function scrubDeletedUser(userId: string, knownName?: string): void {
+  const DELETED = "Deleted account";
+  for (const c of companies.values()) {
+    const names = new Set<string>();
+    if (knownName?.trim()) names.add(knownName.trim());
+    for (const s of Object.values(c.saves)) if (s.by_id === userId && s.by && s.by !== DELETED) names.add(s.by);
+    for (const h of c.held) if (h.by_id === userId && h.by && h.by !== DELETED) names.add(h.by);
+    for (const line of (files.read(`${dir(c.id)}/history.ndjson`)?.toString("utf-8") ?? "").split("\n")) {
+      if (!line) continue;
+      try {
+        const row = JSON.parse(line) as Partial<HistoryRow>;
+        if (row.user_id === userId && row.user && row.user !== DELETED) names.add(row.user);
+      } catch { /* ignore truncated line */ }
+    }
+    const activeNames = new Set(c.members.filter((m) => m.user_id !== userId).map((m) => m.name));
+    const safeNames = new Set([...names].filter((n) => !activeNames.has(n)));
+    let dirty = false;
+    const scrubName = (v: string) => (safeNames.has(v) ? (dirty = true, DELETED) : v);
+    const saves = { ...c.saves };
+    for (const [rev, s] of Object.entries(saves)) if (s.by_id === userId && s.by !== DELETED) { saves[Number(rev)] = { ...s, by: DELETED }; dirty = true; }
+    const held = c.held.map((h) => {
+      let next = h;
+      if (h.by_id === userId && h.by !== DELETED) { next = { ...next, by: DELETED }; dirty = true; }
+      if (safeNames.has(next.decided_by)) { next = { ...next, decided_by: DELETED }; dirty = true; }
+      return next;
+    });
+    const latest = c.saves[c.revision];
+    const updated_by = latest?.by_id === userId && c.updated_by !== DELETED ? (dirty = true, DELETED) : scrubName(c.updated_by);
+    const commands = c.commands.map((cmd) => (safeNames.has(cmd.by) ? (dirty = true, { ...cmd, by: DELETED }) : cmd));
+    const messages = c.messages.map((m) => (safeNames.has(m.by) ? (dirty = true, { ...m, by: DELETED }) : m));
+    const portalLinks = c.portalLinks.map((l) => (safeNames.has(l.created_by) ? (dirty = true, { ...l, created_by: DELETED }) : l));
+    const apiKeys = c.apiKeys.map((k) => (safeNames.has(k.created_by) ? (dirty = true, { ...k, created_by: DELETED }) : k));
+    const invites = c.invites.map((i) => (safeNames.has(i.by) ? (dirty = true, { ...i, by: DELETED }) : i));
+    if (dirty) change(c, () => { Object.assign(c, { saves, held, updated_by, commands, messages, portalLinks, apiKeys, invites }); });
+  }
+}
 export function forget(userId: string): void {
-  files.write("forgotten.json", JSON.stringify([...forgotten, userId]));
   forgotten.add(userId);
+  files.write("forgotten.json", JSON.stringify([...forgotten]));
+  scrubDeletedUser(userId);
 }
 
 // ---- reading --------------------------------------------------------------------------------------------------------
@@ -201,11 +286,17 @@ export function workingCopy(c: Company, sent: { dataset?: unknown; patch?: unkno
   return copy(sent.dataset);
 }
 
+function isIsoDate(s: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const t = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === s;
+}
+
 /** Unfinished records may be saved; something that is not a company's data at all may not. */
 function isCompany(x: unknown): x is Dataset {
   if (x === null || typeof x !== "object" || "$ref" in x) return false;
   const d = x as Doc, start = (d.settings as Doc | null | undefined)?.planning_start;
-  return typeof start === "string" && /^\d{4}-\d{2}-\d{2}$/.test(start) && Array.isArray(d.locations) && Array.isArray(d.products);
+  return typeof start === "string" && isIsoDate(start) && Array.isArray(d.locations) && Array.isArray(d.products);
 }
 
 export function history(c: Company, before?: number) {
@@ -247,16 +338,17 @@ const SUPPLIER_LISTS = new Set(["receipts", "purchase_orders", "shipping_notices
  * master-data part waits for a second person and the rest is saved: `held` says so, and `dataset` is what was saved.
  */
 export function commitCompanyDataset(c: Company, actor: Actor, dataset: Dataset, base: number,
-  o: { action: string; note?: string; approved?: boolean; summary?: string; sentAs?: string }): CommitResult {
+  o: { action: string; note?: string; approved?: boolean; summary?: string; sentAs?: string; sentData?: Buffer }): CommitResult {
   if (ROLE_RANK[actor.role] < ROLE_RANK.planner) throw new Refused("You can look at this company but not change it. Ask an owner to make you a planner.", 403);
   const own = base !== c.revision && sameWindow(c, actor, base);
   if (base !== c.revision && !own) {
     throw new Refused(`${c.updated_by} saved this company after you opened it.`, 409, {
       revision: c.revision, updated_by: c.updated_by, updated_at: c.updated_at, self: c.saves[c.revision]?.by_id === actor.id });
   }
+  const ownerRestore = o.action === "restored" && actor.role === "owner" && actor.via === "member";
   const before = c.dataset as unknown as Doc;
   let after = actor.via === "member" ? stampEntrants(before, dataset as unknown as Doc, actor.email) : dataset as unknown as Doc;
-  if (o.action !== "restored") after = keepGiven(before as unknown as Dataset, after as unknown as Dataset) as unknown as Doc;
+  if (!ownerRestore) after = keepGiven(before as unknown as Dataset, after as unknown as Dataset) as unknown as Doc;
   if (actor.via !== "supplier") after = stampReleases(before, after, actor.via === "key" ? `${actor.name} (key)` : actor.email);
   if (actor.via !== "supplier") after = stampCounts(before, after, actor.id);
   let changed = changedRecords(before, after);
@@ -282,8 +374,8 @@ export function commitCompanyDataset(c: Company, actor: Actor, dataset: Dataset,
   const unpayable = paymentProblem(before as unknown as Dataset, after as unknown as Dataset, actor.role === "owner" && actor.via === "member");
   if (unpayable) throw new Refused(unpayable, 422);
   // an owner putting an earlier revision back is the one way posted documents go, and the history says so
-  const rewritten = o.action === "restored" ? null : postedProblem(before as unknown as Dataset, after as unknown as Dataset);
-  if (rewritten) throw new Refused(rewritten, 422);
+  const rewritten = ownerRestore ? null : postedProblem(before as unknown as Dataset, after as unknown as Dataset);
+  if (rewritten) throw new Refused(o.action === "restored" ? `Only an owner can restore over posted documents. ${rewritten}` : rewritten, o.action === "restored" ? 403 : 422);
 
   let held: Held = [];
   if (c.approval && !o.approved && actor.via !== "supplier") {
@@ -291,7 +383,7 @@ export function commitCompanyDataset(c: Company, actor: Actor, dataset: Dataset,
     if (held.length) changed = changedRecords(before, after);
   }
   // a new rate or cost: what was saved without its own keeps the one it had (after the checks: nobody's entry, only what it stood at)
-  const stamps = o.action !== "restored" && changed.length && pastMoves(before as unknown as Dataset, after as unknown as Dataset) ? keepPast(before as unknown as Dataset) : [];
+  const stamps = !ownerRestore && changed.length && pastMoves(before as unknown as Dataset, after as unknown as Dataset) ? keepPast(before as unknown as Dataset) : [];
   if (stamps.length) {
     after = withStamps(after as unknown as Dataset, stamps) as unknown as Doc;
     changed = changedRecords(before, after);
@@ -310,17 +402,30 @@ export function commitCompanyDataset(c: Company, actor: Actor, dataset: Dataset,
     logHistory(next, { revision: null, user: actor.name, user_id: actor.id, action: "held", summary: `waiting for approval (#${request.id}): ${request.summary}`, changes: [] });
   }
   let dropped: number[] = [];
-  if (changed.length) {
-    const revision = c.revision + 1;
-    Object.assign(next, { dataset: after, revision, updated_at: at, updated_by: actor.name });
-    next.saves[revision] = { at, by: actor.name, by_id: actor.id, client: actor.client, note: o.note ?? "", ...(o.sentAs ? { sent_as: o.sentAs } : {}) };
-    files.write(`${dir(c.id)}/rev/${revision}.json.gz`, zlib.gzipSync(JSON.stringify(after), { level: 3 }));
-    files.append(`${dir(c.id)}/changes.ndjson`, fieldChanges(changed).map((f) => `${JSON.stringify({ seq: ++next.seq.change, revision, at, user: actor.name, user_id: actor.id, ...f })}\n`).join(""));
-    logHistory(next, { revision, user: actor.name, user_id: actor.id, action: o.action, summary: [o.note, summary].filter(Boolean).join(": "), changes: lists });
-    dropped = thinned(Object.entries(next.saves).map(([rev, s]) => ({ revision: Number(rev), at: s.at })), Date.now());
-    for (const rev of dropped) delete next.saves[rev];
+  const wroteFiles: string[] = [];
+  try {
+    if (changed.length) {
+      const revision = c.revision + 1;
+      Object.assign(next, { dataset: after, revision, updated_at: at, updated_by: actor.name });
+      next.saves[revision] = { at, by: actor.name, by_id: actor.id, client: actor.client, note: o.note ?? "", ...(o.sentAs ? { sent_as: o.sentAs } : {}) };
+      const revPath = `${dir(c.id)}/rev/${revision}.json.gz`;
+      files.write(revPath, zlib.gzipSync(JSON.stringify(after), { level: 3 }));
+      wroteFiles.push(revPath);
+      if (o.sentData) {
+        const sentPath = sentFile(c, revision);
+        files.write(sentPath, o.sentData);
+        wroteFiles.push(sentPath);
+      }
+      files.append(`${dir(c.id)}/changes.ndjson`, fieldChanges(changed).map((f) => `${JSON.stringify({ seq: ++next.seq.change, revision, at, user: actor.name, user_id: actor.id, ...f })}\n`).join(""));
+      logHistory(next, { revision, user: actor.name, user_id: actor.id, action: o.action, summary: [o.note, summary].filter(Boolean).join(": "), changes: lists });
+      dropped = thinned(Object.entries(next.saves).map(([rev, s]) => ({ revision: Number(rev), at: s.at })), Date.now());
+      for (const rev of dropped) delete next.saves[rev];
+    }
+    write(next);              // the save counts from here
+  } catch (e) {
+    for (const f of wroteFiles) { try { files.remove(f); } catch { /* best-effort cleanup */ } }
+    throw e;
   }
-  write(next);              // the save counts from here
   Object.assign(c, next);
   for (const rev of dropped) for (const f of [`${dir(c.id)}/rev/${rev}.json.gz`, sentFile(c, rev)]) files.remove(f);
   for (const l of listeners) l(c, actor, changed.length ? summary : `waiting for approval: ${request!.summary}`);
@@ -412,9 +517,12 @@ function savedAlready(c: Company, actor: Actor, mine: Dataset, base: Dataset, ba
   return { mine, base: datasetAt(c, r), baseRevision: r, before: new Map(), left: [] };
 }
 
-export function mergeInto(c: Company, actor: Actor, asMine: Dataset, asBase: Dataset, asBaseRevision: number,
+export function mergeInto(c: Company, actor: Actor, asMine: Dataset, _asBase: Dataset, asBaseRevision: number,
   o: { cleanOnly?: boolean; choose?: Record<string, "mine" | "theirs">; preview?: boolean; sent?: string[] }) {
-  const { mine, base, baseRevision, before, left } = savedAlready(c, actor, asMine, asBase, asBaseRevision, o.sent);
+  if (!Number.isInteger(asBaseRevision) || asBaseRevision < 1) throw new Refused("Merging requires a valid base revision.", 422);
+  // Always load the common ancestor from the server revision; never trust a client-supplied base.
+  const serverBase = datasetAt(c, asBaseRevision);
+  const { mine, base, baseRevision, before, left } = savedAlready(c, actor, asMine, serverBase, asBaseRevision, o.sent);
   const since = Object.entries(c.saves).filter(([r]) => Number(r) > baseRevision).map(([, s]) => s);
   const onlyMine = since.length === c.revision - baseRevision && since.every((s) => s.by_id === actor.id);
   const who = onlyMine ? "you" : c.updated_by;
@@ -428,11 +536,13 @@ export function mergeInto(c: Company, actor: Actor, asMine: Dataset, asBase: Dat
   }
   const dataset = merged as unknown as Dataset;
   if (o.preview) return { dataset, report, merged_with: who, saved: false, held: null as HeldRow | null };
-  const r = commitCompanyDataset(c, actor, dataset, c.revision, { action: "merged", note: `merged with ${onlyMine ? "your own earlier save" : `${who}'s save`}${news.length ? `; ordered already, so left out: ${news.join("; ")}` : ""}`, sentAs: o.sent?.at(-1) });
-  if (r.saved) files.write(sentFile(c, c.revision), zlib.gzipSync(JSON.stringify({ sent: asMine, moved: [...inTurn(before, moved)], left: report.left_out }), { level: 3 }));
+  const sentData = zlib.gzipSync(JSON.stringify({ sent: asMine, moved: [...inTurn(before, moved)], left: report.left_out }), { level: 3 });
+  const r = commitCompanyDataset(c, actor, dataset, c.revision, { action: "merged", note: `merged with ${onlyMine ? "your own earlier save" : `${who}'s save`}${news.length ? `; ordered already, so left out: ${news.join("; ")}` : ""}`, sentAs: o.sent?.at(-1), sentData });
   return { dataset: r.dataset ?? dataset, report, merged_with: who, saved: r.saved, held: r.held };
 }
 export type { MergeReport };
+
+const DECISIONS = new Map<string, "approved" | "rejected" | "withdrawn">([["approve", "approved"], ["reject", "rejected"], ["withdraw", "withdrawn"]]);
 
 export function decide(c: Company, actor: Actor, id: number, decision: string, note = ""): CommitResult {
   const h = c.held.find((x) => x.id === id);
@@ -441,7 +551,7 @@ export function decide(c: Company, actor: Actor, id: number, decision: string, n
   const mine = h.by_id === actor.id;
   if (decision === "withdraw" && !mine) throw new Refused(`Only ${h.by} can withdraw their change. Reject it instead.`, 403);
   if (decision !== "withdraw" && mine) throw new Refused("Someone else has to approve or reject your change. You can withdraw it.", 403);
-  const status = ({ approve: "approved", reject: "rejected", withdraw: "withdrawn" } as const)[decision as "approve"];
+  const status = DECISIONS.get(decision);
   if (!status) throw new Refused("Approve, reject or withdraw.", 422);
   let result: CommitResult = { saved: false, summary: `change #${id} ${status}`, held: null, own: false, dataset: null };
   if (decision === "approve") {
@@ -461,8 +571,13 @@ export const heldView = (h: HeldRow, user: Pick<User, "id">) => {
 };
 
 // ---- making, closing, members -----------------------------------------------------------------------------------------
+const MAX_COMPANIES_PER_OWNER = 100;
 export function createCompany(user: User, dataset: Dataset, note = ""): Company {
   if (!isCompany(dataset)) throw new Refused("That is not a company's data, so nothing was saved.", 422);
+  const owned = allCompanies().filter((x) => x.members.some((m) => m.user_id === user.id && m.role === "owner")).length;
+  if (owned >= MAX_COMPANIES_PER_OWNER) {
+    throw new Refused(`You already own the maximum of ${MAX_COMPANIES_PER_OWNER} companies. Delete one you no longer need before creating another.`, 429);
+  }
   const at = nowIso();
   const c: Company = {
     id: newId("co"), dataset: copy(dataset), revision: 1, created_at: at, updated_at: at, updated_by: user.name, approval: false, two_step: false,
@@ -470,10 +585,21 @@ export function createCompany(user: User, dataset: Dataset, note = ""): Company 
     saves: { 1: { at, by: user.name, by_id: user.id, client: "", note } }, seq: { history: 0, change: 0 }, held: [], portalLinks: [], apiKeys: [],
     importJobs: [], messages: [], commands: [],
   };
-  files.write(`${dir(c.id)}/rev/1.json.gz`, zlib.gzipSync(JSON.stringify(dataset)));
-  logHistory(c, { revision: 1, user: user.name, user_id: user.id, action: "created", summary: note || "company created", changes: [] });
-  write(c);
-  files.write(`companies/${c.id}.json`, JSON.stringify({ id: c.id }));   // it exists from here
+  const createdFiles: string[] = [];
+  try {
+    const revPath = `${dir(c.id)}/rev/1.json.gz`;
+    files.write(revPath, zlib.gzipSync(JSON.stringify(dataset)));
+    createdFiles.push(revPath);
+    logHistory(c, { revision: 1, user: user.name, user_id: user.id, action: "created", summary: note || "company created", changes: [] });
+    createdFiles.push(`${dir(c.id)}/history.ndjson`);
+    write(c);
+    createdFiles.push(`${dir(c.id)}/company.json`);
+    files.write(`companies/${c.id}.json`, JSON.stringify({ id: c.id }));   // it exists from here
+    createdFiles.push(`companies/${c.id}.json`);
+  } catch (e) {
+    for (const f of createdFiles) { try { files.remove(f); } catch { /* best-effort cleanup */ } }
+    throw e;
+  }
   companies.set(c.id, c);
   return c;
 }
@@ -501,7 +627,7 @@ export function memberList(c: Company, viewer: Actor, made?: { email: string; li
 
 export function setMember(c: Company, actor: Actor, input: { email?: unknown; role?: unknown; places?: unknown; families?: unknown }) {
   const role = input.role as Role;
-  if (!(role in ROLE_RANK)) throw new Refused("A role is owner, planner or viewer.", 422);
+  if (typeof role !== "string" || !Object.hasOwn(ROLE_RANK, role)) throw new Refused("A role is owner, planner or viewer.", 422);
   const email = String(input.email ?? "").trim().toLowerCase();
   if (!EMAIL.test(email)) throw new Refused("That does not look like an e-mail address.", 422);
   const places = role === "owner" ? [] : tidy(input.places), families = role === "owner" ? [] : tidy(input.families);
@@ -537,9 +663,9 @@ export function removeMember(c: Company, actor: Actor, emailSent: string) {
 
 /** A live invitation by its link. */
 export function inviteByToken(token: string): { c: Company; invite: Invite } | null {
-  const hash = hashSecret(token);
+  const hash = token ? hashSecret(token) : "";
   for (const c of companies.values()) {
-    const invite = c.invites.find((i) => i.token_hash === hash && Date.parse(i.expires_at) > Date.now());
+    const invite = c.invites.find((i) => sameHash(i.token_hash, hash) && Date.parse(i.expires_at) > Date.now());
     if (invite) return { c, invite };
   }
   return null;

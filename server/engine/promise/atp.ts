@@ -9,7 +9,14 @@
 
 export const EPS = 1e-6;
 
-export type AtpSnapshot = [number[], number[], Map<number, number[]>, number[]];
+export type AtpSnapshot = [
+  number[],
+  number[],
+  Map<number, number[]>,
+  number[],
+  number[],
+  { day: number; last: number; qty: number; during?: boolean }[],
+];
 
 export class AtpSeries {
   readonly days: number;
@@ -18,7 +25,7 @@ export class AtpSeries {
   outflow: number[];
   private during: number[]; // the part of the inflow that is finished in the course of the day: a customer can fetch it, a truck leaves without it
   private shipped: number[]; // the part of the outflow that leaves by truck
-  private lots: { day: number; last: number; qty: number }[] = []; // the part of the inflow that expires
+  private lots: { day: number; last: number; qty: number; during?: boolean }[] = []; // the part of the inflow that expires
   /** What must stay good for some days after it leaves (goods on the way to who uses them), by those days; part of the outflow. */
   private longer = new Map<number, number[]>();
   private cached = new Map<number, number[]>();
@@ -41,7 +48,7 @@ export class AtpSeries {
   addIn(day: number, qty: number, last: number | null = null, during = false): void {
     this.inflow[this.i(day)] += qty;
     if (during) this.during[this.i(day)] += qty;
-    if (last !== null && last < this.days - 1 && qty > EPS) this.lots.push({ day: this.i(day), last, qty });
+    if (last !== null && last < this.days - 1 && qty > EPS) this.lots.push({ day: this.i(day), last, qty, ...(during ? { during: true } : {}) });
     this.changed();
   }
 
@@ -68,7 +75,14 @@ export class AtpSeries {
   }
 
   snapshot(): AtpSnapshot {
-    return [this.inflow.slice(), this.outflow.slice(), new Map([...this.longer].map(([k, v]) => [k, v.slice()])), this.shipped.slice()];
+    return [
+      this.inflow.slice(),
+      this.outflow.slice(),
+      new Map([...this.longer].map(([k, v]) => [k, v.slice()])),
+      this.shipped.slice(),
+      this.during.slice(),
+      this.lots.map((l) => ({ ...l })),
+    ];
   }
 
   restore(snap: AtpSnapshot): void {
@@ -76,6 +90,8 @@ export class AtpSeries {
     this.inflow = snap[0].slice();
     this.outflow = snap[1].slice();
     this.shipped = snap[3].slice();
+    this.during = snap[4].slice();
+    this.lots = snap[5].map((l) => ({ ...l }));
     this.changed();
   }
 
@@ -92,10 +108,11 @@ export class AtpSeries {
   }
 
   /** The days played through with `extra` more taken on day `on` that must be good `keep` days longer: what is there less what is
-   *  owed after each event day, what has expired unused so far, and the most that is owed on a day from `on` up to `until`. */
-  private play(events: number[], on = -1, extra = 0, until = this.days, keep = 0): { net: number[]; gone: number[]; owed: number } {
+   *  owed after each event day, what has expired unused so far, and the most that is owed on a day from `on` up to `until`.
+   *  When `morningAt` is given, also computes the stock present before that day's `during` supply finishes that stays good `keep` days longer. */
+  private play(events: number[], on = -1, extra = 0, until = this.days, keep = 0, morningAt = -1): { net: number[]; gone: number[]; owed: number; morning: number } {
     let pool: { last: number; qty: number }[] = [];
-    let wasted = 0, owed = 0;
+    let wasted = 0, owed = 0, morning = 0;
     const backlog = new Map<number, number>(), kinds = [...new Set([0, keep, ...this.longer.keys()])].sort((a, b) => b - a);
     const net: number[] = [], gone: number[] = [];
     const keeps = this.inflow.slice();
@@ -103,6 +120,40 @@ export class AtpSeries {
     for (const d of events) {
       for (const p of pool) if (p.last < d) wasted += p.qty;
       pool = pool.filter((p) => p.last >= d);
+      if (d === morningAt) {
+        const mPool = pool.map((p) => ({ ...p }));
+        const duringLotQty = this.lots.reduce((s, l) => s + (l.day === d && l.during ? l.qty : 0), 0);
+        const mKeep = keeps[d] - Math.max(0, this.during[d] - duringLotQty);
+        if (mKeep > EPS) mPool.push({ last: Infinity, qty: mKeep });
+        for (const l of this.lots) if (l.day === d && !l.during && l.last >= d) mPool.push({ last: l.last, qty: l.qty });
+        if (this.outflow[d] < 0) mPool.push({ last: Infinity, qty: -this.outflow[d] });
+        mPool.sort((a, b) => a.last - b.last);
+        let absorb = Math.min(Math.max(0, this.outflow[d] - this.shipped[d]), this.during[d]);
+        const mWantByKind = new Map<number, number>();
+        for (const k of kinds) {
+          const longer = k > 0 ? this.longer.get(k)?.[d] ?? 0 : Math.max(0, this.outflow[d]) - [...this.longer.values()].reduce((s, v) => s + Math.max(0, v[d]), 0);
+          mWantByKind.set(k, Math.max(0, longer));
+        }
+        // Let supply finishing during day `d` cover non-shipped demand first (matching `mornings()`).
+        for (const k of [...kinds].reverse()) {
+          if (absorb <= EPS) break;
+          const w = mWantByKind.get(k)!;
+          const cut = Math.min(w, absorb);
+          mWantByKind.set(k, w - cut);
+          absorb -= cut;
+        }
+        for (const k of kinds) {
+          let want = (backlog.get(k) ?? 0) + mWantByKind.get(k)!;
+          for (const p of mPool) {
+            if (want <= 0) break;
+            if (p.last < d + k) continue;
+            const take = Math.min(p.qty, want);
+            p.qty -= take;
+            want -= take;
+          }
+        }
+        morning = mPool.reduce((s, p) => s + (p.last >= d + keep ? p.qty : 0), 0);
+      }
       if (keeps[d] > EPS) pool.push({ last: Infinity, qty: keeps[d] });
       for (const l of this.lots) if (l.day === d) (l.last >= d ? pool.push({ last: l.last, qty: l.qty }) : (wasted += l.qty));
       if (this.outflow[d] < 0) pool.push({ last: Infinity, qty: -this.outflow[d] });
@@ -126,7 +177,7 @@ export class AtpSeries {
       net.push(short > EPS ? -short : pool.reduce((s, p) => s + p.qty, 0) - short);
       gone.push(wasted);
     }
-    return { net, gone, owed };
+    return { net, gone, owed, morning };
   }
 
   /** The value of each event day held until the next. */
@@ -199,7 +250,9 @@ export class AtpSeries {
   leaving(day: number, keep = 0): number {
     const d = this.i(day);
     if (this.unconditional(day) || day >= this.days || this.during[d] <= EPS) return this.available(day, keep);
-    return Math.max(0, Math.min(this.available(day, keep), this.mornings(this.cum())[d]));
+    const avail = this.available(day, keep);
+    const morn = this.lots.length ? this.play(this.eventDays(keep), -1, 0, this.days, keep, d).morning : this.mornings(this.cum())[d];
+    return Math.max(0, Math.min(avail, morn));
   }
 
   unconditional(day: number): boolean {

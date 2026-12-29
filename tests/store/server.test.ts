@@ -131,7 +131,7 @@ test("AI Studio's preview keeps files of its own, says they don't last, and leav
 });
 
 test("behind a proxy that changes the host name the app's own pages can save, and other sites can't", async () => {
-  const s = await serve(), to = new URL(s.url), headers = (h: http.IncomingHttpHeaders) => ({ ...h, host: "inside.run.app" });
+  const s = await serve({ SCP_TRUST_PROXY: "1" }), to = new URL(s.url), headers = (h: http.IncomingHttpHeaders) => ({ ...h, host: "inside.run.app" });
   const proxy = http.createServer((q, r) => { q.pipe(http.request({ host: to.hostname, port: to.port, path: q.url, method: q.method, headers: headers(q.headers) }, (a) => { r.writeHead(a.statusCode!, a.headers); a.pipe(r); })); });
   proxy.on("upgrade", (q, socket) => {
     const up = http.request({ host: to.hostname, port: to.port, path: q.url, headers: headers(q.headers) });

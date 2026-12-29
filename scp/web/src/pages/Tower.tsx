@@ -158,7 +158,8 @@ function Kpis({ res, cur, sel }: { res: TowerResult; cur: string; sel?: string }
 
   const pickKpi = (id: string) => {
     go("tower", "kpis", id);
-    requestAnimationFrame(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+    const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    requestAnimationFrame(() => detailRef.current?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "nearest" }));
   };
   return (
     <div className="stack">
@@ -458,16 +459,18 @@ function Worklist({ res, ds, rev }: { res: TowerResult; ds: Dataset; rev: number
   // clicked straight after are two changes, and the later answer must not put back the list the earlier one started from
   const queue = useRef<Promise<void>>(Promise.resolve());
   const patch = (w: WorkItem, p: Parameters<typeof api.towerItem>[1]) => {
+    const epoch = store.getLoadEpoch();
     setErr(null);
     queue.current = queue.current.then(async () => {
       try {
         const u = await api.towerItem(w.id, p);
+        if (store.getLoadEpoch() !== epoch) return;
         const cur = store.get().runs.tower;
         const now = cur.data ?? res;
         store.put("tower", { ...now, worklist: now.worklist.map((x) => (x.id === u.id ? { ...x, ...u } : x)) },
-          cur.data && cur.revision !== null ? cur.revision : rev);
+          cur.data && cur.revision !== null ? cur.revision : rev, epoch);
       } catch (e) {
-        setErr(String(e));
+        if (store.getLoadEpoch() === epoch) setErr(String(e));
       }
     });
     return queue.current;

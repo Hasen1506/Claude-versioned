@@ -5,6 +5,8 @@ import {
 import { attachQmLotInPlace, getQualityLots } from "./quality.ts";
 import { sellingPriceOf } from "./core.ts";
 import { signedQty } from "./stockbooks.ts";
+import { reversalTarget } from "./reversals.ts";
+import { isDay } from "./say.ts";
 import { undoReturn } from "./buying.ts";
 import { cameIn, deliveryLimits, purchaseLines, rateKnown, receivedCost, supplierOf } from "./purchases.ts";
 import { Refused } from "../refused.ts";
@@ -52,15 +54,16 @@ const daysThere = (ds: Dataset, from: string, to: string, product: string): numb
 };
 
 /** Movements that were taken back, by their id. */
-export const reversedMoves = (ds: Dataset): Set<string> => new Set((ds.movements ?? []).flatMap((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1] ?? []));
+export const reversedMoves = (ds: Dataset): Set<string> => new Set((ds.movements ?? []).flatMap((m) => reversalTarget(m) ?? []));
 
 /** When the goods of each customer order got there, first to last: the day the customer signed, else the day they left and the usual days on the road. */
 export function arrivals(ds: Dataset): Map<string, { on: string; qty: number }[]> {
   const back = reversedMoves(ds), signed = new Map((ds.deliveries ?? []).flatMap((d) => (d.pod_on ? (d.movements ?? []).map((m) => [m, d.pod_on!] as const) : []))), out = new Map<string, { on: string; qty: number }[]>();
   for (const m of ds.movements ?? []) {
-    if (m.type !== "sale" || !m.reference || m.reversal_of || back.has(m.id)) continue;
+    if (m.type !== "sale" || !m.reference || reversalTarget(m) || back.has(m.id)) continue;
     const on = signed.get(m.id) ?? (m.counterparty ? addDays(m.date, daysThere(ds, m.location, m.counterparty, m.product)) : m.date);
-    out.set(m.reference, [...(out.get(m.reference) ?? []), { on, qty: m.qty }]);
+    const list = out.get(m.reference);
+    if (list) list.push({ on, qty: m.qty }); else out.set(m.reference, [{ on, qty: m.qty }]);
   }
   for (const all of out.values()) all.sort((a, b) => a.on.localeCompare(b.on));
   return out;
@@ -207,7 +210,8 @@ function post(
     const more = { reference: rec.id, ...(cost ? { unit_cost: cost } : {}), ...(supplier ? { counterparty: supplier } : {}), ...(kept ? { note: kept } : {}) };
     const spawned: string[] = [];
     if (rec.id.startsWith("RWK-")) {   // reworked goods never left the stock count: they only stop being blocked
-      createdMovIds.push(...recordKind(next, changeKind(next, rec.location, rec.product, rQty, "blocked", "unrestricted", { batch: rec.batch }), "unrestricted", { date: postDate, location: rec.location, product: rec.product, reference: rec.id, note: "Rework done: blocked stock is ready again" }));
+      if (rQty > rec.qty + 1e-6) throw new PostingRefused(`Only ${rec.qty} remain on rework order ${rec.id}, not ${rQty}. Nothing was posted.`);
+      createdMovIds.push(...recordKind(next, changeKind(next, rec.location, rec.product, rQty, "blocked", "unrestricted", { batch: rec.batch ?? undefined }), "unrestricted", { date: postDate, location: rec.location, product: rec.product, reference: rec.id, note: "Rework done: blocked stock is ready again" }));
     } else {
       const kind: Kind = inspect ? "quality" : req.stock_type ?? "unrestricted";
       // a transfer arrives in the batches it left with; anything else gets the batch named, or a number of its own
@@ -237,7 +241,11 @@ function post(
       for (const co of made?.co_products ?? []) {
         const n = r3((co.qty * rQty) / (made?.output_qty || 1));
         if (n <= 0) continue;
-        into("receipt", rec.location, co.product, { batch: receivedBatch(next, co.product, postDate), stock_type: "unrestricted", qty: n }, { reference: rec.id, note: `Co-product of ${rec.product}` }, serialsIn(next, co.product, n));
+        const coInspect = !!(next.products ?? []).find((p) => p.id === co.product)?.inspect_on_receipt;
+        const coKind: Kind = coInspect ? "quality" : "unrestricted";
+        const coBatch = receivedBatch(next, co.product, postDate);
+        into("receipt", rec.location, co.product, { batch: coBatch, stock_type: coKind, qty: n }, { reference: rec.id, note: `Co-product of ${rec.product}` }, serialsIn(next, co.product, n));
+        if (coInspect) spawned.push(attachQmLotInPlace(next, { location: rec.location, product: co.product, qty: n, batch: coBatch ?? undefined, origin: "production_receipt", order_ref: rec.id, date: postDate, note: `Opened on co-product receipt of ${rec.id}` }).id);
       }
     }
 
@@ -268,7 +276,7 @@ function post(
     }
 
     return done(`Received ${rQty} of ${rec.product} at ${rec.location}${spawned.length ? `, held in inspection lot ${spawned.join(", ")}` : ""}.${note}`,
-      { id: rec.id, short_orders: short ? shortOrders(next, rec.location, rec.product) : [] });
+      { id: rec.id, short_orders: short ? shortOrders(next, rec.location, rec.product, postDate) : [] });
   }
 
   if (action === "deliver" && req.order) {
@@ -395,6 +403,7 @@ function post(
         location: dem.location,
         product: dem.product,
         counterparty: dem.location,
+        ship_from: shipFrom,
         ordered_qty: dem.ordered_qty ?? r3(dem.qty + earlier),
         delivered_qty: r3(shipQty + earlier),
         due_date: dem.date,
@@ -504,7 +513,7 @@ function post(
     const { location, product } = req, qty = r3(Number(req.qty)), why = (req.note ?? "").trim();
     if (!location || !product || !Number.isFinite(qty) || qty <= 0) throw new PostingRefused("Say which product, where, and how many: more than 0.");
     if (!why) throw new PostingRefused("Say why: goods without an order have nothing else that explains them.");
-    if (action === "goods_out") { out("issue", location, product, qty, { reference: null }, { batch: req.batch }); return done(`${qty} of ${product} taken out at ${location}: ${why}.`, { short_orders: shortOrders(next, location, product) }); }
+    if (action === "goods_out") { out("issue", location, product, qty, { reference: null }, { batch: req.batch }); return done(`${qty} of ${product} taken out at ${location}: ${why}.`, { short_orders: shortOrders(next, location, product, postDate) }); }
     const kind: Kind = (next.products ?? []).find((p) => p.id === product)?.inspect_on_receipt ? "quality" : req.stock_type ?? "unrestricted", batch = receivedBatch(next, product, postDate, req);
     into("receipt", location, product, { batch, stock_type: kind, qty }, { reference: null }, serialsIn(next, product, qty, req.serials));
     if (kind === "quality") attachQmLotInPlace(next, { location, product, qty, batch: batch ?? undefined, origin: "stock_audit", date: postDate, note: why });
@@ -515,7 +524,7 @@ function post(
     const scrapQty = r3(Number(req.qty));
     if (!req.location || !req.product || !Number.isFinite(scrapQty) || scrapQty <= 0) throw new PostingRefused("Scrap requires location, product, and a finite positive quantity.");
     out("scrap", req.location, req.product, scrapQty, { reference: req.order ?? null }, { from: req.stock_type ? [req.stock_type] : ["unrestricted", "blocked", "quality"], batch: req.batch, expired: true });
-    return done(`Scrapped ${scrapQty} of ${req.product} at ${req.location}.`, { short_orders: shortOrders(next, req.location, req.product) });
+    return done(`Scrapped ${scrapQty} of ${req.product} at ${req.location}.`, { short_orders: shortOrders(next, req.location, req.product, postDate) });
   }
 
   if (action === "reverse" && req.movement) {
@@ -527,8 +536,8 @@ function post(
         report: { ok: false, message: `Movement '${req.movement}' not found.`, movements: [], doc: null, id: req.movement, sent: [], short_orders: [] },
       };
     }
-    const alreadyReversed = next.movements.some((m) => m.note === `Reversal of ${orig.id}`);
-    if (alreadyReversed || String(orig.note || "").startsWith("Reversal of ")) {
+    const alreadyReversed = next.movements.some((m) => reversalTarget(m) === orig.id);
+    if (alreadyReversed || reversalTarget(orig) !== null) {
       return {
         dataset: null,
         patch: null,
@@ -548,13 +557,14 @@ function post(
     }
     if (orig.type === "return") undoReturn(next, orig.id, postDate);
     undoDocuments(next, orig, own.challan);
+    const origSerials = [...(orig.serials ?? [])];
     if (was > 0) {   // those goods leave again, from wherever they are kept now
       const back = lotsAt(next, orig.location, orig.product).some((l) => l.batch === orig.batch) ? orig.batch : undefined;
       for (const p of takeOut(next, orig.location, orig.product, was, { from: [kind, ...(["unrestricted", "quality", "blocked"] as Kind[]).filter((k) => k !== kind)], batch: back, expired: true, order: orig.reference }))
-        put("adjustment", orig.location, orig.product, { ...p, qty: -p.qty }, more, orig.serials ?? []);
+        put("adjustment", orig.location, orig.product, { ...p, qty: -p.qty }, more, origSerials.splice(0, Math.ceil(p.qty)));
     } else {   // returned to a supplier: no better than when it left, so it comes back blocked
       const p: Piece = { batch: orig.batch ?? null, stock_type: orig.type === "return" && kind !== "unrestricted" ? "blocked" : kind, qty: -was };
-      into("adjustment", orig.location, orig.product, p, more, orig.serials ?? []);
+      into("adjustment", orig.location, orig.product, p, more, origSerials);
       if (p.stock_type === "quality") attachQmLotInPlace(next, { location: orig.location, product: orig.product, qty: p.qty, batch: p.batch ?? undefined, origin: "stock_audit", date: postDate, note: more.note });
     }
     reopen(next, orig);
@@ -618,11 +628,11 @@ function heldAs(ds: Dataset, m: Moves[number]): Kind {
 
 /** Firm orders that take a part and that stock and open receipts no longer cover when they start, in the order they
  *  start. `can_make` is what the parts left for each cover; `complete_on` says when later receipts bring the rest. */
-export function shortOrders(ds: Dataset, location: string, part: string): S["ShortOrder"][] {
+export function shortOrders(ds: Dataset, location: string, part: string, on?: string): S["ShortOrder"][] {
   const coming = (ds.receipts ?? []).filter((r) => r.location === location && r.product === part && r.qty > 1e-6).map((r) => ({ on: r.confirmed_date ?? r.due_date, qty: r.confirmed_qty != null ? Math.max(0, r.confirmed_qty - ((r.ordered_qty ?? r.qty) - r.qty)) : r.qty })).sort((a, b) => a.on.localeCompare(b.on));
   const users = (ds.receipts ?? []).filter((r) => r.kind !== "purchase").flatMap((r) => (r.reservations ?? []).filter((v) => v.location === location && v.product === part && v.qty > 1e-6).map((v) => ({ r, need: v.qty, on: v.date ?? r.start_date ?? r.due_date }))).sort((a, b) => a.on.localeCompare(b.on) || a.r.id.localeCompare(b.r.id));
   const rows: S["ShortOrder"][] = [];
-  let have = readyStock(ds, location, part).ready;
+  let have = readyStock(ds, location, part, undefined, on).ready;
   for (const { r, need, on } of users) {
     while (coming.length && coming[0].on <= on) have = r3(have + coming.shift()!.qty);
     if (need <= have + 1e-6) { have = r3(have - need); continue; }
@@ -720,7 +730,7 @@ export function promisedFor(d: Demand): { promised_date?: string; confirmed_on_t
 /** Post what happened in the warehouse or on the line. What cannot be true (more taken than is there) is refused whole. */
 export function postActual(ds: Dataset, req: Parameters<typeof post>[1], own: Internal = {}): S["PoActionResponse"] {
   try {
-    const r = post(ds, req, own), rework = r.dataset ? settleRework(ds, r.dataset) : [];
+    const r = post(ds, req, own), rework = r.dataset ? settleRework(ds, r.dataset, req.date && isDay(req.date) ? req.date : undefined) : [];
     if (rework.length) r.report.message += ` ${rework.join(" ")}`;
     return r;
   } catch (e) {
@@ -757,10 +767,10 @@ const FORECAST_KEPT_DAYS = 90;
  *  changes is the forecast (elapsed days go, a period under way keeps the share of its working days still to come), how it compared with what was
  *  sold, week by week, and the promises of orders that are gone. */
 export function rollForward(ds: Dataset, asOf: string): S["RollResponse"] {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(asOf) && asOf < (ds.settings?.planning_start ?? "")) return rollBack(ds, asOf);
+  if (isDay(asOf) && asOf < (ds.settings?.planning_start ?? "")) return rollBack(ds, asOf);
   const from = ds.settings?.planning_start ?? "", to = asOf;
   const report: S["RollReport"] = { ok: true, from_date: from, to_date: to, stock: [], orders: [], closed: [], accuracy: [], forecast_dropped: 0, forecast_prorated: 0, history_added: 0, confirmations_trimmed: 0, warnings: [], firmed: [], purchase_orders: [] };
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(to) || Number.isNaN(Date.parse(to))) throw new Refused("Pick the day the plan starts from.", 422);
+  if (!isDay(to)) throw new Refused("Pick the day the plan starts from.", 422);
   if (to <= from) throw new Refused(`The plan starts on ${from} already. Pick another day.`, 422);
   const next = JSON.parse(JSON.stringify(ds)) as Dataset, key = (l: string, p: string) => `${l}\u0001${p}`, add = (m: Map<string, number>, k: string, q: number) => m.set(k, (m.get(k) ?? 0) + q);
   const weeks: { start: string; end: string; forecast: Map<string, number>; actual: Map<string, number> }[] = [];
@@ -809,14 +819,14 @@ export function rollForward(ds: Dataset, asOf: string): S["RollResponse"] {
   for (const m of next.movements ?? []) {
     if (m.date < from || m.date >= to || back.has(m.id)) continue;
     add(moved, key(m.location, m.product), signedQty(m));
-    if (m.reference && (m.type === "receipt" || m.type === "sale")) add(delivered, key(m.reference, m.product), m.qty);
+    if (m.reference && (m.type === "receipt" || m.type === "sale")) add(delivered, `${m.type === "sale" ? "sale" : "receipt"}\u0001${key(m.reference, m.product)}`, m.qty);
   }
   for (const lp of next.location_products ?? []) {
     const d = r3(moved.get(key(lp.location, lp.product)) ?? 0);
     if (Math.abs(d) > 1e-6) report.stock.push({ location: lp.location, product: lp.product, before: r3((lp.on_hand ?? 0) - d), after: lp.on_hand ?? 0 });
   }
   const change = (kind: string, o: { id: string; location: string; product: string }, open: number, closed: boolean) => {
-    const got = r3(delivered.get(key(o.id, o.product)) ?? 0);
+    const got = r3(delivered.get(`${kind === "sales" ? "sale" : "receipt"}\u0001${key(o.id, o.product)}`) ?? 0);
     if (got > 1e-6) report.orders.push({ kind, id: o.id, location: o.location, product: o.product, open_before: r3(open + got), open_after: open, closed });
   };
   for (const r of next.receipts ?? []) change(r.kind, r, r.qty, false);

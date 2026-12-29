@@ -46,7 +46,12 @@ export function Demand({ route }: { route: string[] }) {
   const [autoRecalc, setAutoRecalc] = useState(true);
   const [releasing, setReleasing] = useState(false);
   const [tool, setTool] = useState<"none" | "upload" | "clean" | "promo">("none");
-  const quality = useMemo(() => auditHistoryQuality(ds), [ds]);
+  const history = ds.history;
+  const period = ds.forecasting?.period;
+  const quality = useMemo(
+    () => auditHistoryQuality({ history, forecasting: period ? { period } : undefined } as Dataset),
+    [history, period],
+  );
 
   // the same rule the release follows: forecast of the released series inside the forecast window is replaced
   const releasePreview = useMemo(() => {
@@ -155,13 +160,18 @@ export function Demand({ route }: { route: string[] }) {
     <div className="demand-data-bar" data-testid="demand-data-bar">
       <div className="row wrap" style={{ gap: 8, alignItems: "center" }}>
         <span className="small"><b>Sales history</b></span>
-        <Badge sev={quality.totalRows === 0 ? "warning" : quality.healthScore >= 90 ? "ok" : quality.healthScore >= 70 ? "warning" : "error"}>
-          {quality.totalRows === 0 ? "No history loaded" : `Health ${quality.healthScore}/100`}
+        <Badge sev={quality.totalRows === 0 ? "warning" : quality.issueCount === 0 ? "ok" : quality.negativeCount > 0 ? "error" : "warning"}>
+          {quality.totalRows === 0 ? "No history loaded" : (
+            <span title={quality.healthFormula}>
+              {quality.issueCount === 0 ? "No issues found" : `${quality.issueCount} issue${quality.issueCount === 1 ? "" : "s"} found`}
+            </span>
+          )}
         </Badge>
         {quality.totalRows > 0 && (
           <span className="faint small">
             {qty(quality.totalRows)} rows · {plural(quality.seriesCount, "product at a place", "products at places")}
             {quality.missingCount > 0 ? ` · ${quality.missingCount} missing` : ""}
+            {quality.negativeCount > 0 ? ` · ${quality.negativeCount} negative` : ""}
             {quality.outlierCount > 0 ? ` · ${quality.outlierCount} outliers` : ""}
             {quality.stockoutCount > 0 ? ` · ${quality.stockoutCount} stockouts` : ""}
             {quality.duplicateCount > 0 ? ` · ${quality.duplicateCount} duplicates` : ""}

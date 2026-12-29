@@ -21,7 +21,9 @@ const PRESETS: { id: string; label: string; chances: Chances }[] = [
 function Histogram({ res }: { res: RiskResult }) {
   const [box, W] = useWidth<SVGSVGElement>(520);
   const H = 190, left = 36, right = 12, top = 24, bottom = 30, w = W - left - right, h = H - top - bottom;
-  const bins = res.histogram, most = Math.max(1, ...bins.map((b) => b.count)), lo = bins[0]!.lo, hi = bins[bins.length - 1]!.hi;
+  const bins = res.histogram;
+  if (!bins.length) return <p className="muted" style={{ margin: 0 }}>No runs to show.</p>;
+  const most = Math.max(1, ...bins.map((b) => b.count)), lo = bins[0].lo, hi = bins[bins.length - 1].hi;
   if (hi - lo < 1e-6) return <p className="muted" style={{ margin: 0 }}>Every run delivered {pct(lo)} on time.</p>;
   const x = (v: number) => left + ((v - lo) / (hi - lo)) * w;
   const now = res.baseline.on_time, inside = now >= lo && now <= hi;

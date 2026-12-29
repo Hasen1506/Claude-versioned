@@ -5,6 +5,7 @@
  */
 import type { Dataset } from "../types.ts";
 import { orderValue, type PurchaseOrder } from "../engine/purchases.ts";
+import { unitValueOf } from "../engine/unitvalue.ts";
 import { MASTER, onlyWorking, same, type Doc, type RecordChange } from "./rights.ts";
 
 type Rec = Record<string, unknown>;
@@ -23,15 +24,72 @@ const list = (x: unknown) => (Array.isArray(x) ? x as Rec[] : []);
 const without = (r: Rec, drop: Set<string>) => Object.fromEntries(Object.entries(r).filter(([k]) => !drop.has(k)));
 const low = (x: unknown) => String(x ?? "").trim().toLowerCase();
 
+function parseNonNegNumber(raw: unknown): number | null | "invalid" {
+  if (raw === undefined || raw === null || raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : "invalid";
+}
+
+function authoritativeUnitCost(before: Doc, location: unknown, product: unknown): number | null | "invalid" {
+  const lp = list(before.location_products).find((x) => x.location === location && x.product === product);
+  if (lp) {
+    const lpCost = parseNonNegNumber(lp.unit_value) ?? parseNonNegNumber(lp.unit_cost);
+    if (lpCost !== null) return lpCost;
+  }
+  const p = list(before.products).find((x) => x.id === product);
+  if (p) {
+    const pCost = parseNonNegNumber(p.standard_cost) ?? parseNonNegNumber(p.unit_value);
+    if (pCost !== null) return pCost;
+  }
+  try {
+    const uv = unitValueOf(before as unknown as Dataset, String(location ?? ""), String(product ?? ""));
+    if (uv.basis !== "none" && Number.isFinite(uv.value) && uv.value >= 0) return uv.value;
+  } catch {
+    // Partial/unfinished dataset without settings; caller handles missing cost explicitly.
+  }
+  return null;
+}
+
+function movementValue(before: Doc, m: Rec, hasLimits: boolean): { value: number } | { error: string } {
+  const rawQty = m.qty;
+  const qty = rawQty === undefined || rawQty === null || rawQty === "" ? NaN : Number(rawQty);
+  if (!Number.isFinite(qty)) {
+    return { error: `Stock adjustment for ${String(m.product ?? "unknown")} has an invalid quantity.` };
+  }
+  if (m.standard_price !== undefined && m.standard_price !== null && m.standard_price !== "") {
+    const sp = Number(m.standard_price);
+    if (!Number.isFinite(sp) || sp < 0) {
+      return { error: `Stock adjustment for ${String(m.product ?? "unknown")} has an invalid standard price.` };
+    }
+  }
+  const cost = authoritativeUnitCost(before, m.location, m.product);
+  if (cost === "invalid") {
+    return { error: `Cannot verify stock adjustment for ${String(m.product ?? "unknown")}: its cost on record is invalid.` };
+  }
+  if (cost === null) {
+    if (hasLimits) {
+      return { error: `Cannot verify stock adjustment for ${String(m.product ?? "unknown")} against the owner's count limits: no valid cost is on record.` };
+    }
+    return { value: 0 };
+  }
+  const value = Math.abs(qty * cost);
+  if (!Number.isFinite(value)) {
+    return { error: `Stock adjustment value for ${String(m.product ?? "unknown")} is not finite.` };
+  }
+  return { value };
+}
+
 /** Why this save is not allowed, or null. */
 export function refusal(before: Doc, changes: RecordChange[], email: string, isKey: boolean, id = ""): string | null {
   const finance = rec(before.finance);
   const grants = rec(finance.control_roles) as Record<string, string[]>;
   const closed = String(finance.closed_through ?? "");
+  const limits = finance.inventory_count_limits as { item_minor: number; document_minor: number; reviewers?: string[] } | null | undefined;
+  const hasLimits = !!limits;
   const me = low(email);
   const needed = new Set<string>();
   let correction = 0, largest = 0;
-  const sheets: Rec[] = [];
+  const sheets: { before: Rec; after: Rec }[] = [];
 
   for (const c of changes) {
     const a = rec(c.before), b = rec(c.after);
@@ -45,21 +103,45 @@ export function refusal(before: Doc, changes: RecordChange[], email: string, isK
       const old = new Set(list(a.payments).map((p) => JSON.stringify(p)));
       if (closed && [...list(b.payments).filter((p) => !old.has(JSON.stringify(p)))].some((p) => String(p.date) <= closed)) return `The books are closed up to ${closed}: date the payment after that.`;
       if (paidMore && finance.separate_payments) {
+        if (isKey) return "A payment while payments need a second person has to be made by a signed-in person, not an API key.";
         const entrant = low(c.before === undefined ? email : a.entered_by);
         if (!entrant) return `Nobody is recorded as having entered ${c.key}, so it cannot be paid while payments need a second person.`;
-        if (me === entrant || me === low(b.released_by)) return "Someone other than the person who entered or released this invoice has to pay it.";
+        if (me === entrant || (me !== "" && me === low(b.released_by))) return "Someone other than the person who entered or released this invoice has to pay it.";
       }
       continue;
     }
     if (c.list === "movements" && closed && [a.date, b.date].some((d) => d && String(d) <= closed)) return `The books are closed up to ${closed}: date the posting after that.`;
-    if (c.list === "movements" && c.before === undefined && b.type === "adjustment") {
-      const value = Math.abs(Number(b.qty) * Number(b.standard_price ?? 0));
-      correction += value;
-      largest = Math.max(largest, value);
+    if (c.list === "movements" && (a.type === "adjustment" || b.type === "adjustment")) {
       needed.add("inventory_adjustment");
+      const qtyOrTargetChanged = c.before === undefined || c.after === undefined
+        || a.type !== b.type || a.qty !== b.qty || a.product !== b.product || a.location !== b.location
+        || a.standard_price !== b.standard_price;
+      if (qtyOrTargetChanged) {
+        let value = 0;
+        if (c.after !== undefined && b.type === "adjustment") {
+          const v = movementValue(before, b, hasLimits);
+          if ("error" in v) return v.error;
+          value = Math.max(value, v.value);
+        }
+        if (c.before !== undefined && a.type === "adjustment") {
+          const v = movementValue(before, a, hasLimits);
+          if ("error" in v) return v.error;
+          value = Math.max(value, v.value);
+        }
+        correction += value;
+        largest = Math.max(largest, value);
+      }
     }
-    if (c.list === "inventory_docs" && b.status === "posted" && a.status !== "posted") sheets.push(b);
-    if (c.list === "movements" && b.type === "scrap") needed.add("inventory_adjustment");
+    if (c.list === "inventory_docs") {
+      if (a.status === "posted" && b.status === "posted" && (String(a.note ?? "") !== String(b.note ?? "") || !same(a.items ?? [], b.items ?? []))) {
+        return "A posted count sheet's review note and counts cannot be altered.";
+      }
+      if (a.status === "posted" && c.after === undefined) {
+        return "A posted count sheet cannot be deleted.";
+      }
+      if (b.status === "posted" && a.status !== "posted") sheets.push({ before: a, after: b });
+    }
+    if (c.list === "movements" && (a.type === "scrap" || b.type === "scrap")) needed.add("inventory_adjustment");
     if (onlyWorking(c)) needed.add("planning");
     else if (c.list === "sales_orders" && a.credit_block && !b.credit_block) needed.add("credit_release");
     else if (c.list === "receipts" && (b.kind ?? a.kind) === "production") needed.add("manufacturing");
@@ -67,16 +149,38 @@ export function refusal(before: Doc, changes: RecordChange[], email: string, isK
     else if (!(c.list === "location_products" && onlyWorking(c))) needed.add(WORK[c.list] ?? (MASTER.has(c.list) ? "master_data" : "planning"));
   }
 
-  const limits = finance.inventory_count_limits as { item_minor: number; document_minor: number; reviewers?: string[] } | null | undefined;
   const over = !!limits && (largest * 100 > limits.item_minor || correction * 100 > limits.document_minor);
-  if (over && sheets.some((d) => list(d.items).some((i) => i.counted_by === id))) return `This stock correction is worth ${correction.toFixed(2)}, above the limit an owner set, and you counted it yourself. Another reviewer has to post it from the count sheet.`;
-  if (over && sheets.some((d) => !/Reviewed: \S/.test(String(d.note ?? "")))) return `This stock correction is worth ${correction.toFixed(2)}, above the limit an owner set. A reviewer posts it from the count sheet, with the reason.`;
-  if (over && !(limits!.reviewers ?? []).some((r) => low(r) === me)) {
-    return `This stock correction is worth ${correction.toFixed(2)}, above the limit an owner set. One of the reviewers has to post it: ${(limits!.reviewers ?? []).join(", ") || "none is named"}.`;
+  if (over && id && sheets.some((d) => [...list(d.before.items), ...list(d.after.items)].some((i) => i.counted_by === id))) {
+    return `This stock correction is worth ${correction.toFixed(2)}, above the limit an owner set, and you counted it yourself. Another reviewer has to post it from the count sheet.`;
   }
-  if (!isKey && Object.keys(grants).length) {
-    const missing = [...needed].filter((op) => !(grants[op] ?? []).some((e) => low(e) === me));
-    if (missing.length) return `You have not been given this kind of work: ${missing.map((m) => m.replace(/_/g, " ")).join(", ")}. Ask an owner.`;
+  if (over && sheets.some((d) => !/Reviewed: \S/.test(String(d.after.note ?? "")))) {
+    return `This stock correction is worth ${correction.toFixed(2)}, above the limit an owner set. A reviewer posts it from the count sheet, with the reason.`;
+  }
+  if (over) {
+    const reviewers = limits!.reviewers ?? [];
+    const keyId = low(id);
+    const isReviewer = isKey
+      ? Boolean(keyId) && reviewers.some((r) => { const g = low(r); return g === keyId || g === "key:*"; })
+      : me !== "" && reviewers.some((r) => low(r) === me);
+    if (!isReviewer) {
+      return `This stock correction is worth ${correction.toFixed(2)}, above the limit an owner set. One of the reviewers has to post it: ${reviewers.join(", ") || "none is named"}.`;
+    }
+    if (!sheets.length) {
+      return `This stock correction is worth ${correction.toFixed(2)}, above the limit an owner set. Post it from a count sheet with the reason.`;
+    }
+  }
+  if (Object.keys(grants).length) {
+    const keyId = low(id);
+    const missing = [...needed].filter((op) => {
+      const allowed = grants[op] ?? [];
+      if (isKey) return !(Boolean(keyId) && allowed.some((e) => { const g = low(e); return g === keyId || g === "key:*"; }));
+      return me === "" || !allowed.some((e) => low(e) === me);
+    });
+    if (missing.length) {
+      return isKey
+        ? `This API key has not been given this kind of work: ${missing.map((m) => m.replace(/_/g, " ")).join(", ")}. Ask an owner.`
+        : `You have not been given this kind of work: ${missing.map((m) => m.replace(/_/g, " ")).join(", ")}. Ask an owner.`;
+    }
   }
   return null;
 }

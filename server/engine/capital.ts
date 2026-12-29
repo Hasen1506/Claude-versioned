@@ -2,6 +2,9 @@
 // Each measure needs MIN_DAYS of records; with less it has no value. Nothing here is estimated from payment terms.
 import { addDays, bookedRate, diffDays } from "./core.ts";
 import { reversedMoves } from "./execution.ts";
+import { moneyRounder } from "./money.ts";
+import { taxParts } from "./prices.ts";
+import { reversalTarget, signedQty } from "./reversals.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
 import { nodeKey, nodeProd } from "./plan/model.ts";
 import type { Dataset } from "../types.ts";
@@ -16,14 +19,17 @@ type Move = NonNullable<Dataset["movements"]>[number];
 type CustomerInvoice = NonNullable<Dataset["invoices"]>[number];
 type SupplierInvoice = NonNullable<Dataset["supplier_invoices"]>[number];
 
-const SIGN: Record<string, number> = {
-  opening: 1, receipt: 1, issue: -1, sale: -1, transfer_out: -1, scrap: -1, adjustment: 1, status: 1, return: -1,
-};
 export const netQty = (m: Move) => (m.reversal_of ? -m.qty : m.qty);
-const signed = (m: Move) => (SIGN[m.type] ?? 0) * netQty(m);
 
-export const invoiceTotal = (i: CustomerInvoice) =>
-  (i.lines ?? []).reduce((s, l) => s + l.qty * l.price * (1 + (l.tax_rate ?? i.tax_rate ?? 0)), 0);
+export function invoiceTotal(i: CustomerInvoice, currency = "INR"): number {
+  const inv = i as CustomerInvoice & { currency?: string | null; tax_split?: string | null };
+  const round = moneyRounder(inv.currency || currency);
+  const lines = i.lines ?? [];
+  const parts = taxParts(lines.map((l) => ({ amount: l.qty * l.price, rate: l.tax_rate ?? i.tax_rate ?? 0 })), inv.tax_split, round);
+  const net = round(lines.reduce((s, l) => s + l.qty * l.price, 0));
+  const tax = round(parts.reduce((s, p) => s + p.amount, 0));
+  return round(net + tax);
+}
 export const supplierInvoiceTotal = (i: SupplierInvoice) =>
   (i.lines ?? []).reduce((s, l) => s + l.qty * l.price, 0) + (i.delivery_costs ?? 0) + (i.tax ?? 0);
 const paidBefore = (payments: { date: string; amount: number; discount?: number }[] | undefined, day: string) =>
@@ -45,15 +51,14 @@ const ageBucket = (asOf: string, due: string) => {
  *  counts whole. Null when the billing runs out first. */
 export function countBack(owed: number, billedOn: Map<string, number>, asOf: string): number | null {
   if (owed <= EPS) return 0;
-  const first = earliest([...billedOn.keys()]);
-  if (first === null) return null;
+  const daysDesc = [...billedOn.keys()].filter((d) => d < asOf).sort((a, b) => b.localeCompare(a));
+  if (!daysDesc.length) return null;
   let left = owed;
-  let days = 0;
-  for (let d = addDays(asOf, -1); d >= first; d = addDays(d, -1)) {
+  for (const d of daysDesc) {
     const b = billedOn.get(d) ?? 0;
+    const days = diffDays(d, asOf) - 1;
     if (b > EPS && left <= b + EPS) return days + left / b;
     left -= b;
-    days += 1;
   }
   return null;
 }
@@ -70,24 +75,30 @@ export interface Capital {
   turns: number | null; dio: number | null; dso: number | null; dsoAverage: number | null; dpo: number | null; ccc: number | null;
 }
 
-/** `onHand` is the stock on the planning start; the journal takes it back to `asOf`. `unitValue` is the plan's. */
+/** `onHand` is the stock on the planning start; the journal rolls it back (or forward) to `asOf`. `unitValue` is the plan's. */
 export function capitalAt(ds: Dataset, unitValue: Map<string, number>, onHand: Map<string, number>, asOf: string, window: number): Capital {
   const start = ds.settings.planning_start;
+  const companyCurrency = ds.settings?.currency ?? "INR";
+  const roundCompany = moneyRounder(companyCurrency);
   const since = addDays(asOf, -window);
   const need = Math.min(MIN_DAYS, window);
   const span = (first: string | null) => (first === null ? 0 : Math.max(0, diffDays(first > since ? first : since, asOf)));
   const types = new Map((ds.products ?? []).map((p) => [p.id, String(p.type)]));
   const typeOf = (product: string) => types.get(product) ?? "unknown";
 
-  // An opening balance says what was already there, not that it arrived that day, so it is not taken back.
+  // An opening balance says what was already there, not that it arrived that day, so it is not rolled.
   const stock = new Map(onHand);
   const moves = (ds.movements ?? []).filter((m) => m.type !== "opening" && stock.has(nodeKey(m.location, m.product)));
   for (const m of moves) {
     const k = nodeKey(m.location, m.product);
-    if (m.date >= asOf && m.date < start) stock.set(k, stock.get(k)! - signed(m));
+    if (asOf <= start) {
+      if (m.date >= asOf && m.date < start) stock.set(k, stock.get(k)! - signedQty(m));
+    } else if (m.date >= start && m.date < asOf) {
+      stock.set(k, stock.get(k)! + signedQty(m));
+    }
   }
 
-  const back = reversedMoves(ds), sold = (ds.movements ?? []).filter((m) => m.type === "sale" && m.date < asOf && !back.has(m.id));
+  const back = reversedMoves(ds), sold = (ds.movements ?? []).filter((m) => m.type === "sale" && m.date < asOf && !back.has(m.id) && !reversalTarget(m));
   const cogsDays = span(earliest(sold.map((m) => m.date)));
   const stockByType = new Map<string, Pair>();
   let cogs = 0, sales = 0, unvalued = 0;
@@ -107,7 +118,7 @@ export function capitalAt(ds: Dataset, unitValue: Map<string, number>, onHand: M
     for (const m of moves) {
       if (m.date < w0 || m.date >= asOf) continue;
       const k = nodeKey(m.location, m.product);
-      notYet.set(k, (notYet.get(k) ?? 0) + (signed(m) * diffDays(w0, m.date)) / cogsDays);
+      notYet.set(k, (notYet.get(k) ?? 0) + (signedQty(m) * diffDays(w0, m.date)) / cogsDays);
     }
   }
   let stockNow = 0, stockAverage = 0;
@@ -128,8 +139,11 @@ export function capitalAt(ds: Dataset, unitValue: Map<string, number>, onHand: M
   let owedByCustomers = 0, billed = 0, invoices = 0;
   for (const i of bills) {
     const sign = i.kind === "credit_note" ? -1 : 1;
-    const total = invoiceTotal(i);
-    const left = Math.max(0, total - paidBefore(i.payments, asOf));
+    const inv = i as CustomerInvoice & { currency?: string | null; fx_rate?: number | null };
+    const rate = bookedRate(ds, inv);
+    const total = roundCompany(invoiceTotal(i, inv.currency || companyCurrency) * rate);
+    const paid = roundCompany(paidBefore(i.payments, asOf) * rate);
+    const left = Math.max(0, roundCompany(total - paid));
     owedByCustomers += sign * left;
     row(byCustomer, i.customer)[0] += sign * left;
     billedOn.set(i.date, (billedOn.get(i.date) ?? 0) + sign * total);

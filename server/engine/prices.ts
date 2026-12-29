@@ -10,11 +10,11 @@ const r6 = (n: number) => Math.round(n * 1e6) / 1e6;
 export function priceLine(ds: Dataset, customer: string, product: string, qty: number, own?: number | null): { net: number | null; list: number | null; discount: number } {
   const agreed = (ds.customer_prices ?? []).find((c) => c.customer === customer && c.product === product);
   const scale = [...(agreed?.scales ?? [])].filter((s) => qty >= s.from_qty - 1e-6).sort((a, b) => b.from_qty - a.from_qty)[0];
-  const list = scale?.price ?? (agreed?.price || (ds.products ?? []).find((p) => p.id === product)?.price) ?? null;
+  const list = scale?.price ?? agreed?.price ?? (ds.products ?? []).find((p) => p.id === product)?.price ?? null;
   const all = (ds.customers ?? []).find((c) => c.customer === customer)?.discount ?? 0;
   const less = 1 - (1 - (agreed?.discount ?? 0)) * (1 - all);
-  if (own != null) return { net: own, list, discount: list ? Math.max(0, r6(1 - own / list)) : 0 };
-  return list ? { net: r6(list * (1 - less)), list, discount: r6(less) } : { net: null, list: null, discount: 0 };
+  if (own != null) return { net: own, list, discount: list !== null && list > 0 ? Math.max(0, r6(1 - own / list)) : 0 };
+  return list !== null ? { net: r6(list * (1 - less)), list, discount: r6(less) } : { net: null, list: null, discount: 0 };
 }
 
 /** The rate an invoice to this customer carries unless a line has its own. */
@@ -42,6 +42,7 @@ export function taxParts(lines: { amount: number; rate: number }[], split: strin
     if (rate <= 0) continue;
     const tax = round(base * rate), row = (name: string, share: number, amount: number) => parts.push({ name, rate: r6(rate * share), base: round(base), amount });
     if (split === "cgst_sgst") {
+      // Invariant: CGST + SGST === tax (matching inter-state IGST total and golden tests TAX-01/TAX-03); CGST takes the odd minor unit via round(tax / 2).
       const half = round(tax / 2);
       row("CGST", 0.5, half);
       row("SGST", 0.5, round(tax - half));

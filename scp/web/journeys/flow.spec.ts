@@ -8,7 +8,8 @@ const jump = async (page: Page, hash: string) => { await page.evaluate((h) => { 
 
 test("Home names what to make and buy this week, and its link opens those orders with their dates", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.clock.setFixedTime(new Date("2026-12-21T06:00:00Z"));   // the day this example's plan starts
+  const start = (await (await page.request.get("/api/examples/chennai_port_pumps")).json()).settings.planning_start as string;
+  await page.clock.setFixedTime(new Date(`${start}T06:00:00Z`));   // the day this example's plan starts
   await openExample(page, "chennai_port_pumps");
   const main = page.locator("main");
   await expect(main.getByRole("heading", { level: 1 })).toHaveText("7 orders to start today, 17 this week");

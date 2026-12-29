@@ -1,7 +1,8 @@
 // Small helpers, and a company's records looked up by id.
-import { isRecord } from "../../checkShape.ts";
+import { isDate, isRecord } from "../../checkShape.ts";
 import type { ValidationResult } from "../../types.ts";
 
+export { isDate };
 export type Rec = Record<string, any>;
 export type SetAside = ValidationResult["set_aside"][number];
 
@@ -14,7 +15,9 @@ export const at = (iso: string) => Date.parse(`${iso}T00:00:00Z`);
 export const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
 export const plus = (d: string, days: number) => iso(at(d) + Math.round(days) * DAY);
 export const list = (v: unknown): Rec[] => (Array.isArray(v) ? v.filter(isRecord) : []);
-export const key = (a: unknown, b: unknown) => `${a}\u0000${b}`;
+export const tupleKey = (...parts: unknown[]) => JSON.stringify(parts.map((p) => (p === undefined ? null : p)));
+export const key = (a: unknown, b: unknown) => tupleKey(a, b);
+export const unkey = (k: string): string[] => JSON.parse(k).map((p: unknown) => String(p ?? ""));
 export const num = (v: number) => String(Math.round(v * 1e6) / 1e6);
 export const counts = <T>(xs: T[]) => xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<T, number>());
 export const first = <T extends Rec>(xs: T[], k: (x: T) => string) => {

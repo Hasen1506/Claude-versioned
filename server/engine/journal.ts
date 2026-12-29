@@ -8,6 +8,7 @@ import { reversedMoves, shipsFrom, transferOrigin, usageEntered } from "./execut
 import { supplierOf } from "./purchases.ts";
 import { batchBalances, lotsAt, r3, serialsAt, type Balances } from "./stocklots.ts";
 import { signedQty } from "./stockbooks.ts";
+import { reversalTarget } from "./reversals.ts";
 import { unitValues } from "./unitvalue.ts";
 
 type Movement = NonNullable<Dataset["movements"]>[number];
@@ -28,14 +29,15 @@ export interface Balance {
 /** Per place and product with movements. Days are compared at their end: a receipt keyed in after the issue of the same day is no dip. */
 export function balances(ds: Pick<Dataset, "movements" | "location_products">): Map<string, Balance> {
   const by = new Map<string, Movement[]>(), have = new Map((ds.location_products ?? []).map((x) => [stockKey(x.location, x.product), x.on_hand ?? 0])), out = new Map<string, Balance>();
-  const was = new Map((ds.movements ?? []).map((m) => [`Reversal of ${m.id}`, m.type]));   // a movement taken back counts against its own kind
+  const typeById = new Map((ds.movements ?? []).map((m) => [m.id, m.type]));   // a movement taken back counts against its own kind
   for (const m of ds.movements ?? []) { const k = stockKey(m.location, m.product), all = by.get(k); if (all) all.push(m); else by.set(k, [m]); }
   for (const [k, moves] of by) {
     const by_type: Record<string, number> = {}, days = new Map<string, number>();
     let net = 0, opened = false;
     for (const m of moves) {
       const q = signedQty(m);
-      const type = was.get(m.note ?? "") ?? m.type;
+      const target = reversalTarget(m);
+      const type = (target ? typeById.get(target) : undefined) ?? m.type;
       by_type[type] = r3((by_type[type] ?? 0) + (m.type === "status" ? 0 : q));
       days.set(m.date, (days.get(m.date) ?? 0) + q);
       net += q;
@@ -75,7 +77,10 @@ const ratios = (forecast: number, actual: number, error: number) => {
 /** Forecast against what was sold, for each product and place and in total, from the weeks the plan has moved past. */
 export function accuracyReport(records: S["AccuracyRecord"][]): S["AccuracyReport"] {
   const by = new Map<string, S["AccuracyRecord"][]>(), total = { forecast: 0, actual: 0, error: 0 };
-  for (const r of records) by.set(stockKey(r.location, r.product), [...(by.get(stockKey(r.location, r.product)) ?? []), r]);
+  for (const r of records) {
+    const k = stockKey(r.location, r.product), list = by.get(k);
+    if (list) list.push(r); else by.set(k, [r]);
+  }
   const series = [...by.values()].map((rs) => {
     const weeks = [...rs].sort((a, b) => a.start.localeCompare(b.start)).map(({ start, end, forecast, actual }) => ({ start, end, forecast, actual }));
     const forecast = r3(weeks.reduce((t, w) => t + w.forecast, 0)), actual = r3(weeks.reduce((t, w) => t + w.actual, 0)), error = r3(weeks.reduce((t, w) => t + Math.abs(w.forecast - w.actual), 0));
@@ -101,7 +106,9 @@ export function measuredYields(ds: Dataset): S["YieldRow"][] {
   }
   const rows = new Map<string, S["YieldRow"] & { bare: number }>();
   for (const [id, parts] of used) {
-    const o = orders.get(id)!, made = good.get(id) ?? 0, ps = (ds.production_sources ?? []).find((p) => p.id === o.source || (p.location === o.location && p.product === o.product));
+    const o = orders.get(id)!, made = good.get(id) ?? 0;
+    const ps = (o.source ? (ds.production_sources ?? []).find((p) => p.id === o.source) : undefined)
+      ?? (ds.production_sources ?? []).find((p) => p.location === o.location && p.product === o.product);
     if (skip.has(id) || made <= EPS || !ps) continue;
     for (const c of ps.components ?? []) {
       if (!parts.has(c.product)) continue;
@@ -149,14 +156,18 @@ export function batchBook(ds: Dataset, asOf?: string): BatchView {
   const day = asOf || ds.settings?.planning_start || new Date().toISOString().slice(0, 10), worth = unitValues(ds), back = reversedMoves(ds), round = (n: number) => Math.round(n * 100) / 100;
   const id = (product: string, batch: string) => stockKey(product, batch), moves = (ds.movements ?? []).filter((m) => m.batch && !back.has(m.id)), of = new Map<string, typeof moves>(), byOrder = new Map<string, typeof moves>();
   for (const m of moves) {
-    const k = id(m.product, m.batch!);
-    of.set(k, [...(of.get(k) ?? []), m]);
-    if (m.reference) byOrder.set(m.reference, [...(byOrder.get(m.reference) ?? []), m]);
+    const k = id(m.product, m.batch!), list = of.get(k);
+    if (list) list.push(m); else of.set(k, [m]);
+    if (m.reference) {
+      const ordList = byOrder.get(m.reference);
+      if (ordList) ordList.push(m); else byOrder.set(m.reference, [m]);
+    }
   }
   const orders = new Map([...(ds.receipts ?? []), ...(ds.closed_orders ?? [])].map((r) => [r.id, r])), here = batchBalances(ds), lying = new Map<string, BatchRow["at"]>();
   for (const lp of ds.location_products ?? []) for (const l of lotsAt(ds, lp.location, lp.product, day, here)) if (l.batch && Math.abs(l.qty) > EPS) {
-    const k = id(lp.product, l.batch);
-    lying.set(k, [...(lying.get(k) ?? []), { location: lp.location, stock_type: l.stock_type, qty: l.qty, value: round(l.qty * worth(lp.location, lp.product).value) }]);
+    const k = id(lp.product, l.batch), entry = { location: lp.location, stock_type: l.stock_type, qty: l.qty, value: round(l.qty * worth(lp.location, lp.product).value) };
+    const list = lying.get(k);
+    if (list) list.push(entry); else lying.set(k, [entry]);
   }
   /** Who got the batch, itself or in what was made of it. */
   const reached = (product: string, batch: string, seen: Set<string>): BatchRow["customers"] => {

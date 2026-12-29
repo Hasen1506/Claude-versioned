@@ -6,7 +6,7 @@ import type { Dataset, Peg, PlanResult, PlannedOrder, Requirement } from "../api
 import { NewWeek } from "../components/NewWeek";
 import { BucketChart } from "../components/charts";
 import {
-  Badge, cols, Empty, Panel, Provenance, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, type Severity, PickRow } from "../components/ui";
+  Badge, cols, Empty, MoreRows, Panel, Provenance, ROW_LIMIT, RunButton, SolverIO, StageHeader, StaleMark, StatTile, Tabs, Term, type Severity, PickRow } from "../components/ui";
 import { Situations } from "../components/Situations";
 import { situations, codeLabel } from "../lib/situations";
 import { addDays, bucketWords, day, dayShort, money, ORDER_LABEL, pct, plural, qty, unitMoney } from "../lib/format";
@@ -37,10 +37,10 @@ export function Plan({ route }: { route: string[] }) {
         still missing becomes a new order, dated back by its lead time (<Term t="MRP" /> for making and buying, <Term t="DRP" /> for moving).
         Then the <a href={href("schedule")}>shop-floor schedule</a> fits the runs into the machines' hours, what is wanted first going first, and its dates are the ones shown here.
         See <a href={href("capacity")}>Machine load</a> first for weeks that ask for more hours than there are.</>}
-      answer={plan && <>{coveredOnTime(plan.kpis) === null ? "There is no demand to cover yet. The plan has " : <>{pct(plan.kpis.on_time_fill_rate)} of demand is covered on time, with </>}{qty((plan.kpis.orders_make ?? 0) + (plan.kpis.orders_buy ?? 0) + (plan.kpis.orders_transfer ?? 0))} orders
+      answer={plan?.ok && <>{coveredOnTime(plan.kpis) === null ? "There is no demand to cover yet. The plan has " : <>{pct(plan.kpis.on_time_fill_rate)} of demand is covered on time, with </>}{qty((plan.kpis.orders_make ?? 0) + (plan.kpis.orders_buy ?? 0) + (plan.kpis.orders_transfer ?? 0))} orders
         to make, buy and move costing {money(plan.kpis.total_cost, plan.currency)} over {plural(plan.buckets.length, "week")}.</>}
       right={<>
-      {plan && <Provenance kind="solved" at={run.at} stale={stale} />}
+      {plan?.ok && <Provenance kind="solved" at={run.at} stale={stale} />}
       <RunButton running={run.running} has={!!plan} onClick={() => store.run("plan")} disabled={blocking} first="Calculate plan" testId="run-mrp-live-btn" /></>} />
   );
   const body = (children: React.ReactNode) => <div>{head}<div className="content">{children}</div></div>;
@@ -203,8 +203,11 @@ function Overview({ plan, ds }: { plan: PlanResult; ds: Dataset }) {
 
 function ExceptionTable({ rows }: { rows: PlanResult["exceptions"] }) {
   const nm = useNames();
+  const [limit, setLimit] = useState(ROW_LIMIT);
   if (!rows.length) return <div className="faint" style={{ padding: "12px 4px" }}>No matching messages.</div>;
+  const shown = rows.slice(0, limit);
   return (
+    <>
     <table className="t engine-msg-table" data-testid="engine-messages-table">
       <thead>
         <tr>
@@ -215,7 +218,7 @@ function ExceptionTable({ rows }: { rows: PlanResult["exceptions"] }) {
         </tr>
       </thead>
       <tbody>
-        {rows.map((e, i) => {
+        {shown.map((e, i) => {
           const where = e.order_id ? href("plan", "orders", e.order_id)
             : e.resource ? href("plan", "capacity", e.resource)
             : e.location && e.product ? href("plan", "node", e.location, e.product) : null;
@@ -230,7 +233,7 @@ function ExceptionTable({ rows }: { rows: PlanResult["exceptions"] }) {
                   ? nm.loc(e.location)
                   : "Network-wide";
           return (
-            <tr key={i}>
+            <tr key={`${e.code}-${e.order_id ?? e.resource ?? `${e.location ?? ""}|${e.product ?? ""}`}-${e.date ?? ""}-${i}`}>
               <td style={{ verticalAlign: "top" }}>
                 <Badge sev={e.severity as Severity}>{codeLabel(e.code)}</Badge>
                 {e.date && <div className="faint small" style={{ marginTop: 4 }}>{day(e.date)}</div>}
@@ -256,6 +259,15 @@ function ExceptionTable({ rows }: { rows: PlanResult["exceptions"] }) {
         })}
       </tbody>
     </table>
+    {rows.length > shown.length && (
+      <div className="row wrap" style={{ gap: 8, alignItems: "center", padding: "6px 10px" }}>
+        <MoreRows shown={shown.length} total={rows.length} what="messages" how="Filter above or show more below." />
+        <button type="button" className="btn sm" onClick={() => setLimit((n) => n + ROW_LIMIT)}>
+          Show {Math.min(ROW_LIMIT, rows.length - shown.length)} more
+        </button>
+      </div>
+    )}
+    </>
   );
 }
 

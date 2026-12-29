@@ -51,7 +51,7 @@ export function sizeAll(ds: Data, g: NetworkGraph, horizon: Flow, only: Set<Node
     const ls = ds.locationProductByKey.get(n)?.lot_sizing;
     const mean = horizon.mean.get(n)!;
     const cv = mean > 0 ? Math.sqrt(horizon.var.get(n)!) / (mean * Math.sqrt(7)) : 0;
-    out.set(n, size(adu.mean.get(n)!, dlt.get(n)!, cv, ls ? ls.fixed_qty || ls.min_qty : 0, inv));
+    out.set(n, size(adu.mean.get(n)!, dlt.get(n)!, cv, ls ? (ls.policy === "FIXED" && ls.fixed_qty ? ls.fixed_qty : ls.min_qty) : 0, inv));
   }
   return out;
 }

@@ -74,7 +74,7 @@ function requisitionRows(ds: Dataset, plan: PlanResult): View["requisitions"] {
     const deal = own ? agreedPrice(ds, own, o.qty, o.start_date) : { price: null, contract: null };
     const agreement = own && (ds.purchase_orders ?? []).find((p) => p.kind === "scheduling_agreement" && p.approved && p.supplier === own.supplier && p.location === own.location && p.product === own.product && p.order_date <= o.start_date && o.due_date <= (p.valid_to ?? "9999"));
     return { id: o.id, location: o.location, product: o.product, qty: o.qty, need_date: o.need_date, order_date: o.start_date, due_date: o.due_date, source_id: o.source_id, supplier: own?.supplier ?? o.origin ?? "", price: deal.price ?? 0, currency: own?.currency || currencyOf(ds),
-      value: round(toCompanyCurrency(ds, o.qty * (deal.price ?? 0), own?.currency)), due_now: diffDays(day, o.start_date) < (ds.purchasing?.release_window_days ?? 7), late: o.start_in_past, wanted_order_date: o.wanted_start ?? o.start_date, choices, open_later: o.open_later,
+      value: round(toCompanyCurrency(ds, o.qty * (deal.price ?? 0), own?.currency) * (1 + (own?.duty_rate ?? 0))), due_now: diffDays(day, o.start_date) < (ds.purchasing?.release_window_days ?? 7), late: o.start_in_past, wanted_order_date: o.wanted_start ?? o.start_date, choices, open_later: o.open_later,
       why: why.get(o.id), contract: deal.contract, agreement: agreement?.id ?? null };
   });
 }

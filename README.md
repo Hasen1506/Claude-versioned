@@ -20,16 +20,19 @@ Studio it keeps its data in Firestore: see [docs/AI_STUDIO.md](docs/AI_STUDIO.md
 | `PORT` | `3000` | Port to listen on |
 | `SCP_DATA_DIR` | `.scp-data` | The folder where accounts and companies are kept, as plain files. Back it up. |
 | `SCP_STORE` | `firestore` on Google Cloud Run, else `file` | Where the server keeps its data |
-| `SCP_STORE_PASSWORD` | none | The password of the server's own Firebase user, 20 characters or more. Passwords for scheduled imports are locked with it, also on a server that keeps files. Keep it with the host's secrets. |
+| `SCP_STORE_PASSWORD` | none | The password of the server's own Firebase user, 20 characters or more. Used as fallback encryption key for scheduled import passwords when `SCP_SECRET_KEY` is unset. Keep it with the host's secrets. |
+| `SCP_SECRET_KEY` | none | Dedicated secret key (20 characters or more, preferred over `SCP_STORE_PASSWORD`) for sealing scheduled import credentials. |
 | `SCP_PUBLIC_URL` | none | The address people use, when a proxy hides it from the server |
+| `SCP_TRUST_PROXY` | `0` (off) | Trust `X-Forwarded-*` headers from proxies: `0`/`false`, hop count (e.g. `1`), `true`, or Express proxy string (e.g. `loopback`). Set when deployed behind a trusted reverse proxy or Cloud Run. |
 | `SCP_STATE_FILE` | `state.json` in that folder | The single file earlier versions kept. It is read once, into the folder, and left as it was. |
 | `SCP_SIGNUP` | `open` (container: `invite`) | `open`, `invite` or `closed`; anything else counts as `closed`. The first account can always be made. |
 | `SCP_REQUIRE_SIGNIN` | `0` (container: `1`) | `1` refuses everything except sign-in to signed-out visitors |
 | `SCP_GUEST_MB` | `100` | What one address may save in a day without an account. `0` keeps nothing for people who aren't signed in. |
+| `SCP_GUEST_TTL_DAYS` | `30` | Days before idle guest browser folders are pruned in file mode. |
 | `SCP_IMPORT_HOSTS` | none | Hosts scheduled imports may read, separated by commas |
 | `SCP_FRAME_ANCESTORS` | none | Sites that may show the app in a frame |
 | `SCP_TIMEZONE` | `UTC` | Time zone for scheduled imports of companies that name none |
-| `SCP_THREADS` | processors − 1, up to 4, fewer with little memory | Threads that calculate. Each needs about 200 MB, more for a large company. |
+| `SCP_THREADS` | processors − 1, up to 4, fewer with little memory | Threads that calculate. Default allocates at most one thread per `1024 MB` of available memory (up to 4); each worker gets a `128–4096 MB` old-generation cap. |
 | `SCP_CALCULATION_SECONDS` | `120` | A calculation that takes longer is stopped, and the person who asked is told |
 
 Without an account, your company stays in your browser. Signed in, it is saved on the server and can be shared.
@@ -45,8 +48,8 @@ Without an account, your company stays in your browser. Signed in, it is saved o
 - **Stop**: `SIGTERM` lets requests under way finish for up to eight seconds. A save is on the disk before it is reported
   as saved.
 - **One process**: companies are kept in files that one server owns. Run one copy, not several behind a balancer.
-- **Size**: a company with 500 products kept in 1,000 places, a year of weekly sales and 4,500 orders is planned in under two
-  seconds and forecast in about ten; other people's requests are answered meanwhile.
+- **Size**: on a 4-vCPU host, a company with 500 products kept in 1,000 places, a year of weekly sales and 4,500 orders is
+  planned in under one second (~0.9 s) and forecast in ~24 s for 500 DC series (~48 s for 1,000 series); other people's requests are answered meanwhile.
 
 ## Check it
 

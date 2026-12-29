@@ -602,7 +602,7 @@ export function FieldInfoTip({ name, title, description, node, currency }: {
               <ul>
                 {node.enum!.map((opt) => (
                   <li key={String(opt)}>
-                    <b>{String(opt)}</b>{enumOptionLabel(name, opt) !== String(opt) ? ` — ${enumOptionLabel(name, opt).replace(new RegExp(`^${String(opt)}\\s*[—–-]\\s*`), "")}` : ""}
+                    <b>{String(opt)}</b>{enumOptionLabel(name, opt) !== String(opt) ? ` — ${enumOptionLabel(name, opt).replace(new RegExp(`^${String(opt).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*[—–-]\\s*`), "")}` : ""}
                   </li>
                 ))}
               </ul>

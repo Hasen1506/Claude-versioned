@@ -27,7 +27,7 @@ export function reworkBatches(ds: Dataset, r: Receipt): { batch: string; qty: nu
 
 /** After stock was taken away (scrapped, counted, taken back, returned or released): a rework order whose goods are gone gets smaller by
  *  them, or closes. Says which orders changed. */
-export function settleRework(before: Dataset, next: Dataset): string[] {
+export function settleRework(before: Dataset, next: Dataset, on?: string): string[] {
   const open = (next.receipts ?? []).filter(isRework), said: string[] = [];
   if (!open.length) return said;
   const was = batchBalances(before), now = batchBalances(next);
@@ -47,12 +47,13 @@ export function settleRework(before: Dataset, next: Dataset): string[] {
       }
     };
     for (const batch of new Set(mine.map((r) => r.batch).filter((b): b is string => !!b))) cut(batch, mine.filter((r) => r.batch === batch));
-    cut(null, mine);
+    cut(null, mine.filter((r) => !r.batch));
   }
+  const closedOn = on || next.settings.planning_start;
   for (const r of open) if (r.qty <= 1e-6) {
     next.receipts!.splice(next.receipts!.indexOf(r), 1);
     if ((r.ordered_qty ?? 0) > 1e-6) (next.closed_orders ??= []).push({ kind: r.kind, id: r.id, location: r.location, product: r.product, counterparty: r.source ?? null, ordered_qty: r.ordered_qty, delivered_qty: r.ordered_qty,
-      due_date: r.due_date, last_delivery: next.settings.planning_start, closed_on: next.settings.planning_start } as NonNullable<Dataset["closed_orders"]>[number]);
+      due_date: r.due_date, last_delivery: closedOn, closed_on: closedOn } as NonNullable<Dataset["closed_orders"]>[number]);
   }
   return said;
 }

@@ -65,9 +65,10 @@ interface LpRowDef {
 }
 
 function fmtNum(v: number): string {
-  if (!Number.isFinite(v) || Math.abs(v) < 1e-12) return "0";
+  if (!Number.isFinite(v)) throw new RangeError(`LP number must be finite, got ${v}`);
+  if (Math.abs(v) < 1e-12) return "0";
   const rounded = Math.abs(v - Math.round(v)) < 1e-9 ? Math.round(v) : Number(v.toPrecision(10));
-  return String(rounded);
+  return String(rounded === 0 ? 0 : rounded);
 }
 
 function formatExpr(coefs: Map<number, number>): string[] {
@@ -75,7 +76,8 @@ function formatExpr(coefs: Map<number, number>): string[] {
   let line = "";
   let countInLine = 0;
   for (const [j, rawVal] of coefs) {
-    if (!Number.isFinite(rawVal) || Math.abs(rawVal) < 1e-12) continue;
+    if (!Number.isFinite(rawVal)) throw new RangeError(`LP coefficient for v${j} must be finite, got ${rawVal}`);
+    if (Math.abs(rawVal) < 1e-12) continue;
     const sign = rawVal < 0 ? " - " : line.length === 0 && chunks.length === 0 ? "" : " + ";
     const absVal = Math.abs(rawVal);
     const term = Math.abs(absVal - 1) < 1e-12 ? `v${j}` : `${fmtNum(absVal)} v${j}`;
@@ -92,6 +94,11 @@ function formatExpr(coefs: Map<number, number>): string[] {
   return chunks;
 }
 
+const r1 = (v: number): number => {
+  const x = Math.round(v * 10) / 10;
+  return x === 0 ? 0 : x;
+};
+
 export class LinearProgram {
   colName: string[] = [];
   cost: number[] = [];
@@ -104,9 +111,15 @@ export class LinearProgram {
   wantDuals = true; // shadow prices of an integer problem cost a second solve
 
   var(name: string, cost = 0, lo = 0, hi = Infinity, kind: VarKind = "continuous"): number {
+    if (!Number.isFinite(cost)) {
+      throw new RangeError(`LP variable "${name}" has non-finite cost: ${cost}`);
+    }
+    if (Number.isNaN(lo) || Number.isNaN(hi)) {
+      throw new RangeError(`LP variable "${name}" has NaN bound`);
+    }
     const idx = this.colName.length;
     this.colName.push(name);
-    this.cost.push(Number.isFinite(cost) ? cost : 0);
+    this.cost.push(cost);
     this.lower.push(kind === "binary" ? 0 : lo);
     this.upper.push(kind === "binary" ? 1 : hi);
     this.varKind.push(kind);
@@ -134,15 +147,24 @@ export class LinearProgram {
   }
 
   row(name: string, coefs: Record<number, number> | Map<number, number>, lo = -Infinity, hi = Infinity): number {
+    if (Number.isNaN(lo) || Number.isNaN(hi)) {
+      throw new RangeError(`LP row "${name}" has NaN bound`);
+    }
     const map = new Map<number, number>();
     if (coefs instanceof Map) {
       for (const [k, v] of coefs) {
-        if (Number.isFinite(v) && Math.abs(v) > 1e-12) map.set(k, v);
+        if (!Number.isFinite(v)) {
+          throw new RangeError(`LP row "${name}" has non-finite coefficient for col ${k}: ${v}`);
+        }
+        if (Math.abs(v) > 1e-12) map.set(k, v);
       }
     } else {
       for (const [kStr, v] of Object.entries(coefs)) {
         const k = Number(kStr);
-        if (Number.isFinite(v) && Math.abs(v) > 1e-12) map.set(k, v);
+        if (!Number.isFinite(v)) {
+          throw new RangeError(`LP row "${name}" has non-finite coefficient for col ${k}: ${v}`);
+        }
+        if (Math.abs(v) > 1e-12) map.set(k, v);
       }
     }
     const idx = this.rows.length;
@@ -285,8 +307,10 @@ export class LinearProgram {
 
     const { text, rowMap } = this.toCplexLp(rhsOverrides, relaxIntegrality);
     const solveOpts: Record<string, unknown> = { output_flag: false, presolve: "on" };
-    if (this.isMip && !relaxIntegrality) {
+    if (Number.isFinite(this.timeLimit) && this.timeLimit > 0) {
       solveOpts.time_limit = this.timeLimit;
+    }
+    if (this.isMip && !relaxIntegrality) {
       solveOpts.mip_rel_gap = this.mipGap;
     }
     const raw = highsInstance.solve(text, solveOpts);
@@ -359,8 +383,8 @@ export class LinearProgram {
         const dualMatches = (newHi: number): boolean => {
           const ov = new Map<number, { lo: number; hi: number }>();
           // an equation moves as a whole; only the upper side of a range does
-          // at exactly 0 every price fits, so the range is tried a hair above it
-          const hi = Math.max(b0 * 1e-4, newHi);
+          // for positive b0, try a hair above 0 where degeneracy makes every dual fit
+          const hi = b0 > 0 ? Math.max(b0 * 1e-4, newHi) : newHi;
           ov.set(idx, { lo: Math.abs(row.hi - row.lo) < 1e-9 ? hi : row.lo, hi });
           const probe = this.solveOnce(ov);
           return probe.status === "optimal" && Math.abs(probe.dual[idx] - d0) <= tol;
@@ -385,7 +409,7 @@ export class LinearProgram {
             if (dualMatches(mid)) loU = mid;
             else hiU = mid;
           }
-          rhsUp[idx] = Math.round(loU * 10) / 10;
+          rhsUp[idx] = r1(loU);
         } else {
           rhsUp[idx] = null; // dual stays valid beyond 10x step
         }
@@ -410,9 +434,31 @@ export class LinearProgram {
               if (dualMatches(mid)) hiD = mid;
               else loD = mid;
             }
-            rhsDown[idx] = Math.round(hiD * 10) / 10;
+            rhsDown[idx] = r1(hiD);
           } else {
             rhsDown[idx] = 0;
+          }
+        } else if (b0 < -1e-6) {
+          let hiD = b0;
+          let loD = b0 - baseStep;
+          let foundD = false;
+          for (let k = 0; k < 5; k++) {
+            if (!dualMatches(loD)) {
+              foundD = true;
+              break;
+            }
+            hiD = loD;
+            loD = b0 - baseStep * Math.pow(2.5, k + 1);
+          }
+          if (foundD) {
+            for (let it = 0; it < 5; it++) {
+              const mid = (loD + hiD) / 2;
+              if (dualMatches(mid)) hiD = mid;
+              else loD = mid;
+            }
+            rhsDown[idx] = r1(hiD);
+          } else {
+            rhsDown[idx] = null;
           }
         } else {
           rhsDown[idx] = 0;
@@ -421,8 +467,7 @@ export class LinearProgram {
     }
 
     const seconds = Math.max(0.001, Math.round((performance.now() - t0) * 10) / 10000);
-    // Estimate simplex iteration count proportional to active basis size (HiGHS WASM JSON omits simplex_iteration_count)
-    const activeBasis = base.x.filter((v) => Math.abs(v) > 1e-7).length;
+    // HiGHS WASM JSON omits simplex_iteration_count; return 0 rather than reporting active basis size as iterations.
     return {
       status: base.status,
       objective: base.objective,
@@ -431,7 +476,7 @@ export class LinearProgram {
       dual: base.dual,
       rhsUp,
       rhsDown,
-      iterations: Math.max(1, activeBasis),
+      iterations: 0,
       seconds,
       isMip: mip,
     };

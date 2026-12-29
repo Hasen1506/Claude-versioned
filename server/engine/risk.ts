@@ -9,6 +9,7 @@ import { canonicalPlanInput } from "./plan/input.ts";
 import { Data } from "./plan/model.ts";
 import { planData } from "./plan/mrp.ts";
 import type { Day } from "./plan/time.ts";
+import { tupleKey } from "./reversals.ts";
 import { currencyOf, no } from "./say.ts";
 import type { Dataset } from "../types.ts";
 import type { RiskCause, RiskConfig, RiskProduct, RiskResult, RiskSpread } from "./riskTypes.ts";
@@ -75,11 +76,13 @@ function draw(d: Data, c: RiskConfig, rng: () => number): Shock {
 export function shocked(d: Data, s: Shock, c: RiskConfig): Data {
   // the look-up tables inside Data are built again from the changed lists
   const plain = Object.fromEntries(Object.entries(d).filter(([, v]) => !(v instanceof Map))) as unknown as Data;
-  const lateOn = new Set(d.lanes.filter((l) => s.lanes.has(l.id)).map((l) => `${l.origin}\u0001${l.destination}`));
+  const lateOD = new Set(d.lanes.filter((l) => s.lanes.has(l.id)).map((l) => tupleKey(l.origin, l.destination)));
+  const isLaneLate = (r: Data["receipts"][number]) =>
+    r.source && d.laneById.has(r.source) ? s.lanes.has(r.source) : lateOD.has(tupleKey(r.source ?? "", r.location));
   const supplierOf = (r: Data["receipts"][number]) => d.purchasingSourceById.get(r.source ?? "")?.supplier ?? d.purchaseOrderById.get(r.po ?? "")?.supplier ?? r.source ?? "";
   const lateBy = (r: Data["receipts"][number]) =>
     r.kind === "purchase" && s.suppliers.has(supplierOf(r)) ? c.supplier_late_days
-      : r.kind === "transfer" && lateOn.has(`${d.laneById.get(r.source ?? "")?.origin ?? r.source}\u0001${r.location}`) ? c.lane_late_days : 0;
+      : r.kind === "transfer" && isLaneLate(r) ? c.lane_late_days : 0;
   const plus = (day: Day | null, days: number) => (day === null ? null : day + days);
   return new Data({
     ...plain,
@@ -108,7 +111,7 @@ function measure(d: Data, price: (id: string, location: string, product: string)
   const out: Outcome = { demand: 0, late: 0, value: 0, cost: plan.kpis.total_cost, lines: new Map() };
   for (const r of plan.requirements) {
     if ((r.kind !== "sales_order" && r.kind !== "forecast") || r.qty <= 0) continue;
-    const late = cover.get(r.id)?.lateQty ?? 0, value = late * (price(r.id, r.location, r.product) ?? 0), key = `${r.location}\u0001${r.product}`;
+    const late = cover.get(r.id)?.lateQty ?? 0, value = late * (price(r.id, r.location, r.product) ?? 0), key = tupleKey(r.location, r.product);
     const line = out.lines.get(key) ?? { location: r.location, product: r.product, demand: 0, late: 0, value: 0 };
     line.demand += r.qty; line.late += late; line.value += value;
     out.lines.set(key, line);
@@ -120,11 +123,14 @@ function measure(d: Data, price: (id: string, location: string, product: string)
 export async function runRisk(ds: Dataset, raw?: Partial<RiskConfig>): Promise<RiskResult> {
   if (validateDataset(ds).blocking) no("The data has errors, so there is no plan to test. Fix them under Issues first.");
   const started = performance.now(), config = configOf(raw), data = canonicalPlanInput(ds), rng = randoms(config.seed);
-  const own = new Map((ds.demand ?? []).filter((x) => x.id).map((x) => [`D:${x.id}`, x.price ?? null]));
+  // Mirror core.ts:requirementPrice handling for split (~N) and unnamed (#idx) demand rows while caching list prices (ED-37).
+  const own = new Map((ds.demand ?? []).map((x, i) => [x.id || `#${i}`, x.price ?? null]));
   const listed = new Map<string, number | null>();
   const price = (id: string, location: string, product: string) => {
-    if (own.get(id) != null) return own.get(id)!;
-    const key = `${location}\u0001${product}`;
+    const bare = id.replace(/^D:/, "");
+    const direct = own.get(bare) ?? own.get(bare.replace(/~\d+$/, "")) ?? null;
+    if (direct !== null) return direct;
+    const key = tupleKey(location, product);
     if (!listed.has(key)) listed.set(key, sellingPriceOf(ds, location, product));
     return listed.get(key)!;
   };

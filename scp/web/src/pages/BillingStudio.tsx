@@ -166,8 +166,8 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
       const out = await api.salesAct(before, "create_invoices", payload);
       store.replace(out.dataset, before);
       await store.run("sales");
-      const createdId = out.report.documents?.[0] || out.dataset.invoices?.[out.dataset.invoices.length - 1]?.id || "";
-      setStatusMsg(out.report.message || `Created GST Invoice ${createdId}.`);
+      const createdId = out.report.documents?.[0] ?? "";
+      setStatusMsg(out.report.message || (createdId ? `Created GST Invoice ${createdId}.` : "Created GST invoice."));
       setInvNote("");
       setLines([blank()]);
       setDocKind("invoice");
@@ -730,6 +730,7 @@ export function BillingStudio({ ds }: { ds: Dataset }) {
                   title={`Document preview ${selectedId}`}
                   className="msme-doc-frame"
                   srcDoc={previewHtml}
+                  sandbox="allow-modals allow-same-origin"
                   data-testid="billing-preview-iframe"
                 />
               ) : (

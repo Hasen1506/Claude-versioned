@@ -1,9 +1,9 @@
 // The data check: what in a dataset would make the plan wrong (issues), which unfinished records are left out until
 // they are fixed (set_aside), and what is still missing before the company can be planned (setup).
 // Every rule has a stable code and a severity; errors stop planning, warnings are planned around.
-import { DatasetRejected, fieldWords, isRecord, shapeErrors, type ShapeError } from "../checkShape.ts";
+import { DatasetRejected, fieldWords, isDate, isRecord, shapeErrors, type ShapeError } from "../checkShape.ts";
 import type { Dataset, Issue, ValidationResult } from "../types.ts";
-import type { Rec, SetAside } from "./validate/lookup.ts";
+import { index, iso, type Rec, type SetAside } from "./validate/lookup.ts";
 import { runRules, type Found, duplicates } from "./validate/rules.ts";
 import { LEFT_OUT, clientKey, recordName, REF_FIELDS, finishedRules, INCOMPLETE, ruleId, refWords } from "./validate/unfinished.ts";
 import { checklist } from "./validate/checklist.ts";
@@ -16,7 +16,9 @@ export interface Readable {
   invalid: ShapeError[];
 }
 
-function prepare(raw: Rec): Readable & { found: ReturnType<typeof runRules> } {
+const isOptionalRefField = (coll: string, f: string) => coll === "contracts" && f === "location";
+
+function prepare(raw: Rec): Readable & { found: ReturnType<typeof runRules>; validClock: boolean } {
   const work: Rec = { ...raw };
   const positions = new Map<string, number[]>();   // where each surviving record was in the caller's lists
   for (const coll of Object.keys(LEFT_OUT)) {
@@ -49,7 +51,7 @@ function prepare(raw: Rec): Readable & { found: ReturnType<typeof runRules> } {
     if (typeof coll !== "string" || !positions.has(coll) || typeof i !== "number") { invalid.push(e); continue; }
     const rec: unknown = work[coll][i];
     // a reference not chosen yet says more than whatever else fails because of it
-    const empty = isRecord(rec) ? REF_FIELDS.find((f) => f in rec && String(rec[f] ?? "").trim() === "") : undefined;
+    const empty = isRecord(rec) ? REF_FIELDS.find((f) => !isOptionalRefField(coll, f) && f in rec && String(rec[f] ?? "").trim() === "") : undefined;
     if (empty) mark(marks, coll, i, empty, `${fieldWords([empty])} is not filled in`);
     else mark(marks, coll, i, e.loc.slice(2).join(".") || null, e.msg);
   }
@@ -57,7 +59,7 @@ function prepare(raw: Rec): Readable & { found: ReturnType<typeof runRules> } {
     if (!positions.has(coll)) continue;
     (work[coll] as unknown[]).forEach((rec, i) => {
       if (marks.get(coll)?.has(i) || !isRecord(rec)) return;
-      const empty = REF_FIELDS.find((f) => f in rec && String((rec as Rec)[f] ?? "").trim() === "");
+      const empty = REF_FIELDS.find((f) => !isOptionalRefField(coll, f) && f in rec && String((rec as Rec)[f] ?? "").trim() === "");
       const bad: [string, string] | null = empty ? [empty, `${fieldWords([empty])} is not filled in`] : check(rec);
       if (bad) mark(marks, coll, i, ...bad);
     });
@@ -69,6 +71,24 @@ function prepare(raw: Rec): Readable & { found: ReturnType<typeof runRules> } {
     for (const [field, reason] of dropped) aside.push({ collection: "location_products", index: at, object_type: "location_product", object_id: clientKey("location_products", rec, at), label: recordName("location_products", rec, at), field, reason, rule: true });
     return policy;
   });
+
+  // Gate runRules() on a valid planning clock so bad planning_start/horizon_days return INVALID_VALUE instead of throwing.
+  const st = isRecord(work.settings) ? work.settings : work.settings === undefined || work.settings === null ? null : undefined;
+  const validClock = st === null || (
+    st !== undefined
+    && isDate(st.planning_start)
+    && (st.horizon_days === undefined || st.horizon_days === null || (typeof st.horizon_days === "number" && Number.isFinite(st.horizon_days) && st.horizon_days >= 1 && st.horizon_days <= 3650))
+  );
+  if (!validClock) {
+    const fallbackIx = index({ ...work, settings: { planning_start: iso(Date.now()), horizon_days: 84 } });
+    return {
+      clean: work as unknown as Dataset,
+      set_aside: aside,
+      invalid,
+      validClock: false,
+      found: { issues: [], ix: fallbackIx, graph: { nodes: new Map(), options: new Map(), consumers: new Set(), cycles: [] } },
+    };
+  }
 
   // 2. a reference left empty, or to a record that was itself left out. A reference to something that does not exist
   //    at all, or to the wrong kind of place, is a real inconsistency and stays an error.
@@ -91,7 +111,7 @@ function prepare(raw: Rec): Readable & { found: ReturnType<typeof runRules> } {
     drop(next);
     found = runRules(work);
   }
-  return { clean: work as unknown as Dataset, set_aside: aside, invalid, found };
+  return { clean: work as unknown as Dataset, set_aside: aside, invalid, validClock: true, found };
 }
 
 /** Read a posted dataset: unfinished records are set aside; anything else that can't be read is refused. */
@@ -117,7 +137,7 @@ export function readDataset(body: unknown, unfinished: "refuse" | "keep" | "drop
 
 export function validateDataset(ds: Dataset): ValidationResult {
   const raw = ds as unknown as Rec;
-  const { found, set_aside, invalid, clean } = prepare(raw);
+  const { found, set_aside, invalid, validClock, clean } = prepare(raw);
   const issues: Found[] = [
     ...invalid.map((e): Found => ({ code: "INVALID_VALUE", severity: "error", object_type: e.loc[0] === "settings" ? "settings" : String(e.loc[0]).replace(/s$/, ""), object_id: recordId(raw, e.loc), message: e.msg, hint: "Correct the value", field: e.loc.slice(2).join(".") || null })),
     ...set_aside.map((a): Found => ({ code: "SET_ASIDE", severity: "warning", object_type: a.object_type, object_id: a.object_id, message: `${a.rule ? `A rule of ${a.label}` : `${LEFT_OUT[a.collection][1]} ${a.label}`} is left out of planning until it is fixed: ${a.reason}`, hint: "Fix it or delete it; it comes back into the plan as soon as it is complete", field: a.field })),
@@ -130,7 +150,7 @@ export function validateDataset(ds: Dataset): ValidationResult {
     issues: issues.map(({ missing: _m, refKind: _k, ...i }) => i),
     blocking: issues.some((i) => i.severity === "error"),
     set_aside,
-    setup: checklist(clean as unknown as Rec, found, set_aside),
+    setup: validClock ? checklist(clean as unknown as Rec, found, set_aside) : [],
   };
 }
 

@@ -7,19 +7,40 @@ import { executeTransportAction } from "../engine/transport.ts";
 import { commitPromise } from "../engine/orders.ts";
 import { Refused } from "../refused.ts";
 import type { Dataset, S, User } from "../types.ts";
+import { files } from "../files.ts";
 import { change, commitCompanyDataset, companyMeta, type Actor, type Company, type CommandRow } from "./records.ts";
 import { baseOf, canonical, companySpace, getVersion, promote, sha256Of } from "./workspace.ts";
 
 type Row = Record<string, unknown>;
 type Outcome = { dataset: Dataset; result: Row };
 interface Command { id: string; base_revision: number; posting_date: string; kind: string; action: string; parameters: Row }
+interface EvictedCommand { id: string; request_hash: string; revision: number; at: string }
 export const ENGINE_COMMIT = (process.env.SCP_COMMIT || process.env.RENDER_GIT_COMMIT || "").slice(0, 40);
+const COMMAND_WINDOW = 2000;
+const evictedCache = new Map<string, Map<string, EvictedCommand>>();
+const evictedFile = (c: Company) => `companies/${c.id}/command_ids.ndjson`;
+function evictedCommands(c: Company): Map<string, EvictedCommand> {
+  let map = evictedCache.get(c.id);
+  if (map) return map;
+  map = new Map<string, EvictedCommand>();
+  for (const line of (files.read(evictedFile(c))?.toString("utf-8") ?? "").split("\n")) {
+    if (!line) continue;
+    try { const row = JSON.parse(line) as EvictedCommand; if (row?.id) map.set(row.id, row); } catch { /* cut short */ }
+  }
+  evictedCache.set(c.id, map);
+  return map;
+}
+function isIsoDate(s: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const t = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === s;
+}
 
 const HERE: Record<string, string[]> = {
   sales: ["pay"], purchasing: ["pay_invoice", "enter_invoice", "cancel_invoice", "release_invoice", "reverse_invoice_payment"], stock: ["count", "reverse", "count_book", "count_enter", "count_post"], transport: ["settle"],
 };
 function perform(ds: Dataset, k: Command, by: string): Outcome {
-  if (!HERE[k.kind]?.includes(k.action)) throw new Refused(`This server can't post '${k.action}' (${k.kind.replace(/_/g, " ")}) yet. Nothing was changed.`, 501);
+  if (!Object.hasOwn(HERE, k.kind) || !HERE[k.kind].includes(k.action)) throw new Refused(`This server can't post '${k.action}' (${k.kind.replace(/_/g, " ")}) yet. Nothing was changed.`, 501);
   const req = { ...k.parameters, action: k.action, date: k.posting_date };
   const out = (k.kind === "sales" ? salesAction(ds, req as Parameters<typeof salesAction>[1]) : k.kind === "purchasing" ? purchasingAction(ds, req as Parameters<typeof purchasingAction>[1])
     : k.kind === "stock" ? postActual(ds, { ...req, counted_by: by } as Parameters<typeof postActual>[1]) : executeTransportAction(ds, k.action, req)) as { dataset: Dataset | null; report?: { ok?: boolean; message?: string } };
@@ -39,7 +60,7 @@ function read(body: Row): Command {
     parameters: body.parameters !== null && typeof body.parameters === "object" && !Array.isArray(body.parameters) ? body.parameters as Row : {} };
   if (!/^[\w:.-]{8,120}$/.test(k.id)) throw new Refused("A command needs an id of its own (8 to 120 letters, digits or - _ : .).", 422);
   if (!Number.isInteger(k.base_revision)) throw new Refused("A command says which revision it was made on.", 422);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(k.posting_date) || Number.isNaN(Date.parse(k.posting_date))) throw new Refused("A command needs its posting date.", 422);
+  if (!isIsoDate(k.posting_date)) throw new Refused("A command needs its posting date.", 422);
   return k;
 }
 
@@ -57,12 +78,25 @@ function execute(c: Company, actor: Actor, user: User, k: Command, operation: (d
     if (before.request_hash !== request_hash) throw new Refused("This command's id was used for something else.", 409);
     return answer(before, true);
   }
+  const older = evictedCommands(c).get(k.id);
+  if (older) {
+    if (older.request_hash !== request_hash) throw new Refused("This command's id was used for something else.", 409);
+    throw new Refused(`This command id was already posted earlier (revision ${older.revision}).`, 409);
+  }
   if (k.base_revision !== c.revision) throw new Refused("The company was changed since you opened it. Look at it again, then post.", 409, { revision: c.revision });
   const { dataset, result } = operation(c.dataset);
   const done = commitCompanyDataset(c, actor, dataset, c.revision, { action: "posted", note: `${k.kind.replace(/_/g, " ")}: ${k.action.replace(/_/g, " ")}` });
   if (!done.saved) throw new Refused(done.held ? "The change waits for a second person's approval, so it was not posted." : "The action changed nothing.", 409);
   const row: CommandRow = { id: k.id, kind: k.kind, action: k.action, posting_date: k.posting_date, at: new Date().toISOString(), by: actor.name, revision: c.revision, engine_commit: ENGINE_COMMIT, request_hash, parameters: k.parameters, result };
-  change(c, () => { c.commands = [row, ...c.commands].slice(0, 2000); });
+  const combined = [row, ...c.commands];
+  const evicted = combined.slice(COMMAND_WINDOW);
+  if (evicted.length) {
+    const compact: EvictedCommand[] = evicted.map((e) => ({ id: e.id, request_hash: e.request_hash, revision: e.revision, at: e.at }));
+    files.append(evictedFile(c), compact.map((e) => `${JSON.stringify(e)}\n`).join(""));
+    const cache = evictedCommands(c);
+    for (const e of compact) cache.set(e.id, e);
+  }
+  change(c, () => { c.commands = combined.slice(0, COMMAND_WINDOW); });
   return answer(row, false);
 }
 

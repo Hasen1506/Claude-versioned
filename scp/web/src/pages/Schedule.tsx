@@ -56,11 +56,13 @@ export function Schedule({ route }: { route: string[] }) {
   const tryOther = async (rule: string) => {
     if (!res) return;
     if (rule === "plan") return backToPlan();
+    const epoch = store.getLoadEpoch();
+    const startedRev = rev;
     setBusy(true);
     setErr(null);
     try {
       const next = await api.schedule(ds, undefined, rule === "improve" ? { optimize: true } : { rule });
-      store.put("schedule", next, rev);
+      if (!store.put("schedule", next, startedRev, epoch)) return;
       setRuleDelta({
         rule,
         dLate: next.kpis.late_orders - res.kpis.late_orders,
@@ -70,7 +72,7 @@ export function Schedule({ route }: { route: string[] }) {
       setMoved(null);
       setUndoStack([]);
     } catch (e) {
-      setErr(String(e));
+      if (store.getLoadEpoch() === epoch) setErr(String(e));
     } finally {
       setBusy(false);
     }
@@ -97,12 +99,14 @@ export function Schedule({ route }: { route: string[] }) {
       }
     }
 
+    const epoch = store.getLoadEpoch();
+    const startedRev = rev;
     setBusy(true);
     setErr(null);
     try {
       const next = await api.schedule(ds, { ...shown(res), sequence: all, hold: nextHolds });
+      if (!store.put("schedule", next, startedRev, epoch)) return;
       setUndoStack((prev) => [...prev.slice(-14), res]);
-      store.put("schedule", next, rev);
       setRuleDelta(null);
       const k0 = res.kpis, k1 = next.kpis;
       const dLate = k1.late_orders - k0.late_orders;
@@ -118,7 +122,7 @@ export function Schedule({ route }: { route: string[] }) {
         + `hours late ${fmtDelta(dTardy, hours)}, changeovers ${fmtDelta(dSetup, hours)}.`
       );
     } catch (e) {
-      setErr(String(e));
+      if (store.getLoadEpoch() === epoch) setErr(String(e));
     } finally {
       setBusy(false);
     }
@@ -128,7 +132,7 @@ export function Schedule({ route }: { route: string[] }) {
     if (!undoStack.length) return;
     const prev = undoStack[undoStack.length - 1];
     setUndoStack((s) => s.slice(0, -1));
-    store.put("schedule", prev, rev);
+    store.put("schedule", prev, rev, store.getLoadEpoch());
     setMoved("Reverted the last drag-and-drop move.");
   };
 

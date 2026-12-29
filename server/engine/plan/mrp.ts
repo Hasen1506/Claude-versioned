@@ -18,7 +18,7 @@ import { buildGraph, rankOfProducts, type NetworkGraph, type SupplyOption } from
 import { Buckets, dayCapacity, hoursBetween, NoWorkingTime, overtimeBetween, toDay, toIso, type Day } from "./time.ts";
 import { batchMultiple, grAfter, grBefore, leadTimeStdDays, locationCalendar, nominalLeadTimeDays, planningMode, resourceCalendar,
   schedule, scheduleMake, type OpWindow, type Schedule } from "./leadtime.ts";
-import { applyModifiers, baseLot, dynamicPeriods } from "./lotsize.ts";
+import { applyModifiers, baseLot, dynamicPeriods, roundingStep } from "./lotsize.ts";
 import { coOutput, needQty, needs, startedFactor } from "./structure.ts";
 import * as costing from "./costing.ts";
 import * as rates from "./rates.ts";
@@ -203,6 +203,7 @@ class Planner {
   private flow: rates.Flow;
   private orders: Order[] = [];
   private orderById = new Map<string, Order>();
+  private orderedShare = new Map<string, number>(); // order id → share [0, 1] serving customer sales orders
   private orderInputs = new Map<string, string[]>(); // order → requirement ids it created
   private reqById = new Map<string, Req>();
   private state = new Map<Node, State>();
@@ -720,7 +721,7 @@ class Planner {
       this.asking = priority;
       const first = this.orders.length;
       // assemble to order: what orders need is its own supply, which can be assembled now; the forecast's waits
-      const ordered = this.toOrder(node, lp) ? Math.min(below, qty, sum(reqs, (r) => (r.date === d && this.ordered(r) ? r.qty : 0))) : 0;
+      const ordered = this.toOrder(node, lp) ? Math.min(below, qty, sum(reqs, (r) => (r.date === d ? this.orderedQty(r) : 0))) : 0;
       let got = 0;
       if (ordered > EPS) got = this.supply(node, st, ordered, need, { shortage: ordered, belowZero: ordered });
       if (qty - got > EPS) {
@@ -803,25 +804,30 @@ class Planner {
   }
 
   /** The sales order a requirement serves: its own, or the one a delivery to a customer draws for. */
-  /** The order a requirement is for, planned or already open: what it brings, where. */
-  private parentOf(r: Req): { kind: string; qty: number; location: string; need_date: Day } | null {
-    const o = this.orderById.get(r.parent_order ?? ""), rc = o ? undefined : this.firm.get(r.parent_order ?? "");
-    return o ?? (rc ? { kind: rc.kind, qty: rc.qty, location: rc.location, need_date: rc.due_date } : null);
-  }
 
   /** Assembled to order here; a customer's place goes by the place that supplies it. */
   private toOrder(node: Node, lp: LocationProduct): boolean {
     return (this.isCustomer(node) ? this.ds.demandLp(node) : lp).strategy === "ATO";
   }
-  /** Needed for a forecast alone: its own, or that of the customer a delivery that waits is for. */
+  /** Needed for a forecast alone: its own, or that of a transfer whose parent order carries zero ordered share. */
   private forForecast(r: Req): boolean {
-    return r.kind === "forecast" || (r.kind === "transfer" && this.orderById.get(r.parent_order ?? "")?.convertible === false);
+    if (r.kind === "forecast") return true;
+    if (r.kind === "transfer") {
+      const o = this.orderById.get(r.parent_order ?? "");
+      if (o && !o.convertible) return true;
+      if (o && this.orderedShare.has(o.id) && this.orderedShare.get(o.id)! <= EPS) return true;
+    }
+    return false;
   }
-  /** Needed for customers' orders: one, or the several that go to a customer together. */
-  private ordered(r: Req): boolean {
-    if (this.salesOrderOf(r) !== null) return true;
+  /** Quantity of requirement `r` ultimately serving customer sales orders, propagated across multi-hop transfer splits. */
+  private orderedQty(r: Req): number {
+    if (r.kind === "sales_order") return r.qty;
+    if (r.kind === "forecast" || r.kind === "expiry") return 0;
+    if (this.salesOrderOf(r) !== null) return r.qty;
     const o = r.kind === "transfer" ? this.orderById.get(r.parent_order ?? "") : undefined;
-    return !!o && o.convertible && this.ds.locationType(o.location) === "customer";
+    if (!o || !o.convertible) return 0;
+    if (this.orderedShare.has(o.id)) return r.qty * this.orderedShare.get(o.id)!;
+    return this.ds.locationType(o.location) === "customer" ? r.qty : 0;
   }
 
   private salesOrderOf(r: Req): string | null {
@@ -1043,7 +1049,7 @@ class Planner {
   }
 
   /** A lot that the requirements will not use up before its last day: what is left is gone the day after. */
-  private lotExpires(node: Node, st: State, last: Day, qty: number, what: string, shelf: number): void {
+  private lotExpires(node: Node, _st: State, last: Day, qty: number, what: string, shelf: number): void {
     const day = last + 1;
     if (day >= this.b.end) return;
     const prefix = `EXP:${nodeLoc(node)}:${nodeProd(node)}:+`;
@@ -1184,7 +1190,7 @@ class Planner {
       }
       let came = 0;
       for (const [dd, q] of recOn) if (inside(dd)) came += q;
-      periods.push([Math.max(0, got - came) + (i === bi ? shortage : 0), any && i !== bi ? partDays / got : lo - d]);
+      periods.push([Math.max(0, got - came) + (i === bi ? shortage : 0), any && i !== bi && got > EPS ? partDays / got : lo - d]);
     }
     if (!periods.length) return 0;
     const cur = this.b.items[Math.max(bi, 0)];
@@ -1420,8 +1426,7 @@ class Planner {
       lots = Array.from({ length: n }, () => one).flat();
     } else {
       lots = applyModifiers(qty, { mins, roundings: rounds, maxes });
-      const steps = rounds.filter((r): r is number => !!r);
-      const step = steps.length ? Math.max(...steps) : null;
+      const step = roundingStep(rounds);
       if (ceiling !== null && step && sum(lots, (x) => x) > ceiling + EPS) {
         // up to the maximum stock: round down when that still covers the shortage and the minimums
         const down = floorBy(ceiling, step);
@@ -1652,7 +1657,7 @@ class Planner {
     return order;
   }
 
-  private explode(node: Node, order: Order, opt: SupplyOption, sch: Schedule): void {
+  private explode(_node: Node, order: Order, opt: SupplyOption, sch: Schedule): void {
     const ds = this.ds;
     const { id: oid, qty, location: loc, product: prod } = order;
     const need = (id: string, location: string, product: string, date: Day, q: number, kind: Req["kind"]) => {
@@ -1835,14 +1840,39 @@ class Planner {
         if (so !== null) this.orderById.get(oid)!.sales_order = so;
       }
     }
-    // ATO: supply for forecast alone waits for an order; a planning material is never made or shipped itself
-    const variantBase = this.ds.variantsOf.has(nodeProd(node));
-    if (waiting || variantBase) {
-      const forecast = new Set(st.reqs.filter((r) => this.forForecast(r)).map((r) => r.id));
-      const wanted = new Set(mine.filter((p) => !forecast.has(p.requirement_id)).map((p) => p.supply_id)); // a run of which an order needs a part can start
-      for (const p of mine) {
-        if (p.supply_kind === "order" && (variantBase || (forecast.has(p.requirement_id) && !wanted.has(p.supply_id)))) this.orderById.get(p.supply_id)!.convertible = false;
+    // Track exact ordered vs forecast split across pegs (propagated to upstream ATO hops via orderedShare)
+    const orderedLeft = new Map<string, number>();
+    const mixedTransfer = new Set<string>();
+    for (const r of reqs) {
+      const oq = this.orderedQty(r);
+      if (oq > EPS) orderedLeft.set(r.id, oq);
+      if (r.kind === "transfer" && oq > EPS && r.qty - oq > EPS) mixedTransfer.add(r.id);
+    }
+    const ordByOrder = new Map<string, number>();
+    const hasForecast = new Set<string>();
+    const seenOrders = new Set<string>();
+    for (const p of mine.slice(st.fixed.length)) {
+      const req = this.reqById.get(p.requirement_id);
+      if (!req) continue;
+      const remOrd = orderedLeft.get(p.requirement_id) ?? 0;
+      const takeOrd = Math.min(p.qty, remOrd);
+      if (takeOrd > EPS) orderedLeft.set(p.requirement_id, remOrd - takeOrd);
+      if (p.supply_kind === "order") {
+        seenOrders.add(p.supply_id);
+        if (takeOrd > EPS) ordByOrder.set(p.supply_id, (ordByOrder.get(p.supply_id) ?? 0) + takeOrd);
+        if (p.qty - takeOrd > EPS && (this.forForecast(req) || mixedTransfer.has(req.id))) {
+          hasForecast.add(p.supply_id);
+        }
       }
+    }
+    const variantBase = this.ds.variantsOf.has(nodeProd(node));
+    for (const oid of seenOrders) {
+      const o = this.orderById.get(oid)!;
+      const ordQ = ordByOrder.get(oid) ?? 0;
+      if (waiting || variantBase) {
+        if (variantBase || (hasForecast.has(oid) && ordQ <= EPS)) o.convertible = false;
+      }
+      this.orderedShare.set(oid, !o.convertible || o.qty <= EPS ? 0 : Math.min(1, ordQ / o.qty));
     }
   }
 
@@ -1919,10 +1949,6 @@ class Planner {
     let s = 0;
     for (const p of this.pegsOn(r)) for (const [d, q] of this.pegChunks(p)) if (d <= day) s += q;
     return s;
-  }
-  /** The first day `r` can be there at all as it was asked for. */
-  private dueOn(r: Req): Day {
-    return Math.max(r.held_by ? r.date : r.asked ?? r.date, this.start);
   }
 
   private coverage(r: Req): Coverage {
@@ -2125,9 +2151,10 @@ class Planner {
     const o = this.orderById.get(j.id)!, node = j.node, left = first / o.qty, qty = second ?? o.qty - first, key = `${node}\u0002${o.kind}`, round = (x: number) => Math.round(x * 1e6) / 1e6;
     add(this.counters, key, 1);
     const id = `${PREFIX[o.kind]}-${String(this.nodeNo.get(node)).padStart(4, "0")}-${String(this.counters.get(key)).padStart(2, "0")}`;
-    const rest: Order = { ...o, id, qty, start_qty: round(o.start_qty * (1 - left)), costs: {}, step_resources: {}, overtime_hours: {}, open_later: [] };
+    const rest: Order = { ...o, id, qty, start_qty: round(o.start_qty * (o.qty > EPS ? qty / o.qty : 0)), costs: {}, step_resources: {}, overtime_hours: {}, open_later: [] };
     this.orders.splice(this.orders.indexOf(o) + 1, 0, rest);
     this.orderById.set(id, rest);
+    if (this.orderedShare.has(o.id)) this.orderedShare.set(id, this.orderedShare.get(o.id)!);
     this.orderInputs.set(id, []);
     for (const g of j.gives) {
       const { supplies } = this.state.get(g.node)!, s = supplies.find((x) => x.id === o.id)!;
@@ -2461,7 +2488,10 @@ class Planner {
         if (loads) {
           const was = week(schedule(this.ds, j.opt!, j.qty, { available: ready })), next = week(sch), b = this.b.items[next];
           if (was !== next && (!b || loads[next] + j.qty > (limit! * (b.end - b.start)) / 7 + 1e-6)) continue;
-          if (was !== next) (loads[was] -= j.qty, loads[next] += j.qty);
+          if (was !== next) {
+            if (was >= 0 && was < loads.length) loads[was] -= j.qty;
+            loads[next] += j.qty;
+          }
         }
         this.fit.comes(j, sch, gets);
         if (!own) (move(ready, -j.qty), move(sch.available_date, j.qty));
@@ -2651,7 +2681,7 @@ class Planner {
     k.independent_demand = independent;
     k.on_time_qty = onTime;
     k.on_time_fill_rate = independent > 0 ? onTime / independent : 1;
-    k.max_utilization = Math.max(0, ...resources.flatMap((r) => r.buckets.map((b) => b.utilization)));
+    k.max_utilization = Math.max(0, ...resources.flatMap((r) => r.buckets.map((b) => (Number.isFinite(b.utilization) ? b.utilization : 0))));
     k.total_cost = k.purchase_cost + k.production_cost + k.setup_cost + k.ordering_cost + k.transport_cost +
       k.handling_cost + k.holding_cost;
     const sev = { error: 0, warning: 1, info: 2 };
@@ -2720,23 +2750,38 @@ class Planner {
     }
     const customer = this.isCustomer(node);
     const onhand = customer ? 0 : lp.on_hand;
+    const heldStart = customer ? 0 : sum(lp.order_stock, (x) => Math.max(0, x.qty));
+    const heldOut = new Array<number>(n).fill(0);
+    let heldPoh = heldStart;
+    if (!customer && heldStart > EPS) {
+      for (const [sp, rid, q] of st.fixed) {
+        if (sp.kind !== "on_hand" || sp.segment === null) continue;
+        const req = this.reqById.get(rid);
+        if (!req) continue;
+        const bi = this.b.indexOf(req.date);
+        if (bi < 0) heldPoh -= q;
+        else if (bi < n) heldOut[bi] += q;
+      }
+    }
     let poh = onhand;
     const held: number[] = [];
     const avg: number[] = [];
     bks.forEach((bk, i) => {
       const days = this.b.items[i].end - this.b.items[i].start;
       poh += bk.scheduled_receipts + bk.planned_receipts - bk.gross_independent - bk.gross_dependent - bk.expiring;
+      heldPoh -= heldOut[i];
       bk.projected_on_hand = poh;
       bk.shortage = Math.max(0, -poh);
       bk.below_safety = bk.safety_stock > 0 ? Math.max(0, bk.safety_stock - Math.max(poh, 0)) : 0;
       if (!customer) {
-        bk.holding_cost = (Math.max(0, poh) * val * rate * days) / 365;
+        const valuedQty = Math.max(0, poh) + Math.max(0, heldPoh);
+        bk.holding_cost = (valuedQty * val * rate * days) / 365;
         held.push(bk.holding_cost);
-        avg.push(Math.max(0, poh) * val * days);
+        avg.push(valuedQty * val * days);
       }
     });
     const inv: [number, number] | null = customer ? null
-      : [(onhand + sum(lp.order_stock, (x) => x.qty)) * val, n ? Math.max(0, bks[n - 1].projected_on_hand) * val : 0];
+      : [(onhand + heldStart) * val, n ? (Math.max(0, bks[n - 1].projected_on_hand) + Math.max(0, heldPoh)) * val : (onhand + heldStart) * val];
     this.nodeExceptions(node, st, bks);
     // service: independent demand projected available on time
     const demand: [number, number][] = [];
@@ -2814,12 +2859,12 @@ class Planner {
         const ot = overtimeBetween(r, cal, b.start, b.end);
         const load = loads.reduce((s, [d, h]) => (d >= b.start && d < b.end ? s + h : s), 0);
         return { bucket: b.index, load_hours: load, asked_hours: this.askedOf.get(r.id)?.[b.index] ?? 0, capacity_hours: cap, overtime_hours: ot,
-          utilization: cap > 0 ? load / cap : load === 0 ? 0 : Infinity };
+          utilization: cap > 0 ? load / cap : 0 };
       });
       const before = loads.reduce((s, [d, h]) => (d < this.b.start ? s + h : s), 0);
       if (before > 0) {
         buckets[0].load_hours += before;
-        buckets[0].utilization = buckets[0].capacity_hours > 0 ? buckets[0].load_hours / buckets[0].capacity_hours : Infinity;
+        buckets[0].utilization = buckets[0].capacity_hours > 0 ? buckets[0].load_hours / buckets[0].capacity_hours : 0;
       }
       // hours by working day; work before today on day 0
       const byDay = (hours: Iterable<[Day, number]>): Record<string, number> => {

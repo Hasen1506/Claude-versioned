@@ -87,7 +87,8 @@ export function needs(ds: Data, ps: ProductionSource, on: Day | null = null, see
       add({ product: c.product, per_unit: pu, per_order: po, operation: seq, via: [], location: partLocation(ds, ps.location, c.product) });
       continue;
     }
-    for (const n of needs(ds, sub, on, [...seen, c.product])) {
+    const subQty = qty === null ? null : Math.max(0, pu * qty + po);
+    for (const n of needs(ds, sub, on, [...seen, c.product], subQty)) {
       add({ product: n.product, per_unit: pu * n.per_unit, per_order: po * n.per_unit + n.per_order, operation: seq,
         via: [c.product, ...n.via], location: n.location });
     }

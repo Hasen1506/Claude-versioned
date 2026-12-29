@@ -48,8 +48,9 @@ const TARGETS: Record<string, number> = {
 function config(ds: Dataset) {
   const t: Partial<NonNullable<Dataset["tower"]>> = ds.tower ?? {};
   return {
-    defaultOwner: t.default_owner || "Unassigned", owners: t.owners ?? [], sla: t.sla_days ?? SLA,
-    targets: t.targets ?? TARGETS, window: t.kpi_window_days ?? 91, excessDays: t.excess_cover_days ?? 90,
+    defaultOwner: t.default_owner || "Unassigned", owners: t.owners ?? [],
+    sla: { ...SLA, ...(t.sla_days ?? {}) },
+    targets: { ...TARGETS, ...(t.targets ?? {}) }, window: t.kpi_window_days ?? 91, excessDays: t.excess_cover_days ?? 90,
     slowDays: t.slow_moving_days ?? 90, biasAlert: t.bias_alert ?? 0.2, lateShare: t.late_revenue_factor ?? 1,
   };
 }
@@ -124,7 +125,7 @@ export function findProblems(ds: Dataset): Problem[] {
     }
   }
   for (const r of ds.receipts ?? []) {
-    if (r.due_date < start) {
+    if (r.due_date < start && r.qty > EPS) {
       add("RECEIPT_OVERDUE", "warning", `${r.kind} ${r.id} due ${r.due_date} still has ${num(r.qty)} open`,
         { location: r.location, product: r.product, order_id: r.id, date: r.due_date, qty: r.qty });
     }
@@ -411,7 +412,7 @@ function price(ds: Dataset, bundle: ReturnType<typeof computePlanBundle>, items:
       }
       byDemand.set(w, worth);
       amount = totalOf(worth);
-      basis = qtyAll <= EPS ? idle : amount <= 0 ? "no price or cost for the product that is late"
+      basis = qtyAll <= EPS ? idle : cfg.lateShare === 0 ? "late-sale share is 0" : amount <= 0 ? "no price or cost for the product that is late"
         : `${words(qtyAll)} at ${num(amount / cfg.lateShare / (qtyAll - unpriced), 2)} ${cur} each${cfg.lateShare === 1 ? "" : ` × ${short(cfg.lateShare)} late-sale share`}${unpriced ? ` (${num(unpriced)} more without a price)` : ""}`;
       action = supply(w, amount);
     };
@@ -802,7 +803,7 @@ function measures(ds: Dataset, items: WorkItem[], previous?: PreviousPlan): Kpi[
     note: promised.length ? "" : "No promises yet: check and commit orders in Promising." });
 
   const tolerance = ds.execution?.delivery_tolerance ?? 0;
-  const inFull = (c: Closed) => c.cancelled || c.delivered_qty >= c.ordered_qty * (1 - tolerance) - EPS;
+  const inFull = (c: Closed) => !c.cancelled && c.delivered_qty >= c.ordered_qty * (1 - tolerance) - EPS;
   const came = arrivals(ds), last = (c: Closed) => came.get(c.id)?.at(-1)?.on ?? c.last_delivery;
   const by = (c: Closed, day: string | null | undefined) => !!last(c) && !!day && last(c)! <= day;
   /** In one go: null when neither the journal nor the order says how often something came. */
@@ -975,7 +976,7 @@ function measures(ds: Dataset, items: WorkItem[], previous?: PreviousPlan): Kpi[
       note: c.dpo !== null ? `We owe ${num(c.owedToSuppliers)} ${cur}; ${num(c.bought)} ${cur} billed over ${c.boughtDays} days.` : lack("supplier invoices", c.boughtDays, c.bought) });
     const missing = ([["DIO", c.dio], ["DSO", c.dso], ["DPO", c.dpo]] as const).filter(([, v]) => v === null).map(([n]) => n);
     add({ id: "cash_to_cash", name: "Cash-to-cash cycle", unit: "days", direction: "down", definition: "DIO + DSO − DPO: the days between paying suppliers and being paid by customers",
-      source: "The three measures above", value: c.ccc, numerator: (c.dio ?? 0) + (c.dso ?? 0), denominator: c.dpo ?? 0, n: 3 - missing.length, trend: trend((x) => x.ccc),
+      source: "The three measures above", value: c.ccc, numerator: c.ccc ?? 0, denominator: 0, n: 3 - missing.length, trend: trend((x) => x.ccc),
       note: c.ccc !== null ? `DIO ${num(c.dio!, 1)} + DSO ${num(c.dso!, 1)} − DPO ${num(c.dpo!, 1)} days.` : `Not enough data: ${missing.join(", ")} ${missing.length === 1 ? "has" : "have"} no value yet.` });
   }
 

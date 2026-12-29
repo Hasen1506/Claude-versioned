@@ -39,6 +39,34 @@ export function expiringLots(ds: Data, quality = ds.quality_in_planning): Map<No
   return out;
 }
 
+/** Held sales-order batch stock keyed by `${location}\u0001${product}\u0001${sales_order}`, soonest to expire first. Kept separate from free-stock `expiringLots`. */
+export function heldExpiringLots(ds: Data, quality = ds.quality_in_planning): Map<string, Lot[]> {
+  const out = new Map<string, Lot[]>();
+  if (!ds.batches.length) return out;
+  const batches = new Map(ds.batches.map((b) => [nodeKey(b.product, b.id), b]));
+  const have = new Map<string, Map<string, { batch: string; type: string; qty: number }>>();
+  for (const m of ds.movements) {
+    if (m.sales_order === null || !m.batch) continue;
+    const heldKey = `${nodeKey(m.location, m.product)}\u0001${m.sales_order}`;
+    const by = have.get(heldKey) ?? have.set(heldKey, new Map()).get(heldKey)!;
+    const key = nodeKey(m.batch, m.stock_type);
+    const lot = by.get(key) ?? by.set(key, { batch: m.batch, type: m.stock_type, qty: 0 }).get(key)!;
+    lot.qty += (SIGN[m.type] ?? 0) * m.qty;
+  }
+  for (const [heldKey, by] of have) {
+    const prod = heldKey.slice(heldKey.indexOf("\u0001") + 1, heldKey.lastIndexOf("\u0001"));
+    for (const { batch, type, qty } of by.values()) {
+      if (qty <= 1e-6) continue;
+      if (type === "blocked" || (type === "quality" && !quality)) continue;
+      const exp = batches.get(nodeKey(prod, batch))?.expires_on ?? Infinity;
+      const list = out.get(heldKey) ?? out.set(heldKey, []).get(heldKey)!;
+      list.push([exp, qty, batch]);
+    }
+  }
+  for (const v of out.values()) v.sort((a, b) => (a[0] === b[0] ? 0 : a[0] - b[0]) || a[1] - b[1] || cmp(a[2], b[2]));
+  return out;
+}
+
 /** Goods that leave: the day, how much, and the last day they still have to be good on. For goods sent on that is the day
  *  they are used where they go, not the day they leave. `gone`: the day from which nobody else can have them. */
 export interface Use { day: Day; gone?: Day; qty: number; until: Day }

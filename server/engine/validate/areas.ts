@@ -3,7 +3,7 @@ import { balances, knownReferences } from "../journal.ts";
 import { isRework, reworkBatches } from "../rework.ts";
 import { batchBalances, lotsAt } from "../stocklots.ts";
 import type { Dataset } from "../../types.ts";
-import { type Index, first, key, EPS, num, STOCKING, words, list, plus } from "./lookup.ts";
+import { type Index, first, key, EPS, num, STOCKING, words, list, plus, isDate } from "./lookup.ts";
 
 type Add = (code: string, type: string, id: unknown, message: string, hint?: string, field?: string | null) => void;
 type Ref = (kind: string, value: unknown, type: string, id: unknown, field: string) => boolean;
@@ -36,8 +36,14 @@ export function journalRules(ix: Index, add: Add): void {
   for (const m of movements) {
     if (m.reversal_of && !known.has(m.reversal_of)) add("REVERSAL_UNKNOWN", "movement", m.id, `Takes back ${m.reversal_of}, which is not in the journal`, "Fix the movement it reverses", "reversal_of");
     if (m.batch && !batches.has(key(m.product, m.batch))) add("BATCH_UNKNOWN", "movement", m.id, `Batch ${m.batch} of ${m.product} has no batch record: its expiry date is not known`, "Add the batch with its expiry date", "batch");
-    if (ix.products.get(m.product)?.serial_numbers && !["adjustment", "status"].includes(m.type) && m.serials?.length && m.serials.length !== Math.round(Math.abs(m.qty))) {
-      add("SERIALS_COUNT", "movement", m.id, `${m.serials.length} serial numbers for ${num(m.qty)} units`, "Give one serial number per unit", "serials");
+    if (ix.products.get(m.product)?.serial_numbers && !["adjustment", "status"].includes(m.type) && Array.isArray(m.serials) && m.serials.length) {
+      const expected = Math.round(Math.abs(m.qty));
+      const unique = new Set(m.serials.map(String)).size;
+      if (m.serials.length !== expected) {
+        add("SERIALS_COUNT", "movement", m.id, `${m.serials.length} serial numbers for ${num(m.qty)} units`, "Give one serial number per unit", "serials");
+      } else if (unique !== m.serials.length) {
+        add("SERIALS_COUNT", "movement", m.id, `${m.serials.length - unique} duplicate serial number${m.serials.length - unique === 1 ? "" : "s"} on movement ${m.id}`, "Give each unit its own unique serial number", "serials");
+      }
     }
     if (m.reference && !orderIds.has(m.reference)) add("MOVEMENT_REF_UNKNOWN", "movement", m.id, "The reference matches no order, return, inspection or count here", "Fix the reference, or leave it empty for an unplanned movement", "reference");
   }
@@ -64,7 +70,7 @@ export function warehouseRules(ix: Index, add: Add, ref: Ref): void {
     const id = `${r.location}/${r.product || "*"}`;
     ref("location", r.location, "putaway_rule", id, "location");
     ref("product", r.product || null, "putaway_rule", id, "product");
-    for (const st of r.storage_types ?? []) {
+    for (const st of Array.isArray(r.storage_types) ? r.storage_types : []) {
       if (!types.has(key(r.location, st))) add("WH_MISFIT", "putaway_rule", id, `the rule names storage type ${st}, which ${r.location} does not have`, "Create it, or take it off the rule", "storage_types");
     }
   }
@@ -76,7 +82,9 @@ export function warehouseRules(ix: Index, add: Add, ref: Ref): void {
     }
   }
   for (const m of ix.l("movements")) {
-    if (m.bin && !bins.has(key(m.location, m.bin))) add("WH_MISFIT", "movement", m.id, `bin ${m.bin} is not a bin at ${m.location}: its stock is shown there all the same`, "Create the bin again, or move the stock out of it", "bin");
+    for (const f of ["from_bin", "to_bin", "bin"]) {
+      if (m[f] && !bins.has(key(m.location, m[f]))) add("WH_MISFIT", "movement", m.id, `${words(f)} ${m[f]} is not a bin at ${m.location}: its stock is shown there all the same`, "Create the bin again, or move the stock out of it", f);
+    }
   }
 }
 
@@ -93,7 +101,11 @@ export function transportRules(ix: Index, add: Add): void {
     if (!ix.lanes.has(f.lane)) add("TM_MISFIT", "freight_order", f.id, `lane ${f.lane} does not exist`, "Cancel the freight order", "lane");
     if (f.carrier && !carriers.has(f.carrier)) add("TM_MISFIT", "freight_order", f.id, `carrier ${f.carrier} does not exist`, "Tender it to one of the carriers", "carrier");
     if (!["planned", "tendered", "accepted"].includes(f.status ?? "planned")) continue;
-    const gone = [...(f.deliveries ?? []).filter((x: string) => !deliveries.has(x)), ...(f.transfers ?? []).filter((x: string) => !transfers.has(x))];
+    const dels = Array.isArray(f.deliveries) ? f.deliveries : [];
+    const trs = Array.isArray(f.transfers) ? f.transfers : [];
+    if (f.deliveries != null && !Array.isArray(f.deliveries)) add("INVALID_VALUE", "freight_order", f.id, "deliveries must be a list", "Correct the value", "deliveries");
+    if (f.transfers != null && !Array.isArray(f.transfers)) add("INVALID_VALUE", "freight_order", f.id, "transfers must be a list", "Correct the value", "transfers");
+    const gone = [...dels.filter((x: string) => !deliveries.has(x)), ...trs.filter((x: string) => !transfers.has(x))];
     if (gone.length) add("TM_MISFIT", "freight_order", f.id, `carries ${gone.slice(0, 5).join(", ")}, no longer open`, "Cancel it and plan the load again", "deliveries");
   }
 }
@@ -129,15 +141,34 @@ export function outsideRules(ix: Index, add: Add, ref: Ref, place: Place): void 
     for (const ln of list(ch.lines)) { ref("product", ln.product, "challan", ch.id, "lines"); ref("location", ln.location, "challan", ch.id, "lines"); }
     if (ch.cancelled) continue;
     if (!production.has(ch.order)) add("OUTSIDE_MISFIT", "challan", ch.id, `is for ${ch.order}, which is no production order`, "Fix the order, or cancel the challan", "order");
-    const gone = list(ch.lines).flatMap((ln) => (ln.movements ?? []).filter((m: string) => !journal.has(m)));
+    const gone = list(ch.lines).flatMap((ln) => (Array.isArray(ln.movements) ? ln.movements : []).filter((m: string) => !journal.has(m)));
     if (gone.length) add("OUTSIDE_MISFIT", "challan", ch.id, `sent its parts with ${gone.slice(0, 5).join(", ")}, not in the journal`, "Post the issue again, or cancel the challan", "lines");
-    const late = list(ch.lines).filter((ln) => {
+    if (!isDate(ch.sent_on)) {
+      add("INVALID_VALUE", "challan", ch.id, "sent_on is not a date (write it as YYYY-MM-DD, e.g. 2026-10-05)", "Correct the value", "sent_on");
+      continue;
+    }
+    const returned = new Map<string, number>();
+    for (const r of list(ch.returns)) {
+      if (r.used && typeof r.used === "object") {
+        for (const [p, q] of Object.entries(r.used)) {
+          if (typeof q === "number" && Number.isFinite(q)) returned.set(p, (returned.get(p) ?? 0) + q);
+        }
+      }
+      if (r.kind !== "processed" && r.product && typeof r.qty === "number" && Number.isFinite(r.qty)) {
+        returned.set(r.product, (returned.get(r.product) ?? 0) + r.qty);
+      }
+    }
+    const late: string[] = [];
+    for (const ln of list(ch.lines)) {
       const days = ln.capital_goods ? ix.ds.job_work?.capital_goods_days ?? 1095 : ix.ds.job_work?.inputs_days ?? 365;
-      const back = list(ch.returns).reduce((a, r) => a + (r.used?.[ln.product] ?? 0) + (r.kind !== "processed" && r.product === ln.product ? r.qty : 0), 0);
-      return ln.qty - back > EPS && plus(ch.sent_on, days) < today;
-    }).map((ln) => ln.product);
-    if (late.length) {
-      add("JOBWORK_DUE", "challan", ch.id, `${late.slice(0, 5).join(", ")} still at ${ch.job_worker} past the limit: they count as supplied on the day they were sent`,
+      const avail = returned.get(ln.product) ?? 0;
+      const usedHere = Math.min(ln.qty, avail);
+      returned.set(ln.product, avail - usedHere);
+      if (ln.qty - usedHere > EPS && Number.isFinite(days) && plus(ch.sent_on, days) < today) late.push(ln.product);
+    }
+    const uniqueLate = [...new Set(late)];
+    if (uniqueLate.length) {
+      add("JOBWORK_DUE", "challan", ch.id, `${uniqueLate.slice(0, 5).join(", ")} still at ${ch.job_worker} past the limit: they count as supplied on the day they were sent`,
         "Get them back, or pay the tax on them and write them off", "lines");
     }
   }

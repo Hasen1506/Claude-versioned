@@ -9,7 +9,7 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { when } from "../components/SaveStatus";
 import {
   deleteCloudCompany,
-  listCloudCompanies,
+  listCloudCompaniesPage,
   loadCloudCompany,
   saveCloudCompany,
   signInWithGoogle,
@@ -103,24 +103,34 @@ export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
   const { authReady, user } = useFirebaseAuth();
   const ds = useStore((s) => s.dataset);
   const [list, setList] = useState<CloudCompanyMeta[] | null>(null);
+  const [hasMore, setHasMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const refreshSeq = useRef(0);
 
   const refresh = async (uid: string) => {
+    const seq = ++refreshSeq.current;
     setErr(null);
     try {
-      setList(await listCloudCompanies(uid));
+      const page = await listCloudCompaniesPage(uid);
+      if (seq !== refreshSeq.current) return;
+      setList(page.companies);
+      setHasMore(page.hasMore);
     } catch (e) {
+      if (seq !== refreshSeq.current) return;
       setErr(e instanceof Error ? e.message : String(e));
       setList([]);
+      setHasMore(false);
     }
   };
 
   useEffect(() => {
     if (!authReady) return;
     if (!user) {
+      refreshSeq.current += 1;
       setList(null);
+      setHasMore(false);
       return;
     }
     void refresh(user.uid);
@@ -144,10 +154,12 @@ export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
 
   const openCloud = async (meta: CloudCompanyMeta) => {
     if (!user || !(await mayLeave(meta.name))) return;
+    const before = store.captureContext();
     setBusy(true);
     setErr(null);
     try {
       const loaded = await loadCloudCompany(user.uid, meta);
+      store.assertWorking(before, true);
       store.load(loaded);
       onOpened?.();
       go("home");
@@ -253,6 +265,7 @@ export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
             Nothing saved here yet.
           </p>
         ) : (
+          <>
           <ul className="company-list" data-testid="cloud-company-list">
             {list.map((c) => (
               <li key={c.id} className="row" style={{ gap: 8, alignItems: "center" }}>
@@ -281,6 +294,12 @@ export function GoogleCloudPanel({ onOpened }: { onOpened?: () => void }) {
               </li>
             ))}
           </ul>
+          {hasMore && (
+            <p className="small faint" style={{ margin: 0 }} role="status">
+              Showing the first {list.length} saved companies. More are stored in your Google account.
+            </p>
+          )}
+          </>
         )}
       </div>
     </Panel>
@@ -697,7 +716,7 @@ export function VerifyEmail({ token }: { token: string }) {
 }
 
 /** The account's address (confirmed or not), the invitations waiting for it, and linking the company's sign-on. */
-function Identity({ sso, onJoined }: { sso: string | null | undefined; onJoined: () => void }) {
+function Identity({ sso }: { sso: string | null | undefined }) {
   const [me, setMe] = useState<Awaited<ReturnType<typeof api.me>> | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const load = () => { api.me().then(setMe).catch(() => setMe(null)); };
@@ -712,15 +731,18 @@ function Identity({ sso, onJoined }: { sso: string | null | undefined; onJoined:
           catch (x) { setMsg(x instanceof Error ? x.message : String(x)); }
         }}>Confirm my address</button></>}
       {sso && <button className="btn sm ghost" onClick={async () => {
-        try { window.location.href = (await api.ssoLink()).url; } catch (x) { setMsg(x instanceof Error ? x.message : String(x)); }
+        try {
+          const url = new URL((await api.ssoLink()).url, window.location.origin);
+          if (url.protocol !== "https:" && url.protocol !== "http:") {
+            throw new Error("Unexpected sign-in address scheme.");
+          }
+          window.location.href = url.href;
+        } catch (x) { setMsg(x instanceof Error ? x.message : String(x)); }
       }}>Link sign-in with {sso}</button>}
     </div>
     {me.invites.map((i) => <div key={i.company} className="row wrap" style={{ gap: 8 }}>
-      <span>{i.invited_by} invited you to <b>{i.name}</b> as {i.role}.</span>
-      <button className="btn sm accent" onClick={async () => {
-        try { await api.acceptInvite({ company: i.company }); setMsg(`You joined ${i.name}.`); load(); onJoined(); }
-        catch (x) { setMsg(x instanceof Error ? x.message : String(x)); }
-      }}>Accept</button></div>)}
+      <span>{i.invited_by} invited you to <b>{i.name}</b> as {i.role}. Open the invitation link sent to you to join.</span>
+    </div>)}
     {msg && <span className="faint">{msg}</span>}
   </div>;
 }
@@ -951,9 +973,22 @@ function YourData({ state }: { state: TwoStepState }) {
 /** How the account signs in: two steps, the password, the address. */
 function Security() {
   const [state, setState] = useState<TwoStepState | null>(null);
-  const load = () => { api.twoStep().then(setState).catch(() => setState(null)); };
+  const [err, setErr] = useState<string | null>(null);
+  const load = () => {
+    setErr(null);
+    api.twoStep().then(setState).catch((x) => {
+      setState(null);
+      setErr(msgOf(x));
+    });
+  };
   useEffect(load, []);
-  if (!state) return null;
+  if (!state) {
+    return err ? (
+      <div className="banner error" role="alert" style={{ marginTop: 12 }}>
+        Could not load security settings: {err}
+      </div>
+    ) : null;
+  }
   return <div className="stack" style={{ gap: 12, marginTop: 12 }}>
     <h3 className="q" style={{ margin: 0 }}>Two-step sign-in</h3>
     <TwoStep state={state} reload={load} />
@@ -1065,7 +1100,7 @@ export function Account({ route = [] }: { route?: string[] }) {
           <>
             <Panel title={`Signed in as ${session.user.name}`} actions={<button className="btn sm" onClick={() => void signOut()}>Sign out</button>}>
               <p className="small muted" style={{ marginTop: 0 }}>{session.user.email}{company && <> · signing out closes {company.name} on this browser; it stays on the server</>}</p>
-              <Identity sso={config?.sso} onJoined={() => setJoined((n) => n + 1)} />
+              <Identity sso={config?.sso} />
               <Security />
             </Panel>
             {ds && !company && (

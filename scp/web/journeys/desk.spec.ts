@@ -51,7 +51,9 @@ test("the planning board shows the fence only when released runs are kept in pla
   await days.fill("3");
   await days.blur();
   await at(page, "schedule");
-  await expect(board.getByText("Released runs stay put until 24 Dec")).toBeVisible();
+  const start = await page.evaluate(() => JSON.parse(localStorage.getItem("scp.dataset.v1")!).settings.planning_start as string);
+  const until = new Date(Date.parse(`${start}T00:00:00Z`) + 3 * 86_400_000).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" });
+  await expect(board.getByText(`Released runs stay put until ${until}`)).toBeVisible();
 });
 
 test("the board's time buttons and switches say which is on", async ({ page }) => {

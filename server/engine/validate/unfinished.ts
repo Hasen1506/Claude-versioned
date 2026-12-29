@@ -37,9 +37,12 @@ const RULES: [string, string, (r: Rec, ss: Rec, lot: Rec) => boolean, (r: Rec) =
   ["max_stock", "min–max ordering needs the maximum stock", (r, _, lot) => lot.policy === "MIN_MAX" && r.max_stock == null, (r) => noPolicy(r)],
   ["safety_stock.qty", "a fixed safety stock needs its quantity", (_, ss) => ss.method === "fixed" && ss.qty == null, (r) => ({ ...r, safety_stock: { ...r.safety_stock, method: "none" } })],
   ["safety_stock.days", "safety stock in days of cover needs the number of days", (_, ss) => ss.method === "days_of_supply" && !ss.days, (r) => ({ ...r, safety_stock: { ...r.safety_stock, method: "none" } })],
-  ["lot_sizing.fixed_qty", "fixed batches need a batch size (fixed qty)", (_, __, lot) => lot.policy === "FIXED" && lot.fixed_qty == null, (r) => noPolicy(r)],
+  ["lot_sizing.fixed_qty", "fixed batches need a batch size (fixed qty) above 0", (_, __, lot) => lot.policy === "FIXED" && (lot.fixed_qty == null || lot.fixed_qty <= 0), (r) => ({ ...noPolicy(r), lot_sizing: { ...r.lot_sizing, policy: null, fixed_qty: null } })],
+  ["lot_sizing.fixed_qty", "the fixed batch size must be more than 0", (_, __, lot) => lot.fixed_qty != null && lot.fixed_qty <= 0, (r) => ({ ...r, lot_sizing: { ...r.lot_sizing, fixed_qty: null } })],
   ["lot_sizing.periods", "periodic ordering needs the number of periods each order covers", (_, __, lot) => lot.policy === "POQ" && lot.periods == null, (r) => noPolicy(r)],
+  ["lot_sizing.max_qty", "the maximum lot must be more than 0", (_, __, lot) => lot.max_qty != null && lot.max_qty <= 0, (r) => ({ ...r, lot_sizing: { ...r.lot_sizing, max_qty: null } })],
   ["lot_sizing.max_qty", "the maximum lot must be at least the minimum lot", (_, __, lot) => lot.max_qty != null && lot.max_qty < (lot.min_qty ?? 0), (r) => ({ ...r, lot_sizing: { ...r.lot_sizing, max_qty: null } })],
+  ["lot_sizing.rounding_qty", "the order multiple must be more than 0", (_, __, lot) => lot.rounding_qty != null && lot.rounding_qty <= 0, (r) => ({ ...r, lot_sizing: { ...r.lot_sizing, rounding_qty: null } })],
 ];
 const noPolicy = (r: Rec): Rec => ({ ...r, lot_sizing: { ...r.lot_sizing, policy: null } });
 
@@ -53,6 +56,19 @@ export function finishedRules(r: Rec): { policy: Rec; dropped: [field: string, r
     policy = without(policy);
   }
   return { policy, dropped };
+}
+
+function checkBomLines(parent: unknown, lines: Rec[], field: string): [string, string] | null {
+  const seen: Rec[] = [];
+  for (const c of lines) {
+    if (c.product === parent) return [field, "a product cannot be its own component"];
+    if (seen.some((x) => x.product === c.product && !((x.valid_to && c.valid_from > x.valid_to) || (c.valid_to && x.valid_from > c.valid_to)))) {
+      return [field, `${c.product} appears twice in the BOM for the same days — merge the lines`];
+    }
+    seen.push(c);
+    if (compQty(c) <= 0) return [field, "a part's quantity must be more than 0"];
+  }
+  return null;
 }
 
 /** What a record needs beyond its fields' own shape before it can be planned: [field, reason]. */
@@ -70,14 +86,17 @@ export const INCOMPLETE: Record<string, (r: Rec) => [string, string] | null> = {
     for (const o of ops) {
       if (!o.resource && !o.subcontract) return ["operations", `step ${o.seq} needs a machine, or a supplier who does it outside`];
     }
-    const seen: Rec[] = [];
-    for (const c of list(r.components)) {
-      if (c.product === r.product) return ["components", "a product cannot be its own component"];
-      if (seen.some((x) => x.product === c.product && !((x.valid_to && c.valid_from > x.valid_to) || (c.valid_to && x.valid_from > c.valid_to)))) {
-        return ["components", `${c.product} appears twice in the BOM for the same days — merge the lines`];
+    const bad = checkBomLines(r.product, list(r.components), "components");
+    if (bad) return bad;
+    const altIds = new Set<string>();
+    for (const a of list(r.bom_alternatives)) {
+      if (a.id) {
+        if (altIds.has(String(a.id))) return ["bom_alternatives", `alternative BOM '${a.id}' appears twice`];
+        altIds.add(String(a.id));
       }
-      seen.push(c);
-      if (compQty(c) <= 0) return ["components", "a part's quantity must be more than 0"];
+      if (a.to_qty != null && a.to_qty < (a.from_qty ?? 0)) return ["bom_alternatives", "alternative BOM to_qty must be at least from_qty"];
+      const altBad = checkBomLines(r.product, list(a.components), "bom_alternatives");
+      if (altBad) return altBad;
     }
     return null;
   },
@@ -104,6 +123,7 @@ export function clientKey(coll: string, r: Rec, i: number): string {
 /** The object id the rules report for this record. */
 export function ruleId(coll: string, r: Rec, i: number): string {
   if (coll === "overrides") return `${r.location}/${r.product}@${r.date}`;
+  if (coll === "budgets") return `${String(r.month).slice(0, 7)}/${r.product || r.family || "*"}`;
   if (["history", "confirmations", "changeovers"].includes(coll)) return `#${i}`;
   if (coll === "demand") return String(r.id || `#${i}`);
   return clientKey(coll, r, i);

@@ -89,24 +89,175 @@ const pick = (r: Row, source: string) => {
   return k === undefined ? undefined : r[k];
 };
 
+const isSpace = (ch: string) => ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === "\f";
+const isBoundary = (ch: string | undefined) => ch === undefined || ch === ">" || ch === "/" || isSpace(ch);
+function lowerAscii(s: string): string {
+  const low = s.toLowerCase();
+  return low.length === s.length ? low : s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+}
+
+function skipSpecial(src: string, lt: number): number | null {
+  if (src.startsWith("<!--", lt)) {
+    const end = src.indexOf("-->", lt + 4);
+    return end < 0 ? src.length : end + 3;
+  }
+  if (src.startsWith("<![CDATA[", lt)) {
+    const end = src.indexOf("]]>", lt + 9);
+    return end < 0 ? src.length : end + 3;
+  }
+  if (src.startsWith("<?", lt)) {
+    const end = src.indexOf("?>", lt + 2);
+    return end < 0 ? src.length : end + 2;
+  }
+  return null;
+}
+
+function findTagEnd(src: string, from: number): { end: number; selfClosing: boolean } | null {
+  let i = from;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '"' || ch === "'") {
+      const close = src.indexOf(ch, i + 1);
+      if (close < 0) return null;
+      i = close + 1;
+      continue;
+    }
+    if (ch === ">") {
+      let k = i - 1;
+      while (k >= from && isSpace(src[k])) k--;
+      return { end: i, selfClosing: src[k] === "/" };
+    }
+    i++;
+  }
+  return null;
+}
+
+function findCloseTag(lower: string, closeNeedle: string, from: number): { start: number; end: number } | null {
+  let search = from;
+  while (search < lower.length) {
+    const idx = lower.indexOf(closeNeedle, search);
+    if (idx < 0) return null;
+    let p = idx + closeNeedle.length;
+    while (p < lower.length && isSpace(lower[p])) p++;
+    if (lower[p] === ">") return { start: idx, end: p };
+    search = idx + closeNeedle.length;
+  }
+  return null;
+}
+
+function xmlBlocks(src: string, tagName: string): { attrs: string; body: string }[] {
+  const lower = lowerAscii(src);
+  const openNeedle = `<${tagName.toLowerCase()}`;
+  const closeNeedle = `</${tagName.toLowerCase()}`;
+  const out: { attrs: string; body: string }[] = [];
+  let cursor = 0;
+  while (cursor < src.length) {
+    const lt = src.indexOf("<", cursor);
+    if (lt < 0) break;
+    const special = skipSpecial(src, lt);
+    if (special !== null) { cursor = special; continue; }
+    if (!lower.startsWith(openNeedle, lt) || !isBoundary(lower[lt + openNeedle.length])) { cursor = lt + 1; continue; }
+    const openEnd = findTagEnd(src, lt + openNeedle.length);
+    if (!openEnd) break;
+    if (openEnd.selfClosing) { cursor = openEnd.end + 1; continue; }
+    const close = findCloseTag(lower, closeNeedle, openEnd.end + 1);
+    if (!close) break; // No closing tag remains anywhere in `src`.
+    out.push({ attrs: src.slice(lt + openNeedle.length, openEnd.end), body: src.slice(openEnd.end + 1, close.start) });
+    cursor = close.end + 1;
+  }
+  return out;
+}
+
+function xmlTag(src: string, name: string): string {
+  const lower = lowerAscii(src);
+  const openNeedle = `<${name.toLowerCase()}`;
+  const closeNeedle = `</${name.toLowerCase()}`;
+  let cursor = 0;
+  while (cursor < src.length) {
+    const lt = src.indexOf("<", cursor);
+    if (lt < 0) break;
+    const special = skipSpecial(src, lt);
+    if (special !== null) { cursor = special; continue; }
+    if (!lower.startsWith(openNeedle, lt) || !isBoundary(lower[lt + openNeedle.length])) { cursor = lt + 1; continue; }
+    const openEnd = findTagEnd(src, lt + openNeedle.length);
+    if (!openEnd) return "";
+    if (openEnd.selfClosing) { cursor = openEnd.end + 1; continue; }
+    const nextLt = src.indexOf("<", openEnd.end + 1);
+    if (nextLt < 0) return "";
+    if (lower.startsWith(closeNeedle, nextLt)) {
+      let p = nextLt + closeNeedle.length;
+      while (p < lower.length && isSpace(lower[p])) p++;
+      if (lower[p] === ">") return src.slice(openEnd.end + 1, nextLt);
+    }
+    cursor = nextLt;
+  }
+  return "";
+}
+
+function xmlAttr(attrs: string, name: string): string {
+  const want = name.toLowerCase();
+  let i = 0;
+  while (i < attrs.length) {
+    while (i < attrs.length && isSpace(attrs[i])) i++;
+    const keyStart = i;
+    while (i < attrs.length && !isSpace(attrs[i]) && attrs[i] !== "=" && attrs[i] !== "/" && attrs[i] !== ">") i++;
+    const key = attrs.slice(keyStart, i).toLowerCase();
+    while (i < attrs.length && isSpace(attrs[i])) i++;
+    if (attrs[i] !== "=") { if (i === keyStart) i++; continue; }
+    i++;
+    while (i < attrs.length && isSpace(attrs[i])) i++;
+    const q = attrs[i];
+    if (q === '"' || q === "'") {
+      const end = attrs.indexOf(q, i + 1);
+      if (end < 0) return "";
+      if (key === want) return attrs.slice(i + 1, end);
+      i = end + 1;
+    } else {
+      const valStart = i;
+      while (i < attrs.length && !isSpace(attrs[i]) && attrs[i] !== ">") i++;
+      if (key === want) return attrs.slice(valStart, i);
+    }
+  }
+  return "";
+}
+
+function scanNumber(s: string): string {
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if ((ch >= "0" && ch <= "9") || ch === "-") {
+      const start = i;
+      if (ch === "-") i++;
+      let lastDigit = -1;
+      while (i < s.length) {
+        const c = s[i];
+        if (c >= "0" && c <= "9") lastDigit = i;
+        else if (c !== "." && c !== ",") break;
+        i++;
+      }
+      if (lastDigit >= 0) return s.slice(start, lastDigit + 1);
+    } else i++;
+  }
+  return "";
+}
+
 /** A Tally Prime export: closing stock per item and godown, or one row per item line of each voucher. What the export
  *  does not say (the place, a date) stays empty, so the row is refused instead of being given one. */
 export function parseTallyXmlImport(xml: string): { kind: "stock" | "orders"; rows: Row[] } {
   const plain = (s: string | undefined) => (s ?? "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&").trim();
-  const blocks = (src: string, tag: string) => src.match(new RegExp(`<${tag}\\b[\\s\\S]*?</${tag}>`, "gi")) ?? [];
-  const tag = (src: string, name: string) => plain(new RegExp(`<${name}\\b[^>]*>([^<]*)</${name}>`, "i").exec(src)?.[1]);
+  const tag = (src: string, name: string) => plain(xmlTag(src, name));
   /** "1,500 Nos" → 1500 */
-  const quantity = (s: string) => readNumber(/-?[\d.,]*\d/.exec(s)?.[0] ?? "") ?? s;
-  const stock = blocks(xml, "STOCKITEM");
+  const quantity = (s: string) => readNumber(scanNumber(s)) ?? s;
+  const stock = xmlBlocks(xml, "STOCKITEM");
   if (stock.length) return {
     kind: "stock",
-    rows: stock.map((b) => ({ product: plain(/\bNAME="([^"]*)"/i.exec(b)?.[1]) || tag(b, "NAME"), qty: quantity(tag(b, "CLOSINGBALANCE") || "0"), location: tag(b, "GODOWNNAME") }))
+    rows: stock.map((b) => ({ product: plain(xmlAttr(b.attrs, "NAME")) || tag(b.body, "NAME"), qty: quantity(tag(b.body, "CLOSINGBALANCE") || "0"), location: tag(b.body, "GODOWNNAME") }))
       .filter((r) => r.product).map(({ location, ...r }) => (location ? { ...r, location } : r)),
   };
-  const rows = blocks(xml, "VOUCHER").flatMap((v) => {
-    const raw = tag(v, "DATE");
-    return blocks(v, "ALLINVENTORYENTRIES\\.LIST").map((l) => ({ number: tag(v, "VOUCHERNUMBER"), customer: tag(v, "PARTYLEDGERNAME"), product: tag(l, "STOCKITEMNAME"),
-      date: readDate(raw, true) ?? raw, qty: quantity(tag(l, "ACTUALQTY") || tag(l, "BILLEDQTY")) })).filter((r) => r.product);
+  const rows = xmlBlocks(xml, "VOUCHER").flatMap((v) => {
+    const raw = tag(v.body, "DATE");
+    return xmlBlocks(v.body, "ALLINVENTORYENTRIES.LIST").map((l) => ({ number: tag(v.body, "VOUCHERNUMBER"), customer: tag(v.body, "PARTYLEDGERNAME"), product: tag(l.body, "STOCKITEMNAME"),
+      date: readDate(raw, true) ?? raw, qty: quantity(tag(l.body, "ACTUALQTY") || tag(l.body, "BILLEDQTY")) })).filter((r) => r.product);
   });
   return { kind: "orders", rows };
 }
@@ -140,7 +291,9 @@ export function recordsIn(text: string, format: string, kind: string, m: Mapping
   try { data = JSON.parse(src); } catch { throw new Refused("The file is not JSON.", 422); }
   if (!m?.items && kind === "orders" && isRow(data) && Array.isArray(data.orders) && data.orders.some((o) => isRow(o) && Array.isArray(o.line_items))) return normalizeShopifyOrders(data);
   const key = kind.startsWith("records:") ? "records" : kind;
-  const items = m?.items ? dig(data, m.items) : Array.isArray(data) ? data : isRow(data) ? data[key] ?? data[key.replace("records", kind.slice(8))] ?? data.items : null;
+  const altKey = key.replace("records", kind.slice(8));
+  const own = (obj: Row, k: string) => (Object.hasOwn(obj, k) ? obj[k] : undefined);
+  const items = m?.items ? dig(data, m.items) : Array.isArray(data) ? data : isRow(data) ? own(data, key) ?? own(data, altKey) ?? own(data, "items") : null;
   if (!Array.isArray(items) || !items.every(isRow)) throw new Refused(m?.items ? `The answer has no list of records at “${m.items}”.` : `The file is not a list of records: a JSON list, or an object with “${key}”: [ … ].`, 422);
   return items;
 }
@@ -166,7 +319,10 @@ function cell(field: string, v: unknown, dayFirst: boolean): unknown {
   if (field === "date" || field === "order_date") return readDate(v, dayFirst) ?? v;
   if (field === "qty" || field === "price") return v.trim() === "" ? v : readNumber(v) ?? v;
   if (field === "cancelled" || field === "final") return /^(1|x|yes|y|true|ja)$/i.test(v.trim());
-  if (field === "action") return ACTIONS[norm(v)] ?? v;
+  if (field === "action") {
+    const k = norm(v);
+    return Object.hasOwn(ACTIONS, k) ? ACTIONS[k] : v;
+  }
   return v;
 }
 
@@ -174,7 +330,7 @@ function cell(field: string, v: unknown, dayFirst: boolean): unknown {
 export function rowsFor(kind: string, records: Row[], m: Mapping | null, dayFirst: boolean): Row[] {
   const list = kind.startsWith("records:") ? kind.slice(8) : null;
   if (!KINDS.includes(kind)) throw new Refused(`An import is one of ${KINDS.join(", ")}.`, 422);
-  const fields = FIELDS[kind] ?? [];
+  const fields = Object.hasOwn(FIELDS, kind) ? FIELDS[kind] : [];
   const mapped = Object.entries(m?.fields ?? {});
   if (!list) for (const [f] of mapped) if (!fields.includes(f)) throw new Refused(`“${f}” is not a field of ${kind}. It is one of ${fields.join(", ")}.`, 422);
   const put = (row: Row, target: string, v: unknown) => {
@@ -194,7 +350,10 @@ export function rowsFor(kind: string, records: Row[], m: Mapping | null, dayFirs
         if (typeof v === "string") v = v.trim();
         if (v === undefined || v === null || v === "") v = f.value;
         if (v === undefined || v === null || v === "") continue;
-        if (f.values) v = f.values[String(v).trim()] ?? f.values["*"] ?? v;
+        if (f.values) {
+          const vk = String(v).trim();
+          v = Object.hasOwn(f.values, vk) ? f.values[vk] : Object.hasOwn(f.values, "*") ? f.values["*"] : v;
+        }
         v = f.date_format && typeof v === "string" ? dateAs(v, f.date_format) ?? v : cell(target.split(".").at(-1)!, v, dayFirst);
         if (typeof f.factor === "number" && typeof v === "string") v = readNumber(v) ?? v;
         put(row, target, typeof f.factor === "number" && typeof v === "number" ? v * f.factor : v);

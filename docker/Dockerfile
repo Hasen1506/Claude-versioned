@@ -1,5 +1,6 @@
 # SAPINAXIS 67 in one container: Node serves the API, the live channel and the built web client.
 #   docker build -f docker/Dockerfile -t scp . && docker run -p 3000:3000 -v scp-data:/data scp
+# Note (RT-8): @firebase/* packages declare node>=24.12.0; upgrading to Node 24 LTS should be validated before bumping.
 FROM node:22.23.4-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./

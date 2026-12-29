@@ -201,7 +201,7 @@ export function confirmLines(ds: Dataset, poId: string, lines: LineInput[] | nul
     if (!isDay(date)) no(`${r.id}: “${date}” is not a date.`);
     if (!(qty >= 0) || qty > ordered + EPS) no(`${r.id}: a confirmation is between 0 and the ${ordered} ordered${had ? " when it was sent" : ""}.`);
     if (qty < got - EPS) no(`${r.id}: ${got} are received already, more than ${qty}.`);
-    if (l.price != null && !(Number(l.price) >= 0)) no(`${r.id}: a price can't be less than 0.`);
+    if (l.price != null && (!Number.isFinite(Number(l.price)) || Number(l.price) < 0)) no(`${r.id}: a price must be a finite number of 0 or more.`);
     r.confirmed_date = date;
     r.confirmed_qty = qty;
     r.confirmations = parts.length > 1 ? parts : [];
@@ -220,7 +220,7 @@ export function receiveLines(ds: Dataset, poId: string, lines: LineInput[] | nul
   const movements: string[] = [], said: string[] = [];
   for (const [r, l] of pickLines(ds, poId, lines)) {
     const qty = l.qty == null ? r.qty : Number(l.qty);
-    if (!(qty > 0)) no(`${r.id}: the quantity received must be more than 0.`);
+    if (!Number.isFinite(qty) || qty <= 0) no(`${r.id}: the quantity received must be a finite number above 0.`);
     const note = deliveryNote && `Delivery note ${deliveryNote}`;
     const res = postActual(next, { action: "receive", order: r.id, qty, date: l.date ?? day, final: l.final, over_reason: l.over_reason, note: note || undefined, batch: l.batch, expires_on: l.expires_on, supplier_batch: l.supplier_batch, serials: l.serials });
     if (!res.report.ok || !res.dataset) no(res.report.message.startsWith(r.id) ? res.report.message : `${r.id}: ${res.report.message}`);
@@ -395,8 +395,15 @@ function enterInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   if (twice) no(`${nameOf(ds, supplier)}'s number ${reference} is entered already, as ${twice.id} of ${twice.date}.`);
   const freight = req.delivery_costs == null ? 0 : numberOf(req.delivery_costs, "The delivery cost"), round = moneyRounder(currency);
   if (freight < 0) no("Delivery costs can't be less than 0.");
-  const goods = sum(lines, (x) => x.line.qty * x.line.price) + freight, rate = vendorOf(ds, supplier)?.tax_rate ?? ds.purchasing?.tax_rate ?? 0;
-  const tax = req.tax == null ? round(goods * rate) : numberOf(req.tax, "The tax");
+  const vendorRate = vendorOf(ds, supplier)?.tax_rate ?? ds.purchasing?.tax_rate ?? 0;
+  const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
+  const taxByRate = new Map<number, number>();
+  for (const x of lines) {
+    const r = prodById.get(x.line.product)?.tax_rate ?? vendorRate;
+    taxByRate.set(r, (taxByRate.get(r) ?? 0) + x.line.qty * x.line.price);
+  }
+  if (freight > 0) taxByRate.set(vendorRate, (taxByRate.get(vendorRate) ?? 0) + freight);
+  const tax = req.tax == null ? round(sum([...taxByRate], ([r, base]) => round(base * r))) : numberOf(req.tax, "The tax");
   if (tax < 0) no("Tax can't be less than 0.");
   const terms = supplierTerms(ds, supplier), credit = isCredit(kind), id = numbered((ds.supplier_invoices ?? []).map((i) => i.id), PREFIX[kind]);
   const inv: SupplierInvoice = { id, kind, supplier, reference, date: day, due_date: credit ? day : addDays(day, terms.net), discount_date: !credit && terms.discount > 0 ? addDays(day, terms.discountDays) : null, discount: credit ? 0 : terms.discount, currency, ...booked,
@@ -463,7 +470,7 @@ function payInvoice(ds: Dataset, req: BuyingRequest, day: string): Done {
   if (amount <= 0) no("Enter an amount of more than 0.");
   if (amount > t.open + 0.0005) no(`${inv.id} has ${money(t.open, cur)} open. Enter that or less.`);
   const paidAt = rateFor(ds, cur, req, inv.fx_rate);
-  if (!inv.fx_rate && paidAt.fx_rate) Object.assign(inv, rateFor(ds, cur, {}));   // entered before rates were kept: it stays at what it is worth now
+  if (!inv.fx_rate && paidAt.fx_rate) inv.fx_rate = rateKnown(ds, cur) ? rateFor(ds, cur, {}).fx_rate : paidAt.fx_rate;   // entered before rates were kept: it stays at what it is worth now
   const discount = off > 0 && Math.abs(amount - full) < 0.0005 ? off : 0;
   inv.payments = [...(inv.payments ?? []), { date: day, amount, reference: (req.reference ?? "").trim(), discount, bank_account: req.bank_account ?? null, ...paidAt }];
   const left = supplierInvoiceTotals(inv, cur).open;
@@ -518,7 +525,7 @@ export function sendBack(ds: Dataset, line: { order: string; qty: number; batch?
   if (q > l.received + EPS) no(`${l.id}: ${l.received} were received, so ${q} can't go back.`);
   const cost = l.price === null || !rateKnown(ds, l.currency) ? null : r6(toCompanyCurrency(ds, l.price, l.currency));
   const pieces = takeOut(ds, l.location, l.product, q, { from: [o.stock_type], batch: line.batch || null, expired: true, on: o.day, order: l.id, ...o.take });
-  const movements = pieces.map((p) => record(ds, { type: "return", date: o.day, location: l.location, product: l.product, qty: p.qty, ...(cost ? { unit_cost: cost } : {}), reference: l.id, counterparty: l.supplier, ...pieceFields(p), stock_type: o.stock_type, note: o.reason }));
+  const movements = pieces.map((p) => record(ds, { type: "return", date: o.day, location: l.location, product: l.product, qty: p.qty, ...(cost !== null ? { unit_cost: cost } : {}), reference: l.id, counterparty: l.supplier, ...pieceFields(p), stock_type: o.stock_type, note: o.reason }));
   // goods that came on top of the order go back first: the order itself then counts for no less
   let above = l.done && !o.replace ? Math.max(0, r6(l.received - l.ordered)) : 0;
   const cut = pieces.map((p) => { const n = Math.min(above, p.qty); above = r6(above - n); return n; }), less = r6(q - sum(cut, (n) => n));

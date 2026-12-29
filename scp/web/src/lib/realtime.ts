@@ -3,7 +3,7 @@
  * the server has this channel; an example or a company kept in this browser is nobody else's business.
  */
 import { useEffect, useState } from "react";
-import { CLIENT_ID } from "../api/client";
+import { API_ORIGIN, CLIENT_ID } from "../api/client";
 
 export interface PeerInfo {
   clientId: string;
@@ -14,6 +14,14 @@ export interface PeerInfo {
 }
 
 type Listener = () => void;
+
+/** Derive the collab WebSocket URL from VITE_API_ORIGIN (when cross-origin) or the current page origin. */
+export function collabUrl(apiOrigin = API_ORIGIN, locationHref?: string): string {
+  const base = locationHref ?? (typeof window !== "undefined" ? window.location.href : "http://localhost/");
+  const target = apiOrigin ? new URL(apiOrigin, base) : new URL(base);
+  const proto = target.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${target.host}/ws/collab`;
+}
 
 class RealtimeCollabClient {
   private ws: WebSocket | null = null;
@@ -74,12 +82,17 @@ class RealtimeCollabClient {
       this.reconnectTimer = null;
     }
     if (this.ws) {
+      const old = this.ws;
+      this.ws = null;
+      old.onopen = null;
+      old.onmessage = null;
+      old.onclose = null;
+      old.onerror = null;
       try {
-        this.ws.close();
+        old.close();
       } catch {
         /* ignore */
       }
-      this.ws = null;
     }
     this.emit();
   }
@@ -98,12 +111,12 @@ class RealtimeCollabClient {
 
   private openSocket(): void {
     if (typeof window === "undefined" || !this.room) return;
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const url = `${proto}//${window.location.host}/ws/collab`;
+    const url = collabUrl();
     try {
       const ws = new WebSocket(url);
       this.ws = ws;
       ws.onopen = () => {
+        if (this.ws !== ws) return;
         this.connected = true;
         this.backoffMs = 1000;
         if (this.room) {
@@ -112,6 +125,7 @@ class RealtimeCollabClient {
         this.emit();
       };
       ws.onmessage = (ev) => {
+        if (this.ws !== ws) return;
         try {
           const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
           if (msg.type === "presence:state" && Array.isArray(msg.peers)) {
@@ -125,6 +139,7 @@ class RealtimeCollabClient {
         }
       };
       ws.onclose = () => {
+        if (this.ws !== ws) return;
         this.connected = false;
         this.ws = null;
         this.emit();

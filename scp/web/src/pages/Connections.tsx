@@ -4,7 +4,7 @@
 import { Fragment, useState } from "react";
 import { api } from "../api/client";
 import type { ApiKey, AppSettings, ImportJob, ImportJobs, JobInput, MailRow, MailSetup, MessageRow, Tried } from "../api/types";
-import { Badge, Empty, Panel, StageHeader, Tabs, type Severity } from "../components/ui";
+import { Badge, Empty, Panel, StageHeader, TabPanel, Tabs, type Severity } from "../components/ui";
 import { when } from "../components/SaveStatus";
 import { useLatest } from "../lib/latest";
 import { go, href } from "../lib/router";
@@ -383,8 +383,8 @@ function Mail({ id, owner }: { id: string; owner: boolean }) {
     <Panel title="E-mail from the server">
       {setup.mail ? <p className="small" style={{ marginTop: 0 }}>Live SMTP is configured — the server sends mail from <b>{setup.sender}</b>. Purchase orders,
         order confirmations, GST invoices, credit notes, and payment reminders can be sent directly with PDF attachments.</p>
-        : <p className="small muted" style={{ marginTop: 0 }}><b>Preview mode (SMTP not configured):</b> No live SMTP server is configured on this server (<code>SMTP_HOST</code> is unset).
-          Any message queued here is logged honestly as <b>preview only</b> and never leaves the server. Use <b>Quotes &amp; Invoices → Billing</b> to print/save PDF or copy ready-made Email &amp; WhatsApp text.</p>}
+        : <p className="small muted" style={{ marginTop: 0 }}><b>Preview mode (no mail sending):</b> This server is not configured to send e-mail directly.
+          Any message queued here is logged as <b>preview only</b> and never leaves the server. Use <b>Quotes &amp; Invoices → Billing</b> to print/save PDF or copy ready-made Email &amp; WhatsApp text.</p>}
     </Panel>
     <Panel title="Worklist reminders">
       <p className="small muted" style={{ marginTop: 0 }}>On the days set, each person who owns open exceptions on the <a href={href("tower")}>worklist</a> gets one
@@ -393,9 +393,9 @@ function Mail({ id, owner }: { id: string; owner: boolean }) {
         <label className="row small"><input type="checkbox" checked={r.on} disabled={!owner || !setup.mail} onChange={(ev) => save({ on: ev.target.checked })} />
           <b>Send worklist reminders</b></label>
         <div className="row wrap small" role="group" aria-label="Reminder days">{DAYS.map((d, i) => <label key={d} className="row small">
-          <input type="checkbox" checked={r.weekdays.includes(i)} disabled={!owner}
+          <input type="checkbox" checked={r.weekdays.includes(i)} disabled={!owner || !setup.mail}
             onChange={(ev) => save({ weekdays: ev.target.checked ? [...r.weekdays, i] : r.weekdays.filter((x) => x !== i) })} /> {d}</label>)}
-          <label className="row small">at <input className="input" type="time" value={r.at} disabled={!owner} aria-label="Reminder time"
+          <label className="row small">at <input className="input" type="time" value={r.at} disabled={!owner || !setup.mail} aria-label="Reminder time"
             onChange={(ev) => ev.target.value && save({ at: ev.target.value })} /> {setup.timezone}</label></div>
         <span className="faint small">{r.on && setup.next_reminder ? `Next: ${when(setup.next_reminder)}.` : "Off."}
           {setup.last_reminder && ` Last sent ${when(setup.last_reminder)}.`}{!owner && " Only an owner changes this."}</span>
@@ -433,11 +433,13 @@ export function Connections({ route = [] }: { route?: string[] }) {
     <div className="content">
       {!company?.live ? <Empty title="For a company kept on the server">Other systems send to and take from the server. <a href={href("account")}>Keep this
         company on the server</a> first.</Empty> : <>
-        <Tabs tabs={TABS} value={tab} onChange={(t) => go("connections", t)} />
-        {tab === "messages" && <Messages id={company.id} />}
-        {tab === "keys" && <Keys id={company.id} owner={company.role === "owner"} />}
-        {tab === "imports" && <Imports id={company.id} owner={company.role === "owner"} />}
-        {tab === "mail" && <Mail id={company.id} owner={company.role === "owner"} />}
+        <Tabs tabs={TABS} value={tab} idPrefix="connections" label="Connections sections" onChange={(t) => go("connections", t)} />
+        <TabPanel idPrefix="connections" tab={tab}>
+          {tab === "messages" && <Messages id={company.id} />}
+          {tab === "keys" && <Keys id={company.id} owner={company.role === "owner"} />}
+          {tab === "imports" && <Imports id={company.id} owner={company.role === "owner"} />}
+          {tab === "mail" && <Mail id={company.id} owner={company.role === "owner"} />}
+        </TabPanel>
       </>}
     </div>
   </div>;

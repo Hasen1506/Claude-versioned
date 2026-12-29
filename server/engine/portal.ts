@@ -6,7 +6,9 @@ import { Refused } from "../refused.ts";
 import type { Dataset } from "../types.ts";
 import { confirmLines, receiveLines, type LineInput } from "./buying.ts";
 import { addDays } from "./core.ts";
+import { currencyDigits, moneyRounder } from "./money.ts";
 import { transitWholeDays } from "./plan/leadtime.ts";
+import { isDay } from "./say.ts";
 
 type Receipt = NonNullable<Dataset["receipts"]>[number];
 type Notice = NonNullable<Dataset["shipping_notices"]>[number];
@@ -14,7 +16,6 @@ type Part = { date: string; qty: number };
 const EPS = 1e-6;
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
 const refuse = (message: string): never => { throw new Refused(message, 422); };
-const isDay = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
 const escXml = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 const nameOf = (ds: Dataset, id: string) => ds.locations?.find((l) => l.id === id)?.name || ds.products?.find((p) => p.id === id)?.name || id;
 const targetOf = (r: Receipt) => r.ordered_qty ?? r.qty;
@@ -54,7 +55,9 @@ export interface PortalView {
 export interface SupplierView extends PortalView { link: string; expires_at: string }
 
 export function buildPortalView(ds: Dataset, supplier: string, asOf?: string | null): PortalView {
-  const lines = linesOf(ds, supplier).map((r) => asTheyHaveIt(ds, r)).map((r): PortalLine => {
+  const shown = linesOf(ds, supplier);
+  const poCurSet = new Set(shown.map((r) => (ds.purchase_orders ?? []).find((p) => p.id === r.po)?.currency || "").filter(Boolean));
+  const lines = shown.map((r) => asTheyHaveIt(ds, r)).map((r): PortalLine => {
     const way = sum(onTheWay(ds, r.id)), ordered = targetOf(r);
     const confirmed = r.confirmed_date != null || r.confirmed_qty != null;
     const changed = confirmed && ((r.confirmed_date ?? r.due_date) !== r.due_date || Math.abs((r.confirmed_qty ?? ordered) - ordered) > EPS || (r.confirmations ?? []).length > 1);
@@ -70,7 +73,7 @@ export function buildPortalView(ds: Dataset, supplier: string, asOf?: string | n
   }).sort((a, b) => a.due_date.localeCompare(b.due_date) || a.order.localeCompare(b.order));
   return {
     company: ds.settings?.company_name || "Company", supplier, supplier_name: nameOf(ds, supplier), as_of: asOf || ds.settings.planning_start,
-    currency: ds.settings?.currency || "USD", lines,
+    currency: poCurSet.size === 1 ? [...poCurSet][0] : ds.settings?.currency || "INR", lines,
     notices: (ds.shipping_notices ?? []).filter((n) => n.supplier === supplier).map((n) => ({
       id: n.id, reference: n.reference ?? "", shipped_on: n.shipped_on, arrives_on: n.arrives_on, status: n.cancelled ? "cancelled" : n.received_on ? "received" : "on the way",
       lines: n.lines.map((l) => ({ order: l.order, product: l.product ?? "", qty: l.qty, batch: l.batch ?? null, expires_on: l.expires_on ?? null })),
@@ -126,9 +129,32 @@ function respond(ds: Dataset, supplier: string, lines: LineInput[], reference: s
   if (!lines.length) refuse("Say which order lines you confirm.");
   const own = new Map(linesOf(ds, supplier).map((r) => [r.id, r]));
   const groups = new Map<string, LineInput[]>();
-  for (const l of lines) {
-    const r = own.get(String(l.order ?? "")) ?? refuse(`${l.order || "A line with no number"} is not an open line of an order sent to ${nameOf(ds, supplier)}.`);
-    groups.set(r.po!, [...(groups.get(r.po!) ?? []), { ...l, id: r.id }]);
+  for (const raw of lines) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) refuse("Each confirmation line must be an object.");
+    const l = raw as Record<string, unknown>;
+    if (Object.hasOwn(l, "price") && l.price != null) {
+      refuse("A supplier can't change a purchase order's price through this link. Ask your customer to update the price.");
+    }
+    const r = own.get(String(l.order ?? "")) ?? refuse(`${String(l.order || "A line with no number")} is not an open line of an order sent to ${nameOf(ds, supplier)}.`);
+    const clean: LineInput = { id: r.id, order: r.id };
+    if (Object.hasOwn(l, "date") && l.date !== undefined) clean.date = l.date as LineInput["date"];
+    if (Object.hasOwn(l, "qty") && l.qty !== undefined) {
+      if (l.qty !== null && !Number.isFinite(Number(l.qty))) refuse(`${r.id}: the quantity must be a finite number.`);
+      clean.qty = l.qty as LineInput["qty"];
+    }
+    if (Object.hasOwn(l, "parts") && l.parts !== undefined) {
+      if (l.parts !== null) {
+        if (!Array.isArray(l.parts)) return refuse(`${r.id}: deliveries must be a list.`);
+        clean.parts = l.parts.map((part: unknown) => {
+          if (!part || typeof part !== "object") return refuse(`${r.id}: each delivery needs a date and a quantity.`);
+          const p = part as Record<string, unknown>;
+          const q = Number(p.qty);
+          if (!Number.isFinite(q)) return refuse(`${r.id}: each delivery quantity must be a finite number.`);
+          return { date: String(p.date ?? ""), qty: q };
+        });
+      } else clean.parts = null;
+    }
+    groups.set(r.po!, [...(groups.get(r.po!) ?? []), clean]);
   }
   const said: string[] = [];
   for (const [po, ls] of groups) { const r = confirmLines(ds, po, ls, reference); ds = r.dataset; said.push(r.message); }
@@ -167,21 +193,24 @@ function dispatch(input: Dataset, supplier: string, b: PortalActionBody): Portal
   return { dataset: ds, patch: null, id, message: `${id}: ${lines.map((l) => `${l.qty} ${nameOf(ds, l.product ?? "")} (${l.order})`).slice(0, 4).join(", ")}${lines.length > 4 ? ` and ${lines.length - 4} more` : ""} left on ${shipped}, arriving ${arrives_on}. The plan counts on that date.` };
 }
 
-function openNotice(ds: Dataset, id: string | null | undefined): Notice {
+function openNotice(ds: Dataset, id: string | null | undefined, supplier?: string): Notice {
   const n = ds.shipping_notices?.find((x) => x.id === id) ?? refuse(`There is no shipping notice ${id ?? ""}.`);
+  if (supplier && n.supplier !== supplier.trim()) refuse(`${n.id} belongs to another supplier.`);
   if (n.cancelled || n.received_on) refuse(`${n.id} is ${n.cancelled ? "cancelled" : "received"} already.`);
   return n;
 }
 
 function receiveNotice(ds: Dataset, b: PortalActionBody): PortalOutcome {
-  const n = openNotice(ds, b.notice), day = b.date || ds.settings.planning_start;
+  const n = openNotice(ds, b.notice, b.supplier), day = b.date || ds.settings.planning_start;
   if (!isDay(day)) refuse("A date is written 2026-01-31.");
   const came = new Map((b.lines ?? []).map((l) => [String(l.order ?? ""), l.qty]));
   for (const o of came.keys()) if (!n.lines.some((l) => l.order === o)) refuse(`${o} is not on ${n.id}.`);
   const groups = new Map<string, LineInput[]>();
   for (const l of n.lines) {
     const r = ds.receipts?.find((x) => x.id === l.order) ?? refuse(`${l.order} is no longer open. Receive the rest on Buying.`);
-    const qty = came.get(l.order) ?? l.qty;
+    const rawQty = came.has(l.order) ? came.get(l.order) : l.qty;
+    const qty = rawQty == null ? l.qty : Number(rawQty);
+    if (!Number.isFinite(qty) || qty < 0) refuse(`${l.order}: the quantity received must be a finite number of 0 or more.`);
     if (qty > EPS) groups.set(r.po ?? r.id, [...(groups.get(r.po ?? r.id) ?? []), { id: r.id, qty, batch: l.batch, expires_on: l.expires_on }]);
   }
   if (!groups.size) refuse(`Nothing on ${n.id} came. Cancel it instead.`);
@@ -193,7 +222,7 @@ function receiveNotice(ds: Dataset, b: PortalActionBody): PortalOutcome {
 }
 
 function cancelNotice(input: Dataset, b: PortalActionBody): PortalOutcome {
-  const ds = structuredClone(input), n = openNotice(ds, b.notice);
+  const ds = structuredClone(input), n = openNotice(ds, b.notice, b.supplier);
   n.cancelled = true;
   for (const l of n.lines) {
     const r = ds.receipts?.find((x) => x.id === l.order);
@@ -204,19 +233,61 @@ function cancelNotice(input: Dataset, b: PortalActionBody): PortalOutcome {
 
 // ---------------------------------------------------------------- UBL 2.1 messages
 interface Element { name: string; text: string; children: Element[] }
-/** The elements of a message, names without their prefix. Messages come from outside: no document type, a size limit. */
+/** The elements of a message, names without their prefix. Messages come from outside: no document type, a size limit, linear-time scan. */
 function readXml(xml: string): Element {
   if (xml.length > 2_000_000) refuse("The message is larger than 2 MB.");
   if (/<!DOCTYPE|<!ENTITY/i.test(xml)) refuse("The message has a document type declaration, which is not read.");
   const plain = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
   const root: Element = { name: "", text: "", children: [] }, open = [root];
-  const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[([\s\S]*?)\]\]>|<(\/?)(?:[\w.-]+:)?([\w.-]+)[^<>]*?(\/?)>|([^<]+)/g;
-  for (const m of xml.matchAll(token)) {
+  const len = xml.length;
+  let pos = 0;
+  while (pos < len) {
     const at = open.at(-1)!;
-    if (m[1] !== undefined) at.text += m[1];
-    else if (m[5] !== undefined) at.text += plain(m[5]);
-    else if (m[2]) { if (open.length < 2 || open.pop()!.name !== m[3]) refuse("The message is not well-formed XML."); }
-    else if (m[3]) { const e = { name: m[3], text: "", children: [] }; at.children.push(e); if (!m[4]) open.push(e); }
+    if (xml[pos] !== "<") {
+      const lt = xml.indexOf("<", pos);
+      const end = lt === -1 ? len : lt;
+      at.text += plain(xml.slice(pos, end));
+      pos = end;
+      continue;
+    }
+    if (xml.startsWith("<!--", pos)) {
+      const end = xml.indexOf("-->", pos + 4);
+      if (end === -1) refuse("The message is not well-formed XML.");
+      pos = end + 3;
+      continue;
+    }
+    if (xml.startsWith("<?", pos)) {
+      const end = xml.indexOf("?>", pos + 2);
+      if (end === -1) refuse("The message is not well-formed XML.");
+      pos = end + 2;
+      continue;
+    }
+    if (xml.startsWith("<![CDATA[", pos)) {
+      const end = xml.indexOf("]]>", pos + 9);
+      if (end === -1) refuse("The message is not well-formed XML.");
+      at.text += xml.slice(pos + 9, end);
+      pos = end + 3;
+      continue;
+    }
+    const gt = xml.indexOf(">", pos + 1);
+    if (gt === -1) refuse("The message is not well-formed XML.");
+    const inside = xml.slice(pos + 1, gt);
+    if (inside.includes("<")) refuse("The message is not well-formed XML.");
+    const closing = inside.startsWith("/");
+    if (closing) {
+      const m = /^(?:[\w.-]+:)?([\w.-]+)\s*$/.exec(inside.slice(1));
+      if (!m || open.length < 2 || open.pop()!.name !== m[1]) refuse("The message is not well-formed XML.");
+    } else {
+      const trimmed = inside.trimEnd();
+      const selfClose = trimmed.endsWith("/");
+      const body = selfClose ? trimmed.slice(0, -1) : trimmed;
+      const m = /^(?:[\w.-]+:)?([\w.-]+)(?:$|\s)/.exec(body);
+      if (!m) return refuse("The message is not well-formed XML.");
+      const e: Element = { name: m[1], text: "", children: [] };
+      at.children.push(e);
+      if (!selfClose) open.push(e);
+    }
+    pos = gt + 1;
   }
   if (open.length !== 1 || root.children.length !== 1) refuse("The message is not well-formed XML.");
   return root.children[0];
@@ -282,6 +353,7 @@ export function generateUblOrderXml(ds: Dataset, poId: string, expectedSupplier?
   const locById = new Map((ds.locations ?? []).map((l) => [l.id, l]));
   const prodById = new Map((ds.products ?? []).map((p) => [p.id, p]));
   const cur = po?.currency || ds.settings?.currency || "INR";
+  const round = moneyRounder(cur), digits = currencyDigits(cur);
   const issueDate = po?.order_date || ds.settings?.planning_start || new Date().toISOString().slice(0, 10);
   const supId = po?.supplier || (lines[0] ? supplierOf(ds, lines[0]) : "") || "SUPPLIER";
   const supName = locById.get(supId)?.name || supId;
@@ -293,14 +365,14 @@ export function generateUblOrderXml(ds: Dataset, poId: string, expectedSupplier?
       const prod = prodById.get(r.product);
       const qtyVal = r.ordered_qty ?? r.qty;
       // an order without an agreed price goes out without one
-      const lineExt = r.price == null ? null : Math.round(qtyVal * r.price * 100) / 100;
+      const lineExt = r.price == null ? null : round(qtyVal * r.price);
       if (lineExt === null) unpriced = true;
-      else totalAmount += lineExt;
+      else totalAmount = round(totalAmount + lineExt);
       return `  <cac:OrderLine>
     <cac:LineItem>
       <cbc:ID>${escXml(r.id)}</cbc:ID>
       <cbc:Quantity unitCode="${escXml(prod?.base_uom || "EA")}">${qtyVal}</cbc:Quantity>${lineExt === null ? "" : `
-      <cbc:LineExtensionAmount currencyID="${escXml(cur)}">${lineExt.toFixed(2)}</cbc:LineExtensionAmount>`}
+      <cbc:LineExtensionAmount currencyID="${escXml(cur)}">${lineExt.toFixed(digits)}</cbc:LineExtensionAmount>`}
       <cac:Delivery>
         <cac:RequestedDeliveryPeriod>
           <cbc:EndDate>${escXml(r.due_date)}</cbc:EndDate>
@@ -339,7 +411,7 @@ export function generateUblOrderXml(ds: Dataset, poId: string, expectedSupplier?
     </cac:Party>
   </cac:SellerSupplierParty>
 ${unpriced ? "" : `  <cac:AnticipatedMonetaryTotal>
-    <cbc:PayableAmount currencyID="${escXml(cur)}">${totalAmount.toFixed(2)}</cbc:PayableAmount>
+    <cbc:PayableAmount currencyID="${escXml(cur)}">${totalAmount.toFixed(digits)}</cbc:PayableAmount>
   </cac:AnticipatedMonetaryTotal>
 `}${lineXml}
 </Order>

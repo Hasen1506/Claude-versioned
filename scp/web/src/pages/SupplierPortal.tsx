@@ -42,7 +42,14 @@ export function SupplierPortal({ token }: { token: string }) {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    portal<SupplierView>(token, "").then(setV, (e) => setFailed(String(e).replace(/^Error:\s*/, "")));
+    let live = true;
+    setV(null);
+    setFailed(null);
+    portal<SupplierView>(token, "").then(
+      (view) => { if (live) setV(view); },
+      (e) => { if (live) setFailed(String(e).replace(/^Error:\s*/, "")); },
+    );
+    return () => { live = false; };
   }, [token]);
   const step = useCallback(async (path: string, body: unknown) => {
     setBusy(true); setErr(null); setMsg(null);
@@ -68,7 +75,7 @@ export function SupplierPortal({ token }: { token: string }) {
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setMsg(null)}>✕</button></div>}
     {err && <div className="banner error" role="alert"><Badge sev="error">Not sent</Badge><span>{err}</span><span className="spacer" />
       <button className="btn sm ghost" aria-label="Dismiss" onClick={() => setErr(null)}>✕</button></div>}
-    <Lines v={v} busy={busy} step={step} token={token} />
+    <Lines v={v} busy={busy} step={step} token={token} onError={setErr} />
     {open.length > 0 && <Dispatch key={v.notices.length} v={v} lines={open} busy={busy} step={step} />}
     <Notices v={v} />
     <Panel title="From your own system">
@@ -95,7 +102,7 @@ function Shell({ v, children }: { v?: SupplierView; children: React.ReactNode })
   </div>;
 }
 
-function Lines({ v, busy, step, token }: { v: SupplierView; busy: boolean; step: (p: string, b: unknown) => Promise<boolean>; token: string }) {
+function Lines({ v, busy, step, token, onError }: { v: SupplierView; busy: boolean; step: (p: string, b: unknown) => Promise<boolean>; token: string; onError: (msg: string) => void }) {
   const [draft, setDraft] = useState<Record<string, { qty?: string; date?: string; qty2?: string; date2?: string }>>({});
   const [ref, setRef] = useState("");
   const set = (id: string, k: "qty" | "date" | "qty2" | "date2", val: string) =>
@@ -124,7 +131,7 @@ function Lines({ v, busy, step, token }: { v: SupplierView; busy: boolean; step:
           <td className="num">{l.price != null ? exactMoney(l.price, v.currency) : "—"}</td>
           <td>{day(l.due_date)}</td>
           <td className="small">
-            {l.confirmations.length > 0 ? l.confirmations.map((c) => <div key={c.date}>{qty(c.qty)} on {day(c.date)}</div>)
+            {l.confirmations.length > 0 ? l.confirmations.map((c, idx) => <div key={`${c.date}-${idx}`}>{qty(c.qty)} on {day(c.date)}</div>)
               : l.confirmed_date ? <div>{qty(l.confirmed_qty ?? l.ordered)} on {day(l.confirmed_date)}</div> : <span className="faint">not yet</span>}
             {l.on_the_way > 0 && <div className="faint">{qty(l.on_the_way)} on the way</div>}
             <div className="row wrap" style={{ gap: 4, marginTop: 4 }}>
@@ -153,7 +160,7 @@ function Lines({ v, busy, step, token }: { v: SupplierView; busy: boolean; step:
         onClick={() => step("/respond", { reference: ref, lines: toConfirm.map((l) => ({ order: l.order })) })}>
         Confirm all {toConfirm.length} as asked</button>}
       <span className="spacer" />
-      {pos.map((po) => <button key={po} className="btn sm ghost" onClick={() => void orderXml(token, po)}
+      {pos.map((po) => <button key={po} className="btn sm ghost" onClick={() => void orderXml(token, po).catch((e) => onError(String(e).replace(/^Error:\s*/, "")))}
         aria-label={`Order ${po} as UBL`}>{po} as UBL XML</button>)}
     </div>
   </Panel>;

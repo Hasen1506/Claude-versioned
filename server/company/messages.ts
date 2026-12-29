@@ -5,16 +5,17 @@ import dns from "node:dns";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import { files } from "../files.ts";
 import { Refused } from "../refused.ts";
 import { sealAll, unsealAll } from "../sealed.ts";
 import type { Dataset } from "../types.ts";
 import { takeAcknowledgements, takeOrders, takePostings, takeRecords, takeStock, type ItemResult, type Row, type Taken } from "./incoming.ts";
 import { columnsOf, FIELDS, KINDS, recordsIn, rowsFor, type Mapping } from "./reading.ts";
-import { allCompanies, change, commitCompanyDataset, getCompany, hashSecret, newId, type Actor, type ApiKey, type Company, type ImportJob, type MessageRow } from "./records.ts";
+import { allCompanies, applyKeyUsage, change, commitCompanyDataset, getCompany, hashSecret, newId, sameHash, touchKeyUsage, type Actor, type ApiKey, type Company, type ImportJob, type MessageRow } from "./records.ts";
 
 // ---------------------------------------------------------------- keys
 const publicKey = ({ token_hash: _hash, ...k }: ApiKey, token: string | null = null) => ({ ...k, token });
-export const listKeys = (c: Company) => c.apiKeys.map((k) => publicKey(k));
+export const listKeys = (c: Company) => applyKeyUsage(c, c.apiKeys).map((k) => publicKey(k));
 
 export function makeKey(c: Company, actor: Actor, name: string, role: unknown) {
   if (role !== "planner" && role !== "viewer") throw new Refused("A key is a planner's (reads and sends) or a viewer's (reads only).");
@@ -35,21 +36,45 @@ export function revokeKey(c: Company, actor: Actor, id: string) {
 
 /** The company and rights a key gives, or a refusal that does not say whether the company exists. */
 export function byKey(companyId: string, token: string, sends: boolean): { c: Company; actor: Actor } {
-  const c = getCompany(companyId), hash = hashSecret(token.trim());
-  const key = c?.apiKeys.find((k) => k.token_hash === hash && !k.revoked_at);
+  const c = getCompany(companyId), hash = token ? hashSecret(token.trim()) : "";
+  const key = c?.apiKeys.find((k) => sameHash(k.token_hash, hash) && !k.revoked_at);
   if (!c || !key) throw new Refused("This key does not open this company.", 401);
   if (sends && key.role !== "planner") throw new Refused("This key only reads. Make one with the planner's role to send data.", 403);
-  if (!key.last_used || Date.now() - Date.parse(key.last_used) > 3_600_000) change(c, () => { c.apiKeys = c.apiKeys.map((k) => (k.id === key.id ? { ...k, last_used: new Date().toISOString() } : k)); });
+  touchKeyUsage(c, key);
   return { c, actor: { id: `key:${key.id}`, email: "", name: key.name, role: key.role, via: "key", places: [], families: [], client: "" } };
 }
 
 // ---------------------------------------------------------------- messages
 const NOUN: Record<string, string> = { orders: "customer orders", stock: "stock", postings: "goods movements", records: "master data", acknowledge: "order numbers" };
+const MESSAGE_WINDOW = 500;
+interface EvictedMessage { kind: string; message_id: string; status: MessageRow["status"]; revision: number | null; summary: string; at: string }
+const evictedMsgCache = new Map<string, Map<string, EvictedMessage>>();
+const evictedMsgFile = (c: Company) => `companies/${c.id}/message_ids.ndjson`;
+const msgKey = (kind: string, messageId: string) => `${kind}\0${messageId}`;
+function evictedMessages(c: Company): Map<string, EvictedMessage> {
+  let map = evictedMsgCache.get(c.id);
+  if (map) return map;
+  map = new Map<string, EvictedMessage>();
+  for (const line of (files.read(evictedMsgFile(c))?.toString("utf-8") ?? "").split("\n")) {
+    if (!line) continue;
+    try { const row = JSON.parse(line) as EvictedMessage; if (row?.kind && row?.message_id) map.set(msgKey(row.kind, row.message_id), row); } catch { /* cut short */ }
+  }
+  evictedMsgCache.set(c.id, map);
+  return map;
+}
 type Logged = Omit<MessageRow, "seq" | "at">;
 const rowOf = (c: Company, m: Logged): MessageRow => ({ seq: c.messages.reduce((t, x) => Math.max(t, x.seq), 0) + 1, at: new Date().toISOString(), ...m });
 export function logMessage(c: Company, m: Logged): MessageRow {
   const row = rowOf(c, { ...m, sample: m.sample.slice(0, 2000), items: m.items.slice(0, 1000) });
-  change(c, () => { c.messages = [row, ...c.messages].slice(0, 500); });
+  const combined = [row, ...c.messages];
+  const evicted = combined.slice(MESSAGE_WINDOW).filter((e) => e.direction === "in" && e.message_id && !["refused", "failed"].includes(e.status));
+  if (evicted.length) {
+    const compact: EvictedMessage[] = evicted.map((e) => ({ kind: e.kind, message_id: e.message_id, status: e.status, revision: e.revision, summary: e.summary, at: e.at }));
+    files.append(evictedMsgFile(c), compact.map((e) => `${JSON.stringify(e)}\n`).join(""));
+    const cache = evictedMessages(c);
+    for (const e of compact) cache.set(msgKey(e.kind, e.message_id), e);
+  }
+  change(c, () => { c.messages = combined.slice(0, MESSAGE_WINDOW); });
   return row;
 }
 export const listMessages = (c: Company, o: { kind?: string; status?: string; before?: number }) => c.messages
@@ -66,6 +91,14 @@ export function receive(c: Company, actor: Actor, kind: string, take: Row[] | ((
   const message_id = (o.messageId ?? "").trim().slice(0, 100), dry_run = !!o.dryRun;
   const seen = message_id && c.messages.find((m) => m.direction === "in" && m.kind === kind && m.message_id === message_id && !["refused", "failed"].includes(m.status));
   if (seen) return { message: { ...seen, status: "duplicate", dry_run, summary: `sent before (message ${message_id}): ${seen.summary}` }, revision: c.revision, held: null };
+  const evictedSeen = message_id ? evictedMessages(c).get(msgKey(kind, message_id)) : undefined;
+  if (evictedSeen) {
+    return {
+      message: rowOf(c, { by: actor.name, direction: "in", kind, message_id, status: "duplicate", summary: `sent before (message ${message_id}): ${evictedSeen.summary}`, revision: evictedSeen.revision, source: o.source ?? "", sample: "", dry_run, items: [] }),
+      revision: c.revision,
+      held: null,
+    };
+  }
   const { dataset, items } = typeof take === "function" ? take(c.dataset) : taking(kind, take, o.on ?? null)(c.dataset);
   const count = (s: ItemResult["status"]) => items.filter((x) => x.status === s).length;
   const applied = count("applied"), refused = count("refused");
@@ -73,7 +106,8 @@ export function receive(c: Company, actor: Actor, kind: string, take: Row[] | ((
   let summary = items.length ? [applied && `${applied} taken`, refused && `${refused} refused`, count("unchanged") && `${count("unchanged")} as here already`, count("duplicate") && `${count("duplicate")} sent before`].filter(Boolean).join(", ") : "nothing in it";
   let revision: number | null = null, held: string | null = null;
   if (applied && !dry_run) {
-    const done = commitCompanyDataset(c, actor, dataset, c.revision, { action: "received", note: `${NOUN[kind.split(":")[0]] ?? kind} from ${actor.name}${message_id ? ` (message ${message_id})` : ""}` });
+    const nounKey = kind.split(":")[0];
+    const done = commitCompanyDataset(c, actor, dataset, c.revision, { action: "received", note: `${Object.hasOwn(NOUN, nounKey) ? NOUN[nounKey] : kind} from ${actor.name}${message_id ? ` (message ${message_id})` : ""}` });
     if (done.saved) revision = c.revision;
     held = done.held?.summary ?? null;
     if (held) { summary += `; waiting for approval: ${held}`; if (!done.saved) status = "held"; }
@@ -91,8 +125,14 @@ PUBLIC6.addSubnet("2000::", 3, "ipv6");
 for (const [a, bits] of [["2001::", 23], ["2001:db8::", 32], ["2002::", 16]] as const) TUNNEL6.addSubnet(a, bits, "ipv6");   // addresses that carry an IPv4 one inside, and examples
 export const isPublicAddress = (ip: string) => net.isIPv4(ip) ? !PRIVATE.check(ip, "ipv4") : net.isIPv6(ip) && PUBLIC6.check(ip, "ipv6") && !TUNNEL6.check(ip, "ipv6");
 
+/**
+ * Comma/whitespace-separated host allowlist for scheduled imports.
+ * Operator note: when `SCP_IMPORT_HOSTS` is set, allowlisted hostnames intentionally bypass the
+ * `isPublicAddress` private-IP block so self-hosted internal ERPs can be read. Only list trusted
+ * hosts without open redirects.
+ */
 const allowedHosts = () => (process.env.SCP_IMPORT_HOSTS ?? "").toLowerCase().split(/[,\s]+/).filter(Boolean);
-/** The address, if this server may read it: http(s), no sign-in in it, on the hosts allowed, else anywhere public. */
+/** The address, if this server may read it: http(s), no sign-in in it, on the hosts allowed (bypassing private-IP check when explicitly allowlisted), else anywhere public. */
 export function readable(raw: string): URL {
   let url: URL;
   try { url = new URL(raw); } catch { throw new Refused("A web address starts with https:// (or http://).", 422); }
@@ -121,7 +161,8 @@ export function fetchText(raw: string, headers: Record<string, string> = {}, hop
       if (res.statusCode! >= 300 && res.statusCode! < 400 && to) {
         res.resume();
         if (!hops) return reject(new Refused("The address redirects too many times.", 422));
-        const next = new URL(to, url);
+        let next: URL;
+        try { next = new URL(to, url); } catch { return reject(new Refused("The address redirected to an invalid web address.", 422)); }
         return void Promise.resolve().then(() => fetchText(next.href, next.origin === url.origin ? headers : {}, hops - 1)).then(resolve, reject);
       }
       if (res.statusCode !== 200) { res.resume(); return reject(new Refused(`The address answered ${res.statusCode}.`, 422)); }
@@ -142,7 +183,7 @@ export const timezoneOf = (c: Company) => {
 };
 const publicJob = ({ headers, run_as, ...j }: ImportJob, c: Company) => ({ ...j, header_names: Object.keys(headers).sort(), run_as: c.members.find((m) => m.user_id === run_as)?.name ?? "", paging: null, app: null });
 export const listImports = (c: Company) => ({ jobs: c.importJobs.map((j) => publicJob(j, c)), folder: null, timezone: timezoneOf(c), kinds: KINDS,
-  fields: Object.fromEntries(KINDS.map((k) => [k, FIELDS[k] ?? []])), apps: {}, secrets: {} });
+  fields: Object.fromEntries(KINDS.map((k) => [k, Object.hasOwn(FIELDS, k) ? FIELDS[k] : []])), apps: {}, secrets: {} });
 
 /** The next time the schedule falls on, its time of day read in the company's time zone. */
 export function nextRun(j: Pick<ImportJob, "every" | "at" | "weekday">, after: Date, zone: string): Date {
@@ -165,6 +206,7 @@ export function nextRun(j: Pick<ImportJob, "every" | "at" | "weekday">, after: D
 }
 
 const isRow = (x: unknown): x is Row => x !== null && typeof x === "object" && !Array.isArray(x);
+const safeUrl = (s: string) => { try { return new URL(s.replace("{since}", "2026-01-01T00:00:00Z")); } catch { return null; } };
 function jobFrom(input: Row, was: ImportJob | null, runAs: string): ImportJob {
   const kind = String(input.kind ?? ""), type = input.source_type, source = String(input.source ?? "").trim();
   if (type !== "url" && type !== "api") throw new Refused("This server reads imports from a web address. Folders on the server and direct links to Tally, Zoho, Shopify or Odoo are not available: paste an export into Try, or give the address of one.", 501);
@@ -175,20 +217,31 @@ function jobFrom(input: Row, was: ImportJob | null, runAs: string): ImportJob {
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) throw new Refused("The time of day is written 06:00.", 422);
   if (!Number.isInteger(weekday) || weekday < 0 || weekday > 6) throw new Refused("The weekday is 0 (Monday) to 6 (Sunday).", 422);
   const url = source ? readable(source.replace("{since}", "2026-01-01T00:00:00Z")) : null;
-  // a header kept from before is only ever sent to the place it was given for
-  const sameSite = was && url && new URL(was.source.replace("{since}", "x")).origin === url.origin;
+  const wasUrl = was ? safeUrl(was.source) : null;
+  // Saved headers are kept only when the exact web address (origin, path, query, and fragment) is unchanged.
+  const sameSource = !!(was && url && wasUrl && source === was.source && wasUrl.href === url.href);
+  if (was && Object.keys(was.headers).length > 0 && source && !sameSource && !isRow(input.headers)) {
+    throw new Refused("Because the web address changed, enter the request headers again (or an empty object for none).", 422);
+  }
   const headers = isRow(input.headers) ? Object.fromEntries(Object.entries(input.headers).map(([k, v]) => [k, String(v)])) : {};
   for (const [k, v] of Object.entries(headers)) if (!/^[A-Za-z0-9-]{1,60}$/.test(k) || !/^[\x20-\x7e]{0,4000}$/.test(v) || /^(host|content-length|connection|transfer-encoding)$/i.test(k)) throw new Refused(`The header ${k} can't be sent.`, 422);
   const mapping = isRow(input.mapping) && (isRow(input.mapping.fields) && Object.keys(input.mapping.fields).length || input.mapping.items) ? input.mapping as Mapping : null;
   rowsFor(kind, [], mapping, true);
-  return { id: was?.id ?? newId("imp"), name: String(input.name ?? "").trim().slice(0, 60) || "Import", kind, source_type: type, source, headers: isRow(input.headers) ? sealAll(headers) : sameSite ? was.headers : {}, format: type === "api" || input.format === "json" ? "json" : "csv",
-    day_first: input.day_first !== false, every, at, weekday, enabled: input.enabled !== false, mapping, run_as: runAs, since: sameSite && was.kind === kind ? was.since : null,
+  return { id: was?.id ?? newId("imp"), name: String(input.name ?? "").trim().slice(0, 60) || "Import", kind, source_type: type, source, headers: isRow(input.headers) ? sealAll(headers) : sameSource ? was.headers : {}, format: type === "api" || input.format === "json" ? "json" : "csv",
+    day_first: input.day_first !== false, every, at, weekday, enabled: input.enabled !== false, mapping, run_as: runAs, since: sameSource && was.kind === kind ? was.since : null,
     last_run: was?.last_run ?? null, last_status: was?.last_status ?? "", last_summary: was?.last_summary ?? "", next_run: null };
 }
 const jobOf = (c: Company, id: string) => c.importJobs.find((j) => j.id === id) ?? (() => { throw new Refused("There is no such import.", 404); })();
 
 export function saveImport(c: Company, actor: Actor, input: Row, id?: string) {
-  const was = id ? jobOf(c, id) : null, job = jobFrom(input, was, actor.id);
+  const was = id ? jobOf(c, id) : null;
+  if (was && was.run_as && was.run_as !== actor.id && actor.role !== "owner") {
+    throw new Refused("Only an owner can edit another member's scheduled import.", 403);
+  }
+  const job = jobFrom(input, was, actor.id);
+  if (job.enabled && actor.role !== "owner") {
+    throw new Refused("Only an owner can enable a scheduled import.", 403);
+  }
   if (!job.source) throw new Refused("The web address is missing.", 422);
   if (job.enabled) job.next_run = nextRun(job, new Date(), timezoneOf(c)).toISOString();
   change(c, () => { c.importJobs = was ? c.importJobs.map((j) => (j.id === job.id ? job : j)) : [...c.importJobs, job]; },

@@ -77,9 +77,14 @@ function generateWeeklyDemand(
   const demand: NonNullable<Dataset["demand"]> = [];
   let seq = 1;
   for (const sp of specs) {
+    let carry = 0;
     for (let w = 0; w < weeks; w++) {
       const date = addDaysIso(startIso, w * 7);
-      const qty = Math.max(10, Math.round(sp.base * (1 + sp.seasonAmp * Math.sin((2 * Math.PI * w) / 12))));
+      const raw = sp.base * (1 + sp.seasonAmp * Math.sin((2 * Math.PI * w) / 12));
+      // Accumulate fractional demand (< 1/week) so whole-unit rows track sparse weekly rates without inflating them.
+      const qty = sp.base < 1 ? Math.floor(raw + carry + 1e-9) : Math.max(0, Math.round(raw));
+      if (sp.base < 1) carry = raw + carry - qty;
+      if (qty <= 0) continue;
       demand.push({
         id: `FC-${String(seq++).padStart(4, "0")}`,
         kind: "forecast",
@@ -94,14 +99,15 @@ function generateWeeklyDemand(
         discount: 0,
         released: true,
       });
-      if (w < 4) {
+      const soQty = Math.round(qty * 0.42);
+      if (w < 4 && soQty > 0) {
         demand.push({
           id: `SO-${String(seq++).padStart(4, "0")}`,
           kind: "sales_order",
           location: sp.location,
           product: sp.product,
           date: addDaysIso(date, 2),
-          qty: Math.max(5, Math.round(qty * 0.42)),
+          qty: soQty,
           priority: sp.priority ?? 1,
           complete_delivery: false,
           customer_ref: `PO-${sp.customer}-${w + 1}`,
@@ -170,13 +176,19 @@ function buildPharmaColdChain(): Dataset {
       {
         id: "PS-VAX", location: "PLT-BOS", product: "VAX-MRNA-10",
         components: [{ product: "API-LIPID", qty: 0.6, scrap: 0.02 }, { product: "VIAL-STERILE", qty: 2, scrap: 0.01 }],
-        operations: [{ seq: 10, name: "Aseptic filling & freeze-dry", resource: "RES-ASEPTIC-1", setup_hours: 3.5, run_hours_per_unit: 0.018 }],
+        operations: [
+          { seq: 10, name: "Aseptic filling & freeze-dry", resource: "RES-ASEPTIC-1", setup_hours: 3.5, run_hours_per_unit: 0.018 },
+          { seq: 20, name: "Sterility QC release", resource: "RES-QC-REL", setup_hours: 1.0, run_hours_per_unit: 0.004 },
+        ],
         conversion_cost_per_unit: 26,
       },
       {
         id: "PS-MAB", location: "PLT-BOS", product: "MAB-ONCO-50",
         components: [{ product: "API-LIPID", qty: 1.4, scrap: 0.015 }, { product: "VIAL-STERILE", qty: 1, scrap: 0.01 }],
-        operations: [{ seq: 10, name: "Biologic sterile fill", resource: "RES-ASEPTIC-1", setup_hours: 4.0, run_hours_per_unit: 0.032 }],
+        operations: [
+          { seq: 10, name: "Biologic sterile fill", resource: "RES-ASEPTIC-1", setup_hours: 4.0, run_hours_per_unit: 0.032 },
+          { seq: 20, name: "Biologic QC release", resource: "RES-QC-REL", setup_hours: 1.5, run_hours_per_unit: 0.006 },
+        ],
         conversion_cost_per_unit: 58,
       },
     ],
@@ -195,20 +207,26 @@ function buildPharmaColdChain(): Dataset {
       { id: "CAR-MEDIFREIGHT", name: "MediFreight Dedicated", rates: [{ lane: "LN-BOS-CHI", mode: "reefer", per_shipment: 1450, per_kg: 0.85, min_charge: 1100, max_weight_kg: 10000, max_volume_m3: 52 }] },
     ],
     storage_types: [
-      { id: "COLD-2-8", location: "DC-NJ-COLD", name: "2–8°C Refrigerated Vault", strategy: "next_empty", pick: true },
-      { id: "QUARANTINE", location: "DC-NJ-COLD", name: "QA Hold Cold Zone", strategy: "next_empty", pick: false },
+      { id: "COLD-2-8", location: "DC-NJ-COLD", name: "2–8°C Refrigerated Vault", putaway: "next_empty", picking: true },
+      { id: "QUARANTINE", location: "DC-NJ-COLD", name: "QA Hold Cold Zone", putaway: "next_empty", picking: false },
     ],
     bins: [
-      { id: "C1-01-A", location: "DC-NJ-COLD", storage_type: "COLD-2-8", walk: 10, max_qty: 1600, fixed_for: "VAX-MRNA-10" },
+      { id: "C1-01-A", location: "DC-NJ-COLD", storage_type: "COLD-2-8", walk: 10, max_qty: 1600, product: "VAX-MRNA-10" },
       { id: "C1-02-A", location: "DC-NJ-COLD", storage_type: "COLD-2-8", walk: 20, max_qty: 1600 },
-      { id: "C1-03-B", location: "DC-NJ-COLD", storage_type: "COLD-2-8", walk: 30, max_qty: 1200, fixed_for: "MAB-ONCO-50" },
+      { id: "C1-03-B", location: "DC-NJ-COLD", storage_type: "COLD-2-8", walk: 30, max_qty: 1200, product: "MAB-ONCO-50" },
       { id: "C2-01-A", location: "DC-NJ-COLD", storage_type: "COLD-2-8", walk: 40, max_qty: 1200 },
       { id: "C2-02-A", location: "DC-NJ-COLD", storage_type: "COLD-2-8", walk: 50, max_qty: 1200 },
       { id: "Q1-01-A", location: "DC-NJ-COLD", storage_type: "QUARANTINE", walk: 80, max_qty: 800 },
     ],
+    batches: [
+      { id: "LOT-VAX-26A", product: "VAX-MRNA-10", made_on: "2026-09-15", expires_on: "2027-01-13" },
+      { id: "LOT-VAX-26B", product: "VAX-MRNA-10", made_on: "2026-09-25", expires_on: "2027-01-23" },
+      { id: "LOT-MAB-26A", product: "MAB-ONCO-50", made_on: "2026-09-10", expires_on: "2027-03-09" },
+      { id: "LOT-MAB-QA", product: "MAB-ONCO-50", made_on: "2026-09-28", expires_on: "2027-03-27" },
+    ],
     movements: [
       { id: "MOV-PH-1", date: "2026-10-01", type: "receipt", location: "DC-NJ-COLD", product: "VAX-MRNA-10", qty: 1450, to_bin: "C1-01-A", batch: "LOT-VAX-26A" },
-      { id: "MOV-PH-2", date: "2026-10-01", type: "receipt", location: "DC-NJ-COLD", product: "VAX-MRNA-10", qty: 920, to_bin: "C1-02-A", batch: "LOT-VAX-26B" },
+      { id: "MOV-PH-2", date: "2026-10-01", type: "receipt", location: "DC-NJ-COLD", product: "VAX-MRNA-10", qty: 1350, to_bin: "C1-02-A", batch: "LOT-VAX-26B" },
       { id: "MOV-PH-3", date: "2026-10-02", type: "receipt", location: "DC-NJ-COLD", product: "MAB-ONCO-50", qty: 880, to_bin: "C1-03-B", batch: "LOT-MAB-26A" },
       { id: "MOV-PH-4", date: "2026-10-03", type: "receipt", location: "DC-NJ-COLD", product: "MAB-ONCO-50", qty: 220, to_bin: "Q1-01-A", batch: "LOT-MAB-QA" },
     ],
@@ -840,12 +858,50 @@ function buildAerospaceMroSpares(): Dataset {
       { id: "LN-FRA-EU", origin: "DC-FRA", destination: "CUST-AIR-EU", modes: [{ mode: "air", transit_days: 1, cost_per_unit: 140, co2_kg_per_unit: 9.8 }, { mode: "truck_ftl", transit_days: 2, cost_per_unit: 45, co2_kg_per_unit: 1.4 }] },
     ],
     history: sparesHistory,
-    demand: generateWeeklyDemand(start, 16, [
-      { location: "DC-DFW", product: "BLADE-HPT-S2", base: 2, seasonAmp: 0.1, customer: "CUST-AIR-US", priority: 1 },
-      { location: "DC-DFW", product: "ACT-HYD-900", base: 1, seasonAmp: 0.1, customer: "CUST-AIR-US", priority: 1 },
-      { location: "DC-FRA", product: "SENS-EGT-PRO", base: 3, seasonAmp: 0.1, customer: "CUST-AIR-EU", priority: 1 },
-      { location: "DC-FRA", product: "SEAL-BRG-KIT", base: 6, seasonAmp: 0.1, customer: "CUST-AIR-EU", priority: 2 },
-    ]),
+    demand: [
+      // Sparse intermittent forecast & firm AOG orders tracking the 52-week history rates
+      // (BLADE-HPT-S2: 31/52w = 0.60/wk, ACT-HYD-900: 14/52w = 0.27/wk, SENS-EGT-PRO: 54/52w = 1.04/wk, SEAL-BRG-KIT: 233/52w = 4.48/wk).
+      ...([
+        { loc: "DC-DFW", prod: "BLADE-HPT-S2", cust: "CUST-AIR-US", pri: 1, fc: [[0, 2, 28], [4, 2, 28], [8, 2, 21], [11, 2, 21], [14, 2, 14]], so: [[0, 2], [2, 1]] },
+        { loc: "DC-DFW", prod: "ACT-HYD-900", cust: "CUST-AIR-US", pri: 1, fc: [[0, 2, 56], [8, 2, 56]], so: [[0, 1]] },
+        { loc: "DC-FRA", prod: "SENS-EGT-PRO", cust: "CUST-AIR-EU", pri: 1, fc: [[0, 4, 28], [4, 3, 28], [8, 4, 21], [11, 3, 21], [14, 3, 14]], so: [[0, 2], [1, 2]] },
+        { loc: "DC-FRA", prod: "SEAL-BRG-KIT", cust: "CUST-AIR-EU", pri: 2, fc: [[0, 9, 14], [2, 9, 14], [4, 9, 14], [6, 9, 14], [8, 9, 14], [10, 9, 14], [12, 9, 14], [14, 9, 14]], so: [[0, 3], [1, 2], [2, 3], [3, 2]] },
+      ] as const).flatMap((sp) => {
+        const rows: NonNullable<Dataset["demand"]> = [];
+        for (const [w, qty, period_days] of sp.fc) {
+          rows.push({
+            id: `FC-${sp.prod}-${w + 1}`,
+            kind: "forecast",
+            location: sp.loc,
+            product: sp.prod,
+            date: addDaysIso(start, w * 7),
+            qty,
+            priority: 5,
+            period_days,
+            complete_delivery: false,
+            customer_ref: sp.cust,
+            discount: 0,
+            released: true,
+          });
+        }
+        for (const [w, qty] of sp.so) {
+          rows.push({
+            id: `SO-${sp.prod}-${w + 1}`,
+            kind: "sales_order",
+            location: sp.loc,
+            product: sp.prod,
+            date: addDaysIso(start, w * 7 + 2),
+            qty,
+            priority: sp.pri,
+            complete_delivery: false,
+            customer_ref: `PO-${sp.cust}-${w + 1}`,
+            discount: 0,
+            released: true,
+          });
+        }
+        return rows;
+      }),
+    ],
   } as unknown as Dataset;
 }
 

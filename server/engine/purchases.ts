@@ -1,9 +1,10 @@
 /** What is known about a purchase: its lines open and closed, what was received, invoiced and sent back, the price that
  *  holds, and who still has to release it. Read by the buying steps, the goods receipt, the books and the save check. */
 import type { Dataset } from "../types.ts";
-import { fxRateOf, toCompanyCurrency } from "./core.ts";
+import { fxRateLookup, toCompanyCurrency } from "./core.ts";
 import { moneyRounder } from "./money.ts";
 import { outsideLines } from "./outsideRecords.ts";
+import { reversalTarget } from "./reversals.ts";
 import { count, currencyOf, EPS, nameOf, r6, says, sum } from "./say.ts";
 
 type List<K extends keyof Dataset> = NonNullable<Dataset[K]> extends (infer T)[] ? T : never;
@@ -60,7 +61,7 @@ export function agreedPrice(ds: Dataset, s: Source, qty: number, on: string): { 
 
 /** What the journal says came in and stayed, by `order|product`. */
 export function cameIn(ds: Dataset): Map<string, number> {
-  const kept = new Map<string, number>(), taken = new Set((ds.movements ?? []).flatMap((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1] ?? []));
+  const kept = new Map<string, number>(), taken = new Set((ds.movements ?? []).flatMap((m) => reversalTarget(m) ?? []));
   for (const m of ds.movements ?? []) {
     if (!m.reference || (m.type !== "receipt" && m.type !== "return") || taken.has(m.id)) continue;
     const k = `${m.reference}|${m.product}`;
@@ -73,7 +74,7 @@ export function cameIn(ds: Dataset): Map<string, number> {
 export function purchaseLines(ds: Dataset): Map<string, PurchaseLine> {
   const out = new Map<string, PurchaseLine>(), src = new Map((ds.purchasing_sources ?? []).map((s) => [s.id, s]));
   const headers = new Map((ds.purchase_orders ?? []).map((p) => [p.id, p])), taken = new Set<string>(), last = new Map<string, string>();
-  for (const m of ds.movements ?? []) { const back = /^Reversal of (.+)$/.exec(m.note ?? "")?.[1]; if (back) taken.add(back); }
+  for (const m of ds.movements ?? []) { const back = reversalTarget(m); if (back) taken.add(back); }
   for (const m of ds.movements ?? []) if (m.type === "receipt" && m.reference && !taken.has(m.id) && m.date > (last.get(m.reference) ?? "")) last.set(m.reference, m.date);
   const find = (id: string | null | undefined, location: string, product: string) => (id ? src.get(id) : undefined)
     ?? (ds.purchasing_sources ?? []).find((s) => s.supplier === id && s.location === location && s.product === product);
@@ -142,7 +143,7 @@ export function replacementsDue(ds: Dataset): Map<string, number> {
   const due = new Map<string, number>(), wants = (ds.supplier_returns ?? []).filter((r) => r.replace);
   if (!wants.length) return due;
   const open = new Set((ds.receipts ?? []).map((r) => r.id)), over = new Set((ds.closed_orders ?? []).flatMap((c) => (open.has(c.id) ? [] : [c.id])));
-  const back = new Set((ds.movements ?? []).flatMap((m) => /^Reversal of (.+)$/.exec(m.note ?? "")?.[1] ?? []));
+  const back = new Set((ds.movements ?? []).flatMap((m) => reversalTarget(m) ?? []));
   for (const m of ds.movements ?? []) {
     if (back.has(m.id)) continue;
     if (m.type === "return") { const r = wants.find((x) => x.movement === m.id); if (r) due.set(r.id, r.qty); }
@@ -207,7 +208,13 @@ export function releaseProblem(before: Dataset, after: Dataset, may: boolean): s
     const old = was.get(po.id), had = old?.approvals ?? [];
     const levels = releaseLevels(after);
     for (const [i, a] of (po.approvals ?? []).entries()) {
-      if (had.some((h) => h.level === a.level && same(h.by, a.by) && h.on === a.on)) continue;
+      const prior = had.find((h) => h.level === a.level && same(h.by, a.by) && h.on === a.on);
+      if (prior) {
+        if (prior.value != null && (a.value == null || !Number.isFinite(a.value) || a.value > prior.value + 0.005)) {
+          return `${po.id}: the release value recorded by ${prior.by} (${prior.level}) can't be changed.`;
+        }
+        continue;
+      }
       const level = levels.find((l) => l.name === a.level);
       const why = level && cannotRelease({ ...po, approvals: (po.approvals ?? []).slice(0, i) }, level, a.by);
       if (why) return why;
@@ -263,12 +270,15 @@ export function deliveryLimits(ds: Dataset, r: Receipt, qty: number, reason = ""
 /** What one received unit cost in the company's currency: the order's price; null when the order has none, or no exchange rate is known. */
 export function receivedCost(ds: Dataset, r: Receipt): number | null {
   const l = purchaseLines(ds).get(r.id), price = l && releasedPrice(ds, l);
-  return price && rateKnown(ds, l.currency) ? r6(toCompanyCurrency(ds, price, l.currency)) : null;
+  return l && price != null && rateKnown(ds, l.currency) ? r6(toCompanyCurrency(ds, price, l.currency)) : null;
 }
 /** Can an amount in this currency be turned into the company's? */
 export function rateKnown(ds: Dataset, currency: string): boolean {
-  const c = currency.toUpperCase();
-  return c === currencyOf(ds).toUpperCase() || fxRateOf(ds, c) !== 1 || !!(ds.settings?.fx_rates?.[c] ?? ds.settings?.fx_rates?.[c.toLowerCase()]);
+  try {
+    return fxRateLookup(ds, currency) !== null;
+  } catch {
+    return false;
+  }
 }
 
 interface Terms { net: number; discountDays: number; discount: number; text: string }

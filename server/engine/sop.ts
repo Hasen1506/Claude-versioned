@@ -6,6 +6,7 @@
  * weekly capacities, warehouse storage m³, safety-stock targets, cost vs. profit objective),
  * extracting exact Simplex dual shadow prices, demand marginal costs, and RHS validity ranges.
  */
+import crypto from "node:crypto";
 import {
   buildBuckets,
   carryingRate,
@@ -472,7 +473,7 @@ function runSopUncached(ds: Dataset, calendar: boolean): SopResult {
         cols.push(j);
         addFlowCoef(arrivals, destNk, t, j, 1.0);
         addFlowCoef(departs, origNk, t0, j, 1.0);
-        if (whole) addCapCoef(laneShipCols, ln.id, t, j, share);
+        if (whole) addCapCoef(laneShipCols, ln.id, t0, j, share);
         if (modeObj.capacity_units_per_week && modeObj.capacity_units_per_week > 0) {
           addCapCoef(laneLoad, ln.id, t0, j, 1.0);
         }
@@ -698,7 +699,7 @@ function runSopUncached(ds: Dataset, calendar: boolean): SopResult {
   // 6. Warehouse storage m³ constraints
   for (const loc of ds.locations ?? []) {
     if (loc.storage_capacity_m3 == null || loc.storage_capacity_m3 <= 0) continue;
-    const hereNodes = nodeKeys.filter((nk) => nk.startsWith(`${loc.id}|`) && !isCust.get(nk));
+    const hereNodes = nodeKeys.filter((nk) => nodeLoc(nk) === loc.id && !isCust.get(nk));
     const vols = hereNodes
       .map((nk) => ({ nk, v: prodById.get(nodeProd(nk))?.volume_m3 ?? 0 }))
       .filter((x) => x.v > 0);
@@ -1147,14 +1148,43 @@ export function releaseSop(ds: Dataset) {
     kept.push(d);
   }
 
+  const bucketIdxFor = (iso: string): number => {
+    if (iso <= start) return 0;
+    for (let t = 0; t < res.buckets.length; t++) {
+      if (iso >= res.buckets[t].start && iso <= res.buckets[t].end) return t;
+    }
+    return res.buckets.length - 1;
+  };
+  const retainedSo = new Map<string, number[]>();
+  for (const d of kept) {
+    if (d.kind !== "sales_order" || d.qty <= 0 || d.date > end) continue;
+    const key = nodeKey(d.location, d.product);
+    if (!lineByKey.has(key)) continue;
+    let arr = retainedSo.get(key);
+    if (!arr) {
+      arr = new Array(res.buckets.length).fill(0);
+      retainedSo.set(key, arr);
+    }
+    arr[bucketIdxFor(d.date)] += d.qty;
+  }
+
   const added: NonNullable<Dataset["demand"]> = [];
   for (const line of res.demand) {
+    const soArr = retainedSo.get(nodeKey(line.location, line.product));
+    let carry = 0;
     for (let t = 0; t < res.buckets.length; t++) {
-      const q = Math.round(line.sales[t] * 1000) / 1000;
+      const soHere = (soArr?.[t] ?? 0) + carry;
+      const q = Math.round(Math.max(0, line.sales[t] - soHere) * 1000) / 1000;
+      // Carry retained sales-order excess only up to the LP backlog carried into the next bucket.
+      carry = Math.min(Math.max(0, soHere - line.sales[t]), line.backlog[t] ?? 0);
       if (q <= 1e-6) continue;
       const b = res.buckets[t];
+      const rawId = `SOP-${line.location}-${line.product}-${String(b.index).padStart(3, "0")}`;
+      const id = rawId.length <= 64
+        ? rawId
+        : `SOP-${crypto.createHash("sha256").update(rawId).digest("hex").slice(0, 12)}-${String(b.index).padStart(3, "0")}`;
       added.push({
-        id: `SOP-${line.location}-${line.product}-${String(b.index).padStart(3, "0")}`.slice(0, 64),
+        id,
         kind: "forecast",
         location: line.location,
         product: line.product,
