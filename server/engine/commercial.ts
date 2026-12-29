@@ -720,6 +720,9 @@ export function exportAccounting(
   companyFilter?: string,
 ): S["AccountingExport"] {
   const f = (format || "csv").toLowerCase();
+  if (f === "csv") {
+    return exportAccountingCsv(ds, start, end, companyFilter, false);
+  }
   if (f === "tally_bank_detail") {
     return exportAccountingTallyXml(ds, start, end, companyFilter, true);
   }
@@ -735,5 +738,5 @@ export function exportAccounting(
   if (f === "einvoice" || f === "json") {
     return exportEinvoiceJson(ds, start, end, companyFilter);
   }
-  return exportAccountingCsv(ds, start, end, companyFilter, false);
+  throw new Refused(`There is no export "${format}". Ask for csv, csv_bank_detail, tally, tally_bank_detail, gstr1 or einvoice.`, 422);
 }

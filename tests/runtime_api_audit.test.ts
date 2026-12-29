@@ -105,6 +105,8 @@ after(async () => { await close(server); });
 
 test("RT-1: SCP_TRUST_PROXY defaults to false and blocks spoofed X-Forwarded-Host and X-Forwarded-For", async () => {
   assert.equal(parseTrustProxy(undefined), false);
+  process.env.K_SERVICE = "on Google Cloud Run";
+  try { assert.deepEqual([parseTrustProxy(undefined), parseTrustProxy("0"), parseTrustProxy("2")], [1, false, 2]); } finally { delete process.env.K_SERVICE; }
   assert.equal(parseTrustProxy("0"), false);
   assert.equal(parseTrustProxy("false"), false);
   assert.equal(parseTrustProxy("true"), true);
