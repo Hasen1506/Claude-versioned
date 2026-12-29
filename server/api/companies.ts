@@ -10,12 +10,32 @@ import { timezoneOf } from "../company/messages.ts";
 import { Refused } from "../refused.ts";
 import { bodyOf, companyOf, datasetIn, ipOf, isObject, text, userOf, who } from "./request.ts";
 import { readFrom } from "../engine/stocklots.ts";
+import type { AskedFor } from "../company/mergePostings.ts";
+import type { Doc } from "../company/rights.ts";
+import { sha256Of } from "../company/workspace.ts";
+import { workedOut } from "./answer.ts";
 
 const rowsOf = (x: unknown): Row[] => (Array.isArray(x) ? x.filter(isObject) : []);
 const before = (req: Request) => Number(req.query.before) || undefined;
 const id = (req: Request, name: string) => text(req.params[name]);
 const ifMatch = (req: Request) => req.get("if-match")?.replace(/^(W\/)?"|"$/g, "") || null;
 const NO_MAIL = "This server doesn't send e-mail. Download the document and send it yourself.";
+
+/** Merging sometimes needs the plan both people started from. It is worked out on a thread, then the merge starts again
+ *  from what is saved by then, so nothing is decided on a company that has moved on and nobody else waits for the plan. */
+class NeedsPlan extends Error { readonly base: Doc; constructor(base: Doc) { super("a plan is needed first"); this.base = base; } }
+async function withPlans(req: Request, merge: (asked: AskedFor) => void): Promise<void> {
+  const plans = new Map<string, Map<string, number>>(), key = (base: Doc) => sha256Of(JSON.stringify(base));
+  for (;;) {
+    try {
+      return merge((base) => plans.get(key(base)) ?? (() => { throw new NeedsPlan(base); })());
+    } catch (e) {
+      if (!(e instanceof NeedsPlan)) throw e;
+      if (plans.size >= 5) throw new Refused("Others keep saving this company while yours is merged. Try again in a moment.", 503);
+      plans.set(key(e.base), new Map(await workedOut<[string, number][]>(req, "inside:asked-for", { dataset: e.base })));
+    }
+  }
+}
 
 export function companyRoutes(): Router {
   const r = Router();
@@ -37,14 +57,14 @@ export function companyRoutes(): Router {
     const ds = co.workingCopy(c, isObject(b.patch) ? { patch: b.patch } : { dataset: b.dataset }, base);
     res.json(saved(c, user, co.commitCompanyDataset(c, actor, ds, base, { action: "saved", note: text(b.note), sentAs: sentAs(b)?.at(-1) })));
   });
-  r.post("/companies/:id/merge", (req, res) => {
+  r.post("/companies/:id/merge", (req, res) => withPlans(req, (asked) => {
     const b = bodyOf(req), preview = b.preview === true, { c, actor, user } = companyOf(req, preview ? "viewer" : "planner"), rev = Number(b.base_revision);
     const base = co.datasetAt(c, rev);
     const mine = isObject(b.patch) ? co.workingCopy(c, { patch: b.patch }, rev) : datasetIn(b.dataset, "keep");
     const choose = (isObject(b.choose) ? b.choose : {}) as Record<string, "mine" | "theirs">;
-    const out = co.mergeInto(c, actor, mine, base, rev, { cleanOnly: b.clean_only === true, choose, preview, sent: sentAs(b) });
+    const out = co.mergeInto(c, actor, mine, base, rev, { cleanOnly: b.clean_only === true, choose, preview, sent: sentAs(b), asked });
     res.json({ ...out, held: out.held ? co.heldView(out.held, user) : null, meta: co.companyMeta(c, user) });
-  });
+  }));
   r.delete("/companies/:id", (req, res) => { const { c, actor } = companyOf(req, "owner"); co.deleteCompany(c, actor); res.json({ ok: true }); });
   r.get("/companies/:id/history", (req, res) => { res.json(co.history(companyOf(req).c, before(req))); });
   r.get("/companies/:id/revisions/:rev", (req, res) => { res.json(co.datasetAt(companyOf(req).c, Number(id(req, "rev")))); });
@@ -84,10 +104,13 @@ export function companyRoutes(): Router {
   });
 
   // ---- posting, and a scenario released
-  r.post("/companies/:id/commands", (req, res) => { const { c, actor, user } = companyOf(req, "planner"); res.json(readFrom(text(req.get("x-time-zone")).slice(0, 64), () => commands.run(c, actor, user, bodyOf(req)))); });
+  const apart = (req: Request): commands.Apart => (what, b) => workedOut(req, `inside:${what}`, b);
+  r.post("/companies/:id/commands", async (req, res) => {
+    res.json(await readFrom(text(req.get("x-time-zone")).slice(0, 64), () => commands.run(() => companyOf(req, "planner"), bodyOf(req), apart(req))));
+  });
   r.get("/companies/:id/commands", (req, res) => { res.json(commands.commandRecord(companyOf(req).c, text(req.query.id))); });
-  r.get("/companies/:id/scenarios/:vid/publication-preview", (req, res) => { const { c, actor } = companyOf(req, "owner"); res.json(commands.previewPublication(c, actor, id(req, "vid"), ifMatch(req))); });
-  r.post("/companies/:id/scenarios/:vid/publish", (req, res) => { const { c, actor, user } = companyOf(req, "owner"); res.json(commands.publish(c, actor, user, id(req, "vid"), ifMatch(req), bodyOf(req))); });
+  r.get("/companies/:id/scenarios/:vid/publication-preview", async (req, res) => { res.json(await commands.previewPublication(() => companyOf(req, "owner"), id(req, "vid"), ifMatch(req), apart(req))); });
+  r.post("/companies/:id/scenarios/:vid/publish", async (req, res) => { res.json(await commands.publish(() => companyOf(req, "owner"), id(req, "vid"), ifMatch(req), bodyOf(req), apart(req))); });
 
   // ---- keys for other systems, supplier links
   r.get("/companies/:id/keys", (req, res) => { res.json(msg.listKeys(companyOf(req, "owner").c)); });

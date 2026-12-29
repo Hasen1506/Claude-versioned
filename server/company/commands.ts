@@ -1,13 +1,11 @@
 /** Actions posted straight to a company: each carries its own id, so a repeat (a double click, an answer lost on the way)
  *  gives the first answer instead of paying or receiving twice. */
-import { confirmLines, purchasingAction } from "../engine/buying.ts";
-import { salesAction } from "../engine/selling.ts";
-import { postActual } from "../engine/execution.ts";
-import { executeTransportAction } from "../engine/transport.ts";
-import { commitPromise } from "../engine/orders.ts";
+import { confirmLines } from "../engine/buying.ts";
+import type { commitPromise } from "../engine/orders.ts";
 import { Refused } from "../refused.ts";
 import type { Dataset, S, User } from "../types.ts";
 import { files } from "../files.ts";
+import { known, perform, quick, type performApart } from "./actions.ts";
 import { change, commitCompanyDataset, companyMeta, type Actor, type Company, type CommandRow } from "./records.ts";
 import { baseOf, canonical, companySpace, getVersion, promote, sha256Of } from "./workspace.ts";
 
@@ -36,17 +34,10 @@ function isIsoDate(s: string): boolean {
   return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === s;
 }
 
-const HERE: Record<string, string[]> = {
-  sales: ["pay"], purchasing: ["pay_invoice", "enter_invoice", "cancel_invoice", "release_invoice", "reverse_invoice_payment"], stock: ["count", "reverse", "count_book", "count_enter", "count_post"], transport: ["settle"],
-};
-function perform(ds: Dataset, k: Command, by: string): Outcome {
-  if (!Object.hasOwn(HERE, k.kind) || !HERE[k.kind].includes(k.action)) throw new Refused(`This server can't post '${k.action}' (${k.kind.replace(/_/g, " ")}) yet. Nothing was changed.`, 501);
-  const req = { ...k.parameters, action: k.action, date: k.posting_date };
-  const out = (k.kind === "sales" ? salesAction(ds, req as Parameters<typeof salesAction>[1]) : k.kind === "purchasing" ? purchasingAction(ds, req as Parameters<typeof purchasingAction>[1])
-    : k.kind === "stock" ? postActual(ds, { ...req, counted_by: by } as Parameters<typeof postActual>[1]) : executeTransportAction(ds, k.action, req)) as { dataset: Dataset | null; report?: { ok?: boolean; message?: string } };
-  if (!out.dataset || out.report?.ok === false) throw new Refused(out.report?.message || "The action was refused. Nothing was changed.", 422);
-  return { dataset: out.dataset, result: { report: out.report } };
-}
+/** Work out something long on a thread (`api/calls.ts` INSIDE), so nobody else waits for it. */
+export type Apart = <T>(what: "command" | "backorders", b: Row) => Promise<T>;
+/** Who asks, looked up anew each time: while a thread calculates, a company can be deleted and a role taken away. */
+export type Asking = () => { c: Company; actor: Actor; user: User };
 
 const publicRow = ({ ...r }: CommandRow) => r;
 export function commandRecord(c: Company, id: string) {
@@ -64,30 +55,36 @@ function read(body: Row): Command {
   return k;
 }
 
-export const run = (c: Company, actor: Actor, user: User, body: Row) => {
-  const k = read(body);
-  if (k.kind === "scenario_publication") throw new Refused("Publish a scenario from its own page.", 422);
-  return execute(c, actor, user, k, (ds) => perform(ds, k, actor.id));
-};
+const hashOf = (k: Command) => sha256Of({ kind: k.kind, action: k.action, posting_date: k.posting_date, parameters: k.parameters });
+const answer = (c: Company, user: User, row: CommandRow, duplicate: boolean) => ({ id: row.id, revision: row.revision, duplicate, engine_commit: row.engine_commit, result: row.result, company: { meta: companyMeta(c, user), dataset: c.dataset } });
 
-function execute(c: Company, actor: Actor, user: User, k: Command, operation: (ds: Dataset) => Outcome) {
-  const request_hash = sha256Of({ kind: k.kind, action: k.action, posting_date: k.posting_date, parameters: k.parameters });
-  const answer = (row: CommandRow, duplicate: boolean) => ({ id: row.id, revision: row.revision, duplicate, engine_commit: row.engine_commit, result: row.result, company: { meta: companyMeta(c, user), dataset: c.dataset } });
-  const before = c.commands.find((x) => x.id === k.id);
-  if (before) {
-    if (before.request_hash !== request_hash) throw new Refused("This command's id was used for something else.", 409);
-    return answer(before, true);
-  }
-  const older = evictedCommands(c).get(k.id);
-  if (older) {
-    if (older.request_hash !== request_hash) throw new Refused("This command's id was used for something else.", 409);
-    throw new Refused(`This command id was already posted earlier (revision ${older.revision}).`, 409);
-  }
+/** The answer a command already had; null when it is new and was made on the company as it is now. */
+function before({ c, user }: ReturnType<Asking>, k: Command) {
+  const row = c.commands.find((x) => x.id === k.id), older = row ? undefined : evictedCommands(c).get(k.id);
+  if ((row ?? older) && (row ?? older)!.request_hash !== hashOf(k)) throw new Refused("This command's id was used for something else.", 409);
+  if (row) return answer(c, user, row, true);
+  if (older) throw new Refused(`This command id was already posted earlier (revision ${older.revision}).`, 409);
   if (k.base_revision !== c.revision) throw new Refused("The company was changed since you opened it. Look at it again, then post.", 409, { revision: c.revision });
-  const { dataset, result } = operation(c.dataset);
+  return null;
+}
+
+/** Post one command. What takes long is worked out on a thread, on the revision it names; then it is looked at again
+ *  whether that is still the company's revision, and whether the same command came twice, before anything is kept. */
+export async function run(asking: Asking, body: Row, apart: Apart) {
+  const asked = asking(), k = read(body);   // who asks comes first: a stranger is not told what is wrong with the command
+  if (k.kind === "scenario_publication") throw new Refused("Publish a scenario from its own page.", 422);
+  const had = before(asked, k);
+  if (had) return had;
+  const by = { id: asked.actor.id, email: asked.actor.email };
+  if (quick(k) || !known(k)) return execute(asked, k, perform(asked.c.dataset, k, by));
+  const { changed, result } = await apart<ReturnType<typeof performApart>>("command", { dataset: asked.c.dataset, command: k, by }), now = asking();
+  return before(now, k) ?? execute(now, k, { dataset: { ...now.c.dataset, ...changed }, result });
+}
+
+function execute({ c, actor, user }: ReturnType<Asking>, k: Command, { dataset, result }: Outcome) {
   const done = commitCompanyDataset(c, actor, dataset, c.revision, { action: "posted", note: `${k.kind.replace(/_/g, " ")}: ${k.action.replace(/_/g, " ")}` });
   if (!done.saved) throw new Refused(done.held ? "The change waits for a second person's approval, so it was not posted." : "The action changed nothing.", 409);
-  const row: CommandRow = { id: k.id, kind: k.kind, action: k.action, posting_date: k.posting_date, at: new Date().toISOString(), by: actor.name, revision: c.revision, engine_commit: ENGINE_COMMIT, request_hash, parameters: k.parameters, result };
+  const row: CommandRow = { id: k.id, kind: k.kind, action: k.action, posting_date: k.posting_date, at: new Date().toISOString(), by: actor.name, revision: c.revision, engine_commit: ENGINE_COMMIT, request_hash: hashOf(k), parameters: k.parameters, result };
   const combined = [row, ...c.commands];
   const evicted = combined.slice(COMMAND_WINDOW);
   if (evicted.length) {
@@ -97,7 +94,7 @@ function execute(c: Company, actor: Actor, user: User, k: Command, operation: (d
     for (const e of compact) cache.set(e.id, e);
   }
   change(c, () => { c.commands = combined.slice(0, COMMAND_WINDOW); });
-  return answer(row, false);
+  return answer(c, user, row, false);
 }
 
 // ---------------------------------------------------------------- a scenario released into the company
@@ -108,7 +105,8 @@ const said = (r: Receipt) => ({ date: r.confirmed_date ?? r.due_date, qty: r.con
 /** What a company says: a list with nothing in it is the same as no list, which is how the page writes an older company. */
 const facts = (ds: Dataset) => canonical(Object.fromEntries(Object.entries({ ...ds, schema_version: undefined }).filter(([, v]) => !(Array.isArray(v) && !v.length))));
 
-function prepare(c: Company, actor: Actor, id: string, reviewed: string | null): { released: Dataset; preview: S["PublicationPreview"] } {
+/** The company with the scenario's confirmations in it, not planned yet. */
+function confirmed(c: Company, actor: Actor, id: string, reviewed: string | null): { changed: Dataset; receipts: S["PublicationPreview"]["receipts"] } {
   const space = companySpace(c, actor), scenario = getVersion(space, id), base = baseOf(space, id);
   if (!reviewed) throw new Refused("Open the scenario and review it before publishing.", 428);
   if (scenario.meta.sha256 !== reviewed) throw new Refused("The scenario has changed. Open it and review it again.", 412);
@@ -128,22 +126,29 @@ function prepare(c: Company, actor: Actor, id: string, reviewed: string | null):
     const a = said(old), b = said(changed.receipts!.find((r) => r.id === old.id)!);
     receipts.push({ id: old.id, before: a.date, after: b.date, before_quantity: a.qty, quantity: b.qty, previous_schedule: a.parts, schedule: b.parts });
   });
-  const { dataset: released, result } = commitPromise(changed, "bop");
+  return { changed, receipts };
+}
+/** The promises are worked out on a thread; what is published is what this very revision and this very scenario give. */
+async function prepare(asking: Asking, id: string, reviewed: string | null, apart: Apart): Promise<{ released: Dataset; preview: S["PublicationPreview"] }> {
+  const { c, actor } = asking(), { changed, receipts } = confirmed(c, actor, id, reviewed), base_revision = c.revision;
+  const { dataset: released, result } = await apart<ReturnType<typeof commitPromise>>("backorders", { dataset: changed });
   if (!released) throw new Refused("The scenario can't be planned: put its data problems right first.", 422);
-  return { released, preview: { base_revision: c.revision, plan_sha256: sha256Of(released), receipts,
+  return { released, preview: { base_revision, plan_sha256: sha256Of(released), receipts,
     orders: result.orders.filter((o) => o.change === "lost" || o.change === "gained" || o.change === "changed"),
     exceptions: result.issues.filter((i) => i.severity === "error").map((i) => `${i.object_id}: ${i.message}`) } };
 }
-export const previewPublication = (c: Company, actor: Actor, id: string, reviewed: string | null) => prepare(c, actor, id, reviewed).preview;
+export const previewPublication = async (asking: Asking, id: string, reviewed: string | null, apart: Apart) => (await prepare(asking, id, reviewed, apart)).preview;
 
-export function publish(c: Company, actor: Actor, user: User, id: string, reviewed: string | null, body: Row) {
-  const sha = String(body.plan_sha256 ?? "");
-  const k: Command = { id: `scenario-publication:${id}`, base_revision: Number(body.base_revision), posting_date: c.dataset.settings.planning_start, kind: "scenario_publication", action: "publish", parameters: { scenario: id, scenario_sha256: reviewed, plan_sha256: sha } };
-  const out = execute(c, actor, user, k, () => {
-    const { released, preview } = prepare(c, actor, id, reviewed);
-    if (preview.plan_sha256 !== sha) throw new Refused("The calculated plan has changed. Review it again.", 412);
-    return { dataset: released, result: { plan_sha256: sha, exceptions: preview.exceptions } };
-  });
-  if (!out.duplicate) promote(companySpace(c, actor), id, reviewed);
+export async function publish(asking: Asking, id: string, reviewed: string | null, body: Row, apart: Apart) {
+  const sha = String(body.plan_sha256 ?? ""), asked = asking();
+  const k: Command = { id: `scenario-publication:${id}`, base_revision: Number(body.base_revision), posting_date: asked.c.dataset.settings.planning_start, kind: "scenario_publication", action: "publish", parameters: { scenario: id, scenario_sha256: reviewed, plan_sha256: sha } };
+  const had = before(asked, k);
+  if (had) return had;
+  const { released, preview } = await prepare(asking, id, reviewed, apart), now = asking(), since = before(now, k);
+  if (since) return since;
+  confirmed(now.c, now.actor, id, reviewed);   // the scenario, too, may have been changed or closed meanwhile
+  if (preview.plan_sha256 !== sha) throw new Refused("The calculated plan has changed. Review it again.", 412);
+  const out = execute(now, k, { dataset: released, result: { plan_sha256: sha, exceptions: preview.exceptions } });
+  promote(companySpace(now.c, now.actor), id, reviewed);
   return out;
 }

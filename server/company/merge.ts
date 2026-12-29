@@ -8,7 +8,7 @@
  */
 import { KEYS, SINGLE } from "../../scp/web/src/lib/patch.ts";
 import { leftWords, nextFree, type LeftOrder } from "./leftOut.ts";
-import { addPostings, cantBoth, deliveredHistory, orderedOnce, twoOrders } from "./mergePostings.ts";
+import { addPostings, cantBoth, deliveredHistory, orderedOnce, twoOrders, type AskedFor } from "./mergePostings.ts";
 import { flat, labelOf, same, type Doc } from "./rights.ts";
 import { rollForward } from "../engine/execution.ts";
 import type { Dataset } from "../types.ts";
@@ -136,11 +136,11 @@ const READ_ANEW: Record<string, string[]> = { accuracy: ["actual"], rolled_weeks
 const isReadAnew = (name: string, field: string) => Object.hasOwn(READ_ANEW, name) && READ_ANEW[name].includes(field);
 
 /** `who` saved first; the reasons name them. `others`: nothing that was saved since the base is by the person merging. */
-export function merge(asBase: Doc, asMine: Doc, asTheirs: Doc, choose: Record<string, Side> = {}, preferMine = false, who = "Somebody else", others = false): { merged: Doc; report: MergeReport; moved: NewNumbers } {
+export function merge(asBase: Doc, asMine: Doc, asTheirs: Doc, choose: Record<string, Side> = {}, preferMine = false, who = "Somebody else", others = false, asked?: AskedFor): { merged: Doc; report: MergeReport; moved: NewNumbers } {
   const moved: NewNumbers = new Map();
   const report: MergeReport = { mine: 0, theirs: 0, conflicts: [], renumbered: [], summary: "", clashes: [], left_out: [], also: [], cannot: null };
   const { base, mine: mineAsMade, theirs } = onOneDay({ base: asBase, mine: asMine, theirs: asTheirs });
-  const once = orderedOnce(base, mineAsMade, theirs, others);
+  const once = orderedOnce(base, mineAsMade, theirs, others, asked);
   report.left_out = once.left;
   report.also = once.also;
   const mine = renumber(base, once.mine, theirs, report, moved, others);
