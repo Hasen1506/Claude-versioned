@@ -24,9 +24,12 @@ export const bodyOf = (req: Request): Json => (isObject(req.body) ? req.body : {
 export const notNow = () => new Refused("This app can't reach the place where it keeps accounts and shared companies, so that is not available right now.", 503);
 
 // ---- proxy & route policy -----------------------------------------------------------------------------------------
-/** Parse `SCP_TRUST_PROXY`. Defaults to `false` so spoofed forwarding headers are ignored unless explicitly opted in. */
+/** Parse `SCP_TRUST_PROXY`. Defaults to `false` so spoofed forwarding headers are ignored unless explicitly opted in. On
+ *  Google Cloud Run (`K_SERVICE`) nothing reaches the server except through Google's front end, which adds the visitor's
+ *  address last: there the default is that one proxy, or every visitor would share one address and its limits. */
 export function parseTrustProxy(raw = process.env.SCP_TRUST_PROXY): TrustProxy {
   const v = (raw ?? "").trim();
+  if (!v && process.env.K_SERVICE) return 1;
   if (!v || v === "0" || /^false$/i.test(v)) return false;
   if (/^true$/i.test(v)) return true;
   if (/^-\d+$/.test(v)) throw new Error(`Invalid SCP_TRUST_PROXY "${raw}": hop count must be a non-negative integer.`);
@@ -249,6 +252,9 @@ export function resolveRefs(req: Request, res: Response, next: NextFunction) {
   const ref = whole ? b.$ref : isObject(b) && isObject(b.dataset) && "$ref" in b.dataset ? b.dataset.$ref : undefined;
   if (ref === undefined) return next();
   if (!isObject(ref)) throw new Refused("That is not a company's data.", 422);
+  // here the request is the company: anything beside it would be dropped without a word
+  const beside = whole ? Object.keys(b).filter((k) => k !== "$ref") : [];
+  if (beside.length) throw new Refused(`${beside.slice(0, 5).join(", ")} can't stand beside $ref. Send {"dataset": {"$ref": ...}} with the rest next to dataset.`, 422);
   // the copy kept here is out of reach: the page has all of it
   if (storesElsewhere && storageTrouble()) throw new Refused("The company is not within reach right now.", 409, { patch: "unfit" });
   const { c } = companyOf(req, "viewer", text(req.get("x-company")));

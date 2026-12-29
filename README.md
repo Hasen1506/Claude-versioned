@@ -12,7 +12,9 @@ npm start            # http://localhost:3000
 ```
 
 Node 22.18 or later. Or in a container:
-`docker build -f docker/Dockerfile -t scp . && docker run -p 3000:3000 -v scp-data:/data scp`. Published from Google AI
+`docker build -f docker/Dockerfile -t scp . && docker run -p 3000:3000 -v scp-data:/data scp`. Add
+`-e SCP_SECRET_KEY=…` before you schedule imports that send a password or key (without it they are stored readable), and
+`-e SCP_TRUST_PROXY=1` when the container is behind a proxy of yours. Published from Google AI
 Studio it keeps its data in Firestore: see [docs/AI_STUDIO.md](docs/AI_STUDIO.md) first.
 
 | Setting | Default | Meaning |
@@ -23,7 +25,7 @@ Studio it keeps its data in Firestore: see [docs/AI_STUDIO.md](docs/AI_STUDIO.md
 | `SCP_STORE_PASSWORD` | none | The password of the server's own Firebase user, 20 characters or more. Used as fallback encryption key for scheduled import passwords when `SCP_SECRET_KEY` is unset. Keep it with the host's secrets. |
 | `SCP_SECRET_KEY` | none | Dedicated secret key (20 characters or more, preferred over `SCP_STORE_PASSWORD`) for sealing scheduled import credentials. |
 | `SCP_PUBLIC_URL` | none | The address people use, when a proxy hides it from the server |
-| `SCP_TRUST_PROXY` | `0` (off) | Trust `X-Forwarded-*` headers from proxies: `0`/`false`, hop count (e.g. `1`), `true`, or Express proxy string (e.g. `loopback`). Set when deployed behind a trusted reverse proxy or Cloud Run. |
+| `SCP_TRUST_PROXY` | `1` on Google Cloud Run, else `0` (off) | Trust `X-Forwarded-*` headers from proxies: `0`/`false`, hop count (e.g. `1`), `true`, or Express proxy string (e.g. `loopback`). Set it to `1` behind a reverse proxy of your own: without it everybody shares the proxy's address, and with it one person's failed sign-ins and daily limits. |
 | `SCP_STATE_FILE` | `state.json` in that folder | The single file earlier versions kept. It is read once, into the folder, and left as it was. |
 | `SCP_SIGNUP` | `open` (container: `invite`) | `open`, `invite` or `closed`; anything else counts as `closed`. The first account can always be made. |
 | `SCP_REQUIRE_SIGNIN` | `0` (container: `1`) | `1` refuses everything except sign-in to signed-out visitors |

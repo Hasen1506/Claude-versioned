@@ -134,8 +134,8 @@ test("AI Studio's preview keeps files of its own, says they don't last, and leav
   } finally { await preview.stop(); await live.stop(); }
 });
 
-test("behind a proxy that changes the host name the app's own pages can save, and other sites can't", async () => {
-  const s = await serve({ SCP_TRUST_PROXY: "1" }), to = new URL(s.url), headers = (h: http.IncomingHttpHeaders) => ({ ...h, host: "inside.run.app" });
+test("on Cloud Run, with nothing switched on: behind the proxy that changes the host name the app's own pages can save, other sites can't, and visitors don't share one address", async () => {
+  const s = await serve({ K_SERVICE: "scp" }), to = new URL(s.url), headers = (h: http.IncomingHttpHeaders) => ({ ...h, host: "inside.run.app" });
   const proxy = http.createServer((q, r) => { q.pipe(http.request({ host: to.hostname, port: to.port, path: q.url, method: q.method, headers: headers(q.headers) }, (a) => { r.writeHead(a.statusCode!, a.headers); a.pipe(r); })); });
   proxy.on("upgrade", (q, socket) => {
     const up = http.request({ host: to.hostname, port: to.port, path: q.url, headers: headers(q.headers) });
@@ -157,5 +157,14 @@ test("behind a proxy that changes the host name the app's own pages can save, an
     assert.equal(await signUpFrom("f4@example.com", { origin: "https://evil.example", "x-forwarded-host": "app.example" }), 403);
     assert.equal(await signUpFrom("f5@example.com", { origin: "https://other.ai.studio", "sec-fetch-site": "same-site", "x-forwarded-host": "app.ai.studio" }), 403);
     assert.deepEqual([await live({ origin: "https://app.example", "sec-fetch-site": "same-origin" }), await live({ origin: "https://evil.example", "sec-fetch-site": "cross-site" })], [true, false]);
+    // one visitor who guesses passwords uses up their own tries, not everybody's; the proxy adds the real address last
+    const wrong = (from: string) => new Promise<number>((done, no) => {
+      const q = http.request(`${at}/api/auth/signin`, { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": from } }, (r) => { r.resume(); done(r.statusCode!); });
+      q.on("error", no); q.end(JSON.stringify({ email: "f1@example.com", password: "not this one" }));
+    });
+    const guesses: number[] = [];
+    for (let i = 0; i < 12; i++) guesses.push(await wrong(`203.0.113.${i}, 198.51.100.7`));
+    assert.equal(guesses.at(-1), 429, "a made-up address in front doesn't help");
+    assert.equal(await wrong("198.51.100.8"), 401, "somebody else can still sign in");
   } finally { proxy.closeAllConnections(); proxy.close(); await s.stop(); }
 });
