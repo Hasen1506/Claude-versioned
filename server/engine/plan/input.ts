@@ -271,6 +271,7 @@ export function canonicalPlanInput(ds: Dataset): Data {
       id: r.id, kind: r.kind ?? "purchase", location: r.location, product: r.product, qty: Math.max(0, or(r.qty, 0)),
       ordered_qty: num(r.ordered_qty), delivery_target_qty: num(r.delivery_target_qty), due_date: toDay(r.due_date),
       start_date: day(r.start_date), start_hour: num(r.start_hour), source: str(r.source),
+      step_hours: Object.fromEntries(Object.entries(r.step_hours ?? {}).flatMap(([seq, at]): [string, [number, number, number]][] => { const [from, to, unit] = list(at).map(num); return typeof from === "number" && typeof to === "number" ? [[seq, [from, to, unit ?? 0]]] : []; })),
       reservations: list(r.reservations).map((v) => ({ location: v.location, product: v.product, date: toDay(v.date), qty: or(v.qty, 0) })),
       step_resources: r.step_resources ?? {}, scheduled: !!r.scheduled, po: str(r.po), sales_order: str(r.sales_order), planned_for: day(r.planned_for),
       confirmed_date: day(r.confirmed_date), confirmed_qty: num(r.confirmed_qty),

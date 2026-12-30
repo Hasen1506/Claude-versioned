@@ -4867,6 +4867,7 @@ export interface components {
       "due_date": string;
       "start_date"?: (string | null);
       "start_hour"?: (number | null);
+      "step_hours"?: Record<number, (number)[]>;
       "source"?: (string | null);
       "reservations"?: (components["schemas"]["Reservation"])[];
       "original_reservations"?: (components["schemas"]["Reservation"])[];

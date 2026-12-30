@@ -62,9 +62,11 @@ test("ONE-RUN-04 booking the output of the one run takes its parts once", () => 
 test("ONE-RUN-05 pieces that were made firm before keep their days", () => {
   // Saved when each piece still became an order of its own: the 190 AX of three orders are eight firm runs, WO-0003 to WO-0010. Nothing has happened
   // since, so each run is still done on the day it was made firm for. Planned as a new company, the pieces would be one run and none of the orders found.
-  const ds = saved("pieces-made-firm"), { placed, plan } = computePlanBundle(ds), made = ds.receipts.filter((r: any) => r.kind === "production");
+  // Only customers are a reason to change that: on those days 223 AX are late. With 60 AX of WO-0002 a day later, 200 are; three runs move for that and the other 12 stay.
+  const ds = saved("pieces-made-firm"), { placed, plan, requirements, reqCoverage } = computePlanBundle(ds), made = ds.receipts.filter((r: any) => r.kind === "production");
+  const late = requirements.reduce((q, r) => q + (r.parent_order === null && r.kind === "sales_order" ? reqCoverage.get(r.id)?.lateQty ?? 0 : 0), 0), moved = made.filter((r: any) => placed.get(r.id)!.out !== r.due_date).map((r: any) => r.id);
   assert.equal(made.length, 15);
-  assert.deepEqual(made.map((r: any) => [r.id, placed.get(r.id)!.out]), made.map((r: any) => [r.id, r.due_date]));
+  assert.deepEqual([Math.round(late), moved], [200, ["WO-0002", "WO-0009", "WO-0015"]]);
   assert.equal(plan.orders.length, 0);
 });
 

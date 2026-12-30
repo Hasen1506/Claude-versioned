@@ -130,6 +130,7 @@ export interface ScheduledReceipt {
   id: string; kind: "purchase" | "production" | "transfer"; location: string; product: string; qty: number;
   ordered_qty: number | null; delivery_target_qty: number | null; due_date: Day; start_date: Day | null;
   start_hour: number | null; // the hour its first step begins, counted from midnight of its start date
+  step_hours: Record<string, [number, number, number]>; // the same for each of its steps, when it ends and on which unit of its machine, where the Schedule gave them
   source: string | null; reservations: Reservation[]; step_resources: Record<string, string>; scheduled: boolean;
   po: string | null; sales_order: string | null; confirmed_date: Day | null; confirmed_qty: number | null;
   confirmations: { date: Day; qty: number }[];

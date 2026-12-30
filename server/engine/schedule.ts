@@ -164,7 +164,7 @@ function runScheduleUncached(ds: Dataset, opts?: ScheduleOptions): ScheduleResul
 
 /** Who is late by these dates: the plan is made once more with them, so the page says what Home says once they are sent. */
 function whenSent<R extends Pick<ScheduleResult, "ops" | "orders" | "kpis" | "resources" | "labour">>(ds: Dataset, result: R): R {
-  const { dataset, report } = send(ds, result);
+  const { dataset, report } = send(ds, result, null, false); // (its hours come from the plan here: a run moved by hand may begin sooner than it was drawn)
   if (!dataset || !report.applied.length) return result;
   const after = runSchedule(dataset), then = new Map(after.orders.map((o) => [o.id, o])), as = new Map(report.applied.map((a) => [a.order, a.receipt]));
   const orders = result.orders.map((o) => {
@@ -244,7 +244,7 @@ export function applySchedule(
 }
 
 /** The company with the dates of a schedule made firm. */
-function send(ds: Dataset, sched: Pick<ScheduleResult, "ops" | "orders"> & { ok?: boolean; origin?: string | null }, ids?: string[] | null): S["ScheduleApplyResponse"] {
+function send(ds: Dataset, sched: Pick<ScheduleResult, "ops" | "orders"> & { ok?: boolean; origin?: string | null }, ids?: string[] | null, withHours = true): S["ScheduleApplyResponse"] {
   if (sched.ok === false) {
     return {
       dataset: null,
@@ -283,6 +283,7 @@ function send(ds: Dataset, sched: Pick<ScheduleResult, "ops" | "orders"> & { ok?
     const firstStartHr = orderOps.length > 0 ? Math.min(...orderOps.map((o) => o.setup_start)) : ord.release;
     const newStartDate = addDays(origin, dayOf(firstStartHr)), start_hour = Math.round((firstStartHr - dayOf(firstStartHr) * 24) * 1e4) / 1e4;
     if (ord.finish_date === null) { skipped[ord.id] = "could not be scheduled: crew or tool unavailable"; continue; }
+    const step_hours = Object.fromEntries((withHours ? orderOps : []).map((o) => [o.seq, [...[o.setup_start, o.end].map((hr) => Math.round((hr - dayOf(firstStartHr) * 24) * 1e8) / 1e8), o.unit]]));
     const newDueDate = ord.finish_date;
 
     if (ord.run_of && !runs.has(ord.id)) { skipped[ord.id] = `a part of ${ord.run_of} never comes: that run can't be given dates yet`; continue; }
@@ -304,6 +305,7 @@ function send(ds: Dataset, sched: Pick<ScheduleResult, "ops" | "orders"> & { ok?
       existing.due_date = newDueDate;
       existing.start_date = newStartDate;
       existing.start_hour = start_hour;
+      existing.step_hours = step_hours;
       existing.scheduled = true;
       applied.push({
         order: ord.id,
@@ -329,6 +331,7 @@ function send(ds: Dataset, sched: Pick<ScheduleResult, "ops" | "orders"> & { ok?
         ordered_qty: ord.qty,
         start_date: newStartDate,
         start_hour,
+        step_hours,
         due_date: newDueDate,
         source: proposal!.source_id,
         reservations: reservationsOf(requirements, ord.id, (r) => drawnOn(r.product), origin),

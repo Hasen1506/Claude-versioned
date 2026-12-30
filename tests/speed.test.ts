@@ -62,9 +62,10 @@ const quick = (name: string, was: number, times: number, company: () => any, war
   console.log(`${name}: ${took.toFixed(2)} (${Math.round(ms)} ms, unit ${unit.toFixed(1)} ms)`);
   assert.ok(took <= was * 1.5, `took ${took.toFixed(2)} turns of the fixed work (${Math.round(ms)} ms here), against ${was} when it was measured`);
 });
+// 8.2 and 1.6 until 30 December 2026: where customers are late the planner makes one more plan, in which every run begins with the parts that are really there.
 // 4.7 until Schedule made the plan once more with the dates it would send, to count who is late as Home does then.
-quick("SPEED-1000 a thousand orders short of machine hours and parts, plan and Schedule", 8.2, 5, () => shortOfHours(1000));
+quick("SPEED-1000 a thousand orders short of machine hours and parts, plan and Schedule", 10.5, 5, () => shortOfHours(1000));
 // 0.4 until 26 December 2026, when it had been 0.49 to 0.62 on GitHub for a while and 0.5 to 0.65 here: the planner does more than when it was first measured.
 quick("SPEED-LEVELS sixty orders over four levels of parts, plan and Schedule", 0.55, 11, () => manyLevels(60));
 // (run by itself, this one gets quicker for about 30 rounds)
-quick("SPEED-LEVELS-300 three hundred orders over four levels of parts, plan and Schedule", 1.6, 11, () => manyLevels(300), 45);
+quick("SPEED-LEVELS-300 three hundred orders over four levels of parts, plan and Schedule", 2.6, 11, () => manyLevels(300), 45);
