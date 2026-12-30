@@ -159,11 +159,14 @@ test("SENT-HOURS-01 every step of a run that was sent keeps its hour", () => {
 /** Made-up companies with their whole plan firm and the supplier of the first and largest order 5 days late. */
 const late = (n: number) => seeds(n).flatMap(([seed, planned]): [string, any][] => {
   planned.settings.capacity_constrained = true;
-  const ds = allFirm(planned), po = ds.receipts.filter((r: any) => r.kind === "purchase").sort((a: any, b: any) => a.due_date.localeCompare(b.due_date) || b.qty - a.qty)[0];
-  if (!po) return [];
-  po.confirmed_date = addDays(po.due_date, 5);
-  return [[seed, ds]];
+  const ds = slip(allFirm(planned));
+  return ds ? [[seed, ds]] : [];
 });
+const slip = (ds: any): any => {
+  const po = ds.receipts.filter((r: any) => r.kind === "purchase").sort((a: any, b: any) => a.due_date.localeCompare(b.due_date) || b.qty - a.qty)[0];
+  if (po) po.confirmed_date = addDays(po.due_date, 5);
+  return po ? ds : null;
+};
 const seeds = (n: number) => [...Array(n).keys()].map((i) => i + 1).flatMap((s): [string, any][] => [[`r${s}`, company(s)], [`m${s}`, mixed(s)], [`w${s}`, workshop(s)], [`t${s}`, twoStages(s)]]);
 const lateIn = (ds: any) => { const b = computePlanBundle(ds); return b.requirements.reduce((q, r) => q + (r.parent_order === null && (r.kind === "forecast" || r.kind === "sales_order") ? b.reqCoverage.get(r.id)?.lateQty ?? 0 : 0), 0); };
 const allFirm = (ds: any) => { const ids = runPlan(ds).orders.filter((o) => o.convertible).map((o) => o.id); return ids.length ? (firmOrders(ds, { ids }).dataset as any) ?? ds : ds; };
@@ -219,6 +222,17 @@ test("SENT-HOURS-02 asking whether a run could come later takes no changeover aw
     demand: [dem(4, "2027-01-12", { id: "SO1" }), dem(4, "2027-01-11", { id: "SO2", product: "X" }), dem(4, "2027-01-14", { id: "SO3" })] });
   for (const s of ds.production_sources) s.operations[0].setup_hours = 1;
   assert.deepEqual(runSchedule(ds).ops.map((o) => [o.order, o.setup_hours, o.end - o.setup_start]), [["WO-0001", 1, 5], ["WO-0003", 1, 5], ["WO-0002", 1, 5]]);
+});
+
+test("FIRM-RUN-14 pieces that are one run again on another unit of the machine are still found by their new name", () => {
+  // A company made up from a seed, three units of each machine, the whole plan firm and a supplier late. Two pieces of a run, joined, found their place on another unit, and
+  // a third was then compared with the piece that was gone: the plan stopped with an error.
+  const ds: any = twoStages(164);
+  ds.settings.capacity_constrained = true;
+  for (const r of ds.resources) r.units = 3;
+  for (const d of ds.demand) d.qty *= 3;
+  const firm = slip(allFirm(ds))!, { placed } = computePlanBundle(firm);
+  assert.ok(firm.receipts.filter((r: any) => r.kind === "production").every((r: any) => placed.has(r.id)));
 });
 
 test("RANDOM-CHANGEOVERS every run on the Schedule has the changeover from the one before it", () => {

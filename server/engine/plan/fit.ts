@@ -553,8 +553,8 @@ export class Fit {
       const pieces = list.filter((j) => this.done.has(j.id) && !this.done.get(j.id)!.missing && !isFirm(j)).sort((a, b) => begins(this.done.get(a.id)!) - begins(this.done.get(b.id)!));
       const on = (j: Job) => this.done.get(j.id)!.steps.map((x) => `${x.resource}#${x.unit}`).join(), runs = new Map<string, Job>(); // the last one on each machine
       for (const next of pieces) {
-        const at = on(next), run = runs.get(at), one = (run && this.joined(run, next, from, to, takes)) ?? next;
-        if (one !== next) runs.delete(at);
+        const at = on(next), run = runs.get(at), both = run && this.joined(run, next, from, to, takes), one = both || next;
+        if (both) runs.delete(at); // whichever of the two names it has now, and wherever it is
         runs.set(on(one), one);
       }
     }
