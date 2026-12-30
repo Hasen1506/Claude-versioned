@@ -1372,11 +1372,15 @@ export class Fit {
     return step;
   }
   /** What has its dates from the Schedule has its place on the machines before anything else, each step at its hour, for the runs around it were given
-   *  theirs beside those. One whose place isn't there any more finds another in its turn. */
+   *  theirs beside those. One whose place isn't there any more finds another in its turn. So does what comes after one that had its hour before today and isn't done yet: that
+   *  one goes first, and has no gap of the right length before the hours of the others. */
   private keepPlaces(): void {
+    const now = this.morning(this.origin), behind = new Set<string>(); // the machines with a run that should have begun already
     const all = [...this.jobs.values()].filter((j) => j.kind === "make" && j.hours?.size).map((j) => ({ j, places: this.moves(j).map((s) => ({ s, place: null as Step | null })) }));
     const asks = (s: Move) => s.days === null && s.setup + s.work > EPS && s.on.length > 0;
     for (const x of all.flatMap(({ j, places }) => places.flatMap((p) => (asks(p.s) && j.hours!.has(p.s.seq) ? [{ j, p, ...j.hours!.get(p.s.seq)! }] : []))).sort((a, b) => a.from - b.from || a.to - b.to)) {
+      if (x.from < now - 1e-3) for (const id of x.p.s.on) behind.add(id);
+      if (x.p.s.on.some((id) => behind.has(id))) continue;
       const { from, to } = x, at = (ot: number) => { const slot = this.machines.first(x.p.s, from, x.j.ps!.product, this.group.get(x.j.ps!.product)!, ot, x.unit); return slot && slot.start <= from + 1e-3 ? slot : null; };
       let slot = at(0);
       // it was given overtime: as many days of it as it takes to be done then
