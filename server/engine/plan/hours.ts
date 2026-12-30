@@ -146,9 +146,12 @@ export interface Slot { resource: string; unit: number; start: number; run: numb
 /** What a step asks for: hours on one of these machines, the changeover before them, its crew's hours and its tools. */
 interface Job { on: string[]; work: number; setup: number; tools: string[]; labor: string | null; labor_hours: number }
 
+/** A unit of a machine with its runs. `free`: the work that fits before each, null until somebody asks; `gaps`: the runs with any. */
+interface Unit { hours: Hours; blocks: Block[]; free: (number | null)[]; gaps: number[] | null }
+
 /** Every machine with the runs on it. */
 export class Machines {
-  private units = new Map<string, { hours: Hours; blocks: Block[] }[]>();
+  private units = new Map<string, Unit[]>();
   private changes: Map<string, number>;
   private toolUse = new Map<string, { start: number; end: number }[]>(); // a run's own times: they move with its changeover
   private booked = new WeakMap<Slot, Block>();
@@ -165,7 +168,7 @@ export class Machines {
     let u = this.units.get(resource);
     if (!u) {
       const r = this.ds.resourceById.get(resource)!, most = Math.max(1, Math.round(r.units), ...r.capacity_changes.map((c) => Math.round(c.units ?? 0)));
-      this.units.set(resource, (u = Array.from({ length: most }, (_, n) => ({ hours: new Hours(this.ds, r, n, this.origin), blocks: [] }))));
+      this.units.set(resource, (u = Array.from({ length: most }, (_, n) => ({ hours: new Hours(this.ds, r, n, this.origin), blocks: [], free: [], gaps: null }))));
     }
     return u;
   }
@@ -182,19 +185,30 @@ export class Machines {
   }
   limited = (resource: string) => this.ds.resourceById.get(resource)!.finite;
 
-  /** The first place for a run from `from` on: on its machine or one it may use instead, wherever it is done first. */
-  first({ on, work, setup: usual, tools, labor, labor_hours }: Job, from: number, product: string, group: string, ot = 0): Slot | null {
+  /** The first place for a run from `from` on: on its machine or one it may use instead, wherever it is done first; `only`: on that unit of it. */
+  first({ on, work, setup: usual, tools, labor, labor_hours }: Job, from: number, product: string, group: string, ot = 0, only: number | null = null): Slot | null {
     let best: Slot | null = null;
-    for (const resource of on) for (const [unit, { hours, blocks }] of this.unitsOf(resource).entries()) {
-      const slot = this.place(resource, unit, hours, blocks, from, work, usual, product, group, tools, this.crews.shifts.asks(resource, labor, labor_hours, work, tools), ot, best?.end ?? Infinity);
+    for (const resource of on) for (const [unit, u] of this.unitsOf(resource).entries()) {
+      if (only !== null && unit !== only && only < this.unitsOf(resource).length) continue;
+      const slot = this.place(resource, unit, u, from, work, usual, product, group, tools, this.crews.shifts.asks(resource, labor, labor_hours, work, tools), ot, best?.end ?? Infinity);
       if (slot && (!best || slot.end < best.end - TINY || (slot.end < best.end + TINY && slot.setup < best.setup - TINY))) best = slot;
       if (!this.limited(resource)) break; // no queue: its units are all alike
     }
     return best;
   }
-  private place(resource: string, unit: number, hours: Hours, blocks: Block[], from: number, work: number, usual: number, product: string, group: string,
+  /** The work that fits between a run and the one before it. */
+  private free = ({ hours, blocks, free }: Unit, i: number): number => (free[i] ??= hours.by(blocks[i].run) - hours.by(blocks[i - 1].end));
+  /** The first run from the `i`th on with that much room before it, or the end of the last one: a full machine has hundreds of runs with none. */
+  private nextGap(u: Unit, i: number, work: number): number {
+    const gaps = (u.gaps ??= u.blocks.flatMap((_, k) => (k > 0 && this.free(u, k) > TINY ? [k] : [])));
+    let lo = 0, hi = gaps.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (gaps[mid] < i) lo = mid + 1; else hi = mid; }
+    while (lo < gaps.length && this.free(u, gaps[lo]) < work) lo++;
+    return gaps[lo] ?? u.blocks.length;
+  }
+  private place(resource: string, unit: number, u: Unit, from: number, work: number, usual: number, product: string, group: string,
     tools: string[], asks: Asks | null, ot: number, before: number): Slot | null {
-    const queue = this.limited(resource);
+    const queue = this.limited(resource), { hours, blocks } = u;
     let i = 0;
     if (queue) for (let hi = blocks.length; i < hi;) {
       const mid = (i + hi) >> 1;
@@ -203,6 +217,7 @@ export class Machines {
     for (let at = from; at < before;) {
       const last = queue ? blocks[i - 1] : undefined, next = queue ? blocks[i] : undefined;
       at = Math.max(at, last?.end ?? 0);
+      if (next && last && ot <= 0 && at <= last.end && this.free(u, i) < work - TINY) { i = this.nextGap(u, i + 1, work - TINY); continue; }
       if (next && hours.by(next.run, ot) - hours.by(at, ot) < work - TINY) { i++; continue; }
       const setup = queue ? this.setup(resource, last, usual, product, group) : usual;
       let start = hours.open(at, ot), run = start === null ? null : hours.done(start, setup, ot);
@@ -250,10 +265,12 @@ export class Machines {
     for (const t of tools) (this.toolUse.get(t) ?? this.toolUse.set(t, []).get(t)!).push(slot);
     if (slot.asks) this.crews.take(slot.asks, slot.days!);
     if (!this.limited(slot.resource)) return;
-    const { hours, blocks } = this.unitsOf(slot.resource)[slot.unit];
+    const unit = this.unitsOf(slot.resource)[slot.unit], { hours, blocks } = unit;
     let i = blocks.length;
     while (i > 0 && blocks[i - 1].start >= slot.start) i--;
     blocks.splice(i, 0, block);
+    unit.free.splice(i, 1, null, null);
+    unit.gaps = null;
     this.changeover(slot.resource, hours, blocks, i + 1);
   }
   /** Give a run's hours back. */
@@ -268,20 +285,24 @@ export class Machines {
     }
     if (slot.asks && slot.days) this.crews.take(slot.asks, slot.days, -1);
     if (!this.limited(slot.resource)) return;
-    const { hours, blocks } = this.unitsOf(slot.resource)[slot.unit], i = blocks.indexOf(block);
+    const unit = this.unitsOf(slot.resource)[slot.unit], { hours, blocks } = unit, i = blocks.indexOf(block);
     if (i < 0) return;
     blocks.splice(i, 1);
+    unit.free.splice(i, 2, null);
+    unit.gaps = null;
     this.changeover(slot.resource, hours, blocks, i);
   }
-  /** Remembers the changeovers on some machines. What it returns puts them back as they were, once the same runs are there again. */
-  keep(resources: Set<string>): () => void {
-    const had = [...resources].flatMap((id) => this.unitsOf(id).flatMap(({ blocks }) => blocks.map((b): [Block, number, number] => [b, b.start, b.setup])));
-    return () => { for (const [b, start, setup] of had) Object.assign(b, { start, setup }); };
+  /** Remembers the changeovers that move from now on. What it returns puts them back as they were, once the same runs are there again. */
+  keep(): () => void {
+    const had: [Block, number, number][] = (this.moved = []);
+    return () => { for (const [b, start, setup] of had.reverse()) Object.assign(b, { start, setup }); this.moved = null; };
   }
+  private moved: [Block, number, number][] | null = null;
   /** The changeover of a run after another one came or went before it. */
   private changeover(resource: string, hours: Hours, blocks: Block[], i: number): void {
     const next = blocks[i], before = blocks[i - 1];
     if (!next) return;
+    this.moved?.push([next, next.start, next.setup]);
     next.setup = this.setup(resource, before, next.usual, next.product, next.group);
     next.start = this.readyFrom(hours, before?.end ?? 0, next.run, next.setup);
   }

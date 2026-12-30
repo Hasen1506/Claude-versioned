@@ -100,6 +100,86 @@ test("FIRM-RUN-10 an order that was sent works the overtime it needs for its day
   assert.deepEqual(comes(ds), [["D:SO1", 0, "2027-01-05"]]);
 });
 
+/** Several products on machines of 8 hours a day, 12 minutes a piece unless `run` says otherwise: 40 pieces a day. */
+const parts = (o: { makes: [string, string[], [string, number][]?][]; here?: Record<string, number>; receipts?: any[]; demand: any[]; machines?: string[]; settings?: any }): any => {
+  const made = o.makes.map((m) => m[0]), all = [...new Set([...made, ...o.makes.flatMap((m) => m[1])])];
+  return base({ products: all.map((id) => ({ id, type: made.includes(id) ? "FG" : "RM", price: 10 })), location_products: all.map((product) => lp({ product, on_hand: o.here?.[product] ?? 0 })),
+    resources: (o.machines ?? ["R1", "R2"]).map((id) => res({ id })), purchasing_sources: all.filter((x) => !made.includes(x)).map((product) => buy({ id: `BUY-${product}`, product, lead_time_days: 24 })),
+    production_sources: o.makes.map(([product, uses, ops]) => route({ id: `MK-${product}`, product, components: uses.map((x) => ({ product: x, qty: 1 })), operations: (ops ?? [["R1", 0.2]]).map(([resource, run_hours_per_unit], i) => ({ seq: 10 * (i + 1), resource, run_hours_per_unit })) })),
+    receipts: o.receipts ?? [], demand: o.demand, settings: { capacity_constrained: true, ...o.settings } });
+};
+const comesIn = (product: string, qty: number, due_date: string, more: any = {}) => ({ id: `PO-${product}-${due_date.slice(8)}`, kind: "purchase", location: "P", product, qty, due_date, ...more });
+const making = (id: string, product: string, qty: number, start_date: string, due_date: string, uses: string[]) => ({ id, kind: "production", location: "P", product, qty, start_date, due_date, source: `MK-${product}`, reservations: uses.map((x) => ({ location: "P", product: x, date: start_date, qty })) });
+
+test("FIRM-RUN-11 a run that makes a part for another run begins with what is there too, and customers behind it have theirs in time", () => {
+  // FG is made on R2 from SF, and SF on R1 from RM. 80 FG are wanted on Tuesday the 12th: two days on R2, so the 80 SF have to be done by Friday the 8th.
+  // WO-0001 makes them, two days on R1. 40 RM are here; the other 40 come on Friday the 8th. R1 also makes the 40 X of Monday the 11th, whose own part comes
+  // that morning: a day's work. Waiting for all its RM, WO-0001 would have R1 on Friday and Monday, 40 FG would be done on Wednesday the 13th and the 40 X on
+  // Tuesday the 12th: 80 late. In two runs, 40 SF on Monday the 4th and 40 on Friday the 8th, FG has R2 on Monday and Tuesday and X R1 on Monday. Nobody waits.
+  const ds = parts({ makes: [["FG", ["SF"], [["R2", 0.2]]], ["SF", ["RM"]], ["X", ["RX"]]], here: { RM: 40 }, receipts: [comesIn("RM", 40, "2027-01-08"), comesIn("RX", 40, "2027-01-11"),
+    making("WO-0001", "SF", 80, "2027-01-04", "2027-01-05", ["RM"]), making("WO-0002", "X", 40, "2027-01-11", "2027-01-11", ["RX"])], demand: [dem(80, "2027-01-12", { id: "SO1" }), dem(40, "2027-01-11", { id: "SO2", product: "X" })] });
+  assert.deepEqual(runsOf(ds), [[40, "2027-01-04", "2027-01-04"], [40, "2027-01-08", "2027-01-08"]]);
+  assert.deepEqual(comes(ds).map((x) => x[1]), [0, 0]);
+});
+
+test("FIRM-RUN-12 a firm run too long for the time before another one makes in it what it can", () => {
+  // Everything is on R1, an hour a piece, 8 a day. WO-0002 makes 24 F on Tuesday the 5th to Thursday the 7th, wanted on Friday the 8th. WO-0001 makes 8 G
+  // for Wednesday the 6th, and its part comes only that morning. After G, F would be done on Monday the 11th, 8 of it late. Before G it holds G up until Friday, 8 late.
+  // On Tuesday R1 stands still: 8 F are made then, G on Wednesday, and 16 F on Thursday and Friday. Nothing is late.
+  const ds = parts({ makes: [["F", ["RF"], [["R1", 1]]], ["G", ["RG"], [["R1", 1]]]], here: { RF: 24 }, receipts: [comesIn("RG", 8, "2027-01-04", { confirmed_date: "2027-01-06" }),
+    making("WO-0001", "G", 8, "2027-01-04", "2027-01-04", ["RG"]), making("WO-0002", "F", 24, "2027-01-05", "2027-01-07", ["RF"])], demand: [dem(8, "2027-01-06", { id: "SO1", product: "G" }), dem(24, "2027-01-08", { id: "SO2", product: "F" })] });
+  assert.deepEqual(comes(ds).map((x) => x[1]), [0, 0]);
+  assert.deepEqual(runsOf(ds, "WO-0002"), [[8, "2027-01-05", "2027-01-05"], [16, "2027-01-07", "2027-01-08"]]);
+});
+
+test("FIRM-RUN-13 what a run can begin with goes by the day its part is really made", () => {
+  // FG is made on R2 from SF, and SF on R1 from RM. WO-0002 makes 80 FG on Wednesday the 6th and Thursday the 7th from the 80 SF of WO-0001, made on Monday and Tuesday. 40 RM are here;
+  // the other 40 come on Monday the 11th instead of the 4th. So 40 SF are made on Monday the 4th and 40 on Monday the 11th. The 40 FG of Thursday the 7th
+  // are made from the first 40, on Wednesday; the 40 of Tuesday the 12th on that day. In one go all 80 would wait for the last SF, and the first 40 be late.
+  const ds = parts({ makes: [["FG", ["SF"], [["R2", 0.2]]], ["SF", ["RM"]]], here: { RM: 40 }, receipts: [comesIn("RM", 40, "2027-01-04", { confirmed_date: "2027-01-11" }),
+    making("WO-0001", "SF", 80, "2027-01-04", "2027-01-05", ["RM"]), making("WO-0002", "FG", 80, "2027-01-06", "2027-01-07", ["SF"])], demand: [dem(40, "2027-01-07", { id: "SO1" }), dem(40, "2027-01-12", { id: "SO2" })] });
+  assert.deepEqual(comes(ds).map((x) => x[1]), [0, 0]);
+  assert.deepEqual(runsOf(ds, "WO-0002"), [[40, "2027-01-06", "2027-01-06"], [40, "2027-01-12", "2027-01-12"]]);
+});
+
+test("FIRM-RUN-15 a plan with nothing firm yet is made as before, and what is made firm of it leaves room for a new order", () => {
+  // All on R2, 40 a day, and all of one part: X from RM, FG from SF and SF from RM. 80 RM are here, 40 come on Wednesday the 6th, and more takes until the end of the month. 80 X are
+  // wanted on Monday the 18th and 240 FG on Thursday the 21st. The first two weeks are made firm, and then 80 FG more are wanted on Monday the 11th.
+  // That makes 400, with parts for 120 before February: 280 are late at the least. For Monday the 11th, 80 SF go on R2 on Monday the 4th and Tuesday and 80 FG on Wednesday
+  // and Thursday; the last 40 RM are done in time for the 21st. So it is 280. With 120 SF and 120 FG firm in one line until the 15th, the new order would have only 40 in time.
+  const ds = parts({ makes: [["FG", ["SF"], [["R2", 0.2]]], ["SF", ["RM"], [["R2", 0.2]]], ["X", ["RM"], [["R2", 0.2]]]], here: { RM: 80 }, receipts: [comesIn("RM", 40, "2027-01-06")],
+    demand: [dem(80, "2027-01-18", { id: "SO1", product: "X" }), dem(240, "2027-01-21", { id: "SO2" })] });
+  const firm = firmOrders(ds, { ids: runPlan(ds).orders.filter((o) => o.convertible && o.start_date < "2027-01-15").map((o) => o.id) }).dataset as any;
+  const more = { ...firm, demand: [...firm.demand, dem(80, "2027-01-11", { id: "SO3" })] };
+  assert.equal(lateIn(more), 280);
+  assert.equal(comes(more).find((x) => x[0] === "D:SO3")![1], 0);
+});
+
+const hours = (ds: any, as?: Map<string, string>) => runSchedule(ds).ops.map((o) => [as?.get(o.order) ?? o.order, o.seq, o.resource, Math.round(o.setup_start * 100) / 100, o.end].join(" ")).sort();
+const names = (sent: any) => new Map<string, string>(sent.report.applied.map((a: any) => [a.receipt, a.order]));
+
+test("SENT-HOURS-01 every step of a run that was sent keeps its hour", () => {
+  // R2 makes C on Monday from 6:00 to 10:00 and B from 10:00 to 14:00, both wanted that day. A is on R1 from 6:00 to 10:00, and its second step, 2 hours on R2, has time until
+  // Tuesday: 6:00 to 8:00. Sent as they are, A's second step does not go ahead of B because A was begun first: B would be done on Tuesday, 2 of its 4 late.
+  const ds = parts({ makes: [["A", [], [["R1", 1], ["R2", 0.5]]], ["B", ["RB"], [["R2", 1]]], ["C", [], [["R2", 1]]]], here: { RB: 4 },
+    receipts: [making("WO-0001", "A", 4, "2027-01-04", "2027-01-05", []), making("WO-0002", "B", 4, "2027-01-04", "2027-01-04", ["RB"]), making("WO-0003", "C", 4, "2027-01-04", "2027-01-04", [])],
+    demand: [dem(4, "2027-01-05", { id: "SO1", product: "A" }), dem(4, "2027-01-04", { id: "SO2", product: "B", priority: 2 }), dem(4, "2027-01-04", { id: "SO3", product: "C", priority: 1 })] });
+  const was = runSchedule(ds), at = (t: typeof was) => t.ops.map((o) => [o.product, o.seq, o.run_start, o.end]).sort((a, b) => String(a).localeCompare(String(b)));
+  assert.deepEqual(at(was), [["A", 10, 6, 10], ["A", 20, 30, 32], ["B", 10, 10, 14], ["C", 10, 6, 10]]);
+  assert.deepEqual(at(runSchedule(applySchedule(ds).dataset!)), at(was));
+});
+
+/** Made-up companies with their whole plan firm and the supplier of the first and largest order 5 days late. */
+const late = (n: number) => seeds(n).flatMap(([seed, planned]): [string, any][] => {
+  planned.settings.capacity_constrained = true;
+  const ds = slip(allFirm(planned));
+  return ds ? [[seed, ds]] : [];
+});
+const slip = (ds: any): any => {
+  const po = ds.receipts.filter((r: any) => r.kind === "purchase").sort((a: any, b: any) => a.due_date.localeCompare(b.due_date) || b.qty - a.qty)[0];
+  if (po) po.confirmed_date = addDays(po.due_date, 5);
+  return po ? ds : null;
+};
 const seeds = (n: number) => [...Array(n).keys()].map((i) => i + 1).flatMap((s): [string, any][] => [[`r${s}`, company(s)], [`m${s}`, mixed(s)], [`w${s}`, workshop(s)], [`t${s}`, twoStages(s)]]);
 const lateIn = (ds: any) => { const b = computePlanBundle(ds); return b.requirements.reduce((q, r) => q + (r.parent_order === null && (r.kind === "forecast" || r.kind === "sales_order") ? b.reqCoverage.get(r.id)?.lateQty ?? 0 : 0), 0); };
 const allFirm = (ds: any) => { const ids = runPlan(ds).orders.filter((o) => o.convertible).map((o) => o.id); return ids.length ? (firmOrders(ds, { ids }).dataset as any) ?? ds : ds; };
@@ -146,4 +226,79 @@ test("RANDOM-RUNS-ADD-UP the runs of a firm order are the order: its amount, its
     assert.ok(Math.abs(sum(all(sent), (r) => r.qty) - sum(all(ds), (r) => r.qty)) < 1e-3 && Math.abs(sum(all(sent), draws) - sum(all(ds), draws)) < 1e-3, `${seed}: sent, the orders are for something else`);
   }
   assert.ok(cut > 10, `only ${cut} orders were made in more than one go`);
+});
+
+test("SENT-HOURS-02 asking whether a run could come later takes no changeover away from the next one", () => {
+  // Every run has an hour to set R1 up, and an hour a piece. WO-0001 makes 4 FG on Monday the 4th that are wanted on Tuesday the 12th: could it come later? On the 12th R1 has the time.
+  // It is only asked. WO-0002 makes 4 FG on Thursday the 14th, after the X of Monday the 11th: an hour to set up and 4 to work, 6:00 to 11:00.
+  const ds = parts({ makes: [["FG", [], [["R1", 1]]], ["X", [], [["R1", 1]]]], receipts: [making("WO-0001", "FG", 4, "2027-01-04", "2027-01-04", []), making("WO-0003", "X", 4, "2027-01-11", "2027-01-11", []), making("WO-0002", "FG", 4, "2027-01-14", "2027-01-14", [])],
+    demand: [dem(4, "2027-01-12", { id: "SO1" }), dem(4, "2027-01-11", { id: "SO2", product: "X" }), dem(4, "2027-01-14", { id: "SO3" })] });
+  for (const s of ds.production_sources) s.operations[0].setup_hours = 1;
+  assert.deepEqual(runSchedule(ds).ops.map((o) => [o.order, o.setup_hours, o.end - o.setup_start]), [["WO-0001", 1, 5], ["WO-0003", 1, 5], ["WO-0002", 1, 5]]);
+});
+
+test("SENT-HOURS-03 the hours give way when a customer has less too late without them", () => {
+  // R1 makes 4 A on Monday the 4th from 6:00 to 10:00 and then 8 B, an hour each: 4 of the B are done at 14:00, the other 4 on Tuesday, a day late. Those hours are sent.
+  // Then the part of A slips to Wednesday the 6th. Monday from 6:00 on is free: all 8 B are done that day, and A is made on Wednesday, in time for Thursday.
+  const ds = parts({ makes: [["A", ["RA"], [["R1", 1]]], ["B", [], [["R1", 1]]]], receipts: [comesIn("RA", 4, "2027-01-04"), making("WO-0001", "A", 4, "2027-01-04", "2027-01-04", ["RA"]), { ...making("WO-0002", "B", 8, "2027-01-04", "2027-01-05", []), start_hour: 10 }],
+    demand: [dem(4, "2027-01-07", { id: "SO1", product: "A" }), dem(8, "2027-01-04", { id: "SO2", product: "B" })] });
+  ds.receipts[1].scheduled = ds.receipts[2].scheduled = true; // the shop floor has them in that turn
+  const sent = applySchedule(ds).dataset as any, at = (x: any) => runSchedule(x).ops.map((o) => [o.product, o.setup_start]);
+  assert.deepEqual([comes(sent).map((x) => x[1]), at(sent)], [[0, 4], [["A", 6], ["B", 10]]]);
+  sent.receipts[0].confirmed_date = "2027-01-06";
+  assert.deepEqual([comes(sent).map((x) => x[1]), at(sent)], [[0, 0], [["B", 6], ["A", 54]]]);
+});
+
+test("SENT-HOURS-04 a run still open from before today goes first, and those behind it make room", () => {
+  // An hour a piece on R1, 8 a day. The 16 A were sent for Monday the 4th and Tuesday, the 8 B for Thursday the 7th from 6:00 to 14:00. Today is Wednesday the 6th, and the A aren't done.
+  // They are wanted on Monday the 11th, the B on Friday the 8th. The A take Wednesday and Thursday, 6:00 on the first day to 14:00 on the second, and the B Friday, 6:00 to 14:00:
+  // all in time. With the B on Thursday, R1 would stand still today, for the A don't fit in one day, and they would be done on Monday only.
+  const ds = parts({ makes: [["A", [], [["R1", 1]]], ["B", [], [["R1", 1]]]], settings: { planning_start: "2027-01-06" }, receipts: [
+    { ...making("WO-0001", "A", 16, "2027-01-04", "2027-01-05", []), scheduled: true, start_hour: 6, step_hours: { 10: [6, 38, 0] } },
+    { ...making("WO-0002", "B", 8, "2027-01-07", "2027-01-07", []), scheduled: true, start_hour: 6, step_hours: { 10: [6, 14, 0] } }],
+    demand: [dem(16, "2027-01-11", { id: "SO1", product: "A" }), dem(8, "2027-01-08", { id: "SO2", product: "B" })] });
+  assert.deepEqual(runSchedule(ds).ops.map((o) => [o.product, o.setup_start, o.end]), [["A", 6, 38], ["B", 54, 62]]);
+  assert.deepEqual(comes(ds).map((x) => x[1]), [0, 0]);
+});
+
+test("FIRM-RUN-14 pieces that are one run again on another unit of the machine are still found by their new name", () => {
+  // A company made up from a seed, three units of each machine, the whole plan firm and a supplier late. Two pieces of a run, joined, found their place on another unit, and
+  // a third was then compared with the piece that was gone: the plan stopped with an error.
+  const ds: any = twoStages(164);
+  ds.settings.capacity_constrained = true;
+  for (const r of ds.resources) r.units = 3;
+  for (const d of ds.demand) d.qty *= 3;
+  const firm = slip(allFirm(ds))!, { placed } = computePlanBundle(firm);
+  assert.ok(firm.receipts.filter((r: any) => r.kind === "production").every((r: any) => placed.has(r.id)));
+});
+
+test("RANDOM-CHANGEOVERS every run on the Schedule has the changeover from the one before it", () => {
+  const bad: string[] = [];
+  let looked = 0;
+  for (const [seed, ds] of late(40)) {
+    const last = new Map<string, any>();
+    for (const o of runSchedule(ds).ops.filter((o) => o.resource).sort((a, b) => a.run_start - b.run_start || a.end - b.end)) {
+      const k = `${o.resource}#${o.unit}`, before = last.get(k), op = ds.production_sources.flatMap((s: any) => (s.product === o.product ? s.operations : [])).find((x: any) => x.seq === o.seq && (x.resource === o.resource || x.alternatives?.includes(o.resource)));
+      last.set(k, o);
+      if (!before || before.product === o.product || !(op?.setup_hours > 0) || ds.resources.find((r: any) => r.id === o.resource).finite === false) continue;
+      looked++;
+      if (o.setup_hours === 0) bad.push(`${seed}: ${o.key} after ${before.key}`);
+    }
+  }
+  assert.ok(looked > 100, `only ${looked} changeovers`);
+  assert.deepEqual(bad, []);
+});
+
+test("RANDOM-SENT-HOURS the plan has the hours of the Schedule once its dates are sent, and nobody more waits", () => {
+  const bad: string[] = [];
+  let looked = 0;
+  for (const [seed, ds] of late(40)) {
+    const sent = applySchedule(ds);
+    if (!sent.dataset) continue;
+    looked++;
+    const [a, b] = [ds, sent.dataset].map((x) => runSchedule(x).kpis.late_qty), then = hours(sent.dataset, names(sent)), moved = hours(ds).filter((x) => !then.includes(x));
+    if (b > a + 0.5 || moved.length) bad.push(`${seed}: ${a} to ${b} late, ${moved.length} moved, ${moved[0]}`);
+  }
+  assert.ok(looked > 100, `only ${looked} companies`);
+  assert.deepEqual(bad, []);
 });

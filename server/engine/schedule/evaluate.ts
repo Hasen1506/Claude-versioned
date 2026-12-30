@@ -404,9 +404,10 @@ export function evaluateSequence(
         resource: chosen.rId,
         unit: chosen.unitIdx,
         qty: st.qty,
-        setup_start: Math.round(chosen.setupStart * 100) / 100,
-        run_start: Math.round(chosen.runStart * 100) / 100,
-        end: Math.round(chosen.endHr * 100) / 100,
+        // to the moment: it is what "Use the dates" gives the plan, and a rounded hour would overlap the run before
+        setup_start: Math.round(chosen.setupStart * 1e8) / 1e8,
+        run_start: Math.round(chosen.runStart * 1e8) / 1e8,
+        end: Math.round(chosen.endHr * 1e8) / 1e8,
         setup_hours: Math.round(chosen.setupH * 100) / 100,
         run_hours: Math.round(chosen.runH * 100) / 100,
         setup_from: chosen.prevProd,

@@ -43,6 +43,7 @@ export interface Job {
   qty: number;
   start: Day;
   hour?: number; // when a firm run begins: its day, and its hour where the Schedule or the plan gave one
+  hours?: Map<number, { from: number; to: number; unit: number }>; // when each of its steps begins and ends, and on which unit of its machine, where the Schedule gave it its dates
   /** Comes in, as planned; more than one when it comes in parts. */
   comes: [Day, number, Day?][];
   gives: { node: Node; qty: number; free: boolean; kind: Peg["kind"] }[];
@@ -88,10 +89,12 @@ interface Rank { j: Job | null; t?: Turn; claim: Claim; by: number; on: Day; day
  *  `refilled`: the day from which a place keeps its reserve again, where it would take the parts of a customer who is late;
  *  `leaves`: a load that was promised has its turn by the day it has to leave, not by the day it is there;
  *  `gaps`: a run that is late in one go has the part of it that is in time go into the gap before it;
+ *  `first`: a run whose goods go into another run makes what the parts that are there allow too, as one for a customer does; and what any run can make
+ *    first is looked at once more when all that makes its parts has its place: they can come later than it seemed;
  *  `oneGo`: a firm run waits for the last of its parts;
  *  `apart`: runs that were made firm as they were cut then: pieces like those stay as they are, or all pieces do;
  *  `anew`: what is made for a later day and all needed then stays there, and one more is made for who needs it sooner. */
-export type Way = { apart: { node: Node; source: string | null; qty: number; start: Day | null }[] | "all"; sooner: number; whole: boolean; inLine: boolean; byHour: boolean; asGiven: boolean; refilled: Map<Node, Day> | null; anew: boolean; oneGo: boolean; leaves: boolean; gaps: boolean };
+export type Way = { apart: { node: Node; source: string | null; qty: number; start: Day | null }[] | "all"; sooner: number; whole: boolean; inLine: boolean; byHour: boolean; asGiven: boolean; refilled: Map<Node, Day> | null; anew: boolean; oneGo: boolean; first: boolean; leaves: boolean; gaps: boolean };
 /** Looking back from the last day, what goes off gets its place first of those for one day: the others can be made sooner, it can't. */
 const fromLast = (a: Rank, b: Rank) => (a.claim - b.claim || a.day - b.day || Number(goesOff(a)) - Number(goesOff(b)) || inTurn(a, b));
 const goesOff = (r: Rank) => r.j?.kind === "make" && r.j.keeps !== null && r.j.keeps < SHORT_LIFE;
@@ -172,6 +175,9 @@ export class Fit {
   cutForPromise = false;
   /** Whether a run is late that could have been in time in part, in a gap that is too short for all of it. */
   gapLeft = false;
+  /** Whether a run waited for the last of its parts that could have made a part of it before: its goods go into another run, or its parts came later
+   *  than it seemed when it was settled that it is made in one go. */
+  firstLeft = false;
   private backed = new Map<string, number>(); // runs held back to their last moment, and how many hours sooner they could have begun
   private dueBy = new Map<string, { hr: number; day: Day }>(); // the hour a run has to be done by, and the day its goods have to be there
   /** By how many days a run is late that comes after one held back to its last moment, or waits for what that one makes. 0: none is, or next to none
@@ -188,6 +194,7 @@ export class Fit {
 
   run(turns: Turn[]): this {
     // what is fixed keeps the days it has, and the turn: of two that begin on one day the one with the earlier hour goes first, then the one that is done first
+    this.keepPlaces();
     for (const j of [...this.jobs.values()].filter((x) => x.frozen && x.kind === "make").sort((a, b) => a.start - b.start || hour(a) - hour(b) || this.last(a) - this.last(b))) this.settle(j, null); // (one that makes parts of another has its place by then)
     this.settleRests();
     for (const j of this.jobs.values()) if (j.frozen) this.settle(j, null); // a load that leaves today; any other has its turn by the day the customer wants its goods
@@ -219,6 +226,8 @@ export class Fit {
     for (const j of this.lastly) this.book(j, this.moves(j), this.morning(j.start), null, this.moves(j).map(() => -Infinity));
     this.oneRun();
     this.oneOrder();
+    // the plan is made: what is tried on the machines after this (`roomLater`) moves no changeover of it
+    for (const d of this.done.values()) for (const x of [d, ...(d.runs ?? [])]) x.steps = x.steps.map((s) => ({ ...s }));
     return this;
   }
   /** While what is fixed gets its place: what is left of a run whose last parts come later. It goes where the others leave room. */
@@ -544,8 +553,8 @@ export class Fit {
       const pieces = list.filter((j) => this.done.has(j.id) && !this.done.get(j.id)!.missing && !isFirm(j)).sort((a, b) => begins(this.done.get(a.id)!) - begins(this.done.get(b.id)!));
       const on = (j: Job) => this.done.get(j.id)!.steps.map((x) => `${x.resource}#${x.unit}`).join(), runs = new Map<string, Job>(); // the last one on each machine
       for (const next of pieces) {
-        const at = on(next), run = runs.get(at), one = (run && this.joined(run, next, from, to, takes)) ?? next;
-        if (one !== next) runs.delete(at);
+        const at = on(next), run = runs.get(at), both = run && this.joined(run, next, from, to, takes), one = both || next;
+        if (both) runs.delete(at); // whichever of the two names it has now, and wherever it is
         runs.set(on(one), one);
       }
     }
@@ -556,7 +565,7 @@ export class Fit {
     const was = [this.done.get(a.id)!, this.done.get(b.id)!], had = was.flatMap((d) => d.steps), both: Job = { ...a, qty: a.qty + b.qty };
     const steps = this.moves(both).map((s) => ({ ...s, on: s.on.filter((id) => had.some((x) => x.seq === s.seq && x.resource === id)) }));
     if (a.wants.length !== b.wants.length || steps.some((s) => s.setup + s.work > EPS && s.days === null && !s.on.length)) return null;
-    const back = this.machines.keep(new Set(steps.flatMap((s) => s.on)));
+    const back = this.machines.keep();
     for (const s of [...had].reverse()) this.machines.unbook(s, s.tools);
     const wants = a.wants.map((w, i) => [w, b.wants[i]]), here = steps.map(() => -Infinity);
     let begin = Math.max(this.morning(this.origin), was[0].steps[0]?.start ?? this.morning(was[0].start));
@@ -644,18 +653,19 @@ export class Fit {
   /** Give `want` that much: what is set aside for it, else the newest there in time, else the first to come. */
   private obtain(want: Want, qty: number, need: Need): Draw[] {
     const got: Draw[] = [], left = () => qty - got.reduce((s, g) => s + g.qty, 0);
-    const take = (lot: Lot, q: number, last = lot.last) => {
+    const take = (lot: Lot, q: number, last = lot.last, list: Lot[] | null = null, p: Peg | null = null) => {
       lot.left -= q;
       const g: Draw = { want: want.id, supply: lot.supply, kind: lot.kind, qty: q, day: need.sale ? lot.out : there(lot, need) ? Math.min(lot.day, Math.max(lot.out, need.day)) : lot.day, last, made: lot.out };
       got.push(g);
       this.draws.push(g);
       this.hours.set(g, lot.hr);
+      this.taken?.push({ g, lot, list, p });
     };
     for (const p of want.held) {
       let q = Math.min(left(), p.qty);
       if (q <= EPS) continue;
       p.qty -= q;
-      if (p.kind === "on_hand") { take({ supply: p.supply, kind: p.kind, hr: -1, day: this.origin, out: this.origin, left: q }, q, p.last); continue; }
+      if (p.kind === "on_hand") { take({ supply: p.supply, kind: p.kind, hr: -1, day: this.origin, out: this.origin, left: q }, q, p.last, null, p); continue; }
       if (p.kind === "follow_up") {
         const of = this.follows.get(p.supply), from = of ? this.obtain(of, q, need) : [];
         for (const g of from) take({ supply: p.supply, kind: p.kind, hr: this.hours.get(g)!, day: g.day, out: g.day, left: g.qty }, g.qty, g.last);
@@ -668,7 +678,7 @@ export class Fit {
         const lot = this.pick(lots, need);
         if (!lot) break;
         const n = Math.min(q, lot.left);
-        take(lot, n, p.last ?? lot.last);
+        take(lot, n, p.last ?? lot.last, lots, p);
         q -= n;
       }
     }
@@ -680,7 +690,7 @@ export class Fit {
       }, 0));
       if (old) {
         const n = Math.min(q, old.spare);
-        take(old.lot, n);
+        take(old.lot, n, old.lot.last, shelf.lots);
         if (old.lot.left <= EPS) shelf.lots.splice(shelf.lots.indexOf(old.lot), 1);
         q -= n;
         continue;
@@ -700,13 +710,26 @@ export class Fit {
       if (!lot) break;
       if (!inTime && this.rebuy(lot, shelf.lots, need)) continue;
       const n = Math.min(q, lot.left);
-      take(lot, n);
+      take(lot, n, lot.last, shelf.lots);
       if (lot.left <= EPS) shelf.lots.splice(shelf.lots.indexOf(lot), 1);
       q -= n;
     }
     return got;
   }
   private hours = new Map<Draw, number>();
+  private places = new Map<string, (Step | null)[]>(); // by run that was sent and hasn't had its turn: the place of each of its steps
+  /** What `obtain` takes, while a run may still be made in another way. */
+  private taken: { g: Draw; lot: Lot; list: Lot[] | null; p: Peg | null }[] | null = null;
+  /** What was taken goes back to where it was. */
+  private giveBack(all: { g: Draw; lot: Lot; list: Lot[] | null; p: Peg | null }[]): void {
+    for (const { g, lot, list, p } of [...all].reverse()) {
+      lot.left += g.qty;
+      if (p) p.qty += g.qty;
+      if (list && !list.includes(lot)) { let i = list.length; while (i > 0 && list[i - 1].hr > lot.hr) i--; list.splice(i, 0, lot); }
+      this.hours.delete(g);
+      this.draws.splice(this.draws.lastIndexOf(g), 1); // (it is among the last)
+    }
+  }
   /** When a planned purchase would be there if it were ordered today. */
   private bought(id: string): number {
     const j = this.jobs.get(id);
@@ -750,14 +773,17 @@ export class Fit {
     }
     return left <= EPS ? -Infinity : this.coming(w).at(-1)?.[0] ?? -Infinity;
   }
-  /** What a planned run can make while the last of its parts are still to come, when a customer would wait for them a day or more: the
-   *  amount that saves the most waiting. 0: it is made in one go. */
-  private firstGo(j: Job, steps: Move[], at: { starts: number[]; end: number } | null, due: number, leads: (from: number) => boolean): number {
-    if (!j.parts || !at || due === Infinity || !j.wants.length || !(this.shared(j) || j.serves.some((x) => !x.order || this.jobs.get(x.order)?.kind === "transfer"))) return 0;
+  /** What a planned run can make while the last of its parts are still to come, when a customer would wait for them a day or more: the amount that
+   *  saves the most waiting. 0: it is made in one go. `real`: when the parts it was given are there, by what it wants. */
+  private firstGo(j: Job, steps: Move[], at: { starts: number[]; end: number } | null, due: number, leads: (from: number) => boolean, real: Map<string, [number, number][]> | null = null): number {
+    if (!j.parts || !at || due === Infinity || !j.wants.length) return 0;
+    const inner = !this.way.first && !this.shared(j) && !j.serves.some((x) => !x.order || this.jobs.get(x.order)?.kind === "transfer");
+    if (inner && this.firstLeft) return 0;
     const from = at.starts[0] ?? this.morning(j.start);
     const comes = j.wants.map((w) => {
       const k = Math.max(0, steps.findIndex((x) => x.seq === w.seq)), later = (at.starts[k] ?? from) - from;
       const also = j.firm ? 0 : this.after(j, w), of = w.qty + also;
+      if (real) return { of: w.qty, list: real.get(w.id)!.map(([hr, q]): [number, number] => [Math.max(from, hr - later), q]).sort((a, b) => a[0] - b[0]) };
       return { of, list: this.coming(also > EPS ? { ...w, qty: of } : w).map(([hr, q]): [number, number] => [Math.max(from, hr - later), q]) };
     });
     const end = Math.min(this.morning(this.beyond), Math.max(...comes.map((c) => c.list.at(-1)![0])));
@@ -771,11 +797,12 @@ export class Fit {
       if (q < j.parts.least - EPS || q <= EPS || q >= j.qty - EPS || q * (end - t) <= saves) continue;
       (best = q, saves = q * (end - t));
     }
+    if (inner) (this.firstLeft = best > 0, best = 0); // (it was false until now)
     return best;
   }
   /** How much of a planned run that is late in one go can still be in time. 0: none of it, or it is made in one go. */
   private inGap(j: Job, steps: Move[], floor: number, due: number, at: { starts: number[]; end: number }, ot: number): number {
-    if (!j.parts || j.firm || j.keeps !== null || due === Infinity || this.margins(j).lead !== null || steps.some((s) => s.days !== null) || j.ps!.operations.some((o) => o.batch_qty)) return 0;
+    if (!j.parts || j.keeps !== null || due === Infinity || this.margins(j).lead !== null || steps.some((s) => s.days !== null) || j.ps!.operations.some((o) => o.batch_qty)) return 0;
     const { least, step } = j.parts, unit = Math.max(step, 1e-6);
     const from = Math.max(floor, ...j.wants.map((w) => this.soonest(w, floor))), all = this.forward(j, steps, Math.max(from, at.starts[0] ?? from), ot);
     if (!all || all.end <= due + 1e-6 || from >= due) return 0;
@@ -1097,30 +1124,31 @@ export class Fit {
   /** The first hour of the working day `days` working days after the one `hr` is on. */
   private later = (cal: WorkCalendar, hr: number, days: number) => this.morning(cal.addWorkdays(cal.nextWorkday(this.dayDone(hr) + 1), days));
   /** From `from` on, each step where it first fits. Null: a machine has no hours. */
-  private forward(j: Job, steps: Move[], from: number, ot = 0): { starts: number[]; end: number } | null {
+  private forward(j: Job, steps: Move[], from: number, ot = 0, places?: (Step | null)[]): { starts: number[]; runs: number[]; end: number } | null {
     const crewed: Slot[] = [], { crews } = this.machines; // the hours a step takes of a crew are gone for the next one
-    const at = this.eachStep(j, steps, from, ot, crewed);
+    const at = this.eachStep(j, steps, from, ot, crewed, places);
     for (const s of crewed) crews.take(s.asks!, s.days!, -1);
     return at;
   }
-  private eachStep(j: Job, steps: Move[], from: number, ot: number, crewed: Slot[]): { starts: number[]; end: number } | null {
-    const { crews } = this.machines, cal = locationCalendar(this.ds, j.ps!.location), product = j.ps!.product, starts: number[] = [];
+  private eachStep(j: Job, steps: Move[], from: number, ot: number, crewed: Slot[], places?: (Step | null)[]): { starts: number[]; runs: number[]; end: number } | null {
+    const { crews } = this.machines, cal = locationCalendar(this.ds, j.ps!.location), product = j.ps!.product, starts: number[] = [], runs: number[] = []; // (`runs`: when the work begins, after its changeover)
     let at = from;
-    for (const s of steps) {
+    for (const [i, s] of steps.entries()) {
       if (s.days !== null) {
         starts.push((at = this.workday(cal, at)));
         if (s.days) at = this.morning(cal.addWorkdays(this.dayOf(at), s.days - 1) + 1);
       } else if (s.setup + s.work <= EPS || !s.on.length) starts.push((at = this.open(cal, at)));
       else {
-        const slot = this.machines.first(s, at, product, this.group.get(product)!, ot);
+        const slot = places?.[i] ?? this.machines.first(s, at, product, this.group.get(product)!, ot);
         if (!slot) return null;
         starts.push(slot.start);
+        runs[starts.length - 1] = places ? this.machines.hours(slot.resource, slot.unit).open(slot.run, slot.until) ?? slot.run : slot.run;
         at = slot.end;
-        if (slot.asks && s !== steps.at(-1)) (crews.take(slot.asks, slot.days!), crewed.push(slot));
+        if (!places && slot.asks && s !== steps.at(-1)) (crews.take(slot.asks, slot.days!), crewed.push(slot));
       }
       if (s.queue) at = this.later(cal, at, s.queue);
     }
-    return { starts, end: at };
+    return { starts, runs: starts.map((hr, k) => runs[k] ?? hr), end: at };
   }
   /** That hour, or the start of the next working day of the place where it is closed then. */
   private open(cal: WorkCalendar, hr: number): number {
@@ -1165,17 +1193,19 @@ export class Fit {
     for (let d = j.start; d <= Math.max(this.last(j), this.dayDone(end)); d++) if (cal.nextWorkday(d) === d && all.some((on) => on.every((id) => off(id, d)))) return true;
     return false;
   }
-  private make(j: Job, need: Need | null, whole = false): void {
+  private make(j: Job, need: Need | null, whole = false, real: Map<string, [number, number][]> | null = null): void {
     const { cal, before, lead } = this.margins(j), steps = this.moves(j), idle = this.idle(j);
     const today = this.morning(before ? cal.addWorkdays(cal.nextWorkday(this.origin), before) : this.origin), first = this.morning(j.start);
     let floor = j.firm ? first : Math.min(first, today);
     // a firm order has a day of its own, and the hour the first who takes of it needs it: that can be later
     const asked = j.firm && j.serves.length ? Math.min(...j.serves.map((s) => this.from(j, s))) : -Infinity, taken = asked > -Infinity ? this.doneBy(j, { hr: asked, day: this.dayDone(asked) }) : -Infinity, fixed = !need && !!this.rests;
     // (one that is fixed works overtime for that, or begins with the parts that are there)
-    const due = need ? this.doneBy(j, need) : fixed ? (taken > -Infinity ? taken : this.doneBy(j, { hr: this.morning(this.last(j) + 1), day: this.last(j) })) : Infinity, by = Math.min(due, this.latest.get(j.id) ?? Infinity);
+    const itsDay = this.doneBy(j, { hr: this.morning(this.last(j) + 1), day: this.last(j) });
+    const due = need ? this.doneBy(j, need) : !fixed ? Infinity : taken === -Infinity ? itsDay : j.frozen || !this.way.first ? taken : Math.min(taken, itsDay), by = Math.min(due, this.latest.get(j.id) ?? Infinity);
     this.dueBy.set(j.id, { hr: need ? due : Infinity, day: need?.day ?? Infinity });
     const leads = (from: number) => (lead === null || !need ? false : this.ready(j, this.dayOf(from), idle ? null : from).out > need.day);
-    let at = this.forward(j, steps, first), ot = 0; // the hour until which overtime is worked
+    const places = this.places.get(j.id), kept = places ? this.forward(j, steps, first, 0, places) : null;
+    let at = kept ?? this.forward(j, steps, first), ot = 0; // the hour until which overtime is worked
     if (need && !j.firm && lead === null && j.keeps === null && this.ds.settings.run_reserve_days > 1 && at && this.dayOf(at.starts[0] ?? first) < this.dayDone(at.end)) {
       // the plan gives a run of several days one day in hand; a company that asks for more has them here too
       const sooner = Math.max(floor, this.inHand(cal, this.begins.get(j.id) ?? first, 0));
@@ -1186,12 +1216,12 @@ export class Fit {
       const sooner = Math.max(floor, this.morning(this.dated(j, { available: need.day }).start));
       if (sooner < first) at = this.forward(j, steps, sooner) ?? at;
     }
-    if (at && at.end > by + 1e-6 && this.standsStill(j, steps, at.end)) {
+    if (!kept && at && at.end > by + 1e-6 && this.standsStill(j, steps, at.end)) {
       // a firm run keeps its day, but not where its machine is being repaired: late after that, it goes just before, or begins today where it is too long for that
       floor = Math.min(first, today);
       for (let d = j.start - 1; this.morning(d) >= today - 1e-6; d--) if ((this.forward(j, steps, this.morning(d))?.end ?? Infinity) <= by + 1e-6) { floor = this.morning(d); break; }
     }
-    if (at && at.end > by + 1e-6) {
+    if (!kept && at && at.end > by + 1e-6) {
       // as late as it is still in time: from its last moment back, in longer and longer steps, then day by day between the last two
       const tryDay = (d: Day) => { const x = this.forward(j, steps, Math.max(floor, this.morning(d))); return x && x.end <= by + 1e-6 ? x : null; };
       const last = Math.min(this.dayOf(first), this.dayOf(this.inHand(cal, this.begins.get(j.id) ?? floor))), least = this.dayOf(floor);
@@ -1224,10 +1254,15 @@ export class Fit {
     // its parts, by the hour the step that uses them would start
     const here = steps.map(() => -Infinity);
     let share = 1, waits: Done["waits"] = null, longest = 1e-6;
+    // (a changeover the Schedule has on the evening before its parts come stays there: they are needed when it is over)
+    const needed = kept ? kept.runs : at?.starts, inTime = kept ? (hr: number, k: number) => (hr <= kept.runs[k] + 1e-6 ? -Infinity : hr) : (hr: number) => hr;
     // all of them by the time the last one is there: no sooner, somebody else may need them until then
-    const parts = j.wants.map((w) => ({ w, k: Math.max(0, steps.findIndex((s) => s.seq === w.seq)), comes: this.soonest(w, at?.starts[Math.max(0, steps.findIndex((s) => s.seq === w.seq))] ?? from) })).sort((a, b) => b.comes - a.comes);
-    const go = (need || fixed) && !whole && (parts.some((p) => p.comes > from) || (!j.firm && this.shared(j))) ? this.firstGo(j, steps, at, Math.max(due, taken, 0), (hr) => leads(hr) && !(j.firm && this.ready(j, this.dayOf(hr), idle ? null : hr).hr <= asked)) : 0;
+    const parts = j.wants.map((w) => ({ w, k: Math.max(0, steps.findIndex((s) => s.seq === w.seq)), comes: this.soonest(w, needed?.[Math.max(0, steps.findIndex((s) => s.seq === w.seq))] ?? from) })).sort((a, b) => b.comes - a.comes);
+    const soon = (hr: number) => leads(hr) && !(j.firm && this.ready(j, this.dayOf(hr), idle ? null : hr).hr <= asked);
+    const go = (need || fixed) && !whole && (parts.some((p) => inTime(p.comes, p.k) > from) || (!j.firm && this.shared(j)) || real) ? this.firstGo(j, steps, at, Math.max(due, need ? taken : 0, 0), soon, real) : 0;
+    if (fixed && !this.firstLeft && !this.way.first && !j.frozen && go === 0 && !whole && !real && itsDay < taken && parts.some((p) => p.comes > from)) this.firstLeft = this.firstGo(j, steps, at, Math.max(itsDay, 0), soon, null) > 0;
     if (go > 0) {
+      this.moveOn(j);
       const rest = this.split(j, go), shared = !j.firm && this.shared(rest);
       this.make(j, need, shared);
       if (!need) return void this.rests!.push(rest);
@@ -1247,24 +1282,45 @@ export class Fit {
       this.make(j, need, true);
       return this.waitsItsTurn(rest) ? undefined : this.make(rest, need, true);
     }
+    const can = !(this.firstLeft && !this.way.first) && (!!need || fixed) && !whole && !real && !!j.parts && !j.wants.some((w) => w.held.some((p) => p.kind === "follow_up")), look = can && this.way.first, comes = new Map<string, [number, number][]>(), mine: NonNullable<Fit["taken"]> = [];
     for (const { w, k } of parts) {
-      const hr = Math.max(at?.starts[k] ?? first, ...parts.filter((p) => p.k <= k && p.comes < this.morning(this.beyond)).map((p) => p.comes), ...here.slice(0, k + 1).filter((x) => x < Infinity));
-      const got = this.obtain(w, w.qty, { hr, day: this.dayOf(hr) }), there = got.filter((g) => g.day < this.beyond);
+      const hr = Math.max(needed?.[k] ?? first, ...parts.filter((p) => p.k <= k && p.comes < this.morning(this.beyond)).map((p) => p.comes), ...here.slice(0, k + 1).filter((x) => x < Infinity));
+      const was = this.taken;
+      this.taken = look ? [] : null;
+      const got = this.obtain(w, w.qty, { hr, day: this.dayOf(hr) }), there = got.filter((g) => g.day < this.beyond), own = new Set(got);
+      if (can) {
+        const left = w.qty - got.reduce((t, g) => t + g.qty, 0);
+        comes.set(w.id, [...got.map((g): [number, number] => [this.hours.get(g)!, g.qty]), ...(left > EPS ? [[Infinity, left] as [number, number]] : [])]);
+      }
+      if (look) mine.push(...this.taken!.filter((x) => own.has(x.g)));
+      this.taken = was;
       share = Math.min(share, there.reduce((s, g) => s + g.qty, 0) / w.qty + 1e-7);
-      const on = Math.max(-Infinity, ...there.map((g) => this.hours.get(g)!));
+      const on = Math.max(-Infinity, ...there.map((g) => this.hours.get(g)!).map((hr) => inTime(hr, k)));
       if (steps.length) here[k] = Math.max(here[k], on); else here[0] = Math.max(here[0] ?? -Infinity, on);
       if (on - (at?.starts[k] ?? from) > longest) (longest = on - (at?.starts[k] ?? from), waits = { want: w.id, day: Math.max(...there.map((g) => g.day)) });
+    }
+    if (can && longest > 1e-6) { // now that what makes its parts has its place, they may come later than it seemed
+      const cut = this.firstGo(j, steps, at, Math.max(due, need ? taken : 0, 0), soon, comes);
+      if (cut > 0) this.firstLeft = true;
+      if (cut > 0 && look) {
+        this.moveOn(j);
+        this.giveBack(mine);
+        return this.make(j, need, false, comes);
+      }
     }
     if (this.ds.whole(j.ps!.product) && share < 1) share = Math.floor(share * j.qty + 1e-6) / j.qty;
     if (share >= 1 - 1e-6) share = 1;
     if (share <= EPS) {
+      this.moveOn(j);
       waits = { want: j.wants.find((w) => !this.draws.some((g) => g.want === w.id && g.day < this.beyond))?.id ?? j.wants[0].id, day: this.beyond };
       const d = this.beyond;
       this.finish(j, { start: j.start, end: Infinity, due: d, ready: d, out: d, moved: false, steps: [], windows: new Map(), waits, missing: true }, this.lots([[d, j.qty]]), 0);
       if (!idle) this.lastly.push(j);
       return;
     }
+    if (here.some((hr) => hr > -Infinity)) this.moveOn(j);
     this.book(j, steps, from, waits, here, share, ot);
+    this.places.delete(j.id);
   }
   /** That hour, as many working days sooner as the company keeps in hand. */
   private inHand(cal: WorkCalendar, hr: number, more = this.way.sooner): number {
@@ -1274,7 +1330,7 @@ export class Fit {
   }
   /** What goes off is made as late as it allows, or it is gone when it is wanted: just before the runs after it, else just before it is due, else
    *  (it is late) as late as is no later still. */
-  private asLate(j: Job, steps: Move[], at: { starts: number[]; end: number }, floor: number, by: number, due: number, wanted: Day, ot: number): { starts: number[]; end: number } {
+  private asLate(j: Job, steps: Move[], at: { starts: number[]; runs: number[]; end: number }, floor: number, by: number, due: number, wanted: Day, ot: number): { starts: number[]; runs: number[]; end: number } {
     const good = (d: Day) => d + 1 + j.keeps! >= wanted; // what is made on that day is there the next morning
     for (const end of at.end <= due + 1e-6 && good(this.dayOf(at.starts[0])) ? [by] : [by, due, at.end]) {
       for (let d = this.dayOf(Math.min(end, this.morning(this.beyond))); this.morning(d) >= floor - 1e-6 && (end > due + 1e-6 || good(d)); d--) {
@@ -1310,9 +1366,40 @@ export class Fit {
       return { start: j.start, ops: new Map() };
     }
   }
+  private put(j: Job, s: Move, slot: Slot): Step {
+    const step: Step = Object.assign(slot, { seq: s.seq, hours: s.work, labor: s.labor, labor_hours: s.labor_hours, tools: s.tools }), { product } = j.ps!;
+    this.machines.book(step, s.setup, product, this.group.get(product)!, j.id, s.tools);
+    return step;
+  }
+  /** What has its dates from the Schedule has its place on the machines before anything else, each step at its hour, for the runs around it were given
+   *  theirs beside those. One whose place isn't there any more finds another in its turn. So does what comes after one that had its hour before today and isn't done yet: that
+   *  one goes first, and has no gap of the right length before the hours of the others. */
+  private keepPlaces(): void {
+    const now = this.morning(this.origin), behind = new Set<string>(); // the machines with a run that should have begun already
+    const all = [...this.jobs.values()].filter((j) => j.kind === "make" && j.hours?.size).map((j) => ({ j, places: this.moves(j).map((s) => ({ s, place: null as Step | null })) }));
+    const asks = (s: Move) => s.days === null && s.setup + s.work > EPS && s.on.length > 0;
+    for (const x of all.flatMap(({ j, places }) => places.flatMap((p) => (asks(p.s) && j.hours!.has(p.s.seq) ? [{ j, p, ...j.hours!.get(p.s.seq)! }] : []))).sort((a, b) => a.from - b.from || a.to - b.to)) {
+      if (x.from < now - 1e-3) for (const id of x.p.s.on) behind.add(id);
+      if (x.p.s.on.some((id) => behind.has(id))) continue;
+      const { from, to } = x, at = (ot: number) => { const slot = this.machines.first(x.p.s, from, x.j.ps!.product, this.group.get(x.j.ps!.product)!, ot, x.unit); return slot && slot.start <= from + 1e-3 ? slot : null; };
+      let slot = at(0);
+      // it was given overtime: as many days of it as it takes to be done then
+      if (this.ds.overtime) for (let d = this.dayOf(from) + 1; slot && slot.end > to + 1e-3 && d <= this.dayOf(to) + 1; d++) slot = at(this.morning(d)) ?? slot;
+      if (slot) x.p.place = this.put(x.j, x.p.s, slot);
+    }
+    for (const { j, places } of all) {
+      this.places.set(j.id, places.map((p) => p.place));
+      if (places.some((p) => asks(p.s) && !p.place)) this.moveOn(j);
+    }
+  }
+  /** It can't stay in the place it had. */
+  private moveOn(j: Job): void {
+    for (const s of this.places.get(j.id) ?? []) if (s) this.machines.unbook(s, s.tools);
+    this.places.delete(j.id);
+  }
   /** Take the hours, each step after the one before and after its parts. */
   private book(j: Job, steps: Move[], from: number, waits: Done["waits"], here: number[], share = 0, ot = 0, finish = this.finish): void {
-    const { cal, before, lead } = this.margins(j), product = j.ps!.product, group = this.group.get(product)!, out: Step[] = [], windows = new Map<number, Day>();
+    const { cal, before, lead } = this.margins(j), product = j.ps!.product, group = this.group.get(product)!, places = this.places.get(j.id), out: Step[] = [], windows = new Map<number, Day>();
     let at = Math.max(from, here[0] ?? -Infinity), first: Day | null = null, begun: Map<number, Day> | null = null, end: number | null = null, run: { slot: Step; inOneGo: boolean } | null = null;
     if (!steps.length) first = this.dayOf(at = lead ? this.workday(cal, at) : this.morning(this.dayDone(at) + (at > this.morning(this.origin) ? 1 : 0)));
     steps.forEach((s, i) => {
@@ -1327,10 +1414,9 @@ export class Fit {
         if (on > at && end !== null) end = on;
         windows.set(s.seq, this.dayOf(at = on));
       } else {
-        const slot = this.machines.first(s, at, product, group, ot);
+        const slot = places?.[i] ?? this.machines.first(s, at, product, group, ot);
         if (!slot) { windows.set(s.seq, this.dayOf(at)); return; }
-        const step: Step = Object.assign(slot, { seq: s.seq, hours: s.work, labor: s.labor, labor_hours: s.labor_hours, tools: s.tools });
-        this.machines.book(step, s.setup, product, group, j.id, s.tools);
+        const step = places ? slot as Step : this.put(j, s, slot);
         out.push(step);
         windows.set(s.seq, this.dayOf(slot.start));
         end = at = slot.end;
