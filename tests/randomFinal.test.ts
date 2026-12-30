@@ -187,9 +187,10 @@ test("WRONG-90 a firm run is there its days after the last of its parts, and is 
     // of the part it waits for longest, what comes after the morning the run was to start; two may come on the same last day
     const latest = Math.max(...loads.map((x) => x.d)), after = names.filter((p) => latest > first && loads.some((x) => x.p === p && x.d === latest)).map((p) => loads.filter((x) => x.p === p && x.d > first).reduce((t, x) => t + x.q, 0));
     const [o] = orders(ds), said = computePlanBundle(ds).plan.exceptions.filter((e) => e.code === "FIRM_PARTS_LATE").map((e) => [e.order_id, +e.message.split(" of ")[0].split(": ")[1].replace(",", "")]);
-    // it is made when the last of its parts is there, and takes its days from then
+    // it is done when the last of its parts is there, and takes its days from then; what the parts of the first morning allow is made at once, and is in time
+    const now = Math.min(...names.map((p) => loads.reduce((t, x) => t + (x.p === p && x.d <= first ? x.q : 0), 0)));
     const last = Math.max(first, ...loads.map((x) => x.d)), there = on(next(last), days);
-    assert.deepEqual([o.onTimeQty, o.availDate, said.map((x) => x[0])], [there <= due ? qty : 0, day(there), after.length ? ["WO-1"] : []], `${n}`);
+    assert.deepEqual([o.onTimeQty, o.availDate, said.map((x) => x[0])], [now, day(there), after.length ? ["WO-1"] : []], `${n}`);
     if (after.length) assert.ok(after.includes(said[0][1] as number), `${n}: ${said[0][1]}, not ${after}`);
   }
 });

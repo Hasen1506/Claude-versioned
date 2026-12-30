@@ -208,12 +208,12 @@ export function Schedule({ route }: { route: string[] }) {
 /** The confirmation step for writing the schedule's dates into the data (the viewer never shows browser dialogs). */
 function UseDates({ res, busy, onYes, onNo }: { res: ScheduleResult; busy: boolean; onYes: () => void; onNo: () => void }) {
   const planned = res.orders.filter((o) => !o.firm).length;
-  const firm = res.orders.length - planned;
+  const later = res.orders.filter((o) => o.run_of).length, firm = res.orders.length - planned - later;
   const late = res.orders.filter((o) => o.days_late > 0).length;
   return (
     <div className="banner warning" role="alertdialog" aria-label="Use the schedule's dates">
       <Badge sev="warning">Check</Badge>
-      <span>This makes {plural(planned, "planned order")} firm production orders{firm ? ` and re-dates ${plural(firm, "released order")}` : ""},
+      <span>This makes {plural(planned, "planned order")} firm production orders{firm ? ` and re-dates ${plural(firm, "released order")}` : ""}{later ? ` (${plural(later, "later run")} of them ${later === 1 ? "becomes an order" : "become orders"} of ${later === 1 ? "its" : "their"} own)` : ""},
         each starting and finishing when this schedule says{late ? `; ${plural(late, "order")} will then show as late in the supply plan` : ""}.
         Undo reverts it.</span>
       <span className="spacer" />

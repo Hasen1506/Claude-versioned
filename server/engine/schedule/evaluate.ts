@@ -466,6 +466,7 @@ export function evaluateSequence(
       const baseComp = baselineCompletionMap?.get(spec.id) ?? orderCursor;
       const row: ScheduleResult["orders"][number] = {
         id: spec.id,
+        ...(spec.order !== spec.id ? { run_of: spec.order } : {}),
         location: spec.location,
         product: spec.product,
         group: spec.group,
@@ -519,6 +520,7 @@ export function evaluateSequence(
 
     const row: ScheduleResult["orders"][number] = {
       id: spec.id,
+      ...(spec.order !== spec.id ? { run_of: spec.order } : {}),
       location: spec.location,
       product: spec.product,
       group: spec.group,

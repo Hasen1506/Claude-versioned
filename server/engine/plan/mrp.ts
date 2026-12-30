@@ -120,7 +120,9 @@ export interface Planned {
   /** A planned shipment that comes in several parts: how much on which day. */
   deliveries: Map<string, { date: string; qty: number }[]>;
 }
-export interface Placed { steps: Step[]; end: number; out: string | null; start: string; due: string; planned_start: string; planned_due: string; frozen: boolean }
+export interface Placed { steps: Step[]; end: number; out: string | null; start: string; due: string; planned_start: string; planned_due: string; frozen: boolean;
+  /** A firm order worked in more than one go: each with its own hours. */
+  runs?: { qty: number; steps: Step[]; end: number; out: string | null; start: string; due: string }[] }
 
 const nf1 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const nf0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
@@ -1959,18 +1961,19 @@ class Planner {
 
   /** What the Schedule says another try could be better for: by how many days a run is late behind one that was held back to its last moment, and
    *  whether something was taken apart because only a part of it was promised, or a firm run was brought in that is all needed later. */
-  get again(): { behind: number; cut: boolean; anew: boolean; gap: boolean } {
-    return { behind: this.fit.lateBehind, cut: this.fit.cutForPromise, anew: this.couldBeNew, gap: this.fit.gapLeft };
+  get again(): { behind: number; cut: boolean; anew: boolean; gap: boolean; inRuns: boolean } {
+    return { inRuns: this.runsOf.size > 0, behind: this.fit.lateBehind, cut: this.fit.cutForPromise, anew: this.couldBeNew, gap: this.fit.gapLeft };
   }
   private couldBeNew = false;
-  /** What customers get too late, and what was promised and doesn't come on the day it was promised for. */
-  late(): { qty: number; broken: number } {
+  /** What customers get too late, by how many days all together, and what was promised and doesn't come on the day it was promised for. */
+  late(): Late {
     const all = [...this.state.values()].flatMap((st) => st.reqs).filter((r) => r.parent_order === null && (r.kind === "forecast" || r.kind === "sales_order"));
     const broken = (r: Req) => {
       const told = r.kind === "sales_order" ? this.promisedOf(r).filter((u) => u.kept) : [], comes = told.length ? this.pegsOn(r).flatMap((p) => this.pegChunks(p)) : [];
       return Math.max(0, ...told.map((u) => sum(told, (x) => (x.on <= u.on ? x.need : 0)) - sum(comes, ([d, q]) => (d <= u.on ? q : 0))));
     };
-    return { qty: sum(all, (r) => this.coverage(r).lateQty), broken: sum(all, broken) };
+    const waits = (r: Req) => sum(this.pegsOn(r).flatMap((p) => this.pegChunks(p)), ([d, q]) => (d > r.date ? q * (Math.min(d, this.b.end) - r.date) : 0));
+    return { qty: sum(all, (r) => this.coverage(r).lateQty), days: sum(all, waits), broken: sum(all, broken) };
   }
   /** The places whose reserve is made of what goods that come too late are made of too, and when new parts for it can be there. */
   reservesInTheWay(): Map<Node, Day> {
@@ -2078,7 +2081,7 @@ class Planner {
       const lane = rc.kind === "transfer" ? ds.laneById.get(rc.source ?? "") : undefined, from = drawn.get(rc.id) ?? [];
       const by: SupplyOption | null = lane?.destination === rc.location && from.length === 1 && from[0].location === lane.origin ? { kind: "transfer", source_id: lane.id, node, upstream: [], priority: 1, quota: null } : null;
       jobs.set(rc.id, { id: rc.id, hour: start === null ? undefined : (start - this.start) * 24 + (start === rc.start_date ? rc.start_hour ?? 0 : 0), kind: start !== null ? "make" : by ? "transfer" : "other", firm: true, frozen: start !== null ? rc.scheduled || start < this.start + ds.frozen_days : from.length > 0 && rc.planned_for === null && (rc.start_date ?? comes[0][0]) <= this.start, node, qty, serves: [], start: start ?? Math.max(this.start, rc.start_date ?? comes[0][0]), comes: comes.map(([d, q, last]) => [d, q, last]),
-        keeps: start === null ? null : this.keepsFor(rc.product), opt: by, ps: start === null ? null : route!, machines: rc.step_resources, parts: null, gives: [{ node, qty, free: free(node, rc.id), kind: "receipt" }],
+        keeps: start === null ? null : this.keepsFor(rc.product), opt: by, ps: start === null ? null : route!, machines: own && rc.scheduled ? { ...Object.fromEntries(route.operations.map((op) => [op.seq, op.resource ?? ""])), ...rc.step_resources } : rc.step_resources, parts: start === null || rc.batches.length || this.way.oneGo ? null : this.divisible({ kind: "make", location: rc.location, product: rc.product, source_id: route!.id, start_date: start, qty }, route!), gives: [{ node, qty, free: free(node, rc.id), kind: "receipt" }],
         wants: (drawn.get(rc.id) ?? []).filter((r) => r.qty > EPS).map((r) => Object.assign(wantOf(r), { seq: steps?.get(r.product) ?? null })) });
     }
     // customers: what an order was promised, then the other orders, then the forecast; each in the order of the day it is wanted, then by priority
@@ -2102,13 +2105,13 @@ class Planner {
         if ((parts[0].need -= n) <= EPS && parts.length > 1) parts.shift();
       }
     }
-    this.fit = new Fit(ds, jobs, stock, beyond, follows, (j, first, second) => this.inTwo(j, first, wantOf, second), (j, rest) => this.inOne(j, rest), this.way).run(turns);
+    this.fit = new Fit(ds, jobs, stock, beyond, follows, (j, first, second) => (j.firm ? this.inRuns(j, first) : this.inTwo(j, first, wantOf, second)), (j, rest) => { if (!j.firm) this.inOne(j, rest); }, this.way).run(turns);
     this.forTheDay(jobs);
     this.noWaste(jobs);
     this.takeDates(jobs, beyond);
   }
   /** In what amounts part of a run can be made on its own. Null: a batch, a fixed lot, or parts it takes for the whole order. */
-  private divisible(o: Order, ps: ProductionSource | null): Job["parts"] {
+  private divisible(o: Pick<Order, "kind" | "location" | "product" | "source_id" | "start_date" | "qty">, ps: ProductionSource | null): Job["parts"] {
     const { lot_sizing: ls, strategy } = this.state.get(nodeKey(o.location, o.product))!.lp;
     if (ls.policy === "FIXED" && ls.fixed_qty) return null;
     if (!ps) {
@@ -2153,6 +2156,17 @@ class Planner {
     j.serves = j.serves.map((s) => ({ ...s, qty: s.qty * left }));
     return { ...j, id, qty, comes, gives, wants, serves, half: j.half ?? j.id };
   }
+  /** A firm order keeps its number and its parts: only its work is in two, `first` of it now and the rest when the parts for that are there. */
+  private inRuns(j: Job, first: number): Job {
+    const left = first / j.qty, all = j.qty, order = j.half ?? j.id, nth = (this.runsOf.get(order) ?? 1) + 1;
+    const part = (q: number, share: number) => (Math.abs(q - all) > 1e-9 ? q * share : share === left ? first : all - first), some = <T extends { qty: number }>(x: T, share: number): T => ({ ...x, qty: part(x.qty, share) });
+    this.runsOf.set(order, nth);
+    const cut = (share: number): Partial<Job> => ({ qty: part(all, share), comes: j.comes.map(([d, q, last]) => [d, q * share, last]), gives: j.gives.map((g) => some(g, share)), serves: j.serves.map((s) => some(s, share)) });
+    const rest: Job = { ...j, ...cut(1 - left), id: `${order}/${nth}`, half: order, wants: j.wants.map((w) => ({ ...some(w, 1 - left), id: `${w.id}/${nth}`, held: w.held.map((p) => some(p, 1 - left)) })) };
+    for (const w of j.wants) Object.assign(w, { qty: part(w.qty, left), held: w.held.map((p) => some(p, left)) });
+    return Object.assign(j, cut(left)), rest;
+  }
+  private runsOf = new Map<string, number>();
   /** The other way round: two runs of one order are one order again, with the parts of both. */
   private inOne(j: Job, rest: Job): void {
     const o = this.orderById.get(j.id)!, other = this.orderById.get(rest.id)!, gone = new Set(rest.wants.map((w) => w.id));
@@ -2282,7 +2296,8 @@ class Planner {
       const j = jobs.get(rc.id), d = done.get(rc.id), was = this.receiptDate(rc);
       this.receiptDates.set(rc.id, was);
       if (!j || !d) continue;
-      if (j.kind === "make") this.placed.set(rc.id, { steps: d.steps, end: d.end, out: d.ready < beyond ? toIso(d.out) : null, start: toIso(d.start), due: toIso(d.due), planned_start: toIso(j.start), planned_due: toIso(rc.due_date), frozen: j.frozen });
+      if (j.kind === "make") this.placed.set(rc.id, { steps: d.steps, end: d.end, out: d.ready < beyond ? toIso(d.out) : null, start: toIso(d.start), due: toIso(d.due), planned_start: toIso(j.start), planned_due: toIso(rc.due_date), frozen: j.frozen,
+        ...(d.runs ? { runs: d.runs.map((x) => ({ qty: x.qty, steps: x.steps, end: x.end, out: x.ready < beyond ? toIso(x.out) : null, start: toIso(x.start), due: toIso(x.due) })) } : {}) });
       if (j.kind === "make" || d.moved) {
         const all = d.ready < beyond ? d.lots : [...d.lots, [beyond, j.qty - sum(d.lots, (c) => c[1])] as Chunk];
         this.arrivals.set(rc.id, all.map(([on, q, , out]) => [on < beyond ? this.cameIn(rc, on, out) : on, q]));
@@ -2296,8 +2311,10 @@ class Planner {
       const on = this.receiptDates.get(rc.id)!, waits = waitsFor(rc.id), meant = expectedDate(rc), later = on > was;
       if (waits && (later || (j.kind === "make" && d.out > meant))) { // there the same morning, but no longer done the day before, when a customer could have fetched it
         const { r } = waits, got = sum(this.pegsOn(r).flatMap((p) => this.pegChunks(p)).filter(([x]) => x <= Math.max(r.date, this.start)), (c) => c[1]);
+        // what is made of the parts that are there, and when the rest is
+        const made = d.runs?.map((x) => `${g(x.qty)} ${x.ready < beyond ? `by ${toIso(x.out)}` : "not at all"}`);
         this.exc("FIRM_PARTS_LATE", "warning", `${rc.id}: ${f1(Math.max(0, r.qty - got))} of ${r.product} it needs ` + (waits.on < beyond ? `come only on ${toIso(waits.on)}` : "are not planned to come at all") +
-          (on < beyond ? `. It is planned for ${toIso(later ? on : d.out)}, not ${toIso(later ? was : meant)}` : ". It is not planned to be done"), { node: j.node, order: rc.id, when: r.date, qty: j.qty });
+          (made ? `. It is made in ${made.length} runs: ${made.slice(0, -1).join(", ")} and ${made.at(-1)}, not all by ${toIso(meant)}` : on < beyond ? `. It is planned for ${toIso(later ? on : d.out)}, not ${toIso(later ? was : meant)}` : ". It is not planned to be done"), { node: j.node, order: rc.id, when: r.date, qty: j.qty });
       }
     }
     this.sayLate(waitsFor, beyond);
@@ -2963,17 +2980,22 @@ class Planner {
  *  in hand, and then without holding any back. Where something was taken apart for a promise, also with it in one piece; and where customers have
  *  promises, also with those in line with the other orders: a promise that is kept anyway needn't make anybody wait. The one with the fewest goods
  *  late stays, as long as it keeps the promises as well. */
-const LIKE_ALWAYS: Way = { apart: [], sooner: 0, whole: false, inLine: false, byHour: false, asGiven: false, refilled: null, anew: false, leaves: false, gaps: false };
-type Made = { plan: Planned; late: ReturnType<Planner["late"]> };
-function planned(ds: Data, asPlanned?: Set<string>, whole?: Data): Made | null {
-  const once = (way: Way) => new Planner(ds, buildGraph(ds), way).work();
-  let way = LIKE_ALWAYS, best = once(way), late = best.late();
+const LIKE_ALWAYS: Way = { apart: [], oneGo: false, sooner: 0, whole: false, inLine: false, byHour: false, asGiven: false, refilled: null, anew: false, leaves: false, gaps: false };
+type Late = { qty: number; days: number; broken: number };
+type Made = { plan: Planned; late: Late };
+/** Fewer units too late, or as many by fewer days, and no more promises broken. */
+const betterFor = (n: Late, than: Late) => n.broken <= than.broken + EPS && (n.qty < than.qty - EPS || (n.qty < than.qty + EPS && n.days < than.days - EPS));
+/** The plan made in one way, and again in each other way that could be better for the customers. */
+function tried(ds: Data, way: Way): { way: Way; best: Planner; late: Late; inRuns: boolean } {
+  const once = (x: Way) => new Planner(ds, buildGraph(ds), x).work();
+  let best = once(way), late = best.late(), { inRuns } = best.again;
   const { behind, cut, anew, gap } = best.again, told = ds.promises.size > 0;
   const given = hasRuns(ds), refilled = late.qty > EPS ? best.reservesInTheWay() : new Map<Node, Day>();
   if (behind || cut || told || given || refilled.size || anew || gap) {
     const tryWay = (more: Partial<Way>) => {
       if (late.qty <= EPS) return;
       const next = { ...way, ...more }, planner = once(next), n = planner.late();
+      inRuns ||= planner.again.inRuns;
       if (n.qty < late.qty - EPS && n.broken <= late.broken + EPS) (way = next, best = planner, late = n);
     };
     if (behind) for (const sooner of [behind, Infinity]) tryWay({ sooner });
@@ -2985,13 +3007,22 @@ function planned(ds: Data, asPlanned?: Set<string>, whole?: Data): Made | null {
     if (anew) tryWay({ anew });
     if (gap || best.again.gap) tryWay({ gaps: true });
   }
+  return { way, best, late, inRuns };
+}
+function planned(ds: Data, asPlanned?: Set<string>, whole?: Data): Made | null {
+  let made = tried(ds, LIKE_ALWAYS);
+  if (made.inRuns) { // a firm order is worked in more than one go only where customers have less too late for it: it takes hours and parts others may need
+    const waiting = tried(ds, { ...LIKE_ALWAYS, oneGo: true });
+    if (!betterFor(made.late, waiting.late)) made = waiting;
+  }
+  const { way, best, late } = made;
   const firm = [...(asPlanned ?? [])], plan = best.outcome(asPlanned, whole);
   // Some of the firm orders may be pieces of a run that the plan has in one now, or parts bought for one: with those pieces left as they are, or all of
   // them, more of the orders can still be found
   if (!plan) {
     const runs = whole!.receipts.filter((r) => r.kind === "production" && firm.includes(r.id)).map((r) => ({ node: nodeKey(r.location, r.product), source: r.source, qty: r.qty, start: r.start_date }));
     for (const apart of runs.length ? [runs, "all" as const] : ["all" as const]) {
-      const cut = once({ ...way, apart }), found = new Set(firm), as = cut.outcome(found, whole);
+      const cut = new Planner(ds, buildGraph(ds), { ...way, apart }).work(), found = new Set(firm), as = cut.outcome(found, whole);
       if (as || found.size > asPlanned!.size) for (const id of found) asPlanned!.add(id);
       if (as) return { plan: as, late: cut.late() };
     }
@@ -3000,11 +3031,20 @@ function planned(ds: Data, asPlanned?: Set<string>, whole?: Data): Made | null {
 }
 /** Runs made firm for a day that is still to come. */
 const hasRuns = (ds: Data) => ds.receipts.some((r) => r.kind === "production" && r.start_date !== null && r.start_date >= ds.settings.planning_start);
-/** Every firm run first, on the day and hour it was given: a morning later, with nothing touched, they are still in time that way. */
+/** The plan with the firm orders where it had them, or another where customers get less too late: something has changed since they were made firm. Every
+ *  firm run goes first then, on the day and hour it was given, or all of them have their turn as any firm order has. */
 function asGiven(ds: Data, than: Made): Planned {
   if (than.late.qty <= EPS || !hasRuns(ds)) return than.plan;
-  const planner = new Planner(ds, buildGraph(ds), { ...LIKE_ALWAYS, asGiven: true }).work(), n = planner.late();
-  return n.qty < than.late.qty - EPS && n.broken <= than.late.broken + EPS ? planner.outcome()! : than.plan;
+  let best: { plan: () => Planned; late: Late } | null = null;
+  for (let oneGo = false; ; oneGo = true) {
+    const planner = new Planner(ds, buildGraph(ds), { ...LIKE_ALWAYS, asGiven: true, oneGo }).work(), late = planner.late();
+    if (!best || !betterFor(best.late, late)) best = { plan: () => planner.outcome()!, late };
+    if (oneGo || !planner.again.inRuns) break;
+  }
+  const own = planned(ds)!;
+  if (betterFor(own.late, best.late)) best = { plan: () => own.plan, late: own.late };
+  // (what is only a little sooner is no reason to move what was agreed)
+  return best.late.qty < than.late.qty - EPS && betterFor(best.late, than.late) ? best.plan() : than.plan;
 }
 
 /** Plan a validated dataset. coverage: per requirement, how much is on time and what holds up the rest. */

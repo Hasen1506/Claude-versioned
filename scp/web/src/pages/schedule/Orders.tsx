@@ -39,13 +39,13 @@ export function OrderDetail({ res, id, busy, onMove }: {
       title={`${o.id} · ${nm.prod(o.product)} · ${qty(o.qty)} units`}
       actions={
         <div className="row" style={{ gap: 6 }}>
-          <a className="btn sm" href={href("plan", "trace", o.id)}>Trace parts in Supply Plan →</a>
+          <a className="btn sm" href={href("plan", "trace", o.run_of ?? o.id)}>Trace parts in Supply Plan →</a>
           <button className="btn sm ghost" onClick={() => go("schedule", "board")}>Close</button>
         </div>
       }
     >
       <div className="grid-auto" style={{ marginBottom: 12 }}>
-        <StatTile label="Released" value={when(origin, o.release)} sub={o.firm ? "firm production order" : `planned to start ${day(o.mrp_start_date)}`} />
+        <StatTile label="Released" value={when(origin, o.release)} sub={o.run_of ? `a later run of ${o.run_of}: its parts come later` : o.firm ? "firm production order" : `planned to start ${day(o.mrp_start_date)}`} />
         <StatTile label="Due" value={when(origin, o.due)} sub="when customers need the first of it" />
         <StatTile label="Finishes" value={when(origin, o.completion)} sub={o.tardy ? `${qty(o.late_qty)} of ${qty(o.qty)} late for customers` : `${hours(-o.lateness_hours)} to spare`} />
         <StatTile label="Usable from" value={o.available_date ? day(o.available_date) : "—"} sub={o.days_late ? `${plural(o.days_late, "day")} after the plan's date` : "no later than the plan has it"}
@@ -135,7 +135,7 @@ export function Orders({ res }: { res: ScheduleResult }) {
                 const w = (Math.abs(o.lateness_hours) / maxAbs) * 50;
                 return (
                   <PickRow key={o.id} onPick={() => go("schedule", "board", o.id)}>
-                    <td><b>{o.id}</b> {o.firm && <Badge>firm</Badge>}{was.get(o.id) && <div className="faint small">was {was.get(o.id)}</div>}</td><td><Prod id={o.product} /></td><td className="num">{qty(o.qty)}</td>
+                    <td><b>{o.id}</b> {o.firm && <Badge>firm</Badge>}{was.get(o.id) && <div className="faint small">was {was.get(o.id)}</div>}{o.run_of && <div className="faint small">later run of {o.run_of}</div>}</td><td><Prod id={o.product} /></td><td className="num">{qty(o.qty)}</td>
                     <td>{when(origin, o.release)}</td>
                     <td>{o.missing_parts.length ? <Badge sev="error">missing</Badge> : o.held_for_parts > 0 ? <Badge sev="warning">waited {hours(o.held_for_parts)}</Badge> : <span className="faint">·</span>}</td>
                     <td>{when(origin, o.due)}</td><td>{when(origin, o.completion)}</td>

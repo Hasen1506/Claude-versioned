@@ -37,3 +37,13 @@ export function partsList(ds: Dataset, order: { source?: string | null; location
 export function stateDraws(ds: Dataset, rec: Receipt): Reservation[] {
   return (rec.reservations ??= (canonicalPlanInput(ds).receipts.find((r) => r.id === rec.id)?.reservations ?? []).map((v) => ({ ...v, date: toIso(v.date) })));
 }
+
+/** Split an open production order: `qty` of it, with its share of the parts still to be drawn, becomes an order of its own. Says its number. */
+export function splitOff(ds: Dataset, rec: Receipt, qty: number): string {
+  const id = freeNumber(ds, "WO"), share = qty / rec.qty, round = (x: number) => Math.round(x * 1e6) / 1e6, less = (x: number | null | undefined) => (x == null ? x : round(x - qty));
+  const draws = stateDraws(ds, rec), mine = draws.map((v) => ({ ...v, qty: round(v.qty * share) }));
+  (ds.receipts ??= []).push({ ...structuredClone(rec), id, qty, ordered_qty: qty, planned_as: null, planned_due: null, planned_nth: null, ...(rec.delivery_target_qty == null ? {} : { delivery_target_qty: qty }), reservations: mine, erp_ref: "", erp_sent: "", erp_generation: "" });
+  Object.assign(rec, { qty: round(rec.qty - qty), ordered_qty: less(rec.ordered_qty ?? rec.qty), ...(rec.delivery_target_qty == null ? {} : { delivery_target_qty: less(rec.delivery_target_qty) }) });
+  rec.reservations = draws.map((v, i) => ({ ...v, qty: round(v.qty - mine[i].qty) }));
+  return id;
+}
