@@ -3062,13 +3062,21 @@ function asGiven(ds: Data, than: Made): Made {
 }
 
 /** Plan a validated dataset. coverage: per requirement, how much is on time and what holds up the rest. */
+/** The plan of a company. Runs that were sent keep the hours the Schedule gave them, each step of them, as long as nobody has more too late for it: when a supplier
+ *  is late or days have passed, those hours can be in the way, and then the runs keep their days and their turn only. */
 export function planData(ds: Data): Planned {
+  const timed = (r: Data["receipts"][number]) => r.scheduled && Object.keys(r.step_hours).length > 0, made = madeOf(ds, timed);
+  if (made.late.qty <= EPS || !ds.receipts.some(timed)) return made.plan;
+  const free = madeOf(new Data({ ...ds, receipts: ds.receipts.map((r) => (timed(r) ? { ...r, step_hours: {} } : r)) }), () => false);
+  return free.late.qty < made.late.qty - EPS && betterFor(free.late, made.late) ? free.plan : made.plan;
+}
+function madeOf(ds: Data, timed: (r: Data["receipts"][number]) => boolean): Made {
   // An order made firm as the plan had it is the same order: as long as the plan still has it, being firm changes nothing for anybody
   const asPlanned = new Set(ds.receipts.filter((r) => r.planned_for !== null && r.qty > EPS && r.qty === (r.ordered_qty ?? r.qty) && !r.batches.length && (r.kind === "purchase" ? r.due_date : r.start_date ?? r.due_date) >= ds.settings.planning_start &&
     (r.confirmed_date ?? r.due_date) === r.due_date && (r.confirmed_qty ?? r.qty) === r.qty).map((r) => r.id));
-  // What has its dates from the Schedule keeps them and its hours, unless that makes more too late for customers
-  const kept = ds.receipts.some((r) => asPlanned.has(r.id) && r.scheduled) ? planned(ds) : null;
-  if (kept && kept.late.qty <= EPS) return kept.plan;
+  // What was sent keeps its hours: the plan makes no run of its own in its place, unless less is late with that
+  const kept = ds.receipts.some((r) => asPlanned.has(r.id) && timed(r)) ? planned(ds) : null;
+  if (kept && kept.late.qty <= EPS) return kept;
   // each time without those that aren't: twice, and up to six times while it is only a few that something new has changed
   for (let n = 0, lost = 0; asPlanned.size && n < (lost <= Math.max(3, asPlanned.size * 0.05) ? 6 : 2); n++) {
     lost = asPlanned.size;
@@ -3076,9 +3084,9 @@ export function planData(ds: Data): Planned {
     // (one bought or made for nothing now, because the plan orders it anew: not that way)
     if (plan && ds.receipts.every((r) => r.planned_for === null || asPlanned.has(r.id) || plan.plan.pegs.some((p) => p.supply_id === r.id))) {
       const other = n || less.receipts.length ? asGiven(ds, made!) : made!;
-      return kept && !(other.late.qty < kept.late.qty - EPS && betterFor(other.late, kept.late)) ? kept.plan : other.plan;
+      return kept && !(other.late.qty < kept.late.qty - EPS && betterFor(other.late, kept.late)) ? kept : other;
     }
     lost -= asPlanned.size;
   }
-  return (kept ?? planned(ds)!).plan;
+  return kept ?? planned(ds)!;
 }

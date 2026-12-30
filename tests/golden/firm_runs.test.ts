@@ -224,6 +224,18 @@ test("SENT-HOURS-02 asking whether a run could come later takes no changeover aw
   assert.deepEqual(runSchedule(ds).ops.map((o) => [o.order, o.setup_hours, o.end - o.setup_start]), [["WO-0001", 1, 5], ["WO-0003", 1, 5], ["WO-0002", 1, 5]]);
 });
 
+test("SENT-HOURS-03 the hours give way when a customer has less too late without them", () => {
+  // R1 makes 4 A on Monday the 4th from 6:00 to 10:00 and then 8 B, an hour each: 4 of the B are done at 14:00, the other 4 on Tuesday, a day late. Those hours are sent.
+  // Then the part of A slips to Wednesday the 6th. Monday from 6:00 on is free: all 8 B are done that day, and A is made on Wednesday, in time for Thursday.
+  const ds = parts({ makes: [["A", ["RA"], [["R1", 1]]], ["B", [], [["R1", 1]]]], receipts: [comesIn("RA", 4, "2027-01-04"), making("WO-0001", "A", 4, "2027-01-04", "2027-01-04", ["RA"]), { ...making("WO-0002", "B", 8, "2027-01-04", "2027-01-05", []), start_hour: 10 }],
+    demand: [dem(4, "2027-01-07", { id: "SO1", product: "A" }), dem(8, "2027-01-04", { id: "SO2", product: "B" })] });
+  ds.receipts[1].scheduled = ds.receipts[2].scheduled = true; // the shop floor has them in that turn
+  const sent = applySchedule(ds).dataset as any, at = (x: any) => runSchedule(x).ops.map((o) => [o.product, o.setup_start]);
+  assert.deepEqual([comes(sent).map((x) => x[1]), at(sent)], [[0, 4], [["A", 6], ["B", 10]]]);
+  sent.receipts[0].confirmed_date = "2027-01-06";
+  assert.deepEqual([comes(sent).map((x) => x[1]), at(sent)], [[0, 0], [["B", 6], ["A", 54]]]);
+});
+
 test("FIRM-RUN-14 pieces that are one run again on another unit of the machine are still found by their new name", () => {
   // A company made up from a seed, three units of each machine, the whole plan firm and a supplier late. Two pieces of a run, joined, found their place on another unit, and
   // a third was then compared with the piece that was gone: the plan stopped with an error.
