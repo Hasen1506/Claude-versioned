@@ -142,6 +142,19 @@ test("FIRM-RUN-13 what a run can begin with goes by the day its part is really m
   assert.deepEqual(runsOf(ds, "WO-0002"), [[40, "2027-01-06", "2027-01-06"], [40, "2027-01-12", "2027-01-12"]]);
 });
 
+test("FIRM-RUN-15 a plan with nothing firm yet is made as before, and what is made firm of it leaves room for a new order", () => {
+  // All on R2, 40 a day, and all of one part: X from RM, FG from SF and SF from RM. 80 RM are here, 40 come on Wednesday the 6th, and more takes until the end of the month. 80 X are
+  // wanted on Monday the 18th and 240 FG on Thursday the 21st. The first two weeks are made firm, and then 80 FG more are wanted on Monday the 11th.
+  // That makes 400, with parts for 120 before February: 280 are late at the least. For Monday the 11th, 80 SF go on R2 on Monday the 4th and Tuesday and 80 FG on Wednesday
+  // and Thursday; the last 40 RM are done in time for the 21st. So it is 280. With 120 SF and 120 FG firm in one line until the 15th, the new order would have only 40 in time.
+  const ds = parts({ makes: [["FG", ["SF"], [["R2", 0.2]]], ["SF", ["RM"], [["R2", 0.2]]], ["X", ["RM"], [["R2", 0.2]]]], here: { RM: 80 }, receipts: [comesIn("RM", 40, "2027-01-06")],
+    demand: [dem(80, "2027-01-18", { id: "SO1", product: "X" }), dem(240, "2027-01-21", { id: "SO2" })] });
+  const firm = firmOrders(ds, { ids: runPlan(ds).orders.filter((o) => o.convertible && o.start_date < "2027-01-15").map((o) => o.id) }).dataset as any;
+  const more = { ...firm, demand: [...firm.demand, dem(80, "2027-01-11", { id: "SO3" })] };
+  assert.equal(lateIn(more), 280);
+  assert.equal(comes(more).find((x) => x[0] === "D:SO3")![1], 0);
+});
+
 const hours = (ds: any, as?: Map<string, string>) => runSchedule(ds).ops.map((o) => [as?.get(o.order) ?? o.order, o.seq, o.resource, Math.round(o.setup_start * 100) / 100, o.end].join(" ")).sort();
 const names = (sent: any) => new Map<string, string>(sent.report.applied.map((a: any) => [a.receipt, a.order]));
 

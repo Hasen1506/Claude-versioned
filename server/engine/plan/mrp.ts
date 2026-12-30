@@ -2985,8 +2985,8 @@ type Late = { qty: number; days: number; broken: number };
 type Made = { plan: Planned; late: Late };
 /** Fewer units too late, or as many by fewer days, and no more promises broken. */
 const betterFor = (n: Late, than: Late) => n.broken <= than.broken + EPS && (n.qty < than.qty - EPS || (n.qty < than.qty + EPS && n.days < than.days - EPS));
-/** The plan made in one way, and again in each other way that could be better for the customers. */
-function tried(ds: Data, way: Way): { way: Way; best: Planner; late: Late; inRuns: boolean; plain: { way: Way; best: Planner; late: Late } } {
+/** The plan made in one way, and again in each other way that could be better for the customers. firm: the company has firm runs. */
+function tried(ds: Data, way: Way, firm: boolean): { way: Way; best: Planner; late: Late; inRuns: boolean; plain: { way: Way; best: Planner; late: Late } } {
   const once = (x: Way) => new Planner(ds, buildGraph(ds), x).work();
   let best = once(way), late = best.late(), { inRuns } = best.again;
   const { behind, cut, anew, gap } = best.again, told = ds.promises.size > 0;
@@ -3007,15 +3007,17 @@ function tried(ds: Data, way: Way): { way: Way; best: Planner; late: Late; inRun
     if (anew) tryWay({ anew });
     if (gap || best.again.gap) tryWay({ gaps: true });
   }
-  // a customer can still wait for a run that itself waits whole for its last part, though the runs that need its goods could begin with a part of them
+  // A customer can still wait for a run that itself waits whole for its last part, though the runs that need its goods could begin with a part of them.
+  // Only once there are firm runs: a plan with nothing firm can have less late that way on its first day, but made firm it has less room for a new order or a late supplier
   const plain = { way, best, late };
-  if (best.again.first) tryWay({ first: true });
+  if (firm && best.again.first) tryWay({ first: true });
   return { way, best, late, inRuns, plain };
 }
 function planned(ds: Data, asPlanned?: Set<string>, whole?: Data): Made | null {
-  let made = tried(ds, LIKE_ALWAYS);
+  const firmRuns = hasRuns(whole ?? ds);
+  let made = tried(ds, LIKE_ALWAYS, firmRuns);
   if (made.inRuns) { // a firm order is worked in more than one go only where customers have less too late for it: it takes hours and parts others may need
-    const waiting = tried(ds, { ...LIKE_ALWAYS, oneGo: true });
+    const waiting = tried(ds, { ...LIKE_ALWAYS, oneGo: true }, firmRuns);
     if (!betterFor(made.late, waiting.late)) made = waiting;
   }
   const { best, late, plain } = made;
@@ -3027,9 +3029,9 @@ function planned(ds: Data, asPlanned?: Set<string>, whole?: Data): Made | null {
     if (as || has.size > found.size) for (const id of has) found.add(id);
     return as;
   };
-  let as = having(best), of = late;
-  // They may have been made firm from the plan as it was without the last ways
-  if (!as && plain.best !== best) (as = having(plain.best), of = plain.late);
+  // (they were made firm from the plan as it was without the last way; with runs that were firm before them, it can have been the other one)
+  let as = having(plain.best), of = plain.late;
+  if (!as && plain.best !== best) (as = having(best), of = late);
   // Some may be pieces of a run that the plan has in one now, or parts bought for one: with those pieces left as they are, or all of them, more of the
   // orders can still be found
   const runs = whole!.receipts.filter((r) => r.kind === "production" && asPlanned.has(r.id)).map((r) => ({ node: nodeKey(r.location, r.product), source: r.source, qty: r.qty, start: r.start_date }));
