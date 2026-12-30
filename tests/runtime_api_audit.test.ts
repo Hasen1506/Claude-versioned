@@ -211,6 +211,8 @@ test("RT-6: emits hardened CSP with inline script hash and sends HSTS only over 
   const csp = String(page.headers["content-security-policy"] ?? "");
   assert.match(csp, /default-src 'self'/);
   assert.match(csp, /script-src 'self'/);
+  assert.match(csp, /script-src [^;]*https:\/\/apis\.google\.com/);
+  assert.match(csp, /frame-src 'self' https:\/\/[a-z0-9.-]+\.firebaseapp\.com/);
   assert.match(csp, /style-src 'self' 'unsafe-inline'/);
   assert.match(csp, /object-src 'none'/);
   assert.match(csp, /base-uri 'self'/);

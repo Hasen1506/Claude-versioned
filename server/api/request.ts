@@ -3,7 +3,9 @@
  * pages, and the company a planning call is about when the browser sends only what changed since its last save.
  */
 import crypto from "node:crypto";
+import fs from "node:fs";
 import http, { type IncomingHttpHeaders } from "node:http";
+import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { requireSignIn, sessionOf, type SignedIn } from "../accounts.ts";
 import { companyFor, datasetAt, workingCopy, type Actor, type Company, type Role } from "../company/records.ts";
@@ -200,15 +202,27 @@ export function inlineScriptHashes(html: string): string[] {
   }
   return [...out];
 }
+const FIREBASE_AUTH_ORIGIN = (() => {
+  try {
+    const file = process.env.SCP_FIREBASE_CONFIG || path.join(import.meta.dirname, "..", "..", "firebase-applet-config.json");
+    if (!fs.existsSync(file)) return "";
+    const authDomain = String((JSON.parse(fs.readFileSync(file, "utf8")) as { authDomain?: unknown }).authDomain ?? "").trim();
+    return /^[a-z0-9.-]+$/i.test(authDomain) ? `https://${authDomain}` : "";
+  } catch {
+    return "";
+  }
+})();
 export function cspFor(scriptHashes: string[] = []): string {
+  const scriptSrc = ["'self'", ...scriptHashes, ...(FIREBASE_AUTH_ORIGIN ? ["https://apis.google.com"] : [])].join(" ");
+  const frameSrc = ["'self'", ...(FIREBASE_AUTH_ORIGIN ? [FIREBASE_AUTH_ORIGIN] : [])].join(" ");
   return [
     "default-src 'self'",
-    `script-src ${["'self'", ...scriptHashes].join(" ")}`,
+    `script-src ${scriptSrc}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "connect-src 'self' ws: wss: https:",
     "font-src 'self' data:",
-    "frame-src 'self'",
+    `frame-src ${frameSrc}`,
     `frame-ancestors 'self' ${frames()}`.trim(),
     "object-src 'none'",
     "base-uri 'self'",
