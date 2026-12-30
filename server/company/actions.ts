@@ -26,7 +26,7 @@ export interface Ordered { kind: string; action: string; posting_date: string; p
 const each = (names: string[], act: Action): Record<string, Action> => Object.fromEntries(names.map((n) => [n, act]));
 const list = (x: unknown) => (Array.isArray(x) ? x : []);
 const as = <T>(p: Row) => p as unknown as T;
-const buy: Action = (ds, p, by) => purchasingAction(ds, as({ ...p, by: by.email }));
+const buy: Action = (ds, p, by) => purchasingAction(ds, as({ ...p, by: by.email || by.id }));
 const sell: Action = (ds, p) => salesAction(ds, as(p));
 const take: Action = (ds, p) => salesOrder(ds, as<OrderRequest>(p));
 const post: Action = (ds, p, by) => postActual(ds, as({ ...p, counted_by: by.id }));

@@ -93,7 +93,14 @@ function packStep(packs: (number | null)[]): number | null {
   try {
     return roundingStep(packs);
   } catch {
-    const all = packs.filter((x): x is number => !!x), last = all[all.length - 1];
+    const all = packs.filter((x): x is number => typeof x === "number" && Number.isFinite(x) && x > 1e-12);
+    if (!all.length) return null;
+    const whole = all.filter((x) => Math.abs(x - Math.round(x)) <= 1e-9);
+    if (whole.length) {
+      // Keep whole-unit pack multiples (e.g., [2, 1/3] -> 2) instead of rounding up by a repeating-decimal pack.
+      try { return roundingStep(whole); } catch { /* fall through */ }
+    }
+    const last = all[all.length - 1];
     return Math.ceil(Math.max(...all) / last - 1e-9) * last;
   }
 }

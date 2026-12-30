@@ -211,3 +211,31 @@ test("the page's own two steps stay small: what changed travels, not the company
   const now = await owner.open(id);
   assert.deepEqual([now.dataset.demand!.length, now.meta.revision], [was + 1, 2]);
 });
+
+test("purchasing actions fall back to actor id when email is empty so the same API key cannot approve two release levels", async () => {
+  const { perform } = await import("../../server/company/actions.ts");
+  const { ds, po, line } = ordered();
+  ds.purchase_orders![0].approved = false;
+  ds.purchase_orders![0].approvals = [];
+  ds.purchasing = {
+    ...(ds.purchasing ?? {}),
+    release_levels: [
+      { name: "Buyer", min_value: 0, approvers: [] },
+      { name: "Director", min_value: 0, approvers: [] },
+    ],
+  } as Dataset["purchasing"];
+  const keyActor = { id: "key:k1", email: "" };
+  const first = perform(ds, { kind: "purchasing", action: "approve", posting_date: DAY, parameters: { po } }, keyActor);
+  assert.equal(first.dataset.purchase_orders![0].approvals![0].by, "key:k1");
+  assert.equal(first.dataset.purchase_orders![0].approved, false);
+  assert.throws(
+    () => perform(first.dataset, { kind: "purchasing", action: "approve", posting_date: DAY, parameters: { po } }, keyActor),
+    /needs someone else/,
+  );
+  const second = perform(first.dataset, { kind: "purchasing", action: "approve", posting_date: DAY, parameters: { po } }, { id: "key:k2", email: "" });
+  assert.equal(second.dataset.purchase_orders![0].approvals![1].by, "key:k2");
+  assert.equal(second.dataset.purchase_orders![0].approved, true);
+  const recv = perform(second.dataset, { kind: "purchasing", action: "receive", posting_date: DAY, parameters: { po, lines: [{ id: line, qty: 30 }] } }, keyActor);
+  const inv = perform(recv.dataset, { kind: "purchasing", action: "enter_invoice", posting_date: DAY, parameters: { po, reference: "KEY-INV-1", lines: [{ id: line, order: line, qty: 30, price: 10 }] } }, keyActor);
+  assert.equal(inv.dataset.supplier_invoices![0].entered_by, "key:k1");
+});

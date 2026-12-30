@@ -32,7 +32,7 @@ async function read(who: Who | null, path: string) {
   return r.ok;
 }
 async function list(who: Who | null, parent: string, collectionId: string) {
-  const r = await post(`http://${process.env.FIRESTORE_EMULATOR_HOST}/v1/${root}${parent}:runQuery`, { structuredQuery: { from: [{ collectionId }] } }, who?.token);
+  const r = await post(`http://${process.env.FIRESTORE_EMULATOR_HOST}/v1/${root}${parent}:runQuery`, { structuredQuery: { from: [{ collectionId }], limit: 100 } }, who?.token);
   return r.ok;
 }
 const profile = (uid: string, more = {}) => ({ uid: s(uid), email: s(`alice.${run}@example.com`), displayName: s("A"), theme: s("light"), font: s("inter"), ...more });
@@ -43,21 +43,16 @@ before(async () => {
   if (skip) return;
   await loadRules();
   const email = `server@${CONFIG.projectId}.firebaseapp.com`;
-  await auth("signUp", { email, password: PASSWORD });    // as the console makes it: never proven, there is no mailbox
+  await auth("signUp", { email, password: PASSWORD });    // unverified self-signup must never reach /server/*
   server = { uid: "", token: (await auth("signInWithPassword", { email, password: PASSWORD, returnSecureToken: true })).body.idToken };
   [alice, bob, unproven] = [await person("alice"), await person("bob"), await person("unproven", false)];
 });
 
-test("what the server keeps is open to the server's own user and to nobody else", { skip }, async () => {
-  assert.equal(await write(server, "server/x", { f: s("start") }, { now: [] }), true);
-  assert.equal(await read(server, "server/x"), true);
-  for (const who of [alice, unproven, null]) {
+test("what the server keeps is closed to all client auth callers, including unverified server@ sign-ups", { skip }, async () => {
+  for (const who of [server, alice, unproven, null]) {
     assert.deepEqual([await read(who, "server/x"), await list(who, "", "server"), await write(who, "server/x", { f: s("mine") }, { now: [] })], [false, false, false]);
   }
   assert.equal(await read(server, `users/${alice.uid}`), false, "nor may it look at people's private copies");
-  // the address is taken, so nobody can sign up as the server and reach what it keeps
-  const twice = await auth("signUp", { email: `server@${CONFIG.projectId}.firebaseapp.com`, password: "somebody else's password" });
-  assert.deepEqual([twice.ok, twice.body.error?.message], [false, "EMAIL_EXISTS"]);
 });
 
 test("a person's profile and cloud companies are theirs alone, and only a proven address may write", { skip }, async () => {

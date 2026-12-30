@@ -520,10 +520,10 @@ function compete(
   let sigma = flat(n > 1 ? sd(cleanFull) : mean(cleanFull) * 0.5, steps);
   let sigmaOneStep: number | null = null;
   if (champion) {
-    // How far the forecast misses an ordinary period, from every period of the last season (a handful of errors says little
-    // about how large the next one is). Known from today, past and target alike are the cleaned demand: a promotion, a
-    // stock-out or a one-off the forecast isn't meant to hit says nothing about the usual spread. The weights of an average
-    // come from origins that don't overlap the periods it is measured on (ED-7).
+    // Model selection and backtest accuracy metrics above remain strictly causal (getTrain(o) vs rawY, ED-6).
+    // Safety-stock spread (sigma) below calibrates ordinary-period residual error retrospectively on cleanFull
+    // so known promos, stock-outs, and confirmed one-offs do not inflate safety stock (LOTS-04).
+    // Stacked weights still purge overlapping horizons (ED-7).
     const miss: number[][] = Array.from({ length: h }, () => []);
     const least = Math.min(origins[0], Math.max(settings.minHistory, 2, ...membersOf(champion).map((m) => m.min)));
     for (let o = Math.max(least, n - Math.max(season, 12, h)); o < n; o++) {

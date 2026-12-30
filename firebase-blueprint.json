@@ -110,14 +110,14 @@
     },
     "ServerPart": {
       "title": "ServerPart",
-      "description": "Server-owned state document managed exclusively by the verified server Firebase Auth user.",
+      "description": "Server-owned state document managed exclusively by the backend IAM service account (closed to all client auth callers in firestore.rules).",
       "type": "object"
     }
   },
   "firestore": {
     "/server/{part}": {
       "schema": { "$ref": "#/entities/ServerPart" },
-      "description": "Server-managed accounts and company storage, accessible exclusively to the verified server Firebase Auth account (email_verified == true and sign_in_provider == 'password')."
+      "description": "Server-managed accounts and company storage, closed to all client auth tokens in firestore.rules (accessed by backend IAM service account; Starter Tier password mode requires pinned verified UID per docs/AI_STUDIO.md)."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },

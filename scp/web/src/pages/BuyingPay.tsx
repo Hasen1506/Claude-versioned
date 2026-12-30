@@ -155,7 +155,7 @@ export function Invoices({ res, ds, sel, po }: { res: PurchasingView; ds: Datase
   const postingDate = on || (domestic ? picked.reduce((latest, g) =>
     g.last_receipt && g.last_receipt > latest ? g.last_receipt : latest,
     ds.settings.planning_start) : ds.settings.planning_start);
-  const minorOf = (g: (typeof picked)[number]) => roundedMinorProduct(Number(line(g.order).qty || g.qty), g.price ?? 0, precision);
+  const minorOf = (g: (typeof picked)[number]) => roundedMinorProduct(Number(line(g.order).qty || g.qty), Number(line(g.order).price || g.price || 0), precision);
   const netMinor = domestic ? picked.reduce((sum, g) => sum + minorOf(g), 0n) : 0n;
   const minorAt = new Map<number, bigint>();
   if (domestic) for (const g of picked) {
@@ -163,11 +163,12 @@ export function Invoices({ res, ds, sel, po }: { res: PurchasingView; ds: Datase
     minorAt.set(rate, (minorAt.get(rate) ?? 0n) + minorOf(g));
   }
   const safeNet = Number.isSafeInteger(Number(netMinor));
+  const safeTax = [...minorAt].every(([, n]) => Number.isSafeInteger(Number(n)));
   const taxMinor = domestic ? (tax === "" ? [...minorAt].reduce((sum, [rate, n]) => sum + roundedMinorProduct(Number(n), rate, 0), 0n)
     : roundedMinorProduct(Number(tax), 1, precision)) : 0n;
   const totalMinor = Number(netMinor + taxMinor);
   const invoiceTotal = domestic
-    ? safeNet && Number.isSafeInteger(totalMinor) ? totalMinor / 10 ** precision : null
+    ? safeNet && safeTax && Number.isSafeInteger(totalMinor) ? totalMinor / 10 ** precision : null
     : round2(net + (tax === "" ? taxDue : Number(tax)));
   const enter = async () => (!foreign || await rateRight(ds, billCur, fx)) && run("enter_invoice", "", {
     supplier, date: postingDate, reference: ref, tax: tax === "" ? null : Number(tax), delivery_costs: Number(freight || 0),

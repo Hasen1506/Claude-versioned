@@ -33,9 +33,13 @@ for (const [what, need, lot, pack, lots, told] of [
   test(`LOTS-01 ${what}: ${lots.join(" + ")}`, () => { assert.deepEqual(bought(need, lot, pack), { lots, told }); });
 }
 
-test("LOTS-02 a pack that no whole number of pieces fills doesn't stop the plan", () => {
+test("LOTS-02 a pack that no whole number of pieces fills doesn't stop the plan", async () => {
   // A third of a piece per pack, and whole pieces: 30 is 90 packs.
   assert.deepEqual(bought(30, {}, 1 / 3).lots, [30]);
+  const { applyModifiers } = await import("../../server/engine/plan/lotsize.ts");
+  assert.deepEqual(applyModifiers(1.2, { mins: [], roundings: [1, 1 / 3], maxes: [] }), [2]);
+  assert.deepEqual(applyModifiers(2.2, { mins: [], roundings: [2, 1 / 3], maxes: [] }), [4]);
+  assert.deepEqual(applyModifiers(1.5, { mins: [], roundings: [1, 1 / 3, 2], maxes: [] }), [2]);
 });
 
 // ---- assemble to order: a load for an order and a forecast ----
