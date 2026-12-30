@@ -4829,6 +4829,8 @@ export interface components {
     };
     "ScheduledOrder": {
       "id": string;
+      /** The firm order this is a later run of: it is worked in more than one go, because a part of it comes later. */
+      "run_of"?: string;
       "location": string;
       "product": string;
       "group": string;

@@ -23,6 +23,7 @@ export interface PartNeed { product: string; qty: number; needHr: number; pool: 
 
 export interface SchedOrderSpec {
   id: string;
+  order: string; // the order it is a run of: a firm order may be worked in more than one
   location: string;
   product: string;
   group: string;
@@ -64,6 +65,18 @@ export interface SchedOrderSpec {
     labor: string | null;
     before: ((hr: number) => number) | null; // the same between the machine before it and this one
   }[];
+}
+
+/** Of a list one after the other, the `qty` that come after the first `from`: of each how much, and how much of it is before that. */
+function cutFrom<T extends { qty: number }>(list: T[], from: number, qty: number): [of: T, qty: number, off: number][] {
+  const out: [T, number, number][] = [];
+  let at = 0;
+  for (const x of list) {
+    const off = Math.max(0, from - at), n = Math.min(x.qty - off, from + qty - Math.max(at, from));
+    if (n > 1e-9) out.push([x, n, off]);
+    at += x.qty;
+  }
+  return out;
 }
 
 export function buildOrderSpecs(
@@ -181,6 +194,7 @@ export function buildOrderSpecs(
   // Collect both firmed production receipts & planned make orders inside scheduling horizon
   const rawOrders: {
     id: string;
+    order: string;
     location: string;
     product: string;
     qty: number;
@@ -199,6 +213,7 @@ export function buildOrderSpecs(
     const estStart = r.start_date ?? (source ? toIso(scheduleMake(data, source, r.qty, { available: toDay(r.due_date) }).start_date) : r.due_date);
     rawOrders.push({
       id: r.id,
+      order: r.id,
       location: r.location,
       product: r.product,
       qty: r.qty,
@@ -214,6 +229,7 @@ export function buildOrderSpecs(
   for (const o of allMakePlanned) {
     rawOrders.push({
       id: o.id,
+      order: o.id,
       location: o.location,
       product: o.product,
       qty: o.qty,
@@ -228,11 +244,22 @@ export function buildOrderSpecs(
   const pools = new Map<string, Want[]>();
   const dated = new Set(data.batches.filter((b) => b.expires_on !== null).map((b) => b.product));
   const goesOff = (product: string) => dated.has(product) || !!(data.productById.get(product)?.shelf_life_days && data.batchManaged(product));
-  const here = new Set(rawOrders.map((o) => o.id));
+  const here = new Map(rawOrders.map((o) => [o.id, o]));
+  /** The goes a firm order is worked in, each a run of this schedule: the first has the order's own number. */
+  const inRuns = (o: (typeof rawOrders)[number]): { ord: typeof o; from: number; at: Placed | null }[] => {
+    const at = placed.get(o.id) ?? null;
+    let from = 0;
+    return at?.runs?.map((x, i) => {
+      const ord = { ...o, id: i ? `${o.id}/${i + 1}` : o.id, qty: x.qty, startDate: x.start };
+      from += x.qty;
+      return { ord, from: from - x.qty, at: { ...at, steps: x.steps, end: x.end, out: x.out, start: x.start, due: x.due } };
+    }) ?? [{ ord: o, from: 0, at }];
+  };
   let withoutRouting = 0;
   const specs: SchedOrderSpec[] = [];
 
-  for (const ord of rawOrders) {
+  for (const whole of rawOrders) for (const { ord, from, at } of inRuns(whole)) {
+    const share = whole.qty > 0 ? ord.qty / whole.qty : 1, before = whole.qty > 0 ? from / whole.qty : 0; // its part of what the order takes, and what the runs before it take
     const ps = psById.get(ord.sourceId) ?? (ds.production_sources ?? []).find((p) => p.location === ord.location && p.product === ord.product);
     const source = data.productionSourceById.get(ps?.id ?? ""), enter = source ? entering(source) : null;
     const steps: SchedOrderSpec["steps"] = [], cal = locationCalendar(data, ord.location), rank = new Map((source?.operations ?? []).map((op, i) => [op.seq, i]));
@@ -258,8 +285,8 @@ export function buildOrderSpecs(
     const group = prod?.setup_group || prod?.family || ord.product;
     const releaseDay = day(ord.startDate);
     const releaseHr = releaseDay * 24 + dayStart;
-    const wants = wantsOf(ord.id, ord.location, ord.product);
-    const reserved = planned.get(ord.id)?.sales_order ?? firm.get(ord.id)?.sales_order ?? "", pooled = [ord.location, ord.product, reserved].join("\u0001");
+    const all = wantsOf(ord.order, ord.location, ord.product), wants = share < 1 ? cutFrom([...all].sort((a, b) => a.byHr - b.byHr), from, ord.qty).map(([w, qty]) => ({ ...w, qty, units: (w.units * qty) / w.qty })) : all;
+    const reserved = planned.get(ord.order)?.sales_order ?? firm.get(ord.order)?.sales_order ?? "", pooled = [ord.location, ord.product, reserved].join("\u0001");
     const pool = pools.get(pooled) ?? pools.set(pooled, []).get(pooled)!;
     pool.push(...wants);
     const dueHr = wants[0]?.byHr ?? day(ord.needDate) * 24 + 24 + turn;
@@ -268,21 +295,29 @@ export function buildOrderSpecs(
     const missingParts: string[] = [], loose: PartNeed[] = [];
     let partsReadyHr = releaseHr;
     const usedAt = new Map((source ? needs(data, source) : []).map((n) => [n.product, n.operation]));
-    for (const r of partsOf.get(ord.id) ?? []) {
+    for (const r of partsOf.get(ord.order) ?? []) {
       const cover = reqCoverage.get(r.id);
       if (!cover) continue;
-      if (cover.arrives === null) {
+      let had = 0;
+      const comes = (cover.comes ?? []).map((c) => ({ ...c, at: (had += c.qty) - c.qty })), used = new Map<string, number>();
+      const mine = share < 1 ? cutFrom(comes, before * had, share * had).map(([c, qty, off]) => ({ ...c, qty, off })) : comes.map((c) => ({ ...c, off: 0 }));
+      if (cover.arrives === null && (share === 1 || mine.some((c) => c.day === null))) {
         missingParts.push(r.product);
         continue;
       }
       const at = rank.get(usedAt.get(r.product) ?? -1) ?? 0, step = steps.find((x) => rank.get(x.seq)! >= at) ?? steps[0], needHr = Math.max(releaseHr, day(r.date) * 24 + dayStart);
-      const part: PartNeed = { product: r.product, qty: r.qty, needHr, pool: null, comes: [], made: [] };
-      for (const { supply, day: on, qty } of cover.comes ?? []) {
+      const part: PartNeed = { product: r.product, qty: r.qty * share, needHr, pool: null, comes: [], made: [] };
+      for (const { supply, day: on, qty, at: was, off } of mine) {
         if (supply && here.has(supply)) {
           // made in this same schedule: there as that run hands it over
-          const same = part.made.find((m) => m.id === supply);
-          if (same) same.qty += qty;
-          else part.made.push({ id: supply, from: after.get(`${supply}\u0001${r.id}`) ?? 0, qty });
+          if (!used.has(supply)) used.set(supply, (after.get(`${supply}\u0001${r.id}`) ?? 0) + off + comes.reduce((q, c) => q + (c.supply === supply && c.at < was ? c.qty : 0), 0));
+          const first = used.get(supply)!;
+          used.set(supply, first + qty);
+          for (const [m, n, skip] of cutFrom(inRuns(here.get(supply)!).map((x) => ({ id: x.ord.id, qty: x.ord.qty })), first, qty)) {
+            const same = part.made.find((x) => x.id === m.id);
+            if (same) same.qty += n;
+            else part.made.push({ id: m.id, from: skip, qty: n });
+          }
           continue;
         }
         const hr = supply ? day(on!) * 24 + dayStart : 0;
@@ -316,6 +351,7 @@ export function buildOrderSpecs(
 
     specs.push({
       id: ord.id,
+      order: ord.order,
       location: ord.location,
       product: ord.product,
       group,
@@ -337,7 +373,7 @@ export function buildOrderSpecs(
       partsReadyHr,
       missingParts,
       totalWorkHours,
-      placed: placed.get(ord.id) ?? null,
+      placed: at,
       after: tail,
       rests: !!source?.operations.at(-1)?.queue_workdays,
       parts: loose,

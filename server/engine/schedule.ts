@@ -1,6 +1,6 @@
 import { addDays, computePlanBundle, diffDays } from "./core.ts";
 import { memoizeEngine } from "./cache.ts";
-import { freeNumber, reservationsOf } from "./firm.ts";
+import { freeNumber, reservationsOf, splitOff } from "./firm.ts";
 import { suggested } from "./suggestions.ts";
 import { canonicalPlanInput } from "./plan/input.ts";
 import { toDay } from "./plan/time.ts";
@@ -270,6 +270,13 @@ function send(ds: Dataset, sched: Pick<ScheduleResult, "ops" | "orders"> & { ok?
   const data = canonicalPlanInput(ds), dayStart = ds.scheduling?.day_start_hour ?? 6;
   const turn = dayTurn((ds.resources ?? []).map((r) => buildResourceClock(data, r, toDay(origin), 14, dayStart)), dayStart), dayOf = (hr: number) => Math.max(0, Math.floor((hr - turn) / 24));
 
+  // a firm order that is worked in more than one go is split: each run is sent with dates of its own, as an order of its own
+  const runs = new Map<string, string>(), family = (id: string) => sched.orders.filter((o) => o.id === id || o.run_of === id);
+  for (const root of new Set(sched.orders.flatMap((o) => (o.run_of && (!idFilter || family(o.run_of).some((x) => idFilter.has(x.id))) ? [o.run_of] : [])))) {
+    const rec = next.receipts.find((r) => r.id === root), all = family(root);
+    if (rec && all.every((o) => o.finish_date !== null)) for (const o of all) if (o.run_of) runs.set(o.id, splitOff(next, rec, o.qty));
+    for (const o of all) idFilter?.add(o.id);
+  }
   for (const ord of sched.orders) {
     if (idFilter && !idFilter.has(ord.id)) continue;
     const orderOps = opsByOrder.get(ord.id) ?? [];
@@ -278,7 +285,8 @@ function send(ds: Dataset, sched: Pick<ScheduleResult, "ops" | "orders"> & { ok?
     if (ord.finish_date === null) { skipped[ord.id] = "could not be scheduled: crew or tool unavailable"; continue; }
     const newDueDate = ord.finish_date;
 
-    const existing = next.receipts.find((r) => r.id === ord.id), proposal = planned.get(ord.id);
+    if (ord.run_of && !runs.has(ord.id)) { skipped[ord.id] = `a part of ${ord.run_of} never comes: that run can't be given dates yet`; continue; }
+    const existing = next.receipts.find((r) => r.id === (runs.get(ord.id) ?? ord.id)), proposal = planned.get(ord.id);
     const source = data.productionSourceById.get(existing?.source ?? proposal?.source_id ?? "");
     if (!existing && !proposal) { skipped[ord.id] = "not in the current plan: plan again"; continue; }
     if (proposal && !proposal.convertible) { skipped[ord.id] = "it covers a forecast of a product assembled to order: the customer's order makes it firm"; continue; }
@@ -307,7 +315,7 @@ function send(ds: Dataset, sched: Pick<ScheduleResult, "ops" | "orders"> & { ok?
         due_date: newDueDate,
         was_start: ord.mrp_start_date,
         was_due: wasDue,
-        new: false,
+        new: runs.has(ord.id),
       });
     } else {
       // Firm the planned make order with exact scheduled dates
