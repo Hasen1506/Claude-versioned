@@ -1172,7 +1172,7 @@ export class Fit {
     // a firm order has a day of its own, and the hour the first who takes of it needs it: that can be later
     const asked = j.firm && j.serves.length ? Math.min(...j.serves.map((s) => this.from(j, s))) : -Infinity, taken = asked > -Infinity ? this.doneBy(j, { hr: asked, day: this.dayDone(asked) }) : -Infinity, fixed = !need && !!this.rests;
     // (one that is fixed works overtime for that, or begins with the parts that are there)
-    const due = need ? this.doneBy(j, need) : fixed ? Math.max(taken, this.doneBy(j, { hr: this.morning(this.last(j) + 1), day: this.last(j) })) : Infinity, by = Math.min(due, this.latest.get(j.id) ?? Infinity);
+    const due = need ? this.doneBy(j, need) : fixed ? (taken > -Infinity ? taken : this.doneBy(j, { hr: this.morning(this.last(j) + 1), day: this.last(j) })) : Infinity, by = Math.min(due, this.latest.get(j.id) ?? Infinity);
     this.dueBy.set(j.id, { hr: need ? due : Infinity, day: need?.day ?? Infinity });
     const leads = (from: number) => (lead === null || !need ? false : this.ready(j, this.dayOf(from), idle ? null : from).out > need.day);
     let at = this.forward(j, steps, first), ot = 0; // the hour until which overtime is worked

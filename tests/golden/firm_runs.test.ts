@@ -95,6 +95,9 @@ test("FIRM-RUN-10 an order that was sent works the overtime it needs for its day
   const ds = shop({ wanted: [[50, "2027-01-05"]], machine: { overtime_hours_per_day: 4 }, settings: { capacity_overtime: true }, order: { scheduled: true, start_hour: 6, qty: 50, due_date: "2027-01-05", reservations: [{ location: "P", product: "RM", date: "2027-01-05", qty: 50 }] } });
   ds.location_products[1].on_hand = 50;
   assert.deepEqual([runSchedule(ds).ops.map((o) => [o.order, o.end]), comes(ds)], [[["WO-0001", 24 + 16]], [["D:SO1", 0, "2027-01-05"]]]);
+  // Sent with Wednesday as its day, for a customer who wants it on Tuesday: it works on that evening all the same.
+  ds.receipts[1].due_date = "2027-01-06";
+  assert.deepEqual(comes(ds), [["D:SO1", 0, "2027-01-05"]]);
 });
 
 const seeds = (n: number) => [...Array(n).keys()].map((i) => i + 1).flatMap((s): [string, any][] => [[`r${s}`, company(s)], [`m${s}`, mixed(s)], [`w${s}`, workshop(s)], [`t${s}`, twoStages(s)]]);
