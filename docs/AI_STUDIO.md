@@ -6,25 +6,20 @@ so there the server keeps accounts, companies, histories and saved plans in the 
 
 ## Before publishing: let the server into its database
 
-On a standard Google Cloud project you own (not the Starter Tier), give the Cloud Run service account *Cloud Datastore User*
-and leave `SCP_STORE_PASSWORD` unset; the repository's `firestore.rules` keeps `/server/{part=**}` closed to all client callers.
-
-On the Starter Tier (where the server signs in as a dedicated Firebase Email/Password user via `SCP_STORE_PASSWORD`):
+The server signs in to Firebase as a user of its own, and `firestore.rules` opens the collection `server` to that user
+alone. Do this once, in this order.
 
 1. **Make the user.** [Firebase console](https://console.firebase.google.com) → the project `gen-lang-client-0028713952` →
-   *Authentication* → *Sign-in method*: turn on **Email/Password** (and disable public self-signup if only the server uses it).
-   Then *Users* → *Add user*:
+   *Authentication* → *Sign-in method*: turn on **Email/Password**. Then *Users* → *Add user*:
    - e-mail `server@gen-lang-client-0028713952.firebaseapp.com` (exactly this; no mailbox is needed),
    - a password of 20 characters or more made by a password manager.
 
-   Mark `emailVerified: true` once via the Admin SDK or Identity Toolkit `accounts:update` API and note the user's immutable **UID**.
-   Do **not** grant `/server/*` access by email alone — pin the exact `request.auth.uid` and require `email_verified == true`.
+   If the console says the address exists already and you did not make it, delete that user and add it again.
 2. **Give the app the password.** AI Studio → *Settings* → *Secrets*: add `SCP_STORE_PASSWORD` with that password. Don't put
    it in the chat, the code or GitHub.
 3. **Publish the rules.** Firebase console → *Firestore Database* → choose the database
    `ai-studio-claudeversioned-fa9d68f7-88fc-408e-b0db-5afe27636645` → *Rules*: replace what is there with this repository's
-   `firestore.rules` (keeping `/server/{part=**}` closed for IAM mode, or adding a UID-pinned + `email_verified == true` rule for
-   Starter Tier password mode) and publish.
+   `firestore.rules` and publish.
 4. **Check who may sign up.** In the same *Secrets* panel, `SCP_SIGNUP` is `open` (anyone), `invite` (people a company
    owner invited) or `closed`. Anything else, such as `false`, counts as `closed`. The first account can always be made.
 5. **Bring in the code**: AI Studio → *Settings* → *GitHub* → pull, then publish.

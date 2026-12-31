@@ -7,11 +7,18 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Server storage (/server/*) is accessed exclusively via backend IAM service account
-    // (byService() in server/firestore.ts), never by client auth tokens.
-    // On Starter Tier deployments without IAM, see docs/AI_STUDIO.md for pinning an exact verified UID.
-    match /server/{part=**} {
-      allow read, write: if false;
+    // What the server keeps (accounts, companies): its own user only. The user is made by hand in Firebase
+    // Authentication before these rules are published; its address is under this project's own domain.
+    match /server/{part} {
+      allow read, write: if isServer();
+    }
+
+    // Not `isVerified()`: a user made in the console is never marked verified and this address has no mailbox to prove, so
+    // asking for it shuts the server out of its own database. An address can be held once, so nobody can sign up as it.
+    function isServer() {
+      return isSignedIn()
+        && request.auth.token.email == 'server@gen-lang-client-0028713952.firebaseapp.com'
+        && request.auth.token.firebase.sign_in_provider == 'password';
     }
 
     // Reusable hardened primitives
