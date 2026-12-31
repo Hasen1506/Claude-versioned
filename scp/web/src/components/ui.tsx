@@ -1,7 +1,7 @@
 import { GLOSSARY } from "../lib/glossary";
 import { Children, cloneElement, isValidElement, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { showDetail } from "./detail";
-import { useReadOnly } from "../state/store";
+import { useReadOnly, useStore } from "../state/store";
 
 export type Severity = "error" | "warning" | "info" | "ok";
 
@@ -346,11 +346,13 @@ export function PickRow({ onPick, selected, cell = 0, children }: { onPick: () =
 export function RunButton({ running, has, onClick, disabled, first = "Calculate", testId }: {
   running: boolean; has: boolean; onClick: () => void; disabled?: boolean; first?: string; testId?: string;
 }) {
+  // a page without its first result waits for "Plan everything" too, whose steps before it take a moment
+  const planning = useStore((s) => !!s.planning), busy = running || (!has && planning);
   // once a page has its figures this is the lesser button: an out-of-date page says so and offers it in full
   return (
-    <button type="button" className={has ? "btn ghost run-again" : "btn primary"} onClick={onClick} data-testid={testId} disabled={running || disabled}
+    <button type="button" className={has ? "btn ghost run-again" : "btn primary"} onClick={onClick} data-testid={testId} disabled={busy || disabled} aria-busy={busy || undefined}
       title="Recalculate this page from the current data. Plan everything, top right, recalculates every page.">
-      {running ? "Calculating…" : has ? <><span className="run-mark" aria-hidden>↻</span><span className="run-word">Recalculate</span></> : first}
+      {busy ? "Calculating…" : has ? <><span className="run-mark" aria-hidden>↻</span><span className="run-word">Recalculate</span></> : first}
     </button>
   );
 }

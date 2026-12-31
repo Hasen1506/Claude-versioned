@@ -77,6 +77,14 @@ test("a letter goes to a page only after g, also in the first second after openi
   await expect(page).toHaveURL(/plan\/week$/);
 });
 
+test("while the first plan is worked out the page says so, and is not taken for finished", async ({ page }) => {
+  await page.route(/\/api\/plan\?/, async (r) => { await new Promise((done) => setTimeout(done, 2_000)); await r.continue(); });
+  const opened = openExample(page, "chennai_port_pumps", "plan/week");
+  await expect(page.locator("main .empty h2")).toHaveText("Working out the plan…");
+  await opened;
+  expect(await page.locator("main table.t tbody tr").count()).toBeGreaterThan(0);
+});
+
 test("the keys leave typing alone and can be switched off", async ({ page }) => {
   await openExample(page, "chennai_port_pumps", "buying");
   const find = page.locator("main").getByLabel("Find requisitions");
