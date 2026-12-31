@@ -60,14 +60,15 @@ function gcdBig(a: bigint, b: bigint): bigint {
   return x;
 }
 
-/** Least common multiple of active positive rounding multiples (handles decimals up to 6 places). */
+/** Least common multiple of active positive rounding multiples (handles decimals up to 6 places; one that goes on after them,
+ *  such as a third, shares none). */
 export function roundingStep(roundings: (number | null | undefined)[]): number | null {
   const vals = [...new Set(roundings.filter((r): r is number => typeof r === "number" && Number.isFinite(r) && r > 1e-12))];
   if (vals.length === 0) return null;
   if (vals.length === 1) return vals[0];
   let scale = 1;
   for (let d = 0; d <= 6; d++, scale *= 10) {
-    if (vals.every((v) => Math.abs(v * scale - Math.round(v * scale)) <= 1e-7 * Math.max(1, v * scale))) {
+    if (vals.every((v) => Math.abs(v * scale - Math.round(v * scale)) <= Math.min(1e-3, 1e-7 * Math.max(1, v * scale)))) {
       let lcm = BigInt(Math.round(vals[0] * scale));
       const maxScaled = BigInt(1e15) * BigInt(scale);
       for (let i = 1; i < vals.length; i++) {
@@ -88,20 +89,16 @@ export function roundingStep(roundings: (number | null | undefined)[]): number |
 }
 
 /** What the goods come in whatever we'd like: the supplier's pack, a full batch, whole pieces. Values that share no usable
- *  multiple (a pack of a third of a piece) round up to the next whole of the last one. */
+ *  multiple (a pack of a third of a piece) go by the whole ones among them, in as many as the largest pack takes: a pack of
+ *  33.33333... in whole pieces is 34. */
 function packStep(packs: (number | null)[]): number | null {
   try {
     return roundingStep(packs);
   } catch {
-    const all = packs.filter((x): x is number => typeof x === "number" && Number.isFinite(x) && x > 1e-12);
-    if (!all.length) return null;
-    const whole = all.filter((x) => Math.abs(x - Math.round(x)) <= 1e-9);
-    if (whole.length) {
-      // Keep whole-unit pack multiples (e.g., [2, 1/3] -> 2) instead of rounding up by a repeating-decimal pack.
-      try { return roundingStep(whole); } catch { /* fall through */ }
-    }
-    const last = all[all.length - 1];
-    return Math.ceil(Math.max(...all) / last - 1e-9) * last;
+    const all = packs.filter((x): x is number => typeof x === "number" && Number.isFinite(x) && x > 1e-12), whole = all.filter((x) => Math.abs(x - Math.round(x)) <= 1e-9);
+    let step = all[all.length - 1];
+    try { step = roundingStep(whole) ?? step; } catch { /* they share none either: the last one counts */ }
+    return Math.ceil(Math.max(...all) / step - 1e-9) * step;
   }
 }
 

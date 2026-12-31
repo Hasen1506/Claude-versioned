@@ -27,7 +27,7 @@ import {
 } from "firebase/firestore";
 import firebaseConfig from "../firebase-applet-config.json";
 import type { Dataset } from "../api/types";
-import { newerThanSeen } from "./googleCopy";
+import { filled, newerThanSeen } from "./googleCopy";
 
 export const firebaseApp = initializeApp(firebaseConfig);
 export const auth = getAuth(firebaseApp);
@@ -121,7 +121,7 @@ export async function ensureUserProfile(user: User): Promise<void> {
   const path = `users/${user.uid}`;
   const ref = doc(db, "users", user.uid);
   const prefs = currentPrefs();
-  const displayName = (user.displayName || user.email?.split("@")[0] || "Planner").slice(0, 120);
+  const displayName = filled(120, user.displayName, user.email?.split("@")[0], "Planner");
   const email = (user.email || "").slice(0, 254);
   if (!email) return;
   try {
@@ -224,8 +224,8 @@ export async function saveCloudCompany(
     );
   }
   const ref = doc(db, "users", user.uid, "companies", companyId);
-  const name = (ds.settings.company_name || "Untitled Company").slice(0, 120);
-  const currency = (ds.settings.currency || "INR").slice(0, 8);
+  const name = filled(120, ds.settings.company_name, "Untitled Company");
+  const currency = filled(8, ds.settings.currency, "INR");
   const locationsCount = Math.min(50000, Math.max(0, Math.trunc(ds.locations?.length ?? 0)));
   const productsCount = Math.min(50000, Math.max(0, Math.trunc(ds.products?.length ?? 0)));
 

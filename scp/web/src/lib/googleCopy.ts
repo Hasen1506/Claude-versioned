@@ -15,3 +15,6 @@ export function noteCopy(id: string, updatedAt: string): void {
 export function newerThanSeen(storedAt: string, seenAt: string | null | undefined): boolean {
   return !seenAt || Date.parse(storedAt) > Date.parse(seenAt);
 }
+
+/** The first of these that says something, as long as a Google account takes it: the rules there refuse a name of spaces only. */
+export const filled = (most: number, ...texts: (string | null | undefined)[]): string => (texts.map((t) => t?.trim()).find(Boolean) ?? "").slice(0, most);

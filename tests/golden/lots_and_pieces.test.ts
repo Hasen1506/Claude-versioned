@@ -40,6 +40,10 @@ test("LOTS-02 a pack that no whole number of pieces fills doesn't stop the plan"
   assert.deepEqual(applyModifiers(1.2, { mins: [], roundings: [1, 1 / 3], maxes: [] }), [2]);
   assert.deepEqual(applyModifiers(2.2, { mins: [], roundings: [2, 1 / 3], maxes: [] }), [4]);
   assert.deepEqual(applyModifiers(1.5, { mins: [], roundings: [1, 1 / 3, 2], maxes: [] }), [2]);
+  // 100 pieces in 3 packs: 33.333... a pack, and nobody sends a part of a piece. 10 take one pack, 34; 40 take two, 68. Not 10, which is no pack, and not the
+  // 33,333,333 that 33.333333 and 1 share.
+  assert.deepEqual([bought(10, {}, 100 / 3).lots, bought(40, {}, 100 / 3).lots], [[34], [68]]);
+  assert.deepEqual(bought(3, {}, 2.5).lots, [5]);
 });
 
 // ---- assemble to order: a load for an order and a forecast ----

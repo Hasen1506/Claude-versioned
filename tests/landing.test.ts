@@ -6,7 +6,7 @@ import { runPlan } from "../server/engine/core.ts";
 import { landingFigures } from "../scripts/landing-figures.ts";
 import shown from "../scp/web/src/lib/landingFigures.json" with { type: "json" };
 import { TWIN_CATALOG } from "../scp/web/src/lib/twins.ts";
-import { newerThanSeen } from "../scp/web/src/lib/googleCopy.ts";
+import { filled, newerThanSeen } from "../scp/web/src/lib/googleCopy.ts";
 import { buyListRows, planRows } from "../scp/web/src/lib/sheets.ts";
 import { uncosted } from "../scp/web/src/lib/earnings.ts";
 import { boardLines, BOARD_WIDTH, planFor } from "../scp/web/src/lib/frontText.ts";
@@ -60,6 +60,13 @@ test("a copy another device saved later is never written over", () => {
   assert.equal(newerThanSeen("2026-12-22T10:00:00Z", "2026-12-22T10:00:00Z"), false);
   assert.equal(newerThanSeen("2026-12-22T10:05:00Z", "2026-12-22T10:00:00Z"), true);
   assert.equal(newerThanSeen("2026-12-22T10:00:00Z", null), true, "a copy this browser never opened");
+});
+
+test("a company or a person with a name of spaces only is saved to a Google account under another name", () => {
+  // the rules of that account refuse a name with nothing in it
+  assert.equal(filled(120, "   ", undefined, "Untitled Company"), "Untitled Company");
+  assert.equal(filled(120, "  Plant 2 ", "Untitled Company"), "Plant 2");
+  assert.equal(filled(8, "INR"), "INR");
 });
 
 test("products nobody has costed are named, so no page shows their cost as 0", () => {

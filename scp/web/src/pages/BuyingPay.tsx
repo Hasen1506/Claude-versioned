@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset, PayablesView, PoAction, PoActionInput, PoActionResponse, PurchasingView, StockType, SupplierInvoiceView, TransportActionResponse } from "../api/types";
+import { moneyRounder } from "../../../../server/engine/money";
 import { buyingRate, taxOf } from "../../../../server/engine/prices";
 import { farFrom, rateDoubt } from "../../../../server/engine/rates";
 import { confirmAction } from "../components/ConfirmDialog";
@@ -98,7 +99,7 @@ export function usePoAction(invoice?: string, afterEntry?: () => void) {
     paymentPending: settlement.pending, invoicePending: invoicePosting.pending };
 }
 
-const round2 = (v: number) => Math.round(v * 100) / 100;
+const round2 = moneyRounder("INR");   // to two decimals as the server books it: 17.65 at 471.70 is 8,325.51
 
 function roundedMinorProduct(left: number, right: number, digits: number): bigint {
   if (!Number.isFinite(left) || !Number.isFinite(right)) return 0n;
