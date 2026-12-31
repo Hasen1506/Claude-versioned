@@ -30,6 +30,7 @@ export function Plan({ route }: { route: string[] }) {
   const blocking = useStore((s) => s.validation?.blocking ?? false);
   const view = ((route[1] as View) || "overview") as View;
   const ds = useStore((s) => s.dataset);
+  const planning = useStore((s) => !!s.planning);
 
   const head = (
     <StageHeader title="Supply plan" kicker="What to make, buy and move, when and where, so every customer need is met."
@@ -51,8 +52,8 @@ export function Plan({ route }: { route: string[] }) {
         from="Demand, stock, orders on their way, suppliers, bills of materials, routings, lanes, calendars and planning policies."
         feeds="Capacity, the shop-floor schedule, order promising, money and performance." />
       <div style={{ height: 14 }} />
-      <Panel><Empty title={blocking ? "Some data must be put right first" : "No plan yet"}>
-        {blocking ? <a className="btn" href={href("readiness")}>See what is wrong</a> : <p>Press <b>Calculate plan</b> above to work out what to make, buy and move.</p>}
+      <Panel><Empty title={blocking ? "Some data must be put right first" : run.running || planning ? "Working out the plan…" : "No plan yet"}>
+        {!blocking && (run.running || planning) ? null : blocking ? <a className="btn" href={href("readiness")}>See what is wrong</a> : <p>Press <b>Calculate plan</b> above to work out what to make, buy and move.</p>}
       </Empty></Panel></>);
   }
   if (!plan.ok) {
