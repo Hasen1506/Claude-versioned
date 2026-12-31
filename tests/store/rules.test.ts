@@ -86,3 +86,14 @@ test("a write with somebody else's name, extra fields, its own dates or a strang
   assert.equal(await write(alice, `${mine}/companies/co_1`, { role: s("superadmin") }, { now: then, mask: ["role"] }), false);
   assert.equal(await write(alice, `${mine}/companies/co_1`, { name: s("New name") }, { now: then, mask: ["name"] }), true);
 });
+
+test("a list of one's companies asks for 501 at most, and a name of spaces only is no name", { skip }, async () => {
+  // The page asks for up to 500 and one more, to know whether there are others.
+  const mine = `users/${alice.uid}`, own = { fieldFilter: { field: { fieldPath: "ownerId" }, op: "EQUAL", value: s(alice.uid) } };
+  const asked = async (limit?: number, who = alice) => (await post(`http://${process.env.FIRESTORE_EMULATOR_HOST}/v1/${root}/${mine}:runQuery`, { structuredQuery: { from: [{ collectionId: "companies" }], where: own, limit } }, who.token)).ok;
+  assert.deepEqual([await asked(101), await asked(501), await asked(502), await asked()], [true, true, false, false]);
+  assert.equal(await asked(101, bob), false);
+  for (const more of [{ name: s("  ") }, { currency: s(" ") }]) assert.equal(await write(alice, `${mine}/companies/co_5`, company(alice.uid, "co_5", more)), false);
+  assert.equal(await write(alice, `${mine}/companies/co_5`, company(alice.uid, "co_5", { name: s(" Plant 2 ") })), true);
+  assert.equal(await write(alice, mine, { displayName: s(" ") }, { now: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }], mask: ["displayName"] }), false);
+});
