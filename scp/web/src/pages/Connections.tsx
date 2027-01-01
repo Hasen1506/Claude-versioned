@@ -12,9 +12,9 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { store, useStore } from "../state/store";
 import { APP_NAMES, APP_SECRETS, AppFields, fromMapping, MappingEditor, startRows, toMapping, TryResult, type MapRow } from "./ImportMapping";
 
-type Tab = "messages" | "keys" | "imports" | "mail";
+type Tab = "messages" | "keys" | "imports" | "tally" | "mail";
 const TABS: { id: Tab; label: string }[] = [
-  { id: "messages", label: "Messages" }, { id: "keys", label: "Keys" }, { id: "imports", label: "Scheduled imports" },
+  { id: "messages", label: "Messages" }, { id: "keys", label: "Keys" }, { id: "imports", label: "Scheduled imports" }, { id: "tally", label: "Tally" },
   { id: "mail", label: "E-mail" },
 ];
 
@@ -30,7 +30,7 @@ const err = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** "orders", "records:products" → what a person calls them. */
 export function kindName(kind: string, app?: string): string {
   const k: Record<string, string> = {
-    orders: "customer orders", stock: "stock", postings: "goods movements", acknowledgements: "order numbers back",
+    orders: "customer orders", stock: "stock", postings: "goods movements", acknowledgements: "order numbers back", tally: "stock and sales from Tally",
     purchase_orders: "purchase orders taken", production_orders: "production orders taken", transfer_orders: "transfers taken",
     purchase_order: "purchase orders sent", "send:purchase_order": "purchase orders to send", "records:locations": "customers and suppliers",
     production_order: "production orders sent", "send:production_order": "production orders to send", "records:production_sources": "bills of materials",
@@ -458,6 +458,45 @@ function Mail({ id, owner }: { id: string; owner: boolean }) {
   </>;
 }
 
+/** Stock and sales straight from Tally: a small program on the computer where Tally is open, with this company's address in it. */
+function Tally({ id, owner }: { id: string; owner: boolean }) {
+  const places = (useStore((s) => s.dataset?.locations) ?? []), keeps = places.filter((l) => !["customer", "supplier"].includes(l.type)), buyers = places.filter((l) => l.type === "customer");
+  const [place, setPlace] = useState(""), [others, setOthers] = useState(""), [token, setToken] = useState<string | null>(null), [busy, setBusy] = useState(false), [failed, setFailed] = useState<string | null>(null);
+  const at = place || keeps[0]?.id || "", name = (l: { id: string; name?: string | null }) => (l.name && l.name !== l.id ? `${l.name} (${l.id})` : l.id);
+  const attempt = async (what: () => Promise<void>) => { setBusy(true); setFailed(null); try { await what(); } catch (x) { setFailed(err(x)); } finally { setBusy(false); } };
+  const download = () => attempt(async () => {
+    const got = await fetch("/tally-link.ps1"), script = got.ok ? await got.text() : "", blank = "$Filled = ''";
+    if (!script.includes(blank)) throw new Error("The program could not be downloaded. Try again.");
+    const filled = new TextEncoder().encode(JSON.stringify({ address: `${window.location.origin}/api/companies/${id}/erp/tally`, place: at, others }));
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([script.replace(blank, () => `$Filled = '${btoa(String.fromCharCode(...filled))}'`).replace(/\r?\n/g, "\r\n")], { type: "text/plain" }));
+    a.download = "tally-link.ps1";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+  });
+  if (!owner) return <Panel title="Stock and sales from Tally"><p className="muted small" style={{ margin: 0 }}>Only an owner sets this up.</p></Panel>;
+  return <Panel title="Stock and sales from Tally">
+    <p className="small muted" style={{ marginTop: 0 }}>A small program on the Windows computer where Tally is open reads the closing stock and the last five weeks' sales every hour, and sends them here. It only reads Tally, and never changes anything in it.</p>
+    <div className="banner warning" role="status">New, and not tried on a real Tally yet. The first run shows what it read and saves nothing until you say yes: compare a few numbers with Tally first.</div>
+    {!keeps.length ? <p className="small">Add a place that keeps stock first.</p> : <ol className="steps">
+      <li>In Tally press F1, then Settings, Connectivity. Set “TallyPrime acts as” to Server or Both, with port 9000.</li>
+      <li>Say what Tally's figures count for here.
+        <div className="field"><label htmlFor="tally-place">Tally's stock lies at</label><select id="tally-place" className="input" value={at} onChange={(ev) => setPlace(ev.target.value)}>{keeps.map((l) => <option key={l.id} value={l.id}>{name(l)}</option>)}</select></div>
+        <div className="field"><label htmlFor="tally-others">Sales to customers not here</label><select id="tally-others" className="input" value={others} onChange={(ev) => setOthers(ev.target.value)}><option value="">leave out, and tell me</option>{buyers.map((l) => <option key={l.id} value={l.id}>count for {name(l)}</option>)}</select></div></li>
+      <li><button type="button" className="btn sm" disabled={busy} onClick={() => void download()}>Download the program</button> on that computer. Right-click it and choose Run with PowerShell.</li>
+      <li>It asks for a key. {token ? <>Paste this one into its window, shown this once: <CopyLine label="Key for Tally" value={token} /></>
+        : <><button type="button" className="btn sm" disabled={busy} onClick={() => void attempt(async () => setToken((await api.makeKey(id, "Tally", "planner")).token ?? null))}>Make a key for Tally</button> and paste it into its window.</>}</li>
+    </ol>}
+    {failed && <div className="banner error" role="alert">{failed}</div>}
+    <ul className="small muted">
+      <li>Items and customers are matched by their code or name here. What doesn't match is listed and left out.</li>
+      <li>Stock is Tally's total for the item, all godowns together. Goods customers return on a credit note come back into stock, and are not taken off the sales.</li>
+      <li>A customer order that is invoiced in Tally stays open here until you post its delivery.</li>
+    </ul>
+    <p className="small faint" style={{ marginBottom: 0 }}>Each message is listed under <a href={href("connections", "messages")}>Messages</a>. To end it, withdraw the key “Tally” under <a href={href("connections", "keys")}>Keys</a>.</p>
+  </Panel>;
+}
+
 export function Connections({ route = [] }: { route?: string[] }) {
   const company = useStore((s) => s.company);
   const tab = (TABS.find((t) => t.id === route[1])?.id ?? "messages") as Tab;
@@ -474,6 +513,7 @@ export function Connections({ route = [] }: { route?: string[] }) {
           {tab === "messages" && <Messages id={company.id} />}
           {tab === "keys" && <Keys id={company.id} owner={company.role === "owner"} />}
           {tab === "imports" && <Imports id={company.id} owner={company.role === "owner"} />}
+          {tab === "tally" && <Tally id={company.id} owner={company.role === "owner"} />}
           {tab === "mail" && <Mail id={company.id} owner={company.role === "owner"} />}
         </TabPanel>
       </>}

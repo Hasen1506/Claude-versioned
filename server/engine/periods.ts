@@ -62,11 +62,12 @@ export function spread(g: Grid, from: number, to: number, qty: number, counts?: 
 }
 
 type Row = NonNullable<Dataset["history"]>[number];
-/** Sales posted here carry the day they left; only a file can hold totals for a week or a month. */
+/** Sales posted here carry the day they left, and sales sent by the day say so; only a file can hold totals for a week or a month. */
 const dayRow = (r: Row) => !!r.from_journal || r.period_days === 1;
 
 function cadenceOfDates(all: Row[]): Cadence | null {
-  const filed = all.filter((r) => !r.from_journal), rows = filed.length ? filed : all;
+  // days told one by one after weekly or monthly totals don't turn those totals into days
+  const filed = all.filter((r) => !dayRow(r)), rows = filed.length ? filed : all;
   if (!filed.length && all.length) return "daily";
   const stated = rows.map((r) => r.period_days ?? 0).filter((d) => d > 0).sort((a, b) => a - b);
   if (stated.length) {

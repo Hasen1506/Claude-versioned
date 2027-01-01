@@ -12,6 +12,7 @@ export let origin = "";
 
 export async function start() {
   server = createHttpServer();
+  server.keepAliveTimeout = 0;   // a long calculation in a test must not let the next request go out on a connection that was just given up
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }

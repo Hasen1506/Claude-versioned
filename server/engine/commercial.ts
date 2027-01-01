@@ -595,6 +595,12 @@ const UNIT_CODE: Record<string, string> = {
   EA: "NOS", NOS: "NOS", NO: "NOS", PC: "PCS", PCS: "PCS", UNIT: "UNT", UNITS: "UNT", KG: "KGS", KGS: "KGS", G: "GMS", GM: "GMS", T: "MTS", TON: "TON", MT: "MTS", L: "LTR", LTR: "LTR",
   ML: "MLT", M: "MTR", MTR: "MTR", BOX: "BOX", BTL: "BTL", BAG: "BAG", ROLL: "ROL", SET: "SET", PAIR: "PRS", DOZ: "DOZ", CTN: "CTN", PKT: "PAC", PACK: "PAC", DRM: "DRM",
 };
+/** Whether two units are written differently and mean the same: Nos, Pcs, pieces and EA; Kg and Kgs. */
+export function sameUnit(a: string, b: string): boolean {
+  const each = new Set(["NOS", "PCS", "UNT", "PIECE", "PIECES", "NUMBERS", "EACH"]);
+  const code = (u: string) => { const k = u.toUpperCase().replace(/[^\p{L}\d]/gu, "") || "EA", c = UNIT_CODE[k] ?? k; return each.has(c) ? "NOS" : c; };
+  return code(a) === code(b);
+}
 const GSTIN = /^\d{2}[A-Z0-9]{13}$/;
 const pinOf = (address?: string | null) => Number(/(?<!\d)[1-9]\d{2} ?\d{3}(?!\d)/.exec(address ?? "")?.[0].replace(" ", "") ?? 0);
 

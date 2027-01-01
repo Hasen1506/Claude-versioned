@@ -45,7 +45,7 @@ export function byKey(companyId: string, token: string, sends: boolean): { c: Co
 }
 
 // ---------------------------------------------------------------- messages
-const NOUN: Record<string, string> = { orders: "customer orders", stock: "stock", postings: "goods movements", records: "master data", acknowledge: "order numbers" };
+const NOUN: Record<string, string> = { orders: "customer orders", stock: "stock", postings: "goods movements", records: "master data", acknowledge: "order numbers", tally: "stock and sales" };
 const MESSAGE_WINDOW = 500;
 interface EvictedMessage { kind: string; message_id: string; status: MessageRow["status"]; revision: number | null; summary: string; at: string }
 const evictedMsgCache = new Map<string, Map<string, EvictedMessage>>();

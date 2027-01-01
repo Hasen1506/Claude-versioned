@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { releaseForecast, runForecast, runValueAdd } from "../../server/engine/forecast.ts";
+import { buildHistory } from "../../server/engine/periods.ts";
 import { runHierarchicalForecast } from "../../server/engine/demandIntel.ts";
 import { getExample } from "../../server/examples.ts";
 
@@ -200,4 +201,11 @@ test("backtest of the shipped examples: on average the forecast beats seasonal n
   }
   t.diagnostic(`average: ${(champion * 100).toFixed(1)}% against ${(naive * 100).toFixed(1)}%`);
   assert.ok(champion <= naive, `champion ${champion} naive ${naive}`);
+});
+
+test("sales told by the day after monthly totals: the totals are still months, and the days add up to theirs", () => {
+  // January to November 2026 at 100 a month on the 1st. December by the day: 10 on the 1st and 3 on each of the 30 days after, 100.
+  const days = Array.from({ length: 31 }, (_, i) => row(iso("2026-12-01", i), i ? 3 : 10, { period_days: 1 }));
+  const [s] = buildHistory(base({ history: [...months([2026], () => 100).slice(0, 11), ...days] }), "week", Date.parse("2027-01-04") / 86_400_000);
+  assert.deepEqual([s.cadence, s.raw], ["monthly", Array(12).fill(100)]);
 });

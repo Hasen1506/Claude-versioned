@@ -73,3 +73,10 @@ T("PACE-11 a closed week is held against the forecast it had", { week_over: true
 T("PACE-12 made to order has no stock to run out of", { made_to_order: true, days_left: null, runs_out_on: null, gap: false }, () =>
   pick(row({ history: weeks(70, 70, 70, 70, 70, 70, 70, 70), location_products: [lp({ on_hand: 0, strategy: "MTO" })] }), "made_to_order", "days_left", "runs_out_on", "gap"));
 T("PACE-13 no sales entered, no figures", { up_to: null, rows: [] }, () => pick(sales({}), "up_to", "rows"));
+
+// Seven weeks of 70 as weekly totals, and the eighth, 28 Dec to 3 Jan, told day by day: 10 on each of its seven days, 70.
+// The totals are still weeks, so each four weeks hold 280 over 28 days: 10 a day, and steady.
+T("PACE-DAYS sales told by the day after weekly totals leave the totals weeks", { spread: "week", up_to: "2027-01-03", pace: 10, pace_before: 10, trend: "steady" }, () => {
+  const s = sales({ history: [...weeks(70, 70, 70, 70, 70, 70, 70), ...[0, 1, 2, 3, 4, 5, 6].map((i) => total(addDays("2026-12-28", i), 10, { period_days: 1 }))] });
+  return { spread: s.spread, up_to: s.up_to, ...pick(s.rows[0], "pace", "pace_before", "trend") };
+});
