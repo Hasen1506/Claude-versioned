@@ -14,6 +14,7 @@ import type { AskedFor } from "../company/mergePostings.ts";
 import type { Doc } from "../company/rights.ts";
 import { sha256Of } from "../company/workspace.ts";
 import { workedOut } from "./answer.ts";
+import { connect } from "./connector.ts";
 
 const rowsOf = (x: unknown): Row[] => (Array.isArray(x) ? x.filter(isObject) : []);
 const before = (req: Request) => Number(req.query.before) || undefined;
@@ -153,6 +154,16 @@ export function companyRoutes(): Router {
   for (const kind of ["purchase", "production", "transfer"] as const) {
     r.get(`/companies/:id/erp/${kind}-orders`, (req, res) => { res.json(ordersOut(erp(req, false).c.dataset, `${kind}_order` as OutKind, ["1", "true"].includes(text(req.query.all)))); });
   }
+
+  // ---- Claude, by a key of the company: it asks, and changes nothing (`connector.ts`)
+  r.post("/companies/:id/erp/mcp", async (req, res) => {
+    const key = req.get("x-api-key") || /^Bearer\s+(\S+)$/i.exec(req.get("authorization") ?? "")?.[1] || "";
+    const { c, actor } = msg.byKey(id(req, "id"), key, false);
+    const out = await connect(req.body, (name) => req.get(name), (name, args) => workedOut(req, "inside:question", { dataset: c.dataset, name, args }, { who: actor.id, about: c.id }));
+    res.set("Cache-Control", "no-store").status(out.status);
+    if (out.body) res.json(out.body); else res.end();
+  });
+  r.all("/companies/:id/erp/mcp", (_req, res) => { res.status(405).set("Allow", "POST").json({ detail: "This address is for Claude. Add it there as a custom connector, with a key of this company." }); });
 
   // ---- scheduled imports and the message log
   r.get("/companies/:id/imports", (req, res) => { res.json(msg.listImports(companyOf(req, "planner").c)); });

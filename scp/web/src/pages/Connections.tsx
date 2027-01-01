@@ -94,7 +94,7 @@ function Keys({ id, owner }: { id: string; owner: boolean }) {
   const e = failed ?? readErr;
   if (!owner) return <Panel title="Keys for other systems"><p className="muted small" style={{ margin: 0 }}>Only an owner makes or withdraws keys.</p></Panel>;
   const live = (list ?? []).filter((k) => !k.revoked_at);
-  return <Panel title="Keys for other systems">
+  return <div className="stack"><Panel title="Keys for other systems">
     <p className="small muted" style={{ marginTop: 0 }}>An ERP, a warehouse system or a script sends and takes data with a key. A key works in this company
       only, as a planner (sends orders, stock and movements, takes purchase and production orders) or a viewer (only takes).
       What it sends is saved as a change by the key, in the History, like a colleague's.</p>
@@ -135,6 +135,42 @@ function Keys({ id, owner }: { id: string; owner: boolean }) {
     {e && <div className="banner error" role="alert">{e}</div>}
     {list && list.some((k) => k.revoked_at) && <details className="small"><summary>Withdrawn keys</summary>
       <ul>{list.filter((k) => k.revoked_at).map((k) => <li key={k.id}>{k.name} ({k.prefix}…), withdrawn {when(k.revoked_at)}</li>)}</ul></details>}
+  </Panel>
+    <AskClaude id={id} onMade={() => void api.keys(id).then(setList, (x) => setE(err(x)))} /></div>;
+}
+
+const CLAUDE_PAGE = "https://claude.ai/customize/connectors";
+/** One thing to copy into another program, selected at a touch and copied with its button. */
+function CopyLine({ label, value }: { label: string; value: string }) {
+  const [note, setNote] = useState("");
+  return <span className="copy-line">
+    <input className="input mono" readOnly value={value} aria-label={label} onFocus={(ev) => ev.target.select()} />
+    <button type="button" className="btn sm" aria-label={`Copy ${label.toLowerCase()}`} onClick={() => navigator.clipboard.writeText(value).then(() => setNote("Copied."), () => setNote("Select it and copy it."))}>Copy</button>
+    <span className="small muted" role="status">{note}</span>
+  </span>;
+}
+/** Claude reads the company with a viewer's key: how to set that up, with the address and the key to paste. */
+function AskClaude({ id, onMade }: { id: string; onMade: () => void }) {
+  const [token, setToken] = useState<string | null>(null), [busy, setBusy] = useState(false), [failed, setFailed] = useState<string | null>(null);
+  const reachable = window.location.protocol === "https:" && !/^(localhost|127\.|\[::1\])/.test(window.location.hostname);
+  const make = async () => {
+    setBusy(true); setFailed(null);
+    try { setToken((await api.makeKey(id, "Claude", "viewer")).token ?? null); onMade(); } catch (x) { setFailed(err(x)); } finally { setBusy(false); }
+  };
+  return <Panel title="Ask Claude about this company">
+    <p className="small muted" style={{ marginTop: 0 }}>Claude can answer “what do I buy this week?” from this company's plan: what to buy, what is late, stock, actual sales and customer orders. It only reads. It can't change, order or send anything.
+      What you ask about, with names and prices, goes to your Claude account, and anyone who uses that connector there can ask too.</p>
+    {!reachable && <div className="banner warning" role="status">Claude can only reach the app at its published address, one that starts with https. Open the app there to do this.</div>}
+    <ol className="steps">
+      <li>In Claude, open <a href={CLAUDE_PAGE} target="_blank" rel="noopener noreferrer">Customize, Connectors</a> and choose Add, then Add custom connector. In a Team or Enterprise account an owner does this.</li>
+      <li>Paste this address: <CopyLine label="Address for Claude" value={`${window.location.origin}/api/companies/${id}/erp/mcp`} /></li>
+      <li>Where it asks how to sign in, choose API key, sent as <code>Authorization: Bearer</code>. {token
+        ? <>Paste this key there, shown this once: <CopyLine label="Key for Claude" value={token} /></>
+        : <><button type="button" className="btn sm" disabled={busy} onClick={() => void make()}>Make a key for Claude</button> and paste it there. Never type it into a chat.</>}</li>
+      <li>Connect, and ask Claude in a new chat: “What do I buy this week?”</li>
+    </ol>
+    {failed && <div className="banner error" role="alert">{failed}</div>}
+    <p className="small faint" style={{ marginBottom: 0 }}>To end it, withdraw the key “Claude” above.</p>
   </Panel>;
 }
 

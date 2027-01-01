@@ -475,3 +475,21 @@ test("105: an invoice printed from the opened copy of unsaved work has the compa
   await openedCopy(page);
   await expect(await number()).toHaveValue("5010001234");
 });
+
+test("the owner makes a key for Claude on the Connections page; with the address and the key shown there it reads the plan, until the key is withdrawn", async ({ browser, playwright }) => {
+  const asha = await person(browser, "Asha"), { page } = asha;
+  await asha.send("POST", "/api/companies", { dataset: plant() });
+  await open(page);
+  await page.goto("/#/connections/keys");
+  await expect(page.getByText("Claude can only reach the app at its published address")).toBeVisible();   // this one is on the tester's own machine
+  await page.getByRole("button", { name: "Make a key for Claude" }).click();
+  const address = await page.getByLabel("Address for Claude", { exact: true }).inputValue(), key = await page.getByLabel("Key for Claude", { exact: true }).inputValue();
+  await expect(page.getByRole("row", { name: /^Claude.*viewer/ })).toBeVisible();
+  const claude = await playwright.request.newContext({ extraHTTPHeaders: { authorization: `Bearer ${key}` } });
+  const ask = () => claude.post(address, { data: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "what_to_buy", arguments: {} } } });
+  expect((await (await ask()).json()).result.structuredContent.rows).toMatchObject([{ product: "MOTOR", qty: 30 }]);
+  await page.getByRole("button", { name: "Withdraw Claude" }).click();
+  await page.getByRole("button", { name: "Withdraw key" }).click();
+  await expect(page.getByText("No key yet.")).toBeVisible();
+  expect((await ask()).status()).toBe(401);
+});

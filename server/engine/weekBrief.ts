@@ -56,7 +56,7 @@ export function weekBrief(ds: Dataset, from: { plan: Pick<PlanResult, "kpis">; b
     customers_late: promise.orders.filter((o) => o.status !== "on_time").map((o) => ({ order: o.order, customer: o.location, product: o.product, qty: o.qty, wanted: o.requested,
       now: o.lines.reduce<string | null>((t, l) => (t === null || l.date > t ? l.date : t), null), unconfirmed: o.unconfirmed }))
       .sort((a, b) => a.wanted.localeCompare(b.wanted)),
-    demand: { qty: plan.kpis.independent_demand, late: Math.max(0, r3(plan.kpis.independent_demand - plan.kpis.on_time_qty)) },
+    demand: { qty: r3(plan.kpis.independent_demand), late: Math.max(0, r3(plan.kpis.independent_demand - plan.kpis.on_time_qty)) },
     running_out: pace.rows.flatMap((r) => (r.gap && r.stock !== null && r.days_left !== null && r.runs_out_on !== null && dayNum(r.runs_out_on) < ends
       ? [{ product: r.product, location: r.location, stock: r.stock, days_left: r.days_left, runs_out_on: r.runs_out_on, next_in: r.next_in }] : []))
       .sort((a, b) => a.runs_out_on.localeCompare(b.runs_out_on) || a.days_left - b.days_left),
