@@ -63,9 +63,9 @@ export function SalesPace({ res, sel }: { res: ActualsView; sel?: string }) {
         <StatTile label="Changing speed" value={`${n("up")} up, ${n("down")} down`} sub={s.weeks_before < 2 ? "needs two months of sales to tell" : "last 4 weeks against the 4 before"} />
         <StatTile label="Gone within a week" value={qty(n("soon"))} sub="at the speed they really sell" tone={n("soon") ? "hl" : undefined} />
       </div>
-      {off !== null && Math.abs(off) >= 0.2 && <div className="banner warning"><Badge sev="warning">{off < 0 ? "Selling less than planned" : "Selling more than planned"}</Badge>
-        <span>The plan still {off < 0 ? "buys and makes for the higher forecast" : "expects the lower forecast"}. Forecast again with these sales in it, then plan again.</span>
-        <span className="spacer" /><a className="btn sm" href={href("demand", "overview")}>Forecast again</a></div>}
+      {off !== null && Math.abs(off) >= 0.2 && <div className="banner warning"><Badge sev="warning">{off < 0 ? "Sold less than forecast" : "Sold more than forecast"}</Badge>
+        <span>If the forecast for the coming weeks was made before these sales, forecast again, then plan again.</span>
+        <span className="spacer" /><a className="btn sm" href={href("demand", "overview")}>Check the forecast</a></div>}
       {(s.weeks_now < 4 || s.spread === "month" || held.length > 0) && <div className="banner info" role="note"><span>
         {s.weeks_now < 4 && <>Only {plural(s.weeks_now, "week")} of the last four {s.weeks_now === 1 ? "has" : "have"} sales entered, so the speed is measured over {s.weeks_now === 1 ? "that one" : "those"}. </>}
         {s.spread === "month" && <>Your past sales are monthly totals, so their days are an estimate: each month is spread evenly. </>}
