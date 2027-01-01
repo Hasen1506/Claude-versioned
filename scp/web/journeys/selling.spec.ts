@@ -42,6 +42,10 @@ test("an order goes from quotation to paid invoice, and a return to its credit n
   await page.getByRole("button", { name: "Signed for" }).click();
   await done(page, /R\. Rao|signed/i);
 
+  // the 4 that left are the only sale of the week under way
+  await open(page, "execution/sales");
+  await expect(page.getByTestId("sales-pace").locator(".tile", { hasText: "Sold this week so far" }).locator(".value")).toHaveText("4");
+
   await open(page, "selling/bill");
   await expect(page.getByLabel("Invoice date")).toHaveValue(next);
   await page.getByRole("button", { name: /^Invoice / }).click();

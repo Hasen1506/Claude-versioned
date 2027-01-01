@@ -15,11 +15,12 @@ import { isStale, store, useFreshResult, useReadOnly, useStore } from "../state/
 import { Batches } from "./Batches";
 import { CycleCounts } from "./CycleCounts";
 import { Quality } from "./Quality";
+import { SalesPace } from "./SalesPace";
 import {
   daysBetween, hasDetail, LotFields, lotExtra, LotsDetail, NO_LOT, overBy, OverReason, PhysicalInventory, postAct, ShortOrders, StockRules, StockTypeCells, type LotInput,
 } from "./ExecutionStock";
 
-type View = "stock" | "batches" | "count" | "orders" | "quality" | "journal" | "roll" | "accuracy" | "yield";
+type View = "stock" | "sales" | "batches" | "count" | "orders" | "quality" | "journal" | "roll" | "accuracy" | "yield";
 
 // The last roll-forward report, kept across tab switches (the roll itself is an undoable dataset edit).
 type RollSnapshot = { report: RollReport; on: Dataset };
@@ -81,6 +82,7 @@ export function Execution({ route }: { route: string[] }) {
     {nav}
     {view === "stock" && <Stock res={res} ds={ds} />}
     {view === "orders" && <Orders res={res} ds={ds} />}
+    {view === "sales" && <SalesPace res={res} sel={route[2]} />}
     {view === "accuracy" && <Accuracy res={res} sel={route[2]} />}
     {view === "yield" && <Yields res={res} ds={ds} />}
   </>);
@@ -90,6 +92,7 @@ function Nav({ view, res, ds }: { view: View; res: ActualsView | null; ds: Datas
   return (
     <Tabs<View> value={view} onChange={(v) => go("execution", v)} tabs={[
       { id: "stock", label: "Stock", count: res?.stock.length },
+      { id: "sales", label: "Actual sales", count: res?.sales.rows.length },
       { id: "count", label: "Count stock" },
       ...(ds.batches?.length || view === "batches" ? [{ id: "batches" as View, label: "Batches and expiry", count: ds.batches?.length }] : []),
       { id: "orders", label: "Goods in & out", count: res?.open_orders.length },
