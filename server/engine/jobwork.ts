@@ -8,9 +8,8 @@ import { partsList, stateDraws } from "./firm.ts";
 import { hsnOf, stateName } from "./gst.ts";
 import { challansOf, lineBook, processedOn } from "./outsideRecords.ts";
 import { moneyRounder } from "./money.ts";
-import { COUNT_UNITS } from "./plan/model.ts";
 import { productRate } from "./prices.ts";
-import { vendorOf } from "./purchases.ts";
+import { isWhole, unitOf, vendorOf } from "./purchases.ts";
 import { currencyOf, EPS, nameOf, no, numbered, says, sum, today } from "./say.ts";
 import { pieceFields, r3, record, serialsOut, takeOut } from "./stocklots.ts";
 import { unitValues } from "./unitvalue.ts";
@@ -23,8 +22,6 @@ export interface Done { dataset: Dataset; message: string; id: string }
 const isOpen = (c: Challan) => !c.cancelled && !c.closed_on && c.lines.some((l) => lineBook(c, l.product).there > EPS);
 const openOf = (ds: Dataset, order: string) => challansOf(ds).filter((c) => c.order === order && isOpen(c));
 const limitOf = (ds: Dataset, capital: boolean) => (capital ? ds.job_work?.capital_goods_days ?? 1095 : ds.job_work?.inputs_days ?? 365);
-const unitOf = (ds: Dataset, product: string): string => { const p = ds.products?.find((x) => x.id === product) as { base_uom?: string; uom?: string } | undefined; return p?.base_uom || p?.uom || "PCS"; };
-const isWhole = (ds: Dataset, product: string) => (ds.products?.find((p) => p.id === product) as { whole_units?: boolean | null } | undefined)?.whole_units ?? COUNT_UNITS.has(unitOf(ds, product).trim().toUpperCase());
 
 /** The outside step of an order's routing: who does it and what they charge a unit. */
 function outsideStep(ds: Dataset, order: { source?: string | null; location: string; product: string }) {

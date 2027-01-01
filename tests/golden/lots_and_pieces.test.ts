@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runPlan } from "../../server/engine/core.ts";
+import { createOneOffPo, createPurchaseOrders } from "../../server/engine/buying.ts";
 import { runForecast } from "../../server/engine/forecast.ts";
 import { base, buy, dem, lp } from "./fixtures.ts";
 
@@ -43,7 +44,55 @@ test("LOTS-02 a pack that no whole number of pieces fills doesn't stop the plan"
   // 100 pieces in 3 packs: 33.333... a pack, and nobody sends a part of a piece. 10 take one pack, 34; 40 take two, 68. Not 10, which is no pack, and not the
   // 33,333,333 that 33.333333 and 1 share.
   assert.deepEqual([bought(10, {}, 100 / 3).lots, bought(40, {}, 100 / 3).lots], [[34], [68]]);
-  assert.deepEqual(bought(3, {}, 2.5).lots, [5]);
+});
+
+// ---- a pack typed as a decimal ----
+const packs = (need: number, pack: number, unit: string, o: any = {}) => base({
+  products: [{ id: "FG", type: "FG", price: 100, base_uom: unit }], location_products: [lp({ lot_sizing: { policy: "L4L", ...o.lot } })],
+  purchasing_sources: [buy({ rounding_qty: pack, ...o.source })], demand: [dem(need, "2027-01-18")], settings: o.settings });
+const lotsOf = (ds: any) => plan(ds).orders.map((o) => o.qty);
+
+for (const [pack, need, order, why] of [
+  [33.33, 10, 34, "one pack, and a part of a piece is a piece; not 100 packs, the 3,333 that 33.33 and 1 share"],
+  [33.33, 40, 68, "two packs of 34"],
+  [33.3, 10, 34, "typed with one decimal: the same pack"],
+  [16.67, 40, 51, "100 pieces in 6 packs: three of 17"],
+  [66.67, 10, 67, "200 pieces in 3 packs"],
+  [8.33, 10, 18, "100 pieces in 12 packs: two of 9"],
+  [14.29, 100, 105, "100 pieces in 7 packs: seven of 15"],
+  [0.33, 10, 10, "less than a piece a pack: any number of pieces can be had"],
+  [2.5, 5, 5, "two packs are 5 exactly, and not the 6 of two packs of 3"],
+  [12.5, 50, 50, "four packs are 50 exactly, and not 52"],
+  [24, 30, 48, "a whole pack is as it was: two"],
+] as [number, number, number, string][]) {
+  test(`LOTS-05 ${need} pieces in packs of ${pack}: ${order} (${why})`, () => { assert.deepEqual(lotsOf(packs(need, pack, "PC")), [order]); });
+}
+
+for (const [unit, pack, need, order] of [
+  ["KG", 33.33, 10, 33.33], ["KG", 33.33, 40, 66.66], ["KG", 0.75, 10, 10.5] /* 14 bags */, ["L", 2.5, 3, 5], ["L", 12.5, 10, 12.5],
+] as [string, number, number, number][]) {
+  test(`LOTS-06 ${need} ${unit} in packs of ${pack} stay ${order}: what is weighed or poured needs no whole number`, () => {
+    const ds = packs(need, pack, unit), p = plan(ds), made = createPurchaseOrders(ds, p.orders.map((o) => ({ id: o.id })), "2027-01-04");
+    assert.deepEqual([p.orders.map((o) => o.qty), made.dataset.receipts!.map((r) => r.qty)], [[order], [order]]);
+  });
+}
+
+test("LOTS-07 the purchase order asks for what the plan said, and the plan then wants nothing more", () => {
+  // 34 planned. In packs of 33.33 they would be two packs, 66.66: the order counts the pack as the plan does.
+  const ds = packs(10, 33.33, "PC"), made = createPurchaseOrders(ds, plan(ds).orders.map((o) => ({ id: o.id })), "2027-01-04");
+  assert.deepEqual(made.dataset.receipts!.map((r) => r.qty), [34]);
+  assert.deepEqual(lotsOf(made.dataset), []);
+  // typed by hand: 10 become a pack, 35 become two
+  const byHand = (qty: number) => createOneOffPo(ds, "PU", qty, "2027-01-18", "2027-01-04").dataset.receipts!.map((r) => r.qty);
+  assert.deepEqual([byHand(10), byHand(35)], [[34], [68]]);
+});
+
+test("LOTS-08 packs of 33.33 within an order of 100 at most, and within 100 a week from the supplier", () => {
+  // 200 take six packs of 34, 204. Three packs are 102, over 100, so two packs an order: 68 + 68 + 68.
+  assert.deepEqual(lotsOf(packs(200, 33.33, "PC", { lot: { max_qty: 100 } })), [68, 68, 68]);
+  const weekly = lotsOf(packs(200, 33.33, "PC", { source: { capacity_per_week: 100, lead_time_days: 1 }, settings: { capacity_constrained: true } }));
+  assert.ok(weekly.every((q) => q % 34 === 0), `whole packs: ${weekly}`);
+  assert.equal(weekly.reduce((a, b) => a + b, 0), 204);
 });
 
 // ---- assemble to order: a load for an order and a forecast ----

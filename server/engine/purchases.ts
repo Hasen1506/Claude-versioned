@@ -4,6 +4,8 @@ import type { Dataset } from "../types.ts";
 import { fxRateLookup, toCompanyCurrency } from "./core.ts";
 import { moneyRounder } from "./money.ts";
 import { outsideLines } from "./outsideRecords.ts";
+import { packStep } from "./plan/lotsize.ts";
+import { COUNT_UNITS } from "./plan/model.ts";
 import { reversalTarget } from "./reversals.ts";
 import { count, currencyOf, EPS, nameOf, r6, says, sum } from "./say.ts";
 
@@ -39,10 +41,13 @@ export const minimumOf = (s: Source) => (s as SourceTerms).min_order_qty || s.mo
 /** Packs of one are no packs: the other name may still hold the real pack size, as the plan reads it. */
 export const packOf = (s: Source) => { const m = (s as SourceTerms).order_multiple; return (m && m !== 1 ? m : s.rounding_qty) || m || 0; };
 export const isFixed = (s: Source) => !!((s as SourceTerms).fixed_vendor || s.fixed);
-/** The quantity this source delivers when `qty` is wanted: at least its minimum, in whole packs. */
-export function lotOf(s: Source, qty: number): number {
-  const q = Math.max(qty, minimumOf(s)), pack = packOf(s);
-  return r6(pack > 0 ? Math.ceil(q / pack - 1e-9) * pack : q);
+export const unitOf = (ds: Dataset, product: string): string => { const p = ds.products?.find((x) => x.id === product) as { base_uom?: string; uom?: string } | undefined; return p?.base_uom || p?.uom || "PCS"; };
+/** Goods counted in whole pieces, as the plan takes them. */
+export const isWhole = (ds: Dataset, product: string) => (ds.products?.find((p) => p.id === product) as { whole_units?: boolean | null } | undefined)?.whole_units ?? COUNT_UNITS.has(unitOf(ds, product).trim().toUpperCase());
+/** The quantity this source delivers when `qty` is wanted: at least its minimum, in whole packs as the plan counts them. */
+export function lotOf(ds: Dataset, s: Source, qty: number): number {
+  const q = Math.max(qty, minimumOf(s)), pack = packOf(s), step = pack > 0 ? packStep([pack, isWhole(ds, s.product) ? 1 : null], q) : null;
+  return r6(step ? Math.ceil(q / step - 1e-9) * step : q);
 }
 
 /** The price for `qty` ordered on a day: the lowest of the contracts that hold, else the source's price for the quantity. */
