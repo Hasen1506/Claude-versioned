@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type { Dataset } from "../api/types";
+import { WeekMessageButton } from "../components/WeekMessage";
 import { Panel, StageHeader, StatTile } from "../components/ui";
 import { day, money, plural, qty } from "../lib/format";
 import { buildMsmeDigest } from "../lib/msmeModel";
@@ -76,6 +77,7 @@ export function MsmeHome({ ds }: { ds: Dataset }) {
             >
               {cur === "INR" ? "New GST invoice" : "New tax invoice"}
             </button>
+            <WeekMessageButton ds={ds} />
             <button
               type="button"
               className="btn sm"

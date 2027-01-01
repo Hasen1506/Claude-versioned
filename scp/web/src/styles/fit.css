@@ -126,6 +126,10 @@
   border-top: 1px solid var(--border);
   background: var(--surface-2);
 }
+.week-message { max-width: 560px; max-height: calc(100dvh - 32px); }
+.week-message-body { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; overflow: auto; }
+.week-message-body p { margin: 0; }
+.week-message-body textarea { width: 100%; height: auto; resize: vertical; font: 14px/1.5 var(--font); padding: 10px 12px; }
 .print-modal {
   max-width: 920px;
   height: min(86vh, 820px);
