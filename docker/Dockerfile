@@ -17,7 +17,8 @@ COPY scp/web/package.json scp/web/
 RUN npm ci --omit=dev --no-audit --no-fund --workspaces=false --include-workspace-root && npm cache clean --force
 COPY server.ts firebase-applet-config.json ./
 COPY server ./server
-COPY scp/web/src/lib/patch.ts ./scp/web/src/lib/patch.ts
+# the files the server shares with the client; some import others in there
+COPY scp/web/src/lib ./scp/web/src/lib
 COPY scp/examples ./scp/examples
 COPY --from=build /app/scp/web/dist ./scp/web/dist
 RUN mkdir -p /data && chown node /data
