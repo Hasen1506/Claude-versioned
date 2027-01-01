@@ -31,6 +31,7 @@ test("a planner's own files become a plan, each order says why, and the list goe
   await expect(page.locator("main")).toContainText("products have no cost yet");
   await expect(page.locator("main")).not.toContainText("100%");
   await page.goto("/#/buying");
+  await page.getByLabel("Show later ones too").check();   // the company starts today, and on some days its first purchase is a week away
   const why = page.getByRole("button", { name: /^Why / }).first();
   await why.click();
   const box = page.getByTestId("why");
@@ -60,6 +61,7 @@ test("opening an example does not destroy a signed-out planner's own company", a
   await page.getByRole("menuitem", { name: /^Meera Appliances/ }).click();
   await expect(page.getByTestId("twin-switcher-btn")).toContainText("Meera Appliances");
   await page.goto("/#/buying");
+  await page.getByLabel("Show later ones too").check();
   await expect(page.getByRole("button", { name: /^Why / }).first()).toBeVisible();
 });
 
