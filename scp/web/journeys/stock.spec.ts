@@ -18,6 +18,28 @@ test("a new company's stock agrees with its movements, and the plan starts where
   await expect(page.getByText(/No sales are recorded/)).toBeVisible();
 });
 
+test("actual sales: what sold last week against the forecast, by product and as a whole", async ({ page }) => {
+  await openExample(page, "kitchenware_network", "execution/sales");
+  const ds = await company(page), last = ds.history.map((h: { date: string }) => h.date).sort().at(-1), sum = (rows: Record<string, number>[], f: string) => rows.reduce((t, r) => t + r[f]!, 0);
+  const sold = ds.history.filter((h: { date: string }) => h.date === last), forecast = ds.accuracy.filter((r: { start: string }) => r.start === last), figure = (n: number) => n.toLocaleString("en-IN");
+  const tile = (name: string) => page.getByTestId("sales-pace").locator(".tile", { hasText: name });
+  await expect(tile("Sold in the last week").locator(".value")).toHaveText(figure(sum(sold, "qty")));
+  await expect(tile("Against the forecast")).toContainText(`${figure(sum(forecast, "forecast"))} were forecast`);
+  await page.getByLabel("Find a product").fill("MG-750");
+  const table = page.getByRole("table", { name: "What is selling" });
+  await expect(table.locator("tbody tr")).toHaveCount(2);   // sold from two depots
+  await table.locator("tbody tr", { hasText: "Delhi" }).getByRole("button").first().click();
+  await expect(page.getByRole("heading", { name: /from .*Delhi.*sold each week/ })).toBeVisible();
+});
+
+test("a company without sales is told how they get here", async ({ page }) => {
+  const ds = { ...(await (await page.request.get("/api/examples/single_product_plant")).json()), history: [] };
+  await page.addInitScript((d) => localStorage.setItem("scp.dataset.v1", d), JSON.stringify(ds));
+  await page.goto("/#/execution/sales");
+  await expect(page.getByRole("heading", { name: "No sales entered yet" })).toBeVisible();
+  await expect(page.getByTestId("sales-pace")).toHaveCount(0);
+});
+
 test("goods without an order change the stock, and can be taken back", async ({ page }) => {
   await openExample(page, "kitchenware_network", "execution/journal");
   const before = await onHand(page, "PLT-PUNE", "PK-CARTON-S");

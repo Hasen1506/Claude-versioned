@@ -6,6 +6,7 @@ import type { BatchRow, BatchView } from "./batchTypes.ts";
 import { computePlanBundle, diffDays } from "./core.ts";
 import { reversedMoves, shipsFrom, transferOrigin, usageEntered } from "./execution.ts";
 import { supplierOf } from "./purchases.ts";
+import { salesPace } from "./salesPace.ts";
 import { batchBalances, lotsAt, r3, serialsAt, type Balances } from "./stocklots.ts";
 import { signedQty } from "./stockbooks.ts";
 import { reversalTarget } from "./reversals.ts";
@@ -147,7 +148,7 @@ export function runActuals(ds: Dataset, asOf?: string): S["ActualsView"] {
     orders.push({ kind: "sales", id: d.id, location: d.location, product: d.product, counterparty: sold.get(d.id)?.from ?? shipsFrom(ds, d), ordered: d.ordered_qty ?? r3(d.qty + gone), delivered: gone, open: d.qty, in_transit: 0, due_date: d.date, past_due: d.date < day && d.qty > EPS, reservations_open: 0, planned_as: null });
   }
   const known = knownReferences(ds);
-  return { as_of: day, stock, open_orders: orders, accuracy: accuracyReport(measured(ds)), movements: (ds.movements ?? []).length, unmatched: (ds.movements ?? []).filter((m) => m.reference && !known.has(m.reference)).map((m) => m.id), unbooked: null, yields: measuredYields(ds) };
+  return { as_of: day, stock, open_orders: orders, accuracy: accuracyReport(measured(ds)), movements: (ds.movements ?? []).length, unmatched: (ds.movements ?? []).filter((m) => m.reference && !known.has(m.reference)).map((m) => m.id), unbooked: null, yields: measuredYields(ds), sales: salesPace(ds, stock) };
 }
 
 /** Every batch there is or was: where it lies, what it is worth and how long it keeps, where it came from, and who got it,

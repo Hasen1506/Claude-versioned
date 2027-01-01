@@ -312,6 +312,14 @@ export function buildCommandItems(ds: Dataset | null, mode: WorkspaceMode): Comm
       route: "msme/billing",
     },
     {
+      id: "nav-sales",
+      group: "Workbenches",
+      title: "Actual sales",
+      subtitle: "What sold this week against the forecast, how fast it sells, and how long the stock lasts",
+      keywords: "actual sales sold velocity speed pace sell through fast slow moving days of stock runs out",
+      route: "execution/sales",
+    },
+    {
       id: "nav-quality",
       group: "Workbenches",
       title: "Quality Management (QM) Inspection Lots",

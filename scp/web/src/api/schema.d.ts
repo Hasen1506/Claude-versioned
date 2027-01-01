@@ -149,6 +149,7 @@ export interface components {
       "unmatched": (string)[];
       "unbooked": (components["schemas"]["Unbooked"] | null);
       "yields": (components["schemas"]["YieldRow"])[];
+      "sales": components["schemas"]["SalesPace"];
     };
     "AddShiftChip": {
       "kind": ("add_shift");
@@ -4548,6 +4549,40 @@ export interface components {
       "stockout": boolean;
       "period_days"?: (number | null);
       "from_journal": boolean;
+    };
+    "SalesPace": {
+      "up_to": (string | null);
+      "spread": ("day" | "week" | "month");
+      "week_start": (string | null);
+      "week_end": (string | null);
+      "week_over": boolean;
+      "week_sold": number;
+      "week_forecast": (number | null);
+      "weeks_now": number;
+      "weeks_before": number;
+      "weeks": (string)[];
+      "stock_on": (string | null);
+      "rows": (components["schemas"]["SalesPaceRow"])[];
+    };
+    "SalesPaceRow": {
+      "location": string;
+      "product": string;
+      "customers": number;
+      "week_sold": number;
+      "week_forecast": (number | null);
+      "pace": number;
+      "pace_before": (number | null);
+      "change": (number | null);
+      "trend": ("up" | "down" | "steady" | "new" | "stopped" | "restarted" | "unsold" | "unknown");
+      "stock": (number | null);
+      "made_to_order": boolean;
+      "days_left": (number | null);
+      "runs_out_on": (string | null);
+      "next_in": ({ "date": string; "qty": number; "late": boolean } | null);
+      "gap": boolean;
+      "lost": number;
+      "was_out": boolean;
+      "weeks": ({ "sold": (number | null); "forecast": (number | null) })[];
     };
     "SalesLineInput": {
       "order"?: (string | null);
