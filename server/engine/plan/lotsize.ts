@@ -88,31 +88,31 @@ export function roundingStep(roundings: (number | null | undefined)[]): number |
   throw new RangeError(`Incompatible non-integer rounding multiples: ${vals.join(", ")}`);
 }
 
-/** What the goods come in whatever we'd like: the supplier's pack, a full batch, whole pieces. Values that share no usable
- *  multiple (a pack of a third of a piece) go by the whole ones among them, in as many as the largest pack takes: a pack of
- *  33.33333... in whole pieces is 34. */
-function packStep(packs: (number | null)[]): number | null {
-  try {
-    return roundingStep(packs);
-  } catch {
-    const all = packs.filter((x): x is number => typeof x === "number" && Number.isFinite(x) && x > 1e-12), whole = all.filter((x) => Math.abs(x - Math.round(x)) <= 1e-9);
-    let step = all[all.length - 1];
-    try { step = roundingStep(whole) ?? step; } catch { /* they share none either: the last one counts */ }
-    return Math.ceil(Math.max(...all) / step - 1e-9) * step;
-  }
+/** A pack as it is counted: goods in whole pieces come in whole pieces, so 33.33 is 34. */
+export const inPieces = (pack: number, whole: boolean): number => (whole ? Math.ceil(pack - 1e-9) : pack);
+
+/** What the goods come in whatever we'd like: the supplier's pack, a full batch, whole pieces. A pack that isn't whole
+ *  pieces (33.33) counts as the next whole number, 34, since nobody sends a part of a piece. Packs may also fill whole
+ *  pieces together: two of 2.5 are 5. Of both, the step that orders less counts: for 10 that is 34, not 100 packs, 3,333. */
+export function packStep(packs: (number | null)[], qty: number): number | null {
+  const all = packs.filter((x): x is number => typeof x === "number" && Number.isFinite(x) && x > 1e-12), whole = all.filter((x) => Math.abs(x - Math.round(x)) <= 1e-9);
+  const shared = (of: number[]) => { try { return roundingStep(of); } catch { return null; } }, together = shared(all);
+  if (together && (!whole.length || whole.length === all.length) || !all.length) return together;
+  const piece = shared(whole) ?? all[all.length - 1], up = Math.ceil(Math.max(...all) / piece - 1e-9) * piece, lot = (step: number) => Math.ceil(qty / step - 1e-9) * step;
+  return together && lot(together) <= lot(up) + 1e-9 ? together : up;
 }
 
 /** The step a lot goes by. `own` is the planner's rounding, a wish: it is kept together with the pack only while that costs
  *  less than one more step of either and still leaves lots between the minimum and the maximum. Rounding to 25 what comes
  *  in packs of 12 shares only 300, so for 30 the pack alone counts: 36. */
 export function lotStep(qty: number, m: { mins: number[]; roundings: (number | null)[]; maxes: (number | null)[]; own?: number | null }): { step: number | null; ownKept: boolean } {
-  const pack = packStep(m.roundings), own = m.own || null;
+  const least = Math.max(0, ...m.mins), q = Math.max(qty, least), cap = Math.min(Infinity, ...m.maxes.filter((x): x is number => !!x));
+  const pack = packStep(m.roundings, q), own = m.own || null;
   if (!own || !pack) return { step: own ?? pack, ownKept: true };
   const without = { step: pack, ownKept: false }, wider = Math.max(own, pack);
   let both: number;
   try { both = roundingStep([own, pack])!; } catch { return without; }
   if (both <= wider * (1 + 1e-9)) return { step: both, ownKept: true };   // one is a multiple of the other
-  const least = Math.max(0, ...m.mins), q = Math.max(qty, least), caps = m.maxes.filter((x): x is number => !!x), cap = Math.min(Infinity, ...caps);
   if (both > cap + 1e-9 || Math.ceil(q / both - 1e-9) * both - q >= wider - 1e-9) return without;
   if (q > cap && least <= cap && Math.floor(cap / both + 1e-9) * both < least - 1e-9) return without;
   return { step: both, ownKept: true };

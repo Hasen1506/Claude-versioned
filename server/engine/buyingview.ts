@@ -65,7 +65,7 @@ function requisitionRows(ds: Dataset, plan: PlanResult): View["requisitions"] {
   return orders.map((o) => {
     const own = (ds.purchasing_sources ?? []).find((s) => s.id === o.source_id);
     const choice = (s: Source): S["SourceChoice"] => {
-      const assigned = s.id === o.source_id, qty = assigned ? o.qty : lotOf(s, o.qty), deal = agreedPrice(ds, s, qty, o.start_date), sched = scheduleBuy(data, s.id, { start: toDay(day), requisition: false });
+      const assigned = s.id === o.source_id, qty = assigned ? o.qty : lotOf(ds, s, o.qty), deal = agreedPrice(ds, s, qty, o.start_date), sched = scheduleBuy(data, s.id, { start: toDay(day), requisition: false });
       return { source_id: s.id, supplier: s.supplier, price: deal.price ?? 0, currency: s.currency || currencyOf(ds), value: round(toCompanyCurrency(ds, qty * (deal.price ?? 0), s.currency) * (1 + (s.duty_rate ?? 0))), qty, lead_time_days: s.lead_time_days ?? 7,
         arrives: toIso(sched.due_date), days_late: Math.max(0, diffDays(o.need_date, toIso(sched.available_date))), fixed: isFixed(s), assigned, blocked: blockedReason(ds, s), contract: deal.contract };
     };
