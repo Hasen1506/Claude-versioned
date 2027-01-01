@@ -1,4 +1,4 @@
-import { localToday } from "./today";
+import { localToday } from "./today.ts";
 
 const nf0 = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 1 });

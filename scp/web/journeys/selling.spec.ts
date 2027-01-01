@@ -107,3 +107,22 @@ test("a promise that is later than the plan moves to the plan's day with one but
   await expect(drawer).not.toContainText("Can go sooner");
   expect((await company(page)).confirmations.map((c: { order: string; date: string }) => `${c.order} ${c.date}`).sort()).toEqual(["A 2027-01-08", "B 2027-01-20"]);
 });
+
+test("the Monday message says what the pages say, and opens in the planner's own WhatsApp or mail", async ({ page }) => {
+  await openExample(page, "chennai_port_pumps", "buying");
+  await settled(page);
+  const button = page.getByTestId("week-message-open");
+  await page.evaluate(() => { location.hash = "#/home"; });
+  await button.click();
+  const box = page.getByTestId("week-message"), text = box.getByLabel("The message");
+  await expect(text).toHaveValue(/week of/);
+  const said = await text.inputValue();
+  expect(said).not.toContain("*");
+  const link = new URL((await box.getByRole("link", { name: "Send on WhatsApp" }).getAttribute("href"))!);
+  expect(link.host).toBe("wa.me");
+  expect(link.searchParams.get("text")!.replace(/\*/g, "")).toBe(said);   // what is shown is what is sent
+  expect(await box.getByRole("link", { name: "E-mail" }).getAttribute("href")).toMatch(/^mailto:\?subject=/);
+  await page.keyboard.press("Escape");
+  await expect(box).toHaveCount(0);
+  await expect(button).toBeFocused();
+});

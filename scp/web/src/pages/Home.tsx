@@ -16,6 +16,7 @@ import { guideDone } from "../lib/guide";
 import { onLesson, readLesson } from "../lib/lesson";
 import { Checklist, setupTodo } from "../components/Checklist";
 import { NewWeek } from "../components/NewWeek";
+import { WeekMessageButton } from "../components/WeekMessage";
 import { River } from "../components/River";
 import { WorkList } from "../components/WorkWaiting";
 import { resolveIndustryProfile } from "../lib/industryProfile";
@@ -398,16 +399,19 @@ export function Home({ ds }: { ds: Dataset }) {
           <h1>{title}</h1>
           <p className="muted">{range} · {hasHorizon ? `${weeks} weeks` : "—"} · {shape || "No locations yet"}</p>
         </div>
-        {locations.length > 0 && !settingUp && guideHidden && (
-          <button
-            type="button"
-            className="btn sm ghost"
-            onClick={() => setGuideVisibility(false)}
-            data-testid="home-guide-show"
-          >
-            Show quick guide
-          </button>
-        )}
+        {locations.length > 0 && !settingUp && <div className="row wrap" style={{ gap: 8 }}>
+          {guideHidden && (
+            <button
+              type="button"
+              className="btn sm ghost"
+              onClick={() => setGuideVisibility(false)}
+              data-testid="home-guide-show"
+            >
+              Show quick guide
+            </button>
+          )}
+          <WeekMessageButton ds={ds} />
+        </div>}
       </header>
 
       {locations.length > 0 && !settingUp && !noDemand && <River plan={plan} ds={ds} />}
