@@ -29,6 +29,9 @@ import { performApart, type Ordered } from "../company/actions.ts";
 import { askedFor } from "../company/mergePostings.ts";
 import { commitPromise, firmOrders, salesOrder, samePlan, type OrderRequest } from "../engine/orders.ts";
 import { Refused } from "../refused.ts";
+import { answerFor } from "../engine/reader.ts";
+import { lenient } from "../engine/validate.ts";
+import { normalizeDataset } from "../examples.ts";
 import { datasetIn, isObject, text, type Json } from "./reading.ts";
 import { keepPast } from "../engine/keepPast.ts";
 import { computeCycleFigures } from "../engine/cycle.ts";
@@ -191,4 +194,5 @@ export const INSIDE: Record<string, Call> = {
   "inside:command": ({ b }) => performApart(b.dataset as Dataset, b.command as Ordered, b.by as { id: string; email: string }),
   "inside:backorders": ({ b }) => commitPromise(b.dataset as Dataset, "bop"),
   "inside:asked-for": ({ b }) => [...askedFor(b.dataset as Json)],
+  "inside:question": ({ b }) => answerFor(normalizeDataset(lenient(b.dataset).clean), text(b.name), b.args as Json),
 };

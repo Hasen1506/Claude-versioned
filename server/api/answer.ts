@@ -35,9 +35,9 @@ export async function answer(req: Request, res: Response, path: string, b: Ask["
   res.send(Buffer.from(reply.body.buffer, reply.body.byteOffset, reply.body.byteLength));
 }
 
-/** The answer itself, for a route that does something more with it. */
-export async function workedOut<T>(req: Request, path: string, b: Ask["b"]): Promise<T> {
-  const { by, zone, ...from } = asking(req);
+/** The answer itself, for a route that does something more with it. `as`: who waits for it, where that isn't the address. */
+export async function workedOut<T>(req: Request, path: string, b: Ask["b"], as: { who?: string; about?: string } = {}): Promise<T> {
+  const { by, zone, ...mine } = asking(req), from = { ...mine, ...as };
   const reply = await pool.run(from, { path, ask: { b, q: {}, by, zone }, kept: false, gzip: false });
   const out = JSON.parse(Buffer.from(reply.body).toString("utf-8")) as T & { detail?: string };
   if (reply.status >= 300) throw new Refused(typeof out.detail === "string" ? out.detail : "This company's data has a problem. Check it on the Data page.", reply.status);

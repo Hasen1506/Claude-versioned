@@ -1,7 +1,7 @@
 /** The week's figures (server/engine/weekBrief.ts) as a message people read on a phone. Plain text: it is sent from the
  *  planner's own WhatsApp or e-mail. */
-import type { WeekBrief } from "../../../../server/engine/weekBrief";
-import type { Dataset } from "../api/types";
+import type { WeekBrief } from "../../../../server/engine/weekBrief.ts";
+import type { Dataset } from "../../../../server/types.ts";
 import { dayName, money, pct, qty } from "./format.ts";
 
 /** A link that opens WhatsApp or the mail program breaks off somewhere past 2,000 characters in some of them. */
