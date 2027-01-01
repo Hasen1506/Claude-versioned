@@ -15,6 +15,7 @@ import type { Doc } from "../company/rights.ts";
 import { sha256Of } from "../company/workspace.ts";
 import { workedOut } from "./answer.ts";
 import { connect } from "./connector.ts";
+import { takeTally } from "../company/tally.ts";
 
 const rowsOf = (x: unknown): Row[] => (Array.isArray(x) ? x.filter(isObject) : []);
 const before = (req: Request) => Number(req.query.before) || undefined;
@@ -154,6 +155,12 @@ export function companyRoutes(): Router {
   for (const kind of ["purchase", "production", "transfer"] as const) {
     r.get(`/companies/:id/erp/${kind}-orders`, (req, res) => { res.json(ordersOut(erp(req, false).c.dataset, `${kind}_order` as OutKind, ["1", "true"].includes(text(req.query.all)))); });
   }
+
+  r.post("/companies/:id/erp/tally", (req, res) => {
+    const { c, actor } = erp(req, true), b = bodyOf(req), at = (k: string) => text(b[k]).trim();
+    const sent = { stock: at("stock"), sales: at("sales"), place: at("place"), others: at("others"), from: at("from"), to: at("to") };
+    res.json(msg.receive(c, actor, "tally", (ds) => takeTally(ds, sent), { messageId: at("message_id"), dryRun: b.dry_run === true, source: "Tally" }));
+  });
 
   // ---- Claude, by a key of the company: it asks, and changes nothing (`connector.ts`)
   r.post("/companies/:id/erp/mcp", async (req, res) => {

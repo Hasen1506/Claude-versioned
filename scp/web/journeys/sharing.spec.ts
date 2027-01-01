@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
 import type { Dataset } from "../../../server/types.ts";
 import { createPurchaseOrders } from "../../../server/engine/buying.ts";
@@ -492,4 +493,23 @@ test("the owner makes a key for Claude on the Connections page; with the address
   await page.getByRole("button", { name: "Withdraw key" }).click();
   await expect(page.getByText("No key yet.")).toBeVisible();
   expect((await ask()).status()).toBe(401);
+});
+
+test("the owner sets up Tally on the Connections page: the program comes with this company's address and no key in it, and what it sends is in the messages", async ({ browser, playwright }) => {
+  const asha = await person(browser, "Asha"), { page } = asha;
+  await asha.send("POST", "/api/companies", { dataset: plant() });
+  await open(page);
+  await page.goto("/#/connections/tally");
+  await expect(page.getByText("not tried on a real Tally yet")).toBeVisible();
+  await page.getByLabel("Sales to customers not here").selectOption("OTHER");
+  await page.getByRole("button", { name: "Make a key for Tally" }).click();
+  const key = await page.getByLabel("Key for Tally", { exact: true }).inputValue();
+  const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download the program" }).click()]);
+  const script = await readFile((await file.path())!, "utf8"), filled = JSON.parse(Buffer.from(/\$Filled = '([^']+)'/.exec(script)![1], "base64").toString("utf8"));
+  expect([file.suggestedFilename(), filled.place, filled.others, script.includes(key)]).toEqual(["tally-link.ps1", "PLANT", "OTHER", false]);
+  const link = await playwright.request.newContext({ extraHTTPHeaders: { "x-api-key": key } });
+  const stock = '<ENVELOPE><BODY><DATA><COLLECTION><STOCKITEM NAME="Blender"><CLOSINGBALANCE> 12 Nos</CLOSINGBALANCE></STOCKITEM></COLLECTION></DATA></BODY></ENVELOPE>';
+  expect((await link.post(filled.address, { data: { message_id: "t1", place: filled.place, others: filled.others, from: "2026-01-01", to: "2026-01-05", stock, sales: "" } })).status()).toBe(200);
+  await page.goto("/#/connections/messages");
+  await expect(page.getByText("stock and sales from Tally").first()).toBeVisible();
 });

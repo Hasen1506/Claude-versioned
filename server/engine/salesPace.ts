@@ -18,7 +18,7 @@ const isDate = (d: unknown): d is string => typeof d === "string" && /^\d{4}-\d{
 /** How many days an uploaded figure without a length of its own stands for, by how far apart the figures are: totals a
  *  week apart are weeks, one on the same day of every month, or on its last day, is that month's, anything else is the day itself. */
 function spacing(rows: S["SalesHistory"][]): "day" | "week" | "month" {
-  const days = [...new Set(rows.filter((h) => !h.from_journal && !((h.period_days ?? 0) > 1)).map((h) => h.date))].sort();
+  const days = [...new Set(rows.filter((h) => !h.from_journal && !((h.period_days ?? 0) >= 1)).map((h) => h.date))].sort();
   if (days.length < 2) return "day";
   if (days.every((d) => d.slice(8) === days[0].slice(8)) || days.every((d) => addDays(d, 1).endsWith("-01"))) return "month";
   return days.every((d) => (dayNum(d) - dayNum(days[0])) % 7 === 0) ? "week" : "day";
@@ -26,6 +26,15 @@ function spacing(rows: S["SalesHistory"][]): "day" | "week" | "month" {
 
 /** The calendar month a day is in, as [first day, first day of the next). */
 const monthOf = (d: string): [number, number] => [dayNum(`${d.slice(0, 7)}-01`), dayNum(`${addDays(`${d.slice(0, 7)}-28`, 4).slice(0, 7)}-01`)];
+
+/** The first day no uploaded total speaks for: sales told by the day go on from there, so none is counted twice. */
+export function uploadedUntil(ds: Dataset): string | null {
+  const rows = (ds.history ?? []).filter((h) => isDate(h.date) && !h.from_journal && h.period_days !== 1), kind = spacing(rows);
+  return rows.reduce<string | null>((t, h) => {
+    const n = h.period_days ?? 0, next = n > 1 ? addDays(h.date, Math.round(n)) : kind === "month" ? addDays(h.date, monthOf(h.date)[1] - dayNum(h.date)) : addDays(h.date, kind === "week" ? 7 : 1);
+    return t === null || next > t ? next : t;
+  }, null);
+}
 
 type Row = S["SalesPaceRow"];
 type Series = { location: string; product: string; customers: Set<string>; since: number; sales: { a: number; b: number; qty: number }[]; lost: { a: number; b: number; qty: number; out: boolean }[]; forecast: { a: number; b: number; share: (a: number, b: number) => number }[] };
@@ -39,7 +48,7 @@ export function salesPace(ds: Dataset, stock: S["StockRow"][]): S["SalesPace"] {
   const span = (h: S["SalesHistory"]): [number, number] => {
     const a = dayNum(h.date);
     if (h.from_journal) return [a, a + 1];
-    if ((h.period_days ?? 0) > 1) return [a, a + Math.round(h.period_days!)];
+    if ((h.period_days ?? 0) >= 1) return [a, a + Math.round(h.period_days!)];
     return kind === "month" ? monthOf(h.date) : [a, a + (kind === "week" ? 7 : 1)];
   };
 
