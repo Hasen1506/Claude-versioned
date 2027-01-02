@@ -66,6 +66,39 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Validation Blueprint: Dataset top-level schema (matches schema.d.ts Dataset keys)
+    function isValidDataset(ds) {
+      return ds is map
+        && ds.keys().hasOnly([
+          'accuracy', 'allocations', 'batches', 'bins', 'budgets', 'calendars',
+          'cancelled_purchase_orders', 'carrier_bank_accounts', 'carrier_bank_lines',
+          'carrier_bank_periods', 'carriers', 'challans', 'changeovers', 'closed_orders',
+          'confirmations', 'contracts', 'customer_prices', 'customers', 'deliveries',
+          'demand', 'entities', 'events', 'execution', 'family_overrides', 'finance',
+          'forecast_snapshots', 'forecasting', 'freight_orders', 'history',
+          'intercompany_invoices', 'inventory', 'inventory_docs', 'invoices', 'job_work',
+          'lanes', 'location_products', 'locations', 'movements', 'mrp_groups', 'npi',
+          'overrides', 'payment_terms', 'production_cost_postings', 'production_sources',
+          'products', 'promising', 'purchase_orders', 'purchase_valuation', 'purchasing',
+          'purchasing_sources', 'putaway_rules', 'quotations', 'receipts', 'resources',
+          'returns', 'rolled_weeks', 'sales', 'sales_orders', 'scheduling',
+          'schema_version', 'settings', 'shipping_notices', 'sop', 'stock_targets',
+          'storage_types', 'substitutions', 'supplier_invoices',
+          'supplier_payment_instructions', 'supplier_returns', 'third_party_orders',
+          'tower', 'transfer_prices', 'transport', 'variant_options', 'vendors',
+          'warehouse_tasks', 'waves'
+        ])
+        && (ds.get('schema_version', null) == null || (ds.schema_version is string && ds.schema_version.size() <= 16))
+        && (ds.get('settings', null) == null || (
+          ds.settings is map
+          && ds.settings.size() <= 100
+          && (ds.settings.get('company_name', null) == null || (ds.settings.company_name is string && ds.settings.company_name.size() <= 500))
+          && (ds.settings.get('currency', null) == null || (ds.settings.currency is string && ds.settings.currency.size() <= 16))
+        ))
+        && (ds.get('locations', null) == null || (ds.locations is list && ds.locations.size() <= 50000))
+        && (ds.get('products', null) == null || (ds.products is list && ds.products.size() <= 50000));
+    }
+
     // Validation Blueprint: CloudCompany (matches firebase-blueprint.json verbatim)
     function isValidCloudCompany(data, userId, companyId) {
       return data.keys().hasAll(['id', 'ownerId', 'name', 'currency', 'locationsCount', 'productsCount', 'dataset', 'createdAt', 'updatedAt'])
@@ -91,8 +124,15 @@ service cloud.firestore {
         && data.productsCount is int
         && data.productsCount >= 0
         && data.productsCount <= 50000
-        && data.dataset is map
-        && data.dataset.size() <= 200
+        && isValidDataset(data.dataset)
+        && (
+          (data.dataset.get('locations', null) == null && data.locationsCount == 0)
+          || (data.dataset.get('locations', null) is list && data.locationsCount == data.dataset.locations.size())
+        )
+        && (
+          (data.dataset.get('products', null) == null && data.productsCount == 0)
+          || (data.dataset.get('products', null) is list && data.productsCount == data.dataset.products.size())
+        )
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -123,7 +163,7 @@ service cloud.firestore {
       // Cloud-persisted Supply Chain Companies subcollection (Master Gate checks parent profile)
       match /companies/{companyId} {
         allow get: if isValidId(userId) && isValidId(companyId) && isOwner(userId) && (resource == null || existing().get('ownerId', '') == request.auth.uid);
-        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid && request.query.limit != null && request.query.limit <= 501;
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid && request.query.limit is int && request.query.limit >= 1 && request.query.limit <= 501;
         allow create: if isVerified()
           && isValidId(userId)
           && isValidId(companyId)
@@ -151,6 +191,7 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(companyId)
           && isOwner(userId)
+          && resource != null
           && existing().get('ownerId', '') == request.auth.uid;
       }
     }

@@ -100,8 +100,9 @@ export const QUESTIONS: Question[] = [
       const spots = [...new Map([...v.stock, ...v.sales.rows].map((r) => [key(r), { product: r.product, location: r.location }])).values()].filter(wanted);
       const rows = spots.map((r) => {
         const s = held.get(key(r)), p = pace.get(key(r));
+        const status = !p || p.days_left === null ? "not_tracked" : !p.next_in ? "no_order" : p.next_in.late ? "next_delivery_overdue" : p.gap ? "runs_out_before_next_delivery" : "covered";
         return { ...n.item(r.product), place: n.at(r.location), in_stock: s ? s.movement_stock ?? s.master_on_hand : p?.stock ?? null, usable: s?.unrestricted ?? null, in_quality_check: s?.quality ?? 0, blocked: s?.blocked ?? 0,
-          ...(p ? { sells_per_day: p.pace, change_from_the_weeks_before: p.change, trend: p.trend, sold_in_the_week_shown: p.week_sold, forecast_for_the_week_shown: p.week_forecast, days_left: p.days_left, runs_out_on: p.runs_out_on, next_delivery: p.next_in, runs_out_before_more_comes: p.gap } : {}) };
+          ...(p ? { sells_per_day: p.pace, change_from_the_weeks_before: p.change, trend: p.trend, sold_in_the_week_shown: p.week_sold, forecast_for_the_week_shown: p.week_forecast, days_left: p.days_left, runs_out_on: p.runs_out_on, next_delivery: p.next_in, runs_out_before_more_comes: p.gap, replenishment_status: status } : {}) };
       }).sort((x, y) => ("days_left" in x && x.days_left != null ? x.days_left : Infinity) - ("days_left" in y && y.days_left != null ? y.days_left : Infinity) || 0);
       return { sales_entered_up_to: v.sales.up_to, week_shown: v.sales.week_start && { from: v.sales.week_start, to: v.sales.week_end, over: v.sales.week_over, sold: v.sales.week_sold, forecast: v.sales.week_forecast }, ...few(rows) };
     } },

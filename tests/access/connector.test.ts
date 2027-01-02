@@ -78,6 +78,16 @@ test("what to buy: 80 mixers wanted and 50 in stock, so 30 are made, and that ta
 test("stock, customer orders and a possible order are answered with names and codes", async () => {
   const stock = await ask("stock_and_sales", { product: "blend" });
   assert.deepEqual(stock.rows.map((r: Json) => [r.product, r.place.name, r.in_stock]), [["BLENDER", "Plant", 20]]);
+  const paceStock = await owner.company({
+    ...plant(),
+    history: [{ location: "SHOP", product: "MIXER", date: "2026-01-01", qty: 10, period_days: 1, from_journal: false }],
+    receipts: [{ id: "PO-LATE", kind: "purchase", location: "PLANT", product: "MIXER", qty: 10, due_date: "2026-01-02", source: "PU" }],
+  });
+  const paceKey = (await owner.do("POST", `/api/companies/${paceStock}/keys`, { name: "Pace", role: "viewer" })).body.token as string;
+  const paceRes = await call("POST", at(paceStock), { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "stock_and_sales", arguments: { product: "mixer" } } }, { "x-api-key": paceKey, "mcp-protocol-version": "2025-11-25" });
+  assert.equal(paceRes.body.result.isError, false);
+  const mixerRow = paceRes.body.result.structuredContent.rows.find((r: Json) => r.product === "MIXER" && "replenishment_status" in r);
+  assert.equal(mixerRow?.replenishment_status, "next_delivery_overdue");
   const orders = await ask("customer_orders", { search: "shop" });
   assert.deepEqual(orders.rows.map((r: Json) => [r.order, r.customer.name, r.qty, r.wanted]), [["SO-00001", "Shop", 80, "2026-01-20"]]);
   assert.equal((await ask("customer_orders", { search: "nobody" })).orders, 0);

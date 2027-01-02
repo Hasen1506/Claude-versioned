@@ -36,7 +36,11 @@ async function list(who: Who | null, parent: string, collectionId: string) {
   return r.ok;
 }
 const profile = (uid: string, more = {}) => ({ uid: s(uid), email: s(`alice.${run}@example.com`), displayName: s("A"), theme: s("light"), font: s("inter"), ...more });
-const company = (owner: string, id: string, more = {}) => ({ id: s(id), ownerId: s(owner), name: s("Plant"), currency: s("INR"), locationsCount: i(1), productsCount: i(1), dataset: { mapValue: { fields: {} } }, ...more });
+const company = (owner: string, id: string, more = {}) => ({
+  id: s(id), ownerId: s(owner), name: s("Plant"), currency: s("INR"), locationsCount: i(1), productsCount: i(1),
+  dataset: { mapValue: { fields: { locations: { arrayValue: { values: [{ mapValue: { fields: {} } }] } }, products: { arrayValue: { values: [{ mapValue: { fields: {} } }] } } } } },
+  ...more,
+});
 
 let server: Who, alice: Who, bob: Who, unproven: Who;
 before(async () => {
@@ -82,13 +86,18 @@ test("a write with somebody else's name, extra fields, its own dates or a strang
   assert.equal(await write(alice, `${mine}/companies/co_1`, { name: s("New name") }, { now: then, mask: ["name"] }), true);
 });
 
-test("a list of one's companies asks for 501 at most, and a name of spaces only is no name", { skip }, async () => {
+test("a list of one's companies asks for 501 at most, counts match dataset lists, unknown dataset keys and missing deletes are refused", { skip }, async () => {
   // The page asks for up to 500 and one more, to know whether there are others.
   const mine = `users/${alice.uid}`, own = { fieldFilter: { field: { fieldPath: "ownerId" }, op: "EQUAL", value: s(alice.uid) } };
   const asked = async (limit?: number, who = alice) => (await post(`http://${process.env.FIRESTORE_EMULATOR_HOST}/v1/${root}/${mine}:runQuery`, { structuredQuery: { from: [{ collectionId: "companies" }], where: own, limit } }, who.token)).ok;
-  assert.deepEqual([await asked(101), await asked(501), await asked(502), await asked()], [true, true, false, false]);
+  assert.deepEqual([await asked(101), await asked(501), await asked(502), await asked(0), await asked()], [true, true, false, false, false]);
   assert.equal(await asked(101, bob), false);
   for (const more of [{ name: s("  ") }, { currency: s(" ") }]) assert.equal(await write(alice, `${mine}/companies/co_5`, company(alice.uid, "co_5", more)), false);
-  assert.equal(await write(alice, `${mine}/companies/co_5`, company(alice.uid, "co_5", { name: s(" Plant 2 ") })), true);
+  assert.equal(await write(alice, `${mine}/companies/co_5`, company(alice.uid, "co_5", { locationsCount: i(5) })), false, "locationsCount must match dataset.locations");
+  assert.equal(await write(alice, `${mine}/companies/co_5`, company(alice.uid, "co_5", { dataset: { mapValue: { fields: { bogus: s("nope") } } }, locationsCount: i(0), productsCount: i(0) })), false, "unknown top-level dataset keys are refused");
+  assert.equal(await write(alice, `${mine}/companies/co_5`, company(alice.uid, "co_5", { dataset: { mapValue: { fields: {} } }, locationsCount: i(0), productsCount: i(0) })), true, "empty dataset with zero counts is allowed");
+  assert.equal(await write(alice, `${mine}/companies/co_6`, company(alice.uid, "co_6", { name: s(" Plant 2 ") })), true);
   assert.equal(await write(alice, mine, { displayName: s(" ") }, { now: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }], mask: ["displayName"] }), false);
+  const delMissing = await store("commit", { writes: [{ delete: `${root}/${mine}/companies/does_not_exist` }] }, alice.token);
+  assert.equal(delMissing.ok, false, "deleting a nonexistent company fails closed");
 });
