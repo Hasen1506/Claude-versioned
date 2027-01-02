@@ -18,7 +18,7 @@ import { buildGraph, rankOfProducts, type NetworkGraph, type SupplyOption } from
 import { Buckets, dayCapacity, hoursBetween, NoWorkingTime, overtimeBetween, toDay, toIso, type Day } from "./time.ts";
 import { batchMultiple, grAfter, grBefore, leadTimeStdDays, locationCalendar, nominalLeadTimeDays, planningMode, resourceCalendar,
   schedule, scheduleMake, type OpWindow, type Schedule } from "./leadtime.ts";
-import { applyModifiers, baseLot, dynamicPeriods, inPieces, lotStep } from "./lotsize.ts";
+import { applyModifiers, baseLot, dynamicPeriods, lotStep, packStep } from "./lotsize.ts";
 import { coOutput, needQty, needs, startedFactor } from "./structure.ts";
 import * as costing from "./costing.ts";
 import * as rates from "./rates.ts";
@@ -1212,7 +1212,8 @@ class Planner {
   /** What is ordered when `qty` is wanted: the fixed lot or the smallest run, in whole packs. */
   private orderable(node: Node, st: State, opt: SupplyOption, qty: number): number {
     const ls = st.lp.lot_sizing, ps = opt.kind === "make" ? this.ds.productionSourceById.get(opt.source_id) : undefined, pu = opt.kind === "buy" ? this.ds.purchasingSourceById.get(opt.source_id) : undefined;
-    const step = inPieces(Math.max(0, ls.rounding_qty ?? 0, pu?.rounding_qty ?? 0), this.ds.whole(nodeProd(node))), fixed = ls.policy === "FIXED" ? ls.fixed_qty ?? 0 : 0, q = Math.max(fixed ? Math.ceil(qty / fixed - 1e-9) * fixed : qty, ls.min_qty, pu?.moq ?? 0, ps?.min_lot ?? 0);
+    const fixed = ls.policy === "FIXED" ? ls.fixed_qty ?? 0 : 0, q = Math.max(fixed ? Math.ceil(qty / fixed - 1e-9) * fixed : qty, ls.min_qty, pu?.moq ?? 0, ps?.min_lot ?? 0);
+    const step = lotStep(q, { mins: [ls.min_qty, pu?.moq ?? 0, ps?.min_lot ?? 0], roundings: [pu?.rounding_qty ?? null, this.ds.whole(nodeProd(node)) ? 1 : null], maxes: [ls.max_qty], own: ls.rounding_qty }).step ?? 0;
     return step ? Math.ceil(q / step - 1e-9) * step : q;
   }
   /** How much others take of a part by a day: the orders, firm and planned, that go before, and what places that aren't planned yet will need for theirs. */
@@ -1497,7 +1498,10 @@ class Planner {
     let take = Math.min(left, room);
     if (opt.kind === "buy") {
       const pu = this.ds.purchasingSourceById.get(opt.source_id)!;
-      if (pu.rounding_qty && take < left - EPS) take = floorBy(take, inPieces(pu.rounding_qty, this.ds.whole(nodeProd(node))));
+      if (pu.rounding_qty && take < left - EPS) {
+        const step = packStep([pu.rounding_qty, this.ds.whole(nodeProd(node)) ? 1 : null], take) ?? 0;
+        if (step) take = floorBy(take, step);
+      }
       if (take < pu.moq - EPS) return 0;
     }
     if (this.ds.whole(nodeProd(node)) && take < left - EPS) take = Math.floor(take + 1e-9);
@@ -2115,7 +2119,8 @@ class Planner {
     const { lot_sizing: ls, strategy } = this.state.get(nodeKey(o.location, o.product))!.lp;
     if (ls.policy === "FIXED" && ls.fixed_qty) return null;
     if (!ps) {
-      const pu = o.kind === "buy" ? this.ds.purchasingSourceById.get(o.source_id)! : null, step = Math.max(inPieces(Math.max(ls.rounding_qty ?? 0, pu?.rounding_qty ?? 0), this.ds.whole(o.product)), this.ds.whole(o.product) ? 1 : 0, o.qty * 1e-6);
+      const pu = o.kind === "buy" ? this.ds.purchasingSourceById.get(o.source_id)! : null;
+      const step = Math.max(lotStep(o.qty, { mins: [ls.min_qty, pu?.moq ?? 0], roundings: [pu?.rounding_qty ?? null, this.ds.whole(o.product) ? 1 : null], maxes: [ls.max_qty], own: ls.rounding_qty }).step ?? 0, this.ds.whole(o.product) ? 1 : 0, o.qty * 1e-6);
       return pu && Math.abs(o.qty / step - Math.round(o.qty / step)) <= 1e-6 ? { least: Math.max(step, ls.min_qty, pu.moq), step } : null;
     }
     if (ps.operations.some((op) => op.batch_qty) || needs(this.ds, ps, o.start_date, [], o.qty).some((n) => n.per_order > 0)) return null;

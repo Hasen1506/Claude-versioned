@@ -1,5 +1,5 @@
 /** Routes under `/api/companies` and the supplier's own page. Every one names the role it needs. */
-import { Router, type Request } from "express";
+import { Router, type Request, type Response } from "express";
 import { memberReset } from "../accounts.ts";
 import * as co from "../company/records.ts";
 import * as commands from "../company/commands.ts";
@@ -156,8 +156,21 @@ export function companyRoutes(): Router {
     r.get(`/companies/:id/erp/${kind}-orders`, (req, res) => { res.json(ordersOut(erp(req, false).c.dataset, `${kind}_order` as OutKind, ["1", "true"].includes(text(req.query.all)))); });
   }
 
+  const erpHits = new Map<string, number[]>();
+  const checkErpLimit = (bucket: string, limit: number, res: Response, windowMs = 60_000) => {
+    const now = Date.now(), prev = (erpHits.get(bucket) ?? []).filter((t) => now - t < windowMs);
+    if (prev.length >= limit) {
+      res.set("Retry-After", String(Math.max(1, Math.ceil((windowMs - (now - prev[0])) / 1000))));
+      throw new Refused("Too many requests. Wait a moment and try again.", 429);
+    }
+    prev.push(now);
+    erpHits.set(bucket, prev);
+    if (erpHits.size > 5000) for (const [k, ts] of erpHits) if (!ts.some((t) => now - t < windowMs)) erpHits.delete(k);
+  };
+
   r.post("/companies/:id/erp/tally", (req, res) => {
     const { c, actor } = erp(req, true), b = bodyOf(req), at = (k: string) => text(b[k]).trim();
+    checkErpLimit(`tally:${actor.id}`, 30, res);
     const sent = { stock: at("stock"), sales: at("sales"), place: at("place"), others: at("others"), from: at("from"), to: at("to") };
     res.json(msg.receive(c, actor, "tally", (ds) => takeTally(ds, sent), { messageId: at("message_id"), dryRun: b.dry_run === true, source: "Tally" }));
   });
@@ -166,7 +179,10 @@ export function companyRoutes(): Router {
   r.post("/companies/:id/erp/mcp", async (req, res) => {
     const key = req.get("x-api-key") || /^Bearer\s+(\S+)$/i.exec(req.get("authorization") ?? "")?.[1] || "";
     const { c, actor } = msg.byKey(id(req, "id"), key, false);
+    checkErpLimit(`mcp:${actor.id}`, 60, res);
+    checkErpLimit(`mcp-ip:${ipOf(req)}`, 120, res);
     const out = await connect(req.body, (name) => req.get(name), (name, args) => workedOut(req, "inside:question", { dataset: c.dataset, name, args }, { who: actor.id, about: c.id }));
+    // HTTP stays uncached so proxies/browsers never share company answers; MCP 2026-07-28 carries per-client ttlMs on metadata only.
     res.set("Cache-Control", "no-store").status(out.status);
     if (out.body) res.json(out.body); else res.end();
   });

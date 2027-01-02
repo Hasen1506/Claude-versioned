@@ -132,13 +132,18 @@ export const QUESTIONS: Question[] = [
     } },
 ];
 
+const MAX_ARG_TEXT = 200;
 /** One question answered, or refused in words the person can act on. */
 export function answerFor(ds: Dataset, name: string, args: Args): Record<string, unknown> {
   const q = QUESTIONS.find((x) => x.name === name);
   if (!q) throw new Refused(`There is no question “${name}”.`, 404);
   const extra = Object.keys(args).filter((k) => !(k in q.fields));
   if (extra.length) throw new Refused(`“${name}” does not know “${extra[0]}”.${Object.keys(q.fields).length ? ` It takes ${Object.keys(q.fields).join(", ")}.` : " It takes nothing."}`, 422);
-  for (const [k, v] of Object.entries(args)) if (v != null && (q.fields[k].type === "string") !== (typeof v === "string")) throw new Refused(`“${k}” must be ${q.fields[k].type === "string" ? "text" : "a number"}.`, 422);
+  for (const [k, v] of Object.entries(args)) {
+    if (v == null) continue;
+    if ((q.fields[k].type === "string") !== (typeof v === "string")) throw new Refused(`“${k}” must be ${q.fields[k].type === "string" ? "text" : "a number"}.`, 422);
+    if (typeof v === "string" && v.length > MAX_ARG_TEXT) throw new Refused(`“${k}” must be ${MAX_ARG_TEXT} characters or fewer.`, 422);
+  }
   const today = dayNow(ds), old = daysOld(ds.settings.planning_start, today);
   return { company: ds.settings.company_name || "", currency: ds.settings.currency || "INR", plan_starts: ds.settings.planning_start,
     ...(old !== null ? { old_figures: `These figures are from a plan that started ${plural(old, "day")} ago. Say so, and that a new week should be started in the app first.` } : {}), ...q.ask(ds, args) };

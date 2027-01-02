@@ -94,3 +94,35 @@ test("an answer that is no list is refused in words, and a viewer's key sends no
   assert.equal((await c.send({ stock: stock(["Mixer", "1 Nos"]) }, viewer)).status, 403);
   assert.deepEqual(await c.onHand(), { MIXER: 50, BLENDER: 20, MOTOR: 0 });
 });
+
+test("non-Tally daily history and unmatched windows are not wiped, and non-sale vouchers/ambiguity/hex entities are handled safely", async () => {
+  const c = await company((ds) => {
+    ds.history = [{ location: "SHOP", product: "MIXER", date: "2026-01-02", qty: 9, period_days: 1, from_journal: false }];
+    ds.locations.push({ id: "CUST_A", type: "customer", name: "Same Co" }, { id: "CUST_B", type: "customer", name: "Same Co" });
+  });
+  // Unmatched item alone must not wipe existing rows (even Tally ones), and CSV daily row must survive full Tally sync too.
+  await c.send({ sales: wrap(sale("20260103", "Shop", [["Unknown", "2 Nos"]])) });
+  assert.deepEqual(await c.sold(), [["2026-01-02", "SHOP", "MIXER", 9]]);
+  // Non-sale voucher types (Delivery Note, Credit Note, Stock Journal) sent directly are ignored server-side.
+  const filtered = await c.send({
+    others: "OTHER",
+    sales: wrap(
+      sale("20260103", "Shop", [["Mixer", "2 Nos"]], "", "Delivery Note")
+      + sale("20260103", "Shop", [["Mixer", "3 Nos"]], "", "Credit Note")
+      + sale("20260103", "Shop", [["Mixer", "4 Nos"]], "", "Stock Journal")
+      + sale("20260103", "Same Co", [["Mixer", "5 Nos"]], "", "Sales")
+      + sale("20260104", "Shop", [["Blender", "1 Nos"]], "", "Sales"),
+    ),
+  });
+  assert.match(item(filtered, /Ambiguous customers/).message, /Same Co/, "ambiguous customer must not fall back to others");
+  assert.deepEqual(await c.sold(), [["2026-01-02", "SHOP", "MIXER", 9], ["2026-01-04", "SHOP", "BLENDER", 1]]);
+  // Even a clean complete Tally window leaves non-Tally daily rows untouched.
+  await c.send({ sales: wrap(sale("20260104", "Shop", [["Blender", "1 Nos"]], "", "Sales")) });
+  assert.deepEqual(await c.sold(), [["2026-01-02", "SHOP", "MIXER", 9], ["2026-01-04", "SHOP", "BLENDER", 1]]);
+  // Hex entities, whitespace entity spacing, and duplicate stock item alias collision.
+  const hex = await c.send({
+    stock: wrap('<STOCKITEM NAME="Mixer"><CLOSINGBALANCE> 52 Nos</CLOSINGBALANCE></STOCKITEM><STOCKITEM NAME="MIXER"><CLOSINGBALANCE> 55 Nos</CLOSINGBALANCE></STOCKITEM><STOCKITEM NAME="Tea&#10;Cup &#x20B9;"><CLOSINGBALANCE> 1 Nos</CLOSINGBALANCE></STOCKITEM>'),
+  });
+  assert.match(item(hex, /Stock of MIXER/).message, /both match MIXER/);
+  assert.match(item(hex, /other items/).message, /Tea Cup ₹/);
+});

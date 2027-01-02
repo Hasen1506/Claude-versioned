@@ -251,9 +251,18 @@ function withLimit(mw: express.RequestHandler, limitMb: number): express.Request
     next(err);
   });
 }
+const mcpJson = withLimit(express.json({ limit: "1mb" }), 1);
+const tallyJson = withLimit(express.json({ limit: "10mb" }), 10);
+const defaultJson = withLimit(express.json({ limit: "50mb" }), 50);
+const jsonByRoute: express.RequestHandler = (req, res, next) => {
+  const p = routePolicy(req.path).path;
+  if (/^\/companies\/[^/]+\/erp\/mcp\/?$/.test(p)) return mcpJson(req, res, next);
+  if (/^\/companies\/[^/]+\/erp\/tally\/?$/.test(p)) return tallyJson(req, res, next);
+  return defaultJson(req, res, next);
+};
 /** Read bodies only once the request has been let through; a company's data is the only thing that is large. */
 export const readBody = [
-  withLimit(express.json({ limit: "50mb" }), 50),
+  jsonByRoute,
   withLimit(express.text({ type: ["application/xml", "text/xml", "text/plain", "text/csv"], limit: "10mb" }), 10),
 ];
 

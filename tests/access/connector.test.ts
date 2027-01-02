@@ -112,3 +112,13 @@ test("no question changes the company, not even with a planner's key, and a with
   await owner.do("DELETE", `/api/companies/${id}/keys/${kid}`);
   assert.equal((await say("tools/list")).status, 401);
 });
+
+test("overly long search arguments and oversized MCP bodies are rejected", async () => {
+  const fresh = (await owner.do("POST", `/api/companies/${id}/keys`, { name: "Guard", role: "viewer" })).body.token as string;
+  const tooLong = await call("POST", at(), { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "what_to_buy", arguments: { product: "a".repeat(250) } } }, { "x-api-key": fresh });
+  assert.equal(tooLong.status, 200);
+  assert.equal(tooLong.body.result.isError, true);
+  assert.match(tooLong.body.result.content[0].text, /200 characters or fewer/);
+  const big = await call("POST", at(), { jsonrpc: "2.0", id: 10, method: "tools/list", params: { pad: "x".repeat(1_100_000) } }, { "x-api-key": fresh });
+  assert.equal(big.status, 413);
+});

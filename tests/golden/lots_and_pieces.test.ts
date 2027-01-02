@@ -95,6 +95,21 @@ test("LOTS-08 packs of 33.33 within an order of 100 at most, and within 100 a we
   assert.equal(weekly.reduce((a, b) => a + b, 0), 204);
 });
 
+test("LOTS-09 clean decimal pack of 2.5 on whole pieces stays consistent for orderable component sizing", () => {
+  const ds = base({
+    products: [{ id: "FG", type: "FG", price: 100, base_uom: "PC" }, { id: "SUB", type: "RM", base_uom: "PC" }],
+    location_products: [lp({ lot_sizing: { policy: "L4L" } }), lp({ product: "SUB", lot_sizing: { policy: "L4L" } })],
+    production_sources: [{ id: "MK", location: "P", product: "FG", components: [{ product: "SUB", qty: 1 }], operations: [] }],
+    purchasing_sources: [buy({ id: "PU_SUB", product: "SUB", rounding_qty: 2.5 })],
+    demand: [dem(10, "2027-01-18")],
+  });
+  const p = plan(ds);
+  const sub = p.orders.filter((o) => o.product === "SUB").map((o) => o.qty);
+  assert.deepEqual(sub, [10]);
+  const made = createPurchaseOrders(ds, p.orders.filter((o) => o.kind === "buy").map((o) => ({ id: o.id })), "2027-01-04");
+  assert.deepEqual(made.dataset.receipts!.map((r) => r.qty), [10]);
+});
+
 // ---- assemble to order: a load for an order and a forecast ----
 test("LOTS-03 what a delivery that can start takes along can be made", () => {
   // DC orders FG from P in lots of 8 and has an order for 4 of a forecast of 8 that week, so 4 are still forecast: one load of 8, which the order lets

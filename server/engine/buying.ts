@@ -59,7 +59,10 @@ function placeOrders(ds: Dataset, wanted: Wanted[], day: string, skipped: Record
     const stop = blockedReason(ds, s) || (validOn(s, due) ? "" : `${who} may supply ${name} only ${[s.valid_from && `from ${s.valid_from}`, s.valid_to && `until ${s.valid_to}`].filter(Boolean).join(" ")}, and this is due on ${due}`);
     if (stop) { skipped[w.key] = `${stop[0].toUpperCase()}${stop.slice(1)}.`; continue; }
     const qty = lotOf(ds, s, w.qty), deal = agreedPrice(ds, s, qty, day), notes: string[] = [];
-    if (qty > w.qty + EPS) notes.push(`${name}: ${qty} instead of ${w.qty} (${[minimumOf(s) > 0 && `the supplier's minimum is ${minimumOf(s)}`, packOf(s) > 1 && `packs of ${packOf(s)}`].filter(Boolean).join(", ")}).`);
+    if (qty > w.qty + EPS) {
+      const reasons = [minimumOf(s) > 0 && `the supplier's minimum is ${minimumOf(s)}`, packOf(s) > 1 && `packs of ${packOf(s)}`, packOf(s) > 0 && packOf(s) <= 1 && `rounded to whole pieces`].filter(Boolean);
+      notes.push(`${name}: ${qty} instead of ${w.qty}${reasons.length ? ` (${reasons.join(", ")})` : ""}.`);
+    }
     if (due > asked) notes.push(`${name}: ${who} can deliver on ${due}, ${count(diffDays(asked, due), "day")} after it was wanted.`);
     if (deal.contract) notes.push(`${name} at ${money(deal.price!, cur)}, the price agreed in contract ${deal.contract}.`);
     if (deal.price === null) notes.push(`No price is known for ${name} from ${who}: change the line to enter one.`);

@@ -28,7 +28,8 @@ function ConvertTo-XmlText([string]$Text) { [Security.SecurityElement]::Escape($
 
 # Tally says UTF-8, and sends some older letters all the same
 function Read-Text([byte[]]$Bytes) {
-  if ($Bytes.Length -gt 1 -and (($Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xFE) -or $Bytes[1] -eq 0)) { return [Text.Encoding]::Unicode.GetString($Bytes) }
+  if ($Bytes.Length -gt 1 -and (($Bytes[0] -eq 0xFE -and $Bytes[1] -eq 0xFF) -or ($Bytes[0] -eq 0 -and $Bytes[1] -ne 0))) { return [Text.Encoding]::BigEndianUnicode.GetString($Bytes) }
+  if ($Bytes.Length -gt 1 -and (($Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xFE) -or ($Bytes[1] -eq 0 -and $Bytes[0] -ne 0))) { return [Text.Encoding]::Unicode.GetString($Bytes) }
   try { return (New-Object Text.UTF8Encoding($false, $true)).GetString($Bytes) } catch { return [Text.Encoding]::GetEncoding(1252).GetString($Bytes) }
 }
 
@@ -61,19 +62,31 @@ function Read-Tally($Settings, [string]$Type, [string]$Fetch, [string]$More, [st
 
 function Get-Day([int]$Back, [string]$Format) { (Get-Date).AddDays(-$Back).ToString($Format, [Globalization.CultureInfo]::InvariantCulture) }
 
-function Send-Tally($Settings, [string]$Key, [bool]$DryRun) {
+function Get-MessageId([string]$Place, [string]$Others, [string]$From, [string]$To, [string]$Stock, [string]$Sales) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try {
+    $bytes = $sha.ComputeHash($Utf8.GetBytes("$Place`n$Others`n$From`n$To`n$Stock`n$Sales"))
+    return 'tally-' + ([BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant().Substring(0, 24))
+  } finally { $sha.Dispose() }
+}
+
+function Read-TallyData($Settings) {
   $until = '<SVTODATE TYPE="Date">' + (Get-Day 0 'yyyyMMdd') + '</SVTODATE>'
   $stock = Read-Tally $Settings 'StockItem' 'Name, BaseUnits, ClosingBalance' '</COLLECTION>' $until
-  Set-Content -Path (Join-Path $Folder 'last-stock.xml') -Value $stock -Encoding UTF8
   $sales = ''
   if ($Settings.sales_days -gt 0) {
     $sales = Read-Tally $Settings 'Voucher' 'Date, VoucherNumber, VoucherTypeName, PartyLedgerName, IsCancelled, IsOptional, AllInventoryEntries.*' `
       '<FILTER>PlannerIsSale</FILTER></COLLECTION><SYSTEM TYPE="Formulae" NAME="PlannerIsSale">$$IsSales:$VoucherTypeName</SYSTEM>' `
       ('<SVFROMDATE TYPE="Date">' + (Get-Day $Settings.sales_days 'yyyyMMdd') + '</SVFROMDATE>' + $until)
-    Set-Content -Path (Join-Path $Folder 'last-sales.xml') -Value $sales -Encoding UTF8
   }
-  $body = @{ message_id = 'tally ' + [Guid]::NewGuid().ToString(); dry_run = $DryRun; place = $Settings.place; others = $Settings.others
-    from = (Get-Day $Settings.sales_days 'yyyy-MM-dd'); to = (Get-Day 0 'yyyy-MM-dd'); stock = $stock; sales = $sales } | ConvertTo-Json -Compress
+  $from = Get-Day $Settings.sales_days 'yyyy-MM-dd'
+  $to = Get-Day 0 'yyyy-MM-dd'
+  return @{ from = $from; to = $to; stock = $stock; sales = $sales; message_id = (Get-MessageId ([string]$Settings.place) ([string]$Settings.others) $from $to $stock $sales) }
+}
+
+function Send-TallyPayload($Settings, [string]$Key, $Data, [bool]$DryRun) {
+  $body = @{ message_id = $Data.message_id; dry_run = $DryRun; place = $Settings.place; others = $Settings.others
+    from = $Data.from; to = $Data.to; stock = $Data.stock; sales = $Data.sales } | ConvertTo-Json -Compress
   $answer = Send-Web $Settings.address $body 'application/json' $Key
   try { $said = $answer.Text | ConvertFrom-Json } catch { throw "The app at $($Settings.address) did not answer as expected (code $($answer.Status)). Is it open and published?" }
   if ($answer.Status -ne 200) { throw "The app did not take it: $($said.detail)" }
@@ -85,7 +98,8 @@ if ($Run) {
   try {
     $settings = Get-Content $SettingsFile -Raw -Encoding UTF8 | ConvertFrom-Json
     $secret = New-Object Net.NetworkCredential('', (ConvertTo-SecureString $settings.key))
-    $result = Send-Tally $settings $secret.Password $false
+    $data = Read-TallyData $settings
+    $result = Send-TallyPayload $settings $secret.Password $data $false
     Add-LogLine $result.summary
     exit 0
   } catch { Add-LogLine ('Not sent: ' + $_.Exception.Message); exit 1 }
@@ -122,7 +136,12 @@ try {
   $settings = [PSCustomObject]@{ address = $address; place = $place; others = $others; tally = 'http://localhost:9000'; tally_company = ''; sales_days = 35; key = '' }
 
   $settings.tally = Ask "Tally's address" $settings.tally
-  $open = @([regex]::Matches((Read-Tally $settings 'Company' 'Name' '</COLLECTION>' ''), '<COMPANY\b[^>]*?\bNAME="([^"]*)"') | ForEach-Object { [Net.WebUtility]::HtmlDecode($_.Groups[1].Value) })
+  $companyXml = Read-Tally $settings 'Company' 'Name' '</COLLECTION>' ''
+  $open = @(
+    [regex]::Matches($companyXml, '<COMPANY\b(?:[^>]*?\bNAME="([^"]*)"|[^>]*>(?:(?!</COMPANY>)[\s\S])*?<NAME(?:\s[^>]*)?>([^<]*)</NAME>)') |
+      ForEach-Object { [Net.WebUtility]::HtmlDecode($(if ($_.Groups[1].Success) { $_.Groups[1].Value } else { $_.Groups[2].Value })).Trim() } |
+      Where-Object { $_ } | Select-Object -Unique
+  )
   if (-not $open.Count) { throw 'Tally answers, but no company is open in it. Open your company and run this again.' }
   $settings.tally_company = $open[0]
   if ($open.Count -gt 1) {
@@ -134,16 +153,23 @@ try {
   Write-Host "Company in Tally: $($settings.tally_company)"
   $secure = Read-Host 'Paste the key made in the app (Connections, Tally) and press Enter' -AsSecureString
   $key = (New-Object Net.NetworkCredential('', $secure)).Password.Trim()
+  if (-not $key) { throw 'No key was pasted. Make a key in the app (Connections, Tally) and try again.' }
 
   Write-Host ''
   Write-Host 'Trying it. Nothing is saved yet...'
-  $result = Send-Tally $settings $key $true
+  $data = Read-TallyData $settings
+  $result = Send-TallyPayload $settings $key $data $true
   Write-Host $result.summary -ForegroundColor Cyan
   foreach ($row in @($result.items | Where-Object { $_.status -eq 'refused' }) + @($result.items | Where-Object { $_.status -ne 'refused' } | Select-Object -First 30)) { Write-Host "  $($row.ref): $($row.message)" }
   Write-Host ''
   Write-Host 'Compare a few numbers with Tally before you say yes.'
-  if (-not (Test-Yes 'Save this in the app?')) { Write-Host "Nothing was saved. What Tally answered is in $Folder."; return }
-  $result = Send-Tally $settings $key $false
+  if (-not (Test-Yes 'Save this in the app?')) {
+    Set-Content -Path (Join-Path $Folder 'last-stock.xml') -Value $data.stock -Encoding UTF8
+    if ($data.sales) { Set-Content -Path (Join-Path $Folder 'last-sales.xml') -Value $data.sales -Encoding UTF8 }
+    Write-Host "Nothing was saved. What Tally answered is in $Folder."
+    return
+  }
+  $result = Send-TallyPayload $settings $key $data $false
   Write-Host $result.summary -ForegroundColor Green
   Add-LogLine $result.summary
 

@@ -60,7 +60,7 @@ function written(b: WeekBrief, ds: Dataset, lines: number): WeekMessage {
 export function weekMessage(b: WeekBrief, ds: Dataset): WeekMessage {
   for (let lines = 5; ; lines--) {
     const m = written(b, ds, lines);
-    if (lines === 1 || encodeURIComponent(m.text).length + encodeURIComponent(m.subject).length < LINK_MAX) return m;
+    if (lines === 1 || (whatsappLink(m.text).length < LINK_MAX && mailLink(m.subject, m.text).length < LINK_MAX)) return m;
   }
 }
 

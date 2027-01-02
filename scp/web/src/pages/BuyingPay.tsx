@@ -99,8 +99,6 @@ export function usePoAction(invoice?: string, afterEntry?: () => void) {
     paymentPending: settlement.pending, invoicePending: invoicePosting.pending };
 }
 
-const round2 = moneyRounder("INR");   // to two decimals as the server books it: 17.65 at 471.70 is 8,325.51
-
 function roundedMinorProduct(left: number, right: number, digits: number): bigint {
   if (!Number.isFinite(left) || !Number.isFinite(right)) return 0n;
   const parts = (n: number) => {
@@ -139,17 +137,18 @@ export function Invoices({ res, ds, sel, po }: { res: PurchasingView; ds: Datase
   const supplier = suppliers.size === 1 ? [...suppliers][0] : null;
   const vendor = (ds.vendors ?? []).find((v) => v.supplier === supplier);
   const netOf = (g: (typeof picked)[number]) => Number(line(g.order).qty || g.qty) * Number(line(g.order).price || g.price || 0);
+  // the invoice is in the supplier's currency: the lines' own when they share one
+  const curs = new Set(picked.map((g) => g.currency ?? res.currency));
+  const billCur = curs.size === 1 ? [...curs][0] : res.currency;
+  const round = moneyRounder(billCur);
   const taxDue = taxOf([...picked.map((g) => ({ amount: netOf(g), rate: buyingRate(ds, supplier, g.product) })),
-    { amount: Number(freight || 0), rate: buyingRate(ds, supplier, null) }], round2);   // as the server books it
+    { amount: Number(freight || 0), rate: buyingRate(ds, supplier, null) }], round);   // as the server books it
   const toggle = (o: string) => { const n = new Set(chosen); if (n.has(o)) n.delete(o); else n.add(o); setPick(n); };
   // a quantity or price typed on a line bills that line
   const type = (o: string, v: Partial<{ qty: string; price: string }>) => {
     setEdit({ ...edit, [o]: { ...line(o), ...v } });
     if (!chosen.has(o)) setPick(new Set([...chosen, o]));
   };
-  // the invoice is in the supplier's currency: the lines' own when they share one
-  const curs = new Set(picked.map((g) => g.currency ?? res.currency));
-  const billCur = curs.size === 1 ? [...curs][0] : res.currency;
   const foreign = billCur !== res.currency;
   const precision = moneyDigits(res.currency);
   const domestic = precision !== 2;
@@ -170,7 +169,7 @@ export function Invoices({ res, ds, sel, po }: { res: PurchasingView; ds: Datase
   const totalMinor = Number(netMinor + taxMinor);
   const invoiceTotal = domestic
     ? safeNet && safeTax && Number.isSafeInteger(totalMinor) ? totalMinor / 10 ** precision : null
-    : round2(net + (tax === "" ? taxDue : Number(tax)));
+    : round(net + (tax === "" ? taxDue : Number(tax)));
   const enter = async () => (!foreign || await rateRight(ds, billCur, fx)) && run("enter_invoice", "", {
     supplier, date: postingDate, reference: ref, tax: tax === "" ? null : Number(tax), delivery_costs: Number(freight || 0),
     ...(foreign && fx !== "" ? { fx_rate: Number(fx), rate_checked: true } : {}),
@@ -291,8 +290,9 @@ function InvoiceDetail({ inv, ds }: { inv: SupplierInvoiceView; ds: Dataset }) {
   const factor = 10 ** digits;
   const openMinor = Math.round(inv.open * factor);
   const discountMinor = inTime ? Math.min(Number(roundedMinorProduct(inv.total, inv.discount, digits)), Math.max(0, openMinor - 1)) : 0;
-  const discount = domestic ? discountMinor / factor : inTime ? round2(inv.total * inv.discount) : 0;
-  const due = domestic ? (openMinor - discountMinor) / factor : round2(inv.open - discount);
+  const round = moneyRounder(inv.currency || ds.settings.currency);
+  const discount = domestic ? discountMinor / factor : inTime ? round(inv.total * inv.discount) : 0;
+  const due = domestic ? (openMinor - discountMinor) / factor : round(inv.open - discount);
   const [amount, setAmount] = useState("");
   const [ref, setRef] = useState("");
   const [account, setAccount] = useState("");
@@ -419,7 +419,7 @@ function PriceCorrection({ inv, ds }: { inv: SupplierInvoiceView; ds: Dataset })
   const [ref, setRef] = useState("");
   const { busy, run, banners } = usePoAction();
   const ln = inv.lines.find((l) => l.order === order);
-  const amount = round2(Number(diff || 0) * Number(n || ln?.invoiced || 0));
+  const amount = moneyRounder(inv.currency || ds.settings.currency)(Number(diff || 0) * Number(n || ln?.invoiced || 0));
   return (
     <Edits><details style={{ marginTop: 12 }}>
       <summary className="small">Price put right later (subsequent debit or credit)</summary>

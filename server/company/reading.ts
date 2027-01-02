@@ -271,17 +271,19 @@ function tallyAmount(said: string): TallyAmount {
   if (!said) return { qty: 0, unit: "", said };
   return m ? { qty: (m[1] ? -1 : 1) * Number(m[2].replace(/,/g, "")), unit: m[3].trim(), said } : { qty: null, unit: "", said };
 }
+const NON_SALE_VOUCHER = /\b(order|quotation|pro ?forma|delivery ?note|receipt ?note|material (?:in|out)|stock ?journal|physical ?stock|rejection (?:in|out)|purchase|debit ?note|credit ?note|journal|payment|receipt|contra|memorandum|reversing)\b/i;
 /** What Tally answers over its own port (`scp/web/public/tally-link.ps1` asks): stock items with their closing balance, or
  *  sales vouchers. An answer that is an error, or is none of these, is refused instead of being read as "nothing". */
 export function tallyAnswer(xml: string): { items: TallyItem[]; sales: TallySale[] } {
-  const plain = (s: string | undefined) => (s ?? "").replace(/&#(\d+);/g, (_, n) => (Number(n) < 32 ? "" : String.fromCodePoint(Math.min(Number(n), 0x10ffff)))).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+  const fromCode = (cp: number) => (cp === 9 || cp === 10 || cp === 13 ? " " : cp < 32 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ? "" : String.fromCodePoint(cp));
+  const plain = (s: string | undefined) => (s ?? "").replace(/&#x([0-9a-fA-F]+);/g, (_, h) => fromCode(parseInt(h, 16))).replace(/&#(\d+);/g, (_, n) => fromCode(Number(n))).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
   const tag = (src: string, name: string) => plain(xmlTag(src, name)), is = (src: string, name: string) => /^yes$/i.test(tag(src, name));
   const wrong = tag(xml, "LINEERROR");
   if (wrong) throw new Refused(`Tally answered: ${wrong.slice(0, 200)}`, 422);
   if (!/<ENVELOPE[\s>]/i.test(xml) || /^0$/.test(tag(xml, "STATUS"))) throw new Refused(`Tally did not give its list: ${plain(xml.replace(/<[^>]*>/g, " ")).slice(0, 200) || "the answer is empty"}.`, 422);
   return {
     items: xmlBlocks(xml, "STOCKITEM").map((b) => ({ name: plain(xmlAttr(b.attrs, "NAME")) || tag(b.body, "NAME"), ...tallyAmount(tag(b.body, "CLOSINGBALANCE")) })).filter((x) => x.name),
-    sales: xmlBlocks(xml, "VOUCHER").filter((v) => !is(v.body, "ISOPTIONAL") && !/\b(order|quotation|pro ?forma)\b/i.test(tag(v.body, "VOUCHERTYPENAME"))).flatMap((v) => {
+    sales: xmlBlocks(xml, "VOUCHER").filter((v) => !is(v.body, "ISOPTIONAL") && !is(v.body, "ISDELETED") && !NON_SALE_VOUCHER.test(tag(v.body, "VOUCHERTYPENAME") || plain(xmlAttr(v.attrs, "VCHTYPE")))).flatMap((v) => {
       const all = xmlBlocks(v.body, "ALLINVENTORYENTRIES.LIST"), lines = all.length ? all : xmlBlocks(v.body, "INVENTORYENTRIES.LIST"), raw = tag(v.body, "DATE");
       // goods that come in (a purchase) are marked so, and are no sale
       return lines.filter((l) => !is(l.body, "ISDEEMEDPOSITIVE")).map((l) => ({ voucher: tag(v.body, "VOUCHERNUMBER"), date: /^\d{8}$/.test(raw) ? `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6)}` : readDate(raw, true) ?? raw,
