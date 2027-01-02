@@ -15,3 +15,4 @@ Supply chain planning app. One Node process (`server.ts`) serves the API, the li
 - Every change to a company goes through one function, `commitCompanyDataset`, which checks role, approval and revision. A command the server can't carry out is refused; it never answers "applied".
 - Never show a number the engine did not calculate. Estimates and sample figures say so on screen.
 - Tests check behaviour. Don't write tests that search source files for strings.
+- Keep `match /server/{part=**} { allow read, write: if false; }` in `firestore.rules` — do not re-add email-only `isServer()`. Live `sapinaxis67` (`gen-lang-client-0028713952`) runs with IAM `byService()` (`662830698870-compute@developer.gserviceaccount.com`), `SCP_STORE_PASSWORD` unset, and ruleset `0d62b9b2-67d6-4879-8926-c5b6c356c71a` (4/5); `tests/store/fake.ts` tests the UID-pinned + `email_verified` Starter Tier overlay for CI (see `docs/AI_STUDIO.md`).
