@@ -3,12 +3,12 @@
 ## 1. Data Invariants
 1. **Default Deny:** Every path not explicitly matched is denied for all reads and writes.
 2. **PII Isolation:** `/users/{userId}` holds user email and displayName; `get` is strictly restricted to `request.auth.uid == userId`, and `list` is permanently denied (`if false`).
-3. **Verified Identity:** Every write operation requires `request.auth != null && request.auth.token.get('email_verified', false) == true`.
+3. **Verified Identity:** Every write operation requires `request.auth != null && request.auth.token.get('email_verified', false) == true`. The one exception is `/server/*`, open to the server's own user alone: a user made in the Firebase console is never marked verified and this address has no mailbox to prove, so the rule asks for its exact address and password sign-in. Make that user before publishing the rules (`docs/AI_STUDIO.md`, step 1); an address can be held once, so nobody can sign up as it afterwards.
 4. **Master Gate & Ownership:** Every `/users/{userId}/companies/{companyId}` document MUST have `ownerId == request.auth.uid && ownerId == userId` and its parent user profile document MUST exist on create.
 5. **Path Variable Hardening:** All single-document operations (`get`, `create`, `update`, `delete`) validate `isValidId(userId)` and `isValidId(companyId)` (`<= 128` chars, `^[a-zA-Z0-9_-]+$`).
 6. **Anti-Update-Gap & Immutability:** `isValidUserProfile` and `isValidCloudCompany` run on both `create` and `update`; `uid`, `ownerId`, `id`, and `createdAt` are immutable after creation; `createdAt` and `updatedAt` MUST equal `request.time`; `dataset` allows only known top-level `Dataset` keys with bounded `settings`/`locations`/`products` matching `locationsCount` and `productsCount`; `delete` on companies requires `resource != null`.
 7. **Secure List Queries:** `allow list` on `/users/{userId}/companies/{companyId}` explicitly enforces `isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid && request.query.limit is int && request.query.limit >= 1 && request.query.limit <= 501`.
-8. **Server Storage Closed to Clients:** `/server/{part=**}` (accounts, shared companies) is closed to all client auth tokens (`allow read, write: if false;`) and accessed exclusively by the backend's IAM service account (`byService()`). For Starter Tier setups without IAM, see `docs/AI_STUDIO.md` for pinning an exact verified UID.
+8. **The server's own data:** `/server/*` (accounts, shared companies) is open only to the server's own e-mail and password user (see `docs/AI_STUDIO.md`).
 
 These are checked by `tests/store/rules.test.ts` against the Firestore emulator (`npm run test:store`).
 
