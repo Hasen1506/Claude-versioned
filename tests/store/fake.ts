@@ -15,16 +15,10 @@ export const PASSWORD = "a password only for tests";
 /** `down`: nothing arrives. `deaf`: it arrives, and the answer is lost. `quota`: today's amount is used up. `denied`: the rules say no. */
 export type Fault = "down" | "deaf" | "quota" | "denied";
 
-/** The app's own rules, for the emulator's project. When `verifiedServerUid` is given (emulator backend tests only),
- *  applies the Starter Tier UID-pinned + email_verified rule documented in docs/AI_STUDIO.md. */
-export async function loadRules(verifiedServerUid?: string) {
+/** The app's own rules, for the emulator's project. */
+export async function loadRules() {
   const file = path.join(import.meta.dirname, "../../firestore.rules"), own = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "../../firebase-applet-config.json"), "utf8")).projectId as string;
-  let content = fs.readFileSync(file, "utf8").replaceAll(own, CONFIG.projectId);
-  if (verifiedServerUid) {
-    const deny = "match /server/{part=**} {\n      allow read, write: if false;\n    }";
-    if (!content.includes(deny)) throw new Error("expected closed /server/{part=**} rule in firestore.rules");
-    content = content.replace(deny, `match /server/{part} {\n      allow read, write: if isVerified() && request.auth.uid == '${verifiedServerUid}' && request.auth.token.firebase.sign_in_provider == 'password';\n    }`);
-  }
+  const content = fs.readFileSync(file, "utf8").replaceAll(own, CONFIG.projectId);
   const r = await fetch(`http://${real.store}/emulator/v1/projects/${CONFIG.projectId}:securityRules`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ rules: { files: [{ name: "firestore.rules", content }] } }) });
   if (!r.ok) throw new Error(`the rules do not load: ${await r.text()}`);
 }
@@ -44,15 +38,9 @@ export class Google {
     await new Promise<void>((done) => this.server.listen(0, "127.0.0.1", done));
     this.host = `127.0.0.1:${(this.server.address() as AddressInfo).port}`;
     if (emulated) {
+      await loadRules();
       await fetch(`http://${real.store}/emulator/v1/projects/${CONFIG.projectId}/databases/${CONFIG.firestoreDatabaseId}/documents`, { method: "DELETE" });
-      const email = `server@${CONFIG.projectId}.firebaseapp.com`;
-      let res = await fetch(`http://${real.auth}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=k`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password: PASSWORD }) });
-      if (!res.ok) res = await fetch(`http://${real.auth}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=k`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password: PASSWORD, returnSecureToken: true }) });
-      if (!res.ok) throw new Error(`emulator server user unavailable: ${await res.text()}`);
-      const { localId } = (await res.json()) as { localId: string };
-      const verify = await fetch(`http://${real.auth}/identitytoolkit.googleapis.com/v1/accounts:update?key=k`, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer owner" }, body: JSON.stringify({ localId, emailVerified: true }) });
-      if (!verify.ok) throw new Error(`emulator server verify failed: ${await verify.text()}`);
-      await loadRules(localId);
+      await fetch(`http://${real.auth}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=k`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: `server@${CONFIG.projectId}.firebaseapp.com`, password: PASSWORD }) });
     }
     return this;
   }

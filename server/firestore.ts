@@ -89,7 +89,7 @@ function explain(e: unknown, c: FirebaseConfig, password: boolean): string {
   if (/OPERATION_NOT_ALLOWED|PASSWORD_LOGIN_DISABLED|CONFIGURATION_NOT_FOUND/.test(e.message)) return "Sign-in with e-mail and password is turned off in Firebase Authentication, so the server cannot sign in to its database.";
   if (e.code === 429 || e.reason === "RESOURCE_EXHAUSTED") return "The database's free amount for today is used up. It starts again at midnight Pacific time.";
   if (e.code === 401 || e.code === 403) {
-    return password ? `Firestore refused the user ${serverAccount(c)}: default firestore.rules block client-token access to /server/*. Follow docs/AI_STUDIO.md to pin the exact verified UID for ${c.firestoreDatabaseId}, or use IAM auth.`
+    return password ? `Firestore refused the user ${serverAccount(c)}: publish this app's firestore.rules for the database ${c.firestoreDatabaseId}.`
       : "Firestore refused this server. Set SCP_STORE_PASSWORD, or give the server's service account the role Cloud Datastore User.";
   }
   if (e.code === 404) return `There is no Firestore database ${c.firestoreDatabaseId} in the project ${c.projectId}.`;
